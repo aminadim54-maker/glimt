@@ -452,6 +452,253 @@ float3 space(float2 p, float wide) {
     return color;
 }
 
+// ---------- Svart hål ----------
+
+/// What glows in the disk at this place. It is turned faster near the hole, and starts over in two halves so that nobody sees it.
+float glowing(float2 c, float far) {
+    float sum = 0;
+    for (int k = 0; k < 2; k++) {
+        float turn = frac(time / 60 + k * 0.5);
+        float2 a = turned(c, -turn * 60 * 1.1 / pow(far, 1.5)) * 0.75 + k * 11;
+        float streak = clouds(float2(far * 3.2 + k * 5, noise(a) * 1.6), 3);
+        sum += (1 - abs(turn * 2 - 1)) * (0.30 + 1.5 * pow(clouds(a * 1.7, 4), 1.4)) * (0.35 + 1.1 * streak);
+    }
+    return sum;
+}
+
+float3 hole(float2 p, float wide) {
+    float2 lean = alive * (pointer - float2(wide / 2, 0.5));
+    float2 q = turned(p - float2(wide * 0.5, 0.5), 0.24);
+    float up = 0.15 + lean.y * 0.22, round_ = lean.x * 0.30 + time * 0.003;
+    float3 x = 16 * float3(sin(round_) * cos(up), sin(up), -cos(round_) * cos(up));
+    float3 ahead = normalize(-x), right = normalize(cross(float3(0, 1, 0), ahead));
+    float3 v = normalize(ahead * 1.28 + q.x * right + q.y * cross(ahead, right));
+    float3 momentum = cross(x, v);
+    float pull = 1.5 * dot(momentum, momentum);
+    float3 color = 0;
+    float clear_ = 1, nearest = 99;
+    // Light bends around the hole, so every ray is followed step by step.
+    for (int i = 0; i < 120; i++) {
+        float far = length(x);
+        nearest = min(nearest, far);
+        if (far < 1.02) { clear_ = 0; break; }
+        if (far > 16.5 && dot(x, v) > 0) break;
+        float pace = clamp(far * 0.105, 0.04, 1.1);
+        v -= pull * x / pow(far, 5) * pace;
+        float3 next = x + v * pace;
+        if (next.y * x.y < 0 && clear_ > 0.02) {
+            float3 c = lerp(x, next, x.y / (x.y - next.y));
+            float out_ = length(c.xz);
+            if (out_ > 2.5 && out_ < 10.5) {
+                float there = smoothstep(2.5, 3.2, out_) * smoothstep(10.5, 5.0, out_);
+                float thick = saturate(glowing(c.xz, out_) * there);
+                float heat = saturate(1.15 - (out_ - 2.5) / 6.5);
+                float3 tint = lerp(float3(0.95, 0.16, 0.03), float3(1.0, 0.56, 0.18), smoothstep(0.0, 0.55, heat));
+                tint = lerp(tint, float3(1.0, 0.92, 0.80), smoothstep(0.55, 1.0, heat));
+                // The side that comes towards us is brighter.
+                float toward = dot(normalize(cross(float3(0, 1, 0), c)), normalize(v));
+                float beam = pow(saturate(1 - 0.48 * toward / sqrt(out_ * 0.4)), 3);
+                color += clear_ * thick * tint * beam * (0.35 + 3.4 * heat * heat);
+                clear_ *= 1 - thick * 0.80;
+            }
+        }
+        x = next;
+    }
+    v = normalize(v);
+    float2 sky = float2(atan2(v.x, v.z), asin(clamp(v.y, -1, 1)));
+    float3 behind = stars(sky * 0.9 + 4) * float3(0.8, 0.88, 1.0) + stars(sky * 1.7 + 9) * float3(1.0, 0.82, 0.65) * 0.6;
+    float veil = clouds(sky * 2.2 + 3, 5);
+    behind += pow(saturate(veil - 0.40), 2) * lerp(float3(0.10, 0.16, 0.55), float3(0.50, 0.12, 0.40), noise(sky * 1.3 + 8)) * 1.5 + float3(0.003, 0.004, 0.010);
+    color += behind * clear_;
+    color += float3(1.0, 0.62, 0.30) * exp(-pow((nearest - 1.5) * 7, 2)) * 0.22 * clear_; // the ring of light that has gone around
+    color += float3(1.0, 0.45, 0.16) * exp(-dot(q, q) * 7) * 0.055 * smoothstep(1.0, 3.0, nearest);
+    float wave = length(p - spot) - since * 0.5;
+    color *= 1 + alive * 0.9 * exp(-wave * wave * 400) * exp(-since * 1.6);
+    return 1 - exp(-color * 1.25);
+}
+
+// ---------- Neonstad ----------
+
+float3 neon(float seed) {
+    return seed < 0.34 ? float3(1.0, 0.16, 0.58) : seed < 0.68 ? float3(0.10, 0.85, 1.0) : seed < 0.86 ? float3(0.66, 0.30, 1.0) : float3(1.0, 0.62, 0.18);
+}
+
+float3 skyline(float2 p, float wide, float shore) {
+    float high = (p.y - shore) / (1 - shore);
+    float3 color = lerp(float3(1.00, 0.36, 0.34), float3(0.46, 0.07, 0.46), smoothstep(0.0, 0.34, high));
+    color = lerp(color, float3(0.075, 0.025, 0.20), smoothstep(0.26, 0.66, high));
+    color = lerp(color, float3(0.014, 0.010, 0.055), smoothstep(0.60, 1.05, high));
+    color += stars(p) * smoothstep(0.5, 0.9, high);
+    float shift = alive * (pointer.x - wide / 2);
+
+    // The sun, cut by bands that sink slowly.
+    float2 s = p - float2(wide * 0.5 - shift * 0.02, shore + 0.335);
+    float away = length(s), disk = smoothstep(0.2315, 0.2300, away);
+    float down = saturate((0.06 - s.y) / 0.30);
+    float band = frac(s.y * 26 + time * 0.10);
+    disk *= s.y > 0.06 ? 1 : smoothstep(down * 0.95 - 0.06, down * 0.95, band);
+    color += float3(1.0, 0.22, 0.42) * exp(-max(away - 0.22, 0) * 7) * 0.42;
+    color = lerp(color, lerp(float3(1.0, 0.16, 0.48), float3(1.0, 0.86, 0.36), smoothstep(-0.20, 0.20, s.y)) * 1.05, disk);
+    // Thin clouds in front of it.
+    float mist = smoothstep(0.50, 0.78, clouds(float2(p.x * 1.5 + time * 0.004, p.y * 14), 5));
+    color = lerp(color, float3(0.42, 0.08, 0.40), mist * 0.55 * smoothstep(0.75, 0.25, high));
+
+    for (int i = 0; i < 4; i++) {
+        float broad = 0.052 + 0.020 * i, x = (p.x + shift * 0.018 * i) / broad + i * 41.3;
+        float id = floor(x), in_ = frac(x), seed = hash(float2(id, i + 3)), other = hash(float2(id, i + 71));
+        float middle = abs((id + 0.5 - i * 41.3) * broad / wide - 0.5) * 2;
+        // Lower in front of the sun, so that it shows.
+        float roof = shore + (0.10 + 0.34 * seed * seed) * (0.45 + 0.75 * smoothstep(0.05, 0.75, middle)) * (1.15 - 0.17 * i) + (other > 0.6 && abs(in_ - 0.5) < 0.22 ? 0.022 : 0);
+        float gap = 0.035 + 0.05 * other;
+        float inside = smoothstep(0.0, 0.02, in_ - gap) * smoothstep(0.0, 0.02, 1 - gap - in_) * smoothstep(0.0012, -0.0012, p.y - roof);
+        float3 wall = lerp(float3(0.33, 0.075, 0.36), float3(0.020, 0.012, 0.050), pow((i + 0.6) / 3.6, 0.55));
+        wall += float3(0.55, 0.12, 0.32) * exp(-(p.y - shore) * 13) * (1 - i / 4.0) * 0.55;
+        // Windows, some of which go out and come back.
+        float many = 5 + floor(other * 4), tall = 0.0125 - 0.001 * i;
+        float2 w = float2((in_ - gap) / (1 - 2 * gap) * many, (roof - p.y) / tall);
+        float2 pane = floor(w), at = frac(w);
+        float lit = hash(pane + float2(id * 7.1, i * 13 + floor(time * 0.05 + hash(pane + id) * 9)));
+        float glass = smoothstep(0.12, 0.24, at.x) * smoothstep(0.88, 0.76, at.x) * smoothstep(0.22, 0.34, at.y) * smoothstep(0.90, 0.78, at.y) * step(1, pane.y);
+        float3 lamp = other < 0.55 ? float3(1.0, 0.72, 0.38) : other < 0.8 ? float3(0.45, 0.80, 1.0) : float3(1.0, 0.42, 0.75);
+        wall += glass * step(0.60 - 0.06 * i, lit) * lamp * (0.25 + 0.75 * lit) * (0.42 + 0.20 * i);
+        // Strips of neon along some of the edges and roofs.
+        if (seed > 0.45 && i > 0) {
+            float edge = min(abs(in_ - gap - 0.03), abs(1 - gap - 0.03 - in_)) * broad;
+            float3 tube = neon(hash(float2(id, i + 19)));
+            float flicker = 0.85 + 0.15 * step(0.1, frac(time * 0.23 + other * 7));
+            wall += tube * flicker * (exp(-edge * edge * 1.1e6) * 1.1 + exp(-edge * 260) * 0.22) * step(0.6, other);
+            wall += tube * flicker * (exp(-pow((roof - p.y - 0.004) * 900, 2)) + exp(-abs(roof - p.y) * 170) * 0.30);
+        }
+        // A sign on the tallest ones in front.
+        if (i == 2 && seed > 0.62) {
+            float2 sign_ = float2((in_ - 0.5) / 0.20, (roof - p.y - 0.085) / 0.048);
+            float frame_ = max(abs(sign_.x), abs(sign_.y));
+            float3 tube = neon(hash(float2(id, 5)));
+            float marks = step(0.5, hash(floor(float2(sign_.x * 2.5, sign_.y * 5) + id * 3))) * step(frame_, 0.78);
+            wall = lerp(wall, tube * (0.12 + 0.85 * marks), step(frame_, 1.0) * 0.92);
+            wall += tube * exp(-abs(frame_ - 1) * 16) * 0.75;
+        }
+        color = lerp(color, wall, inside);
+        // A mast with a red light.
+        if (other > 0.72 && i > 1) {
+            float2 m = float2((in_ - 0.5) * broad, p.y - roof);
+            color = lerp(color, float3(0.02, 0.012, 0.05), step(abs(m.x), 0.0009) * step(0, m.y) * step(m.y, 0.045));
+            color += float3(1.0, 0.10, 0.12) * exp(-length(m - float2(0, 0.046)) * 260) * (0.5 + 0.5 * sin(time * 2 + seed * 20)) * 1.6;
+        }
+    }
+    // Traffic in the air.
+    for (int c = 0; c < 10; c++) {
+        float seed = hash(float2(c, 83)), way = seed > 0.5 ? 1 : -1;
+        float2 at = float2(frac(seed * 9 + way * time * (0.010 + 0.016 * hash(float2(c, 5)))) * (wide + 0.4) - 0.2, shore + 0.16 + 0.34 * hash(float2(c, 29)) + 0.004 * sin(time + c));
+        float2 off = p - at;
+        float tail = saturate(1 + off.x * way / 0.07) * step(off.x * way, 0) * exp(-off.y * off.y * 1.6e6);
+        color += (way > 0 ? float3(0.75, 0.92, 1.0) : float3(1.0, 0.20, 0.22)) * (tail * 0.40 + exp(-dot(off, off) * 2.5e5) * 1.3 + exp(-length(off) * 130) * 0.25);
+    }
+    return color;
+}
+
+float3 city(float2 p, float wide) {
+    const float shore = 0.265;
+    if (p.y >= shore) return skyline(p, wide, shore);
+    float depth = shore - p.y;
+    float2 q = float2(p.x, shore + depth * 1.45);
+    float swell = noise(float2(p.x * 14, p.y * 190 - time * 0.9)) + 0.6 * noise(float2(p.x * 31 + 7, p.y * 330 + time * 0.7)) - 0.8;
+    q.x += swell * (0.006 + depth * 0.085) + ring(float2(p.x, p.y)) * 0.02;
+    q.y += swell * depth * 0.22;
+    float3 color = skyline(q, wide, shore) * 0.55 + skyline(q + float2(0.004, 0.012 + depth * 0.12), wide, shore) * 0.28;
+    color *= lerp(0.96, 0.34, saturate(depth / shore)) * float3(0.92, 0.90, 1.05);
+    float glint = pow(saturate(noise(float2(p.x * 46, p.y * 420 - time * 1.4))), 9);
+    color += glint * exp(-abs(p.x - wide / 2) * 4.5) * float3(1.0, 0.45, 0.55) * 1.1;
+    return color + float3(1.0, 0.45, 0.50) * exp(-depth * 420) * 0.30;
+}
+
+// ---------- Regn ----------
+
+/// A street at night that is out of focus. `sharp` is 1 through a drop and 0 through misty glass.
+float3 street(float2 p, float wide, float sharp) {
+    float3 color = lerp(float3(0.060, 0.050, 0.085), float3(0.010, 0.016, 0.040), smoothstep(0.1, 0.9, p.y));
+    color += float3(0.36, 0.15, 0.07) * exp(-pow((p.y - 0.36) * 4.2, 2)) * 0.55;
+    for (int b = 0; b < 46; b++) {
+        float seed = hash(float2(b, 17)), other = hash(float2(b, 43)), third = hash(float2(b, 91));
+        float2 at = float2(wide * frac(seed * 5.3 + b * 0.618), 0.40 + 0.52 * other * other);
+        float size_ = 0.020 + 0.034 * third;
+        float3 tint = seed < 0.42 ? float3(1.0, 0.56, 0.20) : seed < 0.62 ? float3(1.0, 0.82, 0.56) : seed < 0.76 ? float3(0.20, 0.72, 0.95) : seed < 0.90 ? float3(1.0, 0.22, 0.46) : float3(0.25, 0.95, 0.55);
+        if (b < 14) { // cars on the street, white ones towards us and red ones away
+            float way = b % 2 ? 1 : -1;
+            at = float2(frac(seed * 3 + way * time * (0.008 + 0.010 * other)) * (wide + 0.3) - 0.15, 0.22 + 0.10 * third);
+            tint = b % 2 ? float3(1.0, 0.16, 0.12) : float3(1.0, 0.90, 0.72);
+            size_ = 0.030 + 0.016 * other;
+        }
+        float d = length(p - at) / (size_ * lerp(1.5, 0.75, sharp));
+        float disk = smoothstep(1.0, lerp(0.45, 0.90, sharp), d) * (0.55 + 0.45 * smoothstep(0.45, 0.95, d));
+        color += tint * disk * (0.20 + 0.42 * third) * lerp(0.65, 1.25, sharp);
+        color += tint * exp(-d * 1.7) * 0.030;
+        // Its reflection in the wet street.
+        float2 m = (p - float2(at.x, 0.16 - (at.y - 0.2) * 0.22)) / float2(size_ * 0.9, 0.075);
+        color += tint * exp(-dot(m, m)) * 0.085;
+    }
+    return color;
+}
+
+/// Height of the water at a place on the glass, and in y how much mist is gone.
+float2 water(float2 p, float wide) {
+    float tall = 0, dry = 0;
+    // Small drops that come and go where they are.
+    for (int k = 0; k < 2; k++) {
+        float2 grid = p * (k ? 62 : 34) + k * 9.7, cell = floor(grid), at = frac(grid) - 0.5;
+        float seed = hash(cell), age = frac(time * 0.035 + seed * 11);
+        float2 place = (float2(hash(cell + 5), hash(cell + 13)) - 0.5) * 0.55;
+        float round_ = (0.12 + 0.24 * hash(cell + 23)) * smoothstep(0, 0.12, age) * smoothstep(1, 0.75, age) * step(0.38, seed);
+        tall = max(tall, sqrt(saturate(1 - dot(at - place, at - place) / max(round_ * round_, 1e-5))) * round_ / (k ? 62 : 34));
+    }
+    // Large ones that run down, stop and go on, with a wet trail behind them.
+    for (int l = 0; l < 3; l++) {
+        float broad = 0.105 - 0.026 * l, x = p.x / broad + l * 7.31, id = floor(x);
+        float seed = hash(float2(id, l + 2)), run = time * (0.030 + 0.045 * hash(float2(id, l + 31))) + seed * 17;
+        float turn = floor(run), f = frac(run);
+        f += 0.055 * sin(f * 2 * PI * 3) / 3;
+        float y = 1.12 - f * 1.45;
+        float bend = hash(float2(id, turn + l * 9)) - 0.5;
+        float line_ = (id + 0.5 + bend * 0.45 - l * 7.31) * broad;
+        float sway = 0.10 * broad * (sin(p.y * 23 + turn * 5 + seed * 30) + 0.5 * sin(p.y * 51 + seed * 9));
+        float off = p.x - line_ - sway, big = 0.0105 + 0.0060 * seed - 0.0012 * l;
+        float2 d = float2(off, (p.y - y) * (p.y > y ? 0.62 : 1.0)) / big;
+        tall = max(tall, sqrt(saturate(1 - dot(d, d))) * big);
+        float above = p.y - y, length_ = 0.20 + 0.35 * seed;
+        float wet = step(0, above) * smoothstep(length_, 0, above);
+        float trail = wet * smoothstep(big * 0.75, big * 0.35, abs(off));
+        dry = max(dry, trail);
+        // Beads that are left behind.
+        float bead = floor(p.y * 44), sized = big * (0.18 + 0.34 * hash(float2(bead, id + turn))) * wet;
+        float2 e = float2(off + (hash(float2(bead, 3)) - 0.5) * big * 0.5, p.y - (bead + 0.5) / 44);
+        tall = max(tall, sqrt(saturate(1 - dot(e, e) / max(sized * sized, 1e-8))) * sized);
+    }
+    float2 to = p - pointer;
+    dry = max(dry, alive * smoothstep(0.105, 0.055, length(to) + 0.018 * noise(p * 34))); // the pointer wipes the glass
+    return float2(tall, dry);
+}
+
+float3 rain(float2 p, float wide) {
+    const float e = 0.0011;
+    float2 here = water(p, wide);
+    float2 slope = float2(water(p + float2(e, 0), wide).x - here.x, water(p + float2(0, e), wide).x - here.x) / e;
+    float drop = smoothstep(0.0004, 0.0022, here.x);
+    // A drop is a small lens that shows the street upside down.
+    float2 through = p + clamp(slope, -2.4, 2.4) * float2(0.16, 0.20) * drop;
+    through.y = lerp(through.y, 0.45, drop * 0.45); // a lens gathers light from the whole street, so drops against the dark sky shine too
+    float sharp = max(drop, here.y * 0.85);
+    float3 color = street(through, wide, sharp);
+    float mist = (1 - sharp) * (0.55 + 0.35 * noise(p * 3 + 4));
+    color = lerp(color, float3(0.135, 0.145, 0.190) * (0.55 + 0.6 * p.y) + color * 0.45, mist * 0.55);
+    float3 normal = normalize(float3(-slope, 1.4));
+    color += drop * pow(saturate(dot(normal, normalize(float3(-0.45, 0.75, 0.55)))), 22) * float3(0.75, 0.85, 1.0) * 0.75;
+    color *= 1 - drop * 0.35 * smoothstep(0.9, 2.4, length(slope));
+    float flash = alive * exp(-since * 5) * (0.6 + 0.4 * sin(since * 60)); // lightning where you click
+    color += flash * float3(0.50, 0.58, 0.85) * (0.20 + 0.45 * exp(-length(p - spot) * 2.2));
+    float2 edge = (p - float2(wide / 2, 0.5)) / float2(wide, 1);
+    return color * (1.12 - 0.75 * dot(edge, edge));
+}
+
 float4 picture(float4 at : SV_Position) : SV_Target {
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
@@ -465,8 +712,14 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     float3 color = shark(p, wide);
 #elif SCENE == 4
     float3 color = fireflies(p, wide);
-#else
+#elif SCENE == 5
     float3 color = space(p, wide);
+#elif SCENE == 6
+    float3 color = hole(p, wide);
+#elif SCENE == 7
+    float3 color = city(p, wide);
+#else
+    float3 color = rain(p, wide);
 #endif
     float2 edge = at.xy / size - 0.5;
     color = color * (1 - 0.38 * dot(edge, edge));

@@ -1261,7 +1261,7 @@ impl App {
                     }
                     hits.push((card, Action::Set(Setting::Wallpaper(i + 1))));
                 }
-                top.set(top.get() + 2.0 * (high + gap) + gap);
+                top.set(top.get() + SCENES.len().div_ceil(3) as f32 * (high + gap) + gap);
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
                 self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
@@ -2005,7 +2005,11 @@ mod tests {
         app.outside = Some(Report { wifi: Some(true), bluetooth: Some(false), allowed: true, notices: vec![notice("Discord", "Exempel", "Det här är en påhittad avisering", "nu"), notice("Kalender", "Möte", "Börjar om en kvart", "12 min")] });
         draw(&app, &g, Kind::Notices, "glimt-aviseringar.png");
         app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.6, muted: false }]);
-        assert!(draw(&app, &g, Kind::Mixer, "glimt-snabbval.png").contains(&Action::Close(Kind::Mixer)), "the sound panel can always be closed");
+        assert!(draw(&app, &g, Kind::Mixer, "glimt-ljud-ensamt.png").contains(&Action::Close(Kind::Mixer)), "the sound panel can always be closed");
+        app.quick = true;
+        let hits = draw(&app, &g, Kind::Mixer, "glimt-snabbval.png");
+        assert!(hits.len() >= 3 && hits.contains(&Action::Close(Kind::Mixer)), "the radios are in a panel of their own");
+        app.quick = false;
         app.nearby = crate::net::made_up();
         let page = |app: &mut App, page, file| {
             app.page = Some(page);

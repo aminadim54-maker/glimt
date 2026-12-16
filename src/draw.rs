@@ -201,7 +201,7 @@ impl Gfx {
     /// The icon as a thick piece lit from above: its own shape in a darker colour underneath, a bright upper edge and a shaded lower one.
     pub fn deep(&self, icon: &Picture) -> Result<Picture> {
         let size = icon.width as usize;
-        let thick = (size / 9).max(2);
+        let thick = (size / 7).max(2);
         let small = size - thick;
         let face = self.resized(icon, small as u32, small as u32)?;
         let at = |x: isize, y: isize| -> [f32; 4] {

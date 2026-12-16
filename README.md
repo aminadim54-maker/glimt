@@ -6,11 +6,12 @@ Ett eget skrivbord för Windows 11, skrivet i Rust. Glimt ersätter aktivitetsf�
 
 ## Det här finns
 
-- **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan ligga nere i mitten, nere till vänster eller längs hela vänstra sidan. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list.
+- **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan ligga nere i mitten, nere till vänster eller längs hela vänstra sidan. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list, och om du vill även i helskärm. Välj mellan 41 stilar, 3D-ikoner och hur ikonerna rör sig när du pekar. Stilarna är egna tolkningar av bilderna och namnen i [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler), ingen kod därifrån används.
 - **Ön** högst upp med klocka, musik och vad Claude eller Codex håller på med. När en ny låt börjar eller en notis kommer öppnar den sig en stund, även i spel och helskärm där allt annat försvinner. Peka på den för att styra musiken, klicka på låten för en större spelare och på en notis för att öppna den.
-- **Snabbval** för ljud, Bluetooth-enheter och Wi-Fi.
+- **Snabbval** för Bluetooth-enheter och Wi-Fi, en egen panel för ljudet och ikonerna för program i bakgrunden.
 - **Rutor** för dator, kalender, fokus och anteckningar. Anteckningar öppnar och sparar vanliga txt-filer.
-- **Sex levande bakgrunder** som svarar på musen, bland annat en haj.
+- **Nio levande bakgrunder** som svarar på musen, bland annat en haj, ett svart hål, en neonstad och regn mot ett fönster.
+- **Fyra språk:** engelska, svenska, tyska och spanska. Engelska från början, byt i Settings → Look.
 - **Eget tema, egna appikoner, egen låsskärm** och en lista där du kan ta bort appar du inte vill ha.
 - **Lätt:** runt 25 MB RAM när den mättes på en dator med 16 GB.
 
@@ -29,7 +30,7 @@ Vill du sluta: Inställningar → Avinstallera → Ta bort Glimt. Då ställs de
 ## Bra att veta
 
 - Glimt är ett hobbyprojekt och bara provat på en enda dator med Windows 11. Dockan och bakgrunden visas på huvudskärmen.
-- Windows-tangenten öppnar Glimts Start, även ovanpå spel. För det lyssnar Glimt på tangentbordet, men bara för att se om Windows-tangenten trycks ensam. Inget sparas, och du kan stänga av det i Inställningar → Windows.
+- Windows-tangenten öppnar Glimts Start, även ovanpå spel, men inte när ett program som körs som administratör är i fokus. För det lyssnar Glimt på tangentbordet, men bara för att se om Windows-tangenten trycks ensam. Inget sparas, och du kan stänga av det i Inställningar → Windows.
 - Wi-Fi-lösenord som du skriver i panelen lämnas direkt till Windows och sparas inte av Glimt.
 - Inloggningen är alltid Windows egen.
 - Innan en app fästs i dockan kontrolleras dess signatur. Det ersätter inte ett antivirusprogram.
@@ -62,4 +63,4 @@ När du skickar en pull request går du med på att din ändring delas under sam
 
 ---
 
-**In English:** Glimt is a custom Windows 11 desktop in Rust: dock, island, glass widgets and live wallpapers. The interface is in Swedish. Free for personal and other noncommercial use. Issues and pull requests are welcome in Swedish or English.
+**In English:** Glimt is a custom Windows 11 desktop in Rust: dock, island, glass widgets and live wallpapers. The interface is in English, Swedish, German or Spanish. Free for personal and other noncommercial use. Issues and pull requests are welcome in Swedish or English.
