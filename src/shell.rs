@@ -310,6 +310,15 @@ pub fn reaches(window: HWND, area: &RECT) -> bool {
     }
 }
 
+/// True when the window has nothing but its empty title bar at these places, so there is nothing to click there.
+pub fn only_title_bar(window: HWND, places: &[(i32, i32)]) -> bool {
+    places.iter().all(|&(x, y)| {
+        let (at, mut answer) = (LPARAM(((y as i16 as u16 as isize) << 16) | x as i16 as u16 as isize), 0);
+        // A program that hangs must not take Glimt with it.
+        unsafe { SendMessageTimeoutW(window, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, Some(&mut answer)) }.0 != 0 && answer == HTCAPTION as usize
+    })
+}
+
 // ---------- the same look on every window ----------
 
 /// Colours the frame and title bar of another program's window. None gives it back its own look.

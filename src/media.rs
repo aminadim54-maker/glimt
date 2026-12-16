@@ -1,55 +1,123 @@
-//! What is playing, read once a second from Windows' own media controls on a separate thread.
+//! What is playing, from Windows' own media controls on a separate thread. They tell when something changes, and it looks once a second as well.
 
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::Control::*;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::Result;
 
-use crate::sys;
+use crate::{shell, sys};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Command {
     Previous,
     Toggle,
     Next,
+    /// Seconds from the beginning.
+    Seek(f32),
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Song {
     pub title: String,
     pub artist: String,
     pub playing: bool,
     /// Image file as delivered by the player, empty if there is none.
     pub cover: Vec<u8>,
+    /// What Windows calls the program that plays.
+    pub source: String,
+    pub time: Option<Time>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Time {
+    /// Seconds into the song when it was `seen`.
+    pub at: f32,
+    pub seen: Instant,
+    pub length: f32,
+}
+
+impl Song {
+    /// Seconds into the song right now, and its length.
+    pub fn position(&self) -> Option<(f32, f32)> {
+        let time = self.time?;
+        Some(((time.at + if self.playing { time.seen.elapsed().as_secs_f32() } else { 0.0 }).clamp(0.0, time.length), time.length))
+    }
+
+    /// Nothing to draw again, apart from the time that goes on by itself.
+    fn same(&self, other: &Song) -> bool {
+        let times = match (self.position(), other.position()) {
+            (Some(a), Some(b)) => a.1 == b.1 && (a.0 - b.0).abs() < 1.5,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        times && self.title == other.title && self.artist == other.artist && self.playing == other.playing && self.source == other.source && self.cover == other.cover
+    }
 }
 
 pub type Shared = Arc<Mutex<Option<Song>>>;
 
 /// Posts `message` to `window` every time the song changes.
-pub fn start(window: HWND, message: u32) -> (Sender<Command>, Shared) {
+pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
     let (sender, commands) = channel();
     let shared = Shared::default();
-    let (result, window) = (shared.clone(), window.0 as isize);
+    let (result, window, wake) = (shared.clone(), window.0 as isize, sender.clone());
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|m| m.join()).ok();
         let mut last: Option<Song> = None;
+        // The session that tells when it changes. It stops as soon as it is let go.
+        let mut watched: Option<(String, GlobalSystemMediaTransportControlsSession)> = None;
+        // A player needs a moment for a command, so it is watched closely until then.
+        let mut settled: Option<Instant> = None;
         loop {
             let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+            let source = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|id| id.to_string_lossy());
+            if last.is_none() || watched.as_ref().map(|w| &w.0) != source.as_ref() {
+                watched = source.zip(session.clone());
+                if let Some((_, session)) = &watched {
+                    let (playback, words, time) = (wake.clone(), wake.clone(), wake.clone());
+                    _ = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                        _ = playback.send(None);
+                        Ok(())
+                    }));
+                    _ = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                        _ = words.send(None);
+                        Ok(())
+                    }));
+                    _ = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                        _ = time.send(None);
+                        Ok(())
+                    }));
+                }
+            }
             let song = session.as_ref().and_then(|s| read(s, last.as_ref()).ok());
-            if song != last {
+            // The island has already shown what was asked for, so afterwards it always hears how it went.
+            let answer = settled.take_if(|until| *until <= Instant::now()).is_some();
+            let same = match (&song, &last) {
+                (Some(song), Some(last)) => song.same(last),
+                (song, last) => song.is_none() && last.is_none(),
+            };
+            if answer || !same {
                 last = song.clone();
                 *result.lock().unwrap() = song;
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
             }
-            match commands.recv_timeout(Duration::from_secs(1)) {
-                Ok(command) => send(session.as_ref(), command),
+            match commands.recv_timeout(Duration::from_millis(if settled.is_some() { 100 } else { 1000 })) {
+                Ok(Some(command)) => {
+                    send(session.as_ref(), command);
+                    settled = Some(Instant::now() + Duration::from_millis(1500));
+                }
+                // Several changes often come at once.
+                Ok(None) => std::thread::sleep(Duration::from_millis(30)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -64,6 +132,7 @@ fn send(session: Option<&GlobalSystemMediaTransportControlsSession>, command: Co
             Command::Previous => s.TrySkipPreviousAsync(),
             Command::Toggle => s.TryTogglePlayPauseAsync(),
             Command::Next => s.TrySkipNextAsync(),
+            Command::Seek(to) => s.TryChangePlaybackPositionAsync((to * 1e7) as i64),
         }
         .and_then(|a| a.join())
         .unwrap_or(false)
@@ -74,6 +143,7 @@ fn send(session: Option<&GlobalSystemMediaTransportControlsSession>, command: Co
             Command::Previous => VK_MEDIA_PREV_TRACK,
             Command::Toggle => VK_MEDIA_PLAY_PAUSE,
             Command::Next => VK_MEDIA_NEXT_TRACK,
+            Command::Seek(_) => return, // there is no such key
         });
     }
 }
@@ -87,7 +157,65 @@ fn read(session: &GlobalSystemMediaTransportControlsSession, last: Option<&Song>
         Some(l) if l.title == title && l.artist == artist && !l.cover.is_empty() => l.cover.clone(),
         _ => cover(&info).unwrap_or_default(),
     };
-    Ok(Song { title, artist, playing, cover })
+    Ok(Song { title, artist, playing, cover, source: session.SourceAppUserModelId()?.to_string_lossy(), time: time(session, playing).ok().flatten() })
+}
+
+/// None for what has no end, such as a live broadcast.
+fn time(session: &GlobalSystemMediaTransportControlsSession, playing: bool) -> Result<Option<Time>> {
+    let line = session.GetTimelineProperties()?;
+    let seconds = |span: TimeSpan| span.duration as f32 / 1e7;
+    let (length, at) = (seconds(line.EndTime()?), seconds(line.Position()?));
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
+    // The player only tells where it is now and then. Some never say when.
+    let since = (now - line.LastUpdatedTime()?.universal_time) as f32 / 1e7;
+    let at = if playing && (0.0..length).contains(&since) { at + since } else { at };
+    Ok((length > 0.0).then(|| Time { at, seen: Instant::now(), length }))
+}
+
+// ---------- the program that plays ----------
+
+/// A window of the program that plays, for the caller to bring forward at once. In a browser the right tab follows a moment later.
+pub fn source_window(song: &Song) -> Option<HWND> {
+    let Song { title, artist, source, .. } = song.clone();
+    let windows: Vec<isize> = shell::app_windows().into_iter().filter(|(_, path)| plays(&source, path)).map(|w| w.0.0 as isize).collect();
+    let first = *windows.first()?;
+    // Browsers with many tabs take their time.
+    std::thread::spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let best = windows.iter().flat_map(|window| tabs(HWND(*window as _)).unwrap_or_default().into_iter().map(|(name, tab)| (likeness(&name, &title, &artist), *window, tab))).max_by_key(|t| t.0).filter(|t| t.0 > 0);
+        if let Some((_, window, tab)) = best {
+            _ = unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|tab| tab.Select()) };
+            if window != first {
+                shell::show_window(HWND(window as _));
+            }
+        }
+    });
+    Some(HWND(first as _))
+}
+
+/// Whether the program at `path` is the one Windows calls `source`.
+fn plays(source: &str, path: &str) -> bool {
+    let source = source.to_lowercase();
+    let program = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    // Firefox is only known by a number.
+    source.contains(&program) || program == "firefox" && source.len() == 16 && source.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// How much the name of a tab says that the song comes from it. 0 for not at all.
+fn likeness(tab: &str, title: &str, artist: &str) -> u32 {
+    const PLAYERS: [&str; 9] = ["Spotify", "YouTube", "SoundCloud", "Deezer", "TIDAL", "Apple Music", "Twitch", "Netflix", "SVT Play"];
+    let has = |text: &str| !text.is_empty() && tab.contains(text);
+    4 * has(title) as u32 + 2 * has(artist) as u32 + PLAYERS.iter().any(|name| has(name)) as u32
+}
+
+fn tabs(window: HWND) -> Result<Vec<(String, IUIAutomationElement)>> {
+    unsafe {
+        let reader: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let is_tab = reader.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0))?;
+        let found = reader.ElementFromHandle(window)?.FindAll(TreeScope_Descendants, &is_tab)?;
+        Ok((0..found.Length()?).filter_map(|i| found.GetElement(i).ok()).filter_map(|tab| Some((String::from_utf16_lossy(&tab.CurrentName().ok()?), tab))).collect())
+    }
 }
 
 fn cover(info: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Result<Vec<u8>> {
@@ -102,4 +230,26 @@ fn cover(info: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Res
     let mut bytes = vec![0; loaded as usize];
     reader.ReadBytes(&mut bytes)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_right_tab_is_found() {
+        let best = |names: &[&str]| names.iter().copied().max_by_key(|name| likeness(name, "Blinding Lights", "The Weeknd")).unwrap().to_string();
+        assert_eq!(best(&["YouTube", "Blinding Lights • The Weeknd", "Spotify"]), "Blinding Lights • The Weeknd");
+        assert_eq!(best(&["Nyheter", "Spotify – Web Player"]), "Spotify – Web Player", "a paused player only has its own name");
+        assert_eq!(likeness("Nyheter", "", ""), 0);
+        assert!(plays("Chrome", r"C:\x\chrome.exe") && plays("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", r"C:\x\Spotify.exe") && plays("308046B0AF4A39CB", r"C:\x\firefox.exe"));
+        assert!(!plays("Chrome", r"C:\x\msedge.exe"));
+    }
+
+    #[test]
+    fn time_goes_on_by_itself() {
+        let song = |at: f32, ago: u64, playing| Song { title: "a".into(), artist: String::new(), playing, cover: vec![], source: String::new(), time: Some(Time { at, seen: Instant::now() - Duration::from_secs(ago), length: 100.0 }) };
+        assert!(song(10.0, 20, true).same(&song(30.0, 0, true)) && !song(10.0, 20, true).same(&song(60.0, 0, true)));
+        assert!(song(10.0, 20, false).same(&song(10.0, 0, false)) && song(90.0, 20, true).position() == Some((100.0, 100.0)));
+    }
 }

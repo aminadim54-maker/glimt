@@ -103,6 +103,12 @@ pub enum Action {
     Close(Kind),
     ShowParts,
     Media(Command),
+    /// Opens the player in the island, or closes it.
+    Player,
+    /// The line that shows how far the song has come.
+    Seek,
+    /// The program or tab that plays.
+    Source,
     FocusToggle,
     FocusStart(u64),
     OpenNote,
@@ -316,6 +322,10 @@ pub struct App {
     /// 0 = closed island, 1 = fully open.
     pub open: f32,
     pub peek: Option<Peek>,
+    /// The island is open all the way, with everything about the song.
+    pub player: bool,
+    /// 0 = as high as always, 1 = the whole player.
+    pub grow: f32,
     pub song: Option<Song>,
     pub cover: Option<ID2D1Bitmap>,
     pub focus: FocusTimer,
@@ -372,7 +382,9 @@ const CHANNELS: usize = 9;
 /// As many as fit on a small screen.
 // shortcut: two columns show 24 apps and the rest appear as those are removed, add scrolling if someone has more
 const CLEAN_ROWS: usize = 12;
-const ISLAND: (f32, f32) = (96.0, 460.0);
+/// Width of the clock and of the open island.
+pub const ISLAND: (f32, f32) = (96.0, 460.0);
+const PLAYER: f32 = 158.0;
 const BAR: f32 = 4.0;
 
 /// In capitals so that `capitalised` can write them the way they are needed.
@@ -419,6 +431,8 @@ impl App {
             pill: ISLAND.0,
             open: 0.0,
             peek: None,
+            player: false,
+            grow: 0.0,
             song: None,
             cover: None,
             focus: FocusTimer { length, left: length, end: None },
@@ -569,7 +583,7 @@ impl App {
     }
 
     pub fn set_song(&mut self, g: &Gfx, song: Option<Song>) {
-        self.cover = song.as_ref().filter(|s| !s.cover.is_empty()).and_then(|s| g.bitmap(&g.picture_from_bytes(&s.cover, 64, 64).ok()?).ok());
+        self.cover = song.as_ref().filter(|s| !s.cover.is_empty()).and_then(|s| g.bitmap(&g.picture_from_bytes(&s.cover, 192, 192).ok()?).ok());
         self.song = song;
     }
 
@@ -591,7 +605,7 @@ impl App {
                 (ASK + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
-            Kind::Island => (ISLAND.1 + 40.0, 66.0),
+            Kind::Island => (ISLAND.1 + 40.0, if self.player || self.grow > 0.0 { PLAYER + 28.0 } else { 66.0 }),
             Kind::Computer => card(196.0),
             Kind::Month => card(206.0),
             Kind::Focus => card(190.0),
@@ -1379,8 +1393,11 @@ impl App {
         let (full, _) = self.size(Kind::Island);
         let (middle, shown) = (full / 2.0, self.open);
         let width = self.pill + (ISLAND.1 - self.pill) * shown;
-        let pill = rect(middle - width / 2.0, 8.0, width, 38.0);
-        g.glass(pill, 19.0);
+        let pill = rect(middle - width / 2.0, 8.0, width, 38.0 + (PLAYER - 38.0) * self.grow);
+        g.glass(pill, 19.0 + 5.0 * self.grow);
+        if self.grow > 0.4 {
+            return self.player(g, pill);
+        }
         let mix = |closed: f32, open: f32| closed + (open - closed) * shown;
         let news = self.peek.as_ref().and_then(|p| Some((p.notice.as_ref()?, &p.icon)));
         let (used, working) = (self.used_icon(), self.working().filter(|_| news.is_none() || shown < 0.3));
@@ -1432,6 +1449,11 @@ impl App {
             }
             if let Some(song) = &self.song {
                 let cover = rect(left + 7.0, pill.top + 6.0, 26.0, 26.0);
+                let all = rect(left + 2.0, pill.top + 2.0, 174.0, 34.0);
+                if self.pointed(Kind::Island, &all) {
+                    g.fill(all, 17.0, white(0.08));
+                }
+                hits.push((all, Action::Player));
                 match &self.cover {
                     Some(bitmap) => g.picture(bitmap, cover, 8.0, shown),
                     None => g.symbol("\u{E8D6}", cover, 15.0, tone(g.light, shown)),
@@ -1467,6 +1489,51 @@ impl App {
                     hits.push((r, Action::Media(command)));
                 }
             }
+        });
+        hits
+    }
+
+    /// The island at its largest.
+    fn player(&self, g: &Gfx, pill: Rect) -> Hits {
+        let (Some(song), alpha) = (&self.song, ((self.grow - 0.4) / 0.5).clamp(0.0, 1.0)) else { return vec![] };
+        let (left, right) = (pill.left + 16.0, pill.right - 16.0);
+        let cover = rect(left, pill.top + 16.0, 88.0, 88.0);
+        let mut hits = vec![(cover, Action::Source)];
+        g.clipped(pill, || {
+            match &self.cover {
+                Some(bitmap) => g.picture(bitmap, cover, 12.0, alpha),
+                None => {
+                    g.fill(cover, 12.0, white(0.08 * alpha));
+                    g.symbol("\u{E8D6}", cover, 34.0, tone(g.light, alpha));
+                }
+            }
+            if self.pointed(Kind::Island, &cover) {
+                g.outline(cover, 12.0, white(0.7 * alpha), 2.0);
+            }
+            let text = left + 104.0;
+            g.text(&song.title, rect(text, pill.top + 15.0, right - text - 52.0, 22.0), 15.0, 600, Align::Left, white(alpha));
+            g.text(&song.artist, rect(text, pill.top + 37.0, right - text - 52.0, 18.0), 12.5, 400, Align::Left, white(0.75 * alpha));
+            g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(right - 50.0, pill.top + 16.0, 50.0, 20.0), 13.0, 600, Align::Right, white(0.85 * alpha));
+            self.button(g, Kind::Island, &mut hits, rect(text, pill.top + 69.0, 138.0, 32.0), "Öppna ljudkällan", false, Some(Action::Source));
+            for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
+                let r = rect(right - 130.0 + i as f32 * 45.0, pill.top + 65.0, 40.0, 40.0);
+                let (strong, on) = (command == Command::Toggle, self.pointed(Kind::Island, &r));
+                g.fill(r, 20.0, if strong { tone(g.light, alpha) } else { white(if on { 0.16 } else { 0.0 } * alpha) });
+                g.symbol(symbol, r, 16.0, if strong { INK } else { white(0.95 * alpha) });
+                hits.push((r, Action::Media(command)));
+            }
+            let Some((now, length)) = song.position() else { return };
+            let clock = |seconds: f32| format!("{}:{:02}", seconds as u32 / 60, seconds as u32 % 60);
+            let bar = rect(left + 46.0, pill.top + 117.0, right - left - 92.0, 24.0);
+            let (y, wide) = (bar.top + 12.0, bar.right - bar.left);
+            g.text(&clock(now), rect(left, bar.top, 40.0, 24.0), 11.5, 500, Align::Left, white(0.75 * alpha));
+            g.text(&clock(length), rect(right - 40.0, bar.top, 40.0, 24.0), 11.5, 500, Align::Right, white(0.75 * alpha));
+            g.fill(rect(bar.left, y - 2.5, wide, 5.0), 2.5, white(0.16 * alpha));
+            g.fill(rect(bar.left, y - 2.5, wide * now / length, 5.0), 2.5, tone(g.light, alpha));
+            if self.pointed(Kind::Island, &bar) {
+                g.fill(rect(bar.left + wide * now / length - 6.0, y - 6.0, 12.0, 12.0), 6.0, white(alpha));
+            }
+            hits.push((bar, Action::Seek));
         });
         hits
     }
@@ -1629,7 +1696,7 @@ mod tests {
         assert_eq!(app.items.last().unwrap().windows.len(), 2, "two windows of one program share a place");
         app.status = Status { volume: Some(60), online: true, battery: None };
         (app.cpu, app.ram, app.note) = (23.0, 64.0, "Ring tandläkaren\nKöp kaffe".into());
-        let song = Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![1, 2, 3] };
+        let song = Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![1, 2, 3], source: "Chrome".into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) };
         app.set_song(&g, Some(song));
         assert!(app.cover.is_none(), "a damaged cover is ignored");
 
@@ -1766,6 +1833,13 @@ mod tests {
             (app.open, app.pill, app.beat) = (open, app.closed_pill(), 2);
             draw(&app, &g, Kind::Island, file);
         }
+        let song = |source: &str| Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![], source: source.into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) };
+        app.set_song(&g, Some(song("Chrome")));
+        (app.player, app.grow) = (true, 1.0);
+        let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare.png");
+        assert!([Action::Source, Action::Seek, Action::Media(Command::Toggle)].iter().all(|a| hits.contains(a)));
+        (app.player, app.grow) = (false, 0.0);
+        app.set_song(&g, None);
         app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now() });
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
         assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");

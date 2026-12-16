@@ -119,12 +119,16 @@ struct Glimt {
     open: Spring,
     /// Width of the closed island, in hundreds.
     pill: Spring,
+    /// How far the player in the island has opened.
+    grow: Spring,
     /// The dock has moved aside for a window.
     tucked: bool,
     /// The island lies on top of a window, so every click goes through it.
     over_window: bool,
     /// The island has moved aside for the pointer.
     aside: bool,
+    /// The pointer is at the island, and the window behind has nothing to click there.
+    free: bool,
     /// The pointer has reached for the hidden dock.
     reached: bool,
     /// Open windows of other programs and notes.
@@ -151,7 +155,7 @@ struct Glimt {
     /// Volume being dragged: the program and its slider.
     sliding: Option<(String, draw::Rect)>,
     cpu: sys::Cpu,
-    media: Sender<media::Command>,
+    media: Sender<Option<media::Command>>,
     song: media::Shared,
     programs: Arc<Mutex<Vec<Program>>>,
     /// The Start menu is being read.
@@ -313,7 +317,8 @@ fn main() -> Result<()> {
         for kind in Kind::ALL {
             let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW
                 | match kind {
-                    Kind::Island => WS_EX_TOPMOST,
+                    // A click here must not take the user out of a game.
+                    Kind::Island => WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                     Kind::Splash => WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                     popup if popup.is_popup() => WS_EX_TOPMOST,
                     Kind::Dock => WS_EX_TOPMOST | WS_EX_NOACTIVATE, // a click on the dock must not take over from the user's window
@@ -366,6 +371,8 @@ fn main() -> Result<()> {
             tucked: false,
             over_window: false,
             aside: false,
+            free: false,
+            grow: Spring::default(),
             reached: false,
             others: vec![],
             front_reaches: false,
@@ -804,12 +811,22 @@ impl Glimt {
     fn step_aside(&mut self) {
         let (zoom, (w, _)) = (self.zoom(Kind::Island), self.pixels(Kind::Island));
         let margin = if self.aside { 50.0 } else { 12.0 }; // a little more, so it does not flutter at the border
-        let (at, half) = (self.surface(Kind::Island).at, ((self.app.pill / 2.0 + margin) * zoom) as i32);
-        let area = RECT { left: at.0 + w / 2 - half, top: at.1, right: at.0 + w / 2 + half, bottom: at.1 + ((46.0 + margin / 2.0) * zoom) as i32 };
+        let width = self.app.pill + (view::ISLAND.1 - self.app.pill) * self.app.open;
+        let (at, half) = (self.surface(Kind::Island).at, ((width / 2.0 + margin) * zoom) as i32);
+        let area = RECT { left: at.0 + w / 2 - half, top: at.1, right: at.0 + w / 2 + half, bottom: at.1 + ((46.0 + 120.0 * self.app.grow + margin / 2.0) * zoom) as i32 };
         let wanted = !self.full_screen && self.surface(Kind::Island).visible;
-        let over = wanted && unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } >= 0 && self.others.iter().any(|window| shell::reaches(*window, &area));
         let pointer = pointer_now();
-        let aside = over && unsafe { PtInRect(&area, pointer) }.as_bool();
+        let at_it = unsafe { PtInRect(&area, pointer) }.as_bool();
+        let behind = self.others.iter().copied().find(|window| wanted && shell::reaches(*window, &area));
+        // It stays when there is only a title bar behind it, also as wide as it gets. Tabs and buttons are at least this wide.
+        let (wide, y) = ((view::ISLAND.1 * zoom) as i32, at.1 + (14.0 * zoom) as i32);
+        self.free = at_it && behind.is_some_and(|window| {
+            let mut places: Vec<(i32, i32)> = (0..=20).map(|i| (at.0 + (w - wide) / 2 + wide * i / 20, y)).collect();
+            places.insert(0, (pointer.x, y));
+            shell::only_title_bar(window, &places)
+        });
+        let over = behind.is_some() && !self.free && unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } >= 0;
+        let aside = over && at_it;
         if over != self.over_window {
             self.over_window = over;
             self.let_clicks_through();
@@ -839,7 +856,7 @@ impl Glimt {
         unsafe {
             let window = Some(self.surfaces[0].window);
             // Looks again soon, as long as the dock or the island lies on top of a window.
-            if self.over_window { SetTimer(window, TUCK, 90, None); } else if covered && !tucked { SetTimer(window, TUCK, 350, None); } else { _ = KillTimer(window, TUCK); }
+            if self.over_window || self.free { SetTimer(window, TUCK, 90, None); } else if covered && !tucked { SetTimer(window, TUCK, 350, None); } else { _ = KillTimer(window, TUCK); }
             if covered != self.edge_shown {
                 self.edge_shown = covered;
                 _ = ShowWindowAsync(self.edge, if covered { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -1206,6 +1223,9 @@ impl Glimt {
         }
         if now.wSecond.is_multiple_of(2) && !self.app.state.no_news && self.surface(Kind::Island).shown {
             self.ask_windows(Job::Listen);
+        }
+        if self.app.player {
+            self.stale(Kind::Island); // the time goes on
         }
         if self.app.peek.as_ref().is_some_and(|p| p.until <= Instant::now()) {
             self.start_moving(); // it closes again
@@ -2036,6 +2056,9 @@ impl Glimt {
         let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
+            if action == Action::Seek && let Some((_, length)) = self.app.song.as_ref().and_then(|s| s.position()) {
+                return self.act(Action::Media(media::Command::Seek(length * (at.0 - area.left) / (area.right - area.left))));
+            }
             if let Action::Level(i) = action {
                 self.sliding = Some((self.app.mixer[i].sound.program.clone(), area));
                 unsafe { SetCapture(window) };
@@ -2220,7 +2243,7 @@ impl Glimt {
                 return self.confirm_removal(apps);
             }
             Action::OtherPrograms => return After::Launch("ms-settings:appsfeatures".into()),
-            Action::ShowParts if self.full_screen => return self.toggle(Kind::Search),
+            Action::ShowParts if self.full_screen => {} // the other parts stay away from a game
             Action::ShowParts => return After::ShowParts,
             Action::Peek => {
                 let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target);
@@ -2228,7 +2251,30 @@ impl Glimt {
                 self.start_moving();
                 return target.map_or(After::Nothing, After::Launch);
             }
-            Action::Media(command) => _ = self.media.send(command),
+            Action::Media(command) => {
+                _ = self.media.send(Some(command));
+                // Shown at once. The player tells within a moment if it went another way.
+                if let Some(song) = &mut self.app.song {
+                    let at = song.position().map_or(0.0, |p| p.0);
+                    if let Some(time) = &mut song.time {
+                        (time.at, time.seen) = (if let media::Command::Seek(to) = command { to } else { at }, Instant::now());
+                    }
+                    song.playing ^= command == media::Command::Toggle;
+                }
+                self.stale(Kind::Island);
+                self.draw();
+            }
+            Action::Player => {
+                self.app.player ^= true;
+                self.stale(Kind::Island);
+                self.start_moving();
+            }
+            Action::Seek => {} // needs a place, see `pressed`
+            Action::Source => {
+                if let Some(song) = &self.app.song {
+                    return media::source_window(song).map_or_else(|| After::Launch(format!(r"shell:AppsFolder\{}", song.source)), After::Show);
+                }
+            }
             Action::FocusToggle => {
                 if focus.left.is_zero() {
                     focus.left = focus.length;
@@ -2372,6 +2418,11 @@ impl Glimt {
 
         let app = &mut self.app;
         let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now());
+        app.player &= at_island && app.song.is_some();
+        if go(&mut self.grow, app.player as u8 as f32, SOFT) {
+            (app.grow, moving) = (self.grow.at.max(0.0), true);
+            self.surfaces.iter_mut().filter(|s| s.kind == Kind::Island).for_each(|s| s.stale = true);
+        }
         if !at_island && self.open.at < 0.02 {
             app.peek = None; // kept until now, so that the words stay while it closes
         }
