@@ -7,6 +7,7 @@ mod draw;
 mod lock;
 mod logic;
 mod media;
+mod net;
 mod note;
 mod settings;
 mod shell;
@@ -42,7 +43,7 @@ use windows::core::{HSTRING, Result, w};
 use draw::{Gfx, Picture, contains, rect};
 use logic::{LIVELY, QUICK, SOFT, Spring, State};
 use settings::{Job, Power};
-use view::{Action, App, Ask, Hits, Kind, Program, Setting, Splash, bar_at, level_at};
+use view::{Action, App, Ask, Hits, Kind, Page, Program, Setting, Splash, bar_at, level_at};
 
 const SECOND: usize = 1;
 const TUCK: usize = 2;
@@ -50,6 +51,7 @@ const BEAT: usize = 3;
 const BAR: usize = 4;
 const KEYBOARD: i32 = 1;
 const SEARCH: i32 = 2;
+const START: i32 = 3;
 const SONG_CHANGED: u32 = WM_APP + 1;
 const CLEAN_DONE: u32 = WM_APP + 2;
 const OUTSIDE_DONE: u32 = WM_APP + 3;
@@ -59,6 +61,7 @@ const TRUST_DONE: u32 = WM_APP + 6;
 const LOCK_DONE: u32 = WM_APP + 7;
 const FRAME: u32 = WM_APP + 8;
 const REFLECTED: u32 = WM_APP + 9;
+const NEARBY_DONE: u32 = WM_APP + 10;
 /// Saved among the places of the parts: the lower right corner of the writing window, and its size.
 const NOTE_CORNER: &str = "Skrivrutans hörn";
 const NOTE_SIZE: &str = "Skrivrutans storlek";
@@ -155,6 +158,9 @@ struct Glimt {
     loading: Arc<AtomicBool>,
     outside: settings::Shared,
     outside_busy: bool,
+    nearby: net::Shared,
+    /// Looks at devices or networks right now, without having been asked by the user.
+    looking_near: bool,
     work: ai::Shared,
     work_wanted: Arc<AtomicBool>,
     beating: bool,
@@ -382,6 +388,8 @@ fn main() -> Result<()> {
             loading: Default::default(),
             outside: Default::default(),
             outside_busy: false,
+            nearby: Default::default(),
+            looking_near: false,
             work,
             work_wanted,
             beating: false,
@@ -426,6 +434,9 @@ fn main() -> Result<()> {
         // Another program may own the keys already; the dock still works then.
         _ = RegisterHotKey(Some(main_window), KEYBOARD, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
         _ = RegisterHotKey(Some(main_window), SEARCH, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
+        if RegisterHotKey(Some(main_window), START, MOD_WIN | MOD_NOREPEAT, shell::START.0 as u32).is_ok() {
+            shell::watch_windows_key();
+        }
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_other_window), 0, 0, WINEVENT_OUTOFCONTEXT);
 
         if let Some(file) = file {
@@ -479,7 +490,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_MOUSEACTIVATE if with(|g| g.kind_of(window)) == Some(Some(Kind::Dock)) => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
-        WM_HOTKEY if wparam.0 as i32 == SEARCH => with(|g| g.toggle(Kind::Search)),
+        WM_HOTKEY if matches!(wparam.0 as i32, SEARCH | START) => with(|g| g.toggle(Kind::Search)),
         WM_HOTKEY => {
             with(|g| g.start_keyboard());
             Some(After::ShowParts)
@@ -520,6 +531,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         SONG_CHANGED => with(|g| g.song_changed()),
         CLEAN_DONE => with(|g| g.clean_done()),
         OUTSIDE_DONE => with(|g| g.outside_done()),
+        NEARBY_DONE => with(|g| g.nearby_done(wparam.0 == 1)),
         PROGRAMS_DONE => with(|g| g.programs_done()),
         WORK_CHANGED => with(|g| g.work_changed()),
         TRUST_DONE => with(|g| g.trust_done()),
@@ -758,7 +770,10 @@ impl Glimt {
             return;
         }
         match kind {
-            Kind::Mixer => self.sliding = None,
+            Kind::Mixer => {
+                self.sliding = None;
+                (self.app.page, self.app.joining) = (None, None);
+            }
             Kind::Ask => (self.question, self.pinning) = (None, None),
             _ => {}
         }
@@ -1182,6 +1197,7 @@ impl Glimt {
         }
         if now.wSecond.is_multiple_of(4) && (self.surface(Kind::Mixer).visible || self.surface(Kind::Notices).visible) {
             self.ask_windows(Job::Look);
+            self.look_around(false);
         }
         self.windows_changed();
         self.update_wallpaper();
@@ -1245,6 +1261,7 @@ impl Glimt {
     fn windows_changed(&mut self) {
         let front = unsafe { GetForegroundWindow() };
         self.full_screen = sys::full_screen_app_running();
+        self.share_start_key();
         self.film = self.full_screen && sys::process_path(front).is_some_and(|p| sys::is_video_program(&p));
         if self.kind_of(front).is_none() {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
@@ -1447,10 +1464,14 @@ impl Glimt {
         const BACKSPACE: u32 = 8;
         const PASTE: u32 = 22;
         const CLEAR: u32 = 127; // Ctrl+Backspace
-        if self.kind_of(window) != Some(Kind::Search) {
-            return After::Nothing;
-        }
-        let query = &mut self.app.search.query;
+        let kind = self.kind_of(window);
+        let query = match (kind, &mut self.app.joining) {
+            (Some(Kind::Search), _) => &mut self.app.search.query,
+            // A space presses the button that the keyboard has reached.
+            (Some(Kind::Mixer), Some(_)) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
+            (Some(Kind::Mixer), Some((_, password))) => password,
+            _ => return After::Nothing,
+        };
         match code {
             BACKSPACE => _ = query.pop(),
             CLEAR => query.clear(),
@@ -1461,6 +1482,12 @@ impl Glimt {
             },
         }
         *query = query.chars().take(200).collect();
+        if kind == Some(Kind::Mixer) {
+            self.app.keyboard = None;
+            self.stale(Kind::Mixer);
+            self.draw();
+            return After::Nothing;
+        }
         self.search();
         After::Nothing
     }
@@ -1474,6 +1501,46 @@ impl Glimt {
         }
         self.outside_busy = true;
         settings::start(self.surfaces[0].window, OUTSIDE_DONE, self.outside.clone(), job);
+    }
+
+    /// Looks at what the open page shows, answered by `nearby_done`.
+    fn look_around(&mut self, scan: bool) {
+        let Some(page) = self.app.page.filter(|_| !self.looking_near && self.app.connecting.is_empty()) else { return };
+        self.looking_near = true;
+        self.ask_nearby(if page == Page::Devices { net::Job::Devices } else { net::Job::Networks { scan } });
+    }
+
+    fn ask_nearby(&self, job: net::Job) {
+        net::start(self.surfaces[0].window, NEARBY_DONE, self.nearby.clone(), job);
+    }
+
+    /// Something the user asked for, with the name that is shown meanwhile.
+    fn connect(&mut self, name: String, job: net::Job) {
+        self.app.connecting = name;
+        self.ask_nearby(job);
+    }
+
+    fn nearby_done(&mut self, asked: bool) -> After {
+        if asked { self.app.connecting.clear() } else { self.looking_near = false }
+        let nearby = self.nearby.lock().unwrap().clone();
+        if asked || self.app.nearby != nearby {
+            self.app.nearby = nearby;
+            self.stale(Kind::Mixer);
+            self.arrange();
+            self.draw();
+        }
+        // The user may have gone to the other page meanwhile.
+        match self.app.page {
+            Some(Page::Devices) if self.app.nearby.devices.is_none() => self.look_around(false),
+            Some(Page::Networks) if self.app.nearby.networks.is_none() => self.look_around(false),
+            _ => {}
+        }
+        After::Nothing
+    }
+
+    /// Games keep the key, so that there is always a way out to Windows.
+    fn share_start_key(&self) {
+        shell::OWN_START.store(!self.app.state.windows_start && !self.full_screen, Ordering::Relaxed);
     }
 
     fn outside_done(&mut self) -> After {
@@ -1631,6 +1698,10 @@ impl Glimt {
             Setting::DesktopIcons => {
                 state.no_desktop_icons ^= true;
                 shell::show_desktop_icons(!state.no_desktop_icons);
+            }
+            Setting::WindowsKey => {
+                state.windows_start ^= true;
+                self.share_start_key();
             }
             Setting::Start => {
                 _ = settings::set_starts(!self.app.starts);
@@ -2009,9 +2080,50 @@ impl Glimt {
                 }
                 self.stale(Kind::Mixer);
             }
-            Action::Networks => {
+            Action::Page(page) => {
+                (self.app.page, self.app.joining, self.app.keyboard) = (page, None, None);
+                self.app.nearby.message = "";
+                self.nearby.lock().unwrap().message = "";
+                self.look_around(true);
+                self.stale(Kind::Mixer);
+                self.arrange();
+            }
+            Action::Device(i) => {
+                let Some(device) = self.app.nearby.devices.as_ref().and_then(|d| d.get(i)).cloned() else { return After::Nothing };
+                let on = !device.connected;
+                self.connect(device.name.clone(), net::Job::Connect(device, on));
+                self.stale(Kind::Mixer);
+            }
+            Action::Network(i) => {
+                let Some(network) = self.app.nearby.networks.as_ref().and_then(|n| n.get(i)).cloned() else { return After::Nothing };
+                if network.connected {
+                    self.connect(network.name, net::Job::Leave);
+                } else if network.profile.is_empty() && network.lock != net::Lock::Open {
+                    (self.app.joining, self.app.keyboard) = (Some((network, String::new())), None);
+                } else {
+                    self.connect(network.name.clone(), net::Job::Join(network, String::new()));
+                }
+                self.stale(Kind::Mixer);
+                self.arrange();
+            }
+            Action::Join(yes) => {
+                if let Some((network, password)) = self.app.joining.take_if(|(network, password)| !yes || network.accepts(password))
+                    && yes
+                {
+                    self.connect(network.name.clone(), net::Job::Join(network, password));
+                }
+                self.app.keyboard = None;
+                self.stale(Kind::Mixer);
+                self.arrange();
+            }
+            Action::More => {
+                let page = if self.app.page == Some(Page::Devices) { "ms-settings:bluetooth" } else { "ms-settings:network" };
                 self.close(Kind::Mixer);
-                return After::Launch("ms-settings:network-wifi".into());
+                return After::Launch(page.into());
+            }
+            Action::AllowPlace => {
+                self.close(Kind::Mixer);
+                return After::Launch("ms-settings:privacy-location".into());
             }
             Action::AllowNotices => {
                 self.close(Kind::Notices);
@@ -2161,6 +2273,15 @@ impl Glimt {
             self.stale(Kind::Search);
             self.draw();
             return After::Nothing;
+        }
+        if self.kind_of(window) == Some(Kind::Mixer) && self.app.joining.is_some() {
+            match key {
+                VK_ESCAPE => return self.act(Action::Join(false)),
+                VK_TAB => {}
+                _ if self.app.keyboard.is_some() => {}
+                VK_RETURN => return self.act(Action::Join(true)),
+                _ => return After::Nothing,
+            }
         }
         let on_trail = matches!(self.app.keyboard, Some((Kind::Trail, _)));
         let action = self.app.keyboard.and_then(|(kind, i)| self.surface(kind).hits.get(i).map(|h| h.1));

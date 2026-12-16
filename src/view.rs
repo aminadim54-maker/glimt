@@ -10,6 +10,7 @@ use crate::clean::Package;
 use crate::draw::*;
 use crate::logic::*;
 use crate::media::{Command, Song};
+use crate::net::{Lock, Nearby, Network};
 use crate::settings::{Notice, Power, Report};
 use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Status};
 use crate::sys;
@@ -81,7 +82,15 @@ pub enum Action {
     Level(usize),
     Wifi,
     Bluetooth,
-    Networks,
+    /// None goes back to the sound.
+    Page(Option<Page>),
+    Device(usize),
+    Network(usize),
+    /// Use the password that has been written, or not.
+    Join(bool),
+    /// The settings of Windows for the page.
+    More,
+    AllowPlace,
     Notice(usize),
     Dismiss(usize),
     DismissAll,
@@ -110,6 +119,13 @@ pub enum Action {
     /// The third answer, such as to throw the changes away.
     Other,
     Set(Setting),
+}
+
+/// What the quick panel shows instead of the sound.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Page {
+    Devices,
+    Networks,
 }
 
 /// What can be changed in the settings.
@@ -141,6 +157,7 @@ pub enum Setting {
     RemoveGlimt,
     Apps,
     DesktopIcons,
+    WindowsKey,
     Start,
 }
 
@@ -249,6 +266,12 @@ pub struct App {
     pub mixer: Vec<Channel>,
     /// Radios and notifications. None until Windows has answered.
     pub outside: Option<Report>,
+    pub page: Option<Page>,
+    pub nearby: Nearby,
+    /// The device or network that Windows is working with. Empty for none.
+    pub connecting: String,
+    /// The network that waits for its password, and what has been written.
+    pub joining: Option<(Network, String)>,
     /// Symbol, text and action of each row.
     pub menu: Vec<(&'static str, String, Action)>,
     pub ask: Option<Ask>,
@@ -329,6 +352,9 @@ const INK: Color = Color { r: 0.05, g: 0.06, b: 0.09, a: 1.0 };
 const CLEAN: f32 = 760.0;
 const MIXER: f32 = 360.0;
 const CHANNEL: f32 = 52.0;
+const NEAR: f32 = 48.0;
+// shortcut: the connected, remembered and strongest ones, add scrolling if someone needs the rest
+const NEARBY: usize = 6;
 // shortcut: the first eight programs with sound, add scrolling if more play at once
 const CHANNELS: usize = 9;
 /// As many as fit on a small screen.
@@ -355,6 +381,10 @@ impl App {
             clean: Clean::default(),
             mixer: vec![],
             outside: None,
+            page: None,
+            nearby: Default::default(),
+            connecting: String::new(),
+            joining: None,
             menu: vec![],
             ask: None,
             splash: None,
@@ -537,6 +567,7 @@ impl App {
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.pin_area() + 26.0 + GRID_ROWS as f32 * TILE + 52.0 + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
+            Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.tiles() + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
@@ -1045,6 +1076,8 @@ impl App {
             3 => {
                 let area = row("Ersätt aktivitetsfältet", "Stäng av för att se Windows eget fält och dess små ikoner");
                 self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
+                let area = row("Windows-knappen öppnar Glimts Start", "I spel i helskärm öppnar den Windows egen");
+                self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
                 let area = row("Samma tema på alla fönster", "Ram och namnlist i dagens ljus");
                 self.switch(g, &mut hits, area, !state.plain_windows, Setting::Theme);
                 for (i, tweak) in TWEAKS.iter().enumerate() {
@@ -1090,25 +1123,143 @@ impl App {
         }
     }
 
+    fn near_rows(&self) -> usize {
+        let count = if self.page == Some(Page::Devices) { self.nearby.devices.as_ref().map_or(0, Vec::len) } else { self.nearby.networks.as_ref().map_or(0, Vec::len) };
+        if self.joining.is_some() { 1 } else { count.clamp(1, NEARBY) }
+    }
+
+    /// Bluetooth devices or networks.
+    fn near_panel(&self, g: &Gfx, page: Page) -> Hits {
+        let r = self.card(g, Kind::Mixer);
+        let (wide, near) = (r.right - r.left, &self.nearby);
+        let mut hits = vec![];
+        let (title, radio, switch) = match page {
+            Page::Devices => ("Bluetooth", self.outside.as_ref().and_then(|o| o.bluetooth), Action::Bluetooth),
+            Page::Networks => (if near.cable { "Internet via kabel" } else { "Internet" }, self.outside.as_ref().and_then(|o| o.wifi), Action::Wifi),
+        };
+        self.button(g, Kind::Mixer, &mut hits, rect(r.left - 4.0, r.top - 4.0, 28.0, 28.0), "\u{E72B}", false, Some(Action::Page(None)));
+        g.text(title, rect(r.left + 34.0, r.top, 150.0, 20.0), 14.0, 600, Align::Left, white(0.97));
+        if let Some(on) = radio {
+            let text = match (page, on) {
+                (Page::Devices, true) => "Stäng av",
+                (Page::Devices, false) => "Slå på",
+                (_, true) => "Wi-Fi av",
+                (_, false) => "Wi-Fi på",
+            };
+            self.button(g, Kind::Mixer, &mut hits, rect(r.right - 120.0, r.top - 4.0, 84.0, 28.0), text, false, Some(switch));
+        }
+        self.close_button(g, Kind::Mixer, &mut hits, r);
+
+        let off = radio == Some(false);
+        let hidden = page == Page::Networks && near.hidden && !off;
+        let status = match &self.joining {
+            _ if !self.connecting.is_empty() => format!("Arbetar med {}…", self.connecting),
+            Some((network, _)) => format!("Lösenord till {}", network.name),
+            None if !near.message.is_empty() => near.message.into(),
+            None if hidden => "Windows visar bara nätverken om platsen är på".into(),
+            None => String::new(),
+        };
+        g.text(&status, rect(r.left, r.top + 30.0, wide, 20.0), 12.5, 400, Align::Left, white(0.75));
+        let top = r.top + 54.0;
+        let more = if page == Page::Devices { "Lägg till ny enhet…" } else { "Fler inställningar…" };
+        let foot = rect(r.left, r.bottom - 32.0, wide, 32.0);
+
+        if let Some((network, password)) = &self.joining {
+            let field = rect(r.left, top, wide, 40.0);
+            g.fill(field, 11.0, white(0.08));
+            let inside = rect(field.left + 14.0, field.top, wide - 28.0, 40.0);
+            if password.is_empty() {
+                g.text("Skriv lösenordet", inside, 14.0, 400, Align::Left, white(0.55));
+            } else {
+                g.text(&format!("{}|", "•".repeat(password.chars().count().min(32))), inside, 14.0, 400, Align::Left, white(1.0));
+            }
+            let half = (wide - 10.0) / 2.0;
+            self.button(g, Kind::Mixer, &mut hits, rect(r.left, top + 52.0, half, 34.0), "Avbryt", false, Some(Action::Join(false)));
+            self.button(g, Kind::Mixer, &mut hits, rect(r.left + half + 10.0, top + 52.0, half, 34.0), "Anslut", true, network.accepts(password).then_some(Action::Join(true)));
+            return hits;
+        }
+        self.button(g, Kind::Mixer, &mut hits, foot, more, false, Some(Action::More));
+
+        // Symbol, name, detail and button.
+        let mut rows: Vec<(&str, &str, &str, Option<(&str, Action)>)> = vec![];
+        let order = |connected: bool| if connected { "Koppla från" } else { "Anslut" };
+        match page {
+            _ if off => {}
+            Page::Devices => for (i, d) in near.devices.iter().flatten().enumerate() {
+                let detail = if d.connected { "Ansluten" } else if d.sound { "Inte ansluten" } else { "Ansluter själv när den slås på" };
+                rows.push((if d.sound { "\u{E7F6}" } else { "\u{E702}" }, &d.name, detail, d.sound.then_some((order(d.connected), Action::Device(i)))));
+            },
+            Page::Networks => for (i, n) in near.networks.iter().flatten().enumerate() {
+                let symbol = match n.signal { 75.. => "\u{E701}", 50.. => "\u{E874}", 25.. => "\u{E873}", _ => "\u{E872}" };
+                let (detail, button) = match n.lock {
+                    _ if n.connected => ("Anslutet", (order(true), Action::Network(i))),
+                    _ if !n.profile.is_empty() => ("Sparat", (order(false), Action::Network(i))),
+                    Lock::Open => ("Öppet, utan lösenord", (order(false), Action::Network(i))),
+                    Lock::Password(..) => ("Lösenord", (order(false), Action::Network(i))),
+                    Lock::Other => ("Kräver mer än ett lösenord", ("Windows…", Action::More)),
+                };
+                rows.push((symbol, &n.name, detail, Some(button)));
+            },
+        }
+        if rows.is_empty() {
+            let place = rect(r.left, top, wide, NEAR - 8.0);
+            if hidden {
+                self.button(g, Kind::Mixer, &mut hits, rect(r.left, top + 4.0, wide, 32.0), "Slå på plats i Windows…", true, Some(Action::AllowPlace));
+            } else {
+                let known = if page == Page::Devices { near.devices.is_some() } else { near.networks.is_some() };
+                let text = match page {
+                    Page::Devices if off => "Bluetooth är av",
+                    Page::Networks if off => "Wi-Fi är av",
+                    _ if !known => "Hämtar…",
+                    Page::Devices => "Inga enheter har kopplats till datorn",
+                    Page::Networks => "Hittar inga nätverk",
+                };
+                g.text(text, place, 13.0, 400, Align::Center, white(0.65));
+            }
+        }
+        for (i, (symbol, name, detail, button)) in rows.into_iter().enumerate().take(NEARBY) {
+            let row = rect(r.left - 6.0, top + i as f32 * NEAR, wide + 12.0, NEAR - 4.0);
+            g.fill(row, 11.0, white(0.06));
+            g.symbol(symbol, rect(row.left + 6.0, row.top, 32.0, NEAR - 4.0), 16.0, tone(g.light, 1.0));
+            let space = wide - 44.0 - if button.is_some() { 108.0 } else { 0.0 };
+            g.text(name, rect(row.left + 44.0, row.top + 5.0, space, 18.0), 13.5, 500, Align::Left, white(0.97));
+            g.text(detail, rect(row.left + 44.0, row.top + 23.0, space, 16.0), 11.5, 400, Align::Left, white(0.65));
+            if let Some((text, action)) = button {
+                self.button(g, Kind::Mixer, &mut hits, rect(row.right - 106.0, row.top + 8.0, 98.0, 28.0), text, false, self.connecting.is_empty().then_some(action));
+            }
+        }
+        hits
+    }
+
     fn mixer_panel(&self, g: &Gfx) -> Hits {
+        if let Some(page) = self.page {
+            return self.near_panel(g, page);
+        }
         let r = self.card(g, Kind::Mixer);
         self.heading(g, r, "Snabbval");
         let mut hits = vec![];
         let tiles = self.tiles();
         if tiles > 0.0 && let Some(outside) = &self.outside {
             let wide = (r.right - r.left - 10.0) / 2.0;
-            let radios = [("\u{E701}", "Wi-Fi", outside.wifi, Action::Wifi), ("\u{E702}", "Bluetooth", outside.bluetooth, Action::Bluetooth)];
-            for (i, (symbol, name, on, action)) in radios.into_iter().filter(|radio| radio.2.is_some()).enumerate() {
+            let radios = [("\u{E701}", "Wi-Fi", outside.wifi, Action::Wifi, Page::Networks), ("\u{E702}", "Bluetooth", outside.bluetooth, Action::Bluetooth, Page::Devices)];
+            for (i, (symbol, name, on, action, page)) in radios.into_iter().filter(|radio| radio.2.is_some()).enumerate() {
                 let (on, tile) = (on == Some(true), rect(r.left + i as f32 * (wide + 10.0), r.top + 32.0, wide, 48.0));
                 g.fill(tile, 13.0, if on { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Mixer, &tile) { 0.16 } else { 0.08 }) });
                 let color = |alpha: f32| if on { Color { a: alpha, ..INK } } else { white(alpha) };
                 g.symbol(symbol, rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, color(1.0));
                 g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide - 50.0, 18.0), 13.0, 600, Align::Left, color(1.0));
                 g.text(if on { "På" } else { "Av" }, rect(tile.left + 44.0, tile.top + 24.0, wide - 50.0, 16.0), 11.5, 400, Align::Left, color(0.75));
-                hits.push((tile, action));
+                let arrow = rect(tile.right - 38.0, tile.top + 8.0, 32.0, 32.0);
+                if self.pointed(Kind::Mixer, &arrow) {
+                    g.fill(arrow, 9.0, color(0.14));
+                }
+                g.symbol("\u{E76C}", arrow, 12.0, color(0.9));
+                hits.extend([(Rect { right: arrow.left, ..tile }, action), (arrow, Action::Page(Some(page)))]);
             }
         }
-        self.button(g, Kind::Mixer, &mut hits, rect(r.right - 120.0, r.top - 4.0, 84.0, 28.0), "Nätverk…", false, Some(Action::Networks));
+        if self.outside.as_ref().is_none_or(|o| o.wifi.is_none()) {
+            self.button(g, Kind::Mixer, &mut hits, rect(r.right - 120.0, r.top - 4.0, 84.0, 28.0), "Internet", false, Some(Action::Page(Some(Page::Networks))));
+        }
         self.close_button(g, Kind::Mixer, &mut hits, r);
         let r = Rect { top: r.top + tiles, ..r };
         if self.mixer.is_empty() {
@@ -1553,6 +1704,25 @@ mod tests {
         draw(&app, &g, Kind::Notices, "glimt-aviseringar.png");
         app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.6, muted: false }]);
         assert!(draw(&app, &g, Kind::Mixer, "glimt-snabbval.png").contains(&Action::Close(Kind::Mixer)), "the sound panel can always be closed");
+        app.nearby = crate::net::made_up();
+        let page = |app: &mut App, page, file| {
+            app.page = Some(page);
+            draw(app, &g, Kind::Mixer, file)
+        };
+        assert!(!page(&mut app, Page::Devices, "glimt-bluetooth.png").contains(&Action::Device(1)), "the radio is off");
+        app.outside.as_mut().unwrap().bluetooth = Some(true);
+        let hits = page(&mut app, Page::Devices, "glimt-bluetooth.png");
+        assert!(hits.contains(&Action::Device(1)) && !hits.contains(&Action::Device(2)), "only things with sound can be connected from here");
+        let hits = page(&mut app, Page::Networks, "glimt-internet.png");
+        assert!(hits.contains(&Action::Network(2)) && !hits.contains(&Action::Network(3)), "a company network goes to Windows");
+        app.joining = app.nearby.networks.as_ref().map(|n| (n[1].clone(), "kort".into()));
+        assert!(!page(&mut app, Page::Networks, "glimt-losenord.png").contains(&Action::Join(true)), "too short");
+        app.joining.as_mut().unwrap().1 = "långt nog".into();
+        assert!(page(&mut app, Page::Networks, "glimt-losenord.png").contains(&Action::Join(true)));
+        app.joining = None;
+        app.nearby = Nearby { hidden: true, networks: Some(vec![]), cable: true, ..Default::default() };
+        assert!(page(&mut app, Page::Networks, "glimt-internet-dolt.png").contains(&Action::AllowPlace));
+        app.page = None;
 
         app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
         draw(&app, &g, Kind::Splash, "glimt-oppnar.png");

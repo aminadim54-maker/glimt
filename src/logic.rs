@@ -265,6 +265,8 @@ pub struct State {
     /// No programs in the dock.
     pub no_apps: bool,
     pub no_desktop_icons: bool,
+    /// The Windows key opens the Start of Windows instead of Glimt's.
+    pub windows_start: bool,
     /// Icons that the user has chosen, by what the dock opens.
     pub icons: BTreeMap<String, String>,
     /// What Windows had before Glimt changed it, per entry in `TWEAKS`. None for a value that did not exist.
@@ -276,7 +278,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, still: false, no_field: false, no_game_island: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, still: false, no_field: false, no_game_island: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -307,6 +309,7 @@ impl State {
                 "hide_dock" => state.hide_dock = true,
                 "no_apps" => state.no_apps = true,
                 "no_desktop_icons" => state.no_desktop_icons = true,
+                "windows_start" => state.windows_start = true,
                 "icon" => _ = rest.split_once('|').map(|(program, icon)| state.icons.insert(program.into(), icon.into())), // a path never has this sign
                 "before" => {
                     let mut words = rest.split(' ');
@@ -342,7 +345,7 @@ impl State {
         for name in &self.hidden {
             text += &format!("hidden {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.no_game_island, "no_game_island"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.no_game_island, "no_game_island"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -455,7 +458,7 @@ mod tests {
         state.positions.insert("Ljusspåret".into(), (-5, 40));
         state.hidden.insert("Fokus".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
-        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons) = (3, 0, 2, true, true, true, true, true, true, true);
+        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start) = (3, 0, 2, true, true, true, true, true, true, true, true);
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);

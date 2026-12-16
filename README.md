@@ -8,6 +8,7 @@ Ett eget skrivbord för Windows 11, skrivet i Rust. Glimt ersätter aktivitetsf�
 
 - **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list.
 - **Ön** högst upp med klocka, musik och vad Claude eller Codex håller på med. I spel försvinner allt utom den.
+- **Snabbval** för ljud, Bluetooth-enheter och Wi-Fi.
 - **Rutor** för dator, kalender, fokus och anteckningar. Anteckningar öppnar och sparar vanliga txt-filer.
 - **Sex levande bakgrunder** som svarar på musen, bland annat en haj.
 - **Eget tema, egna appikoner, egen låsskärm** och en lista där du kan ta bort appar du inte vill ha.
@@ -28,7 +29,9 @@ Vill du sluta: Inställningar → Avinstallera → Ta bort Glimt. Då ställs de
 ## Bra att veta
 
 - Glimt är ett hobbyprojekt och bara provat på en enda dator med Windows 11. Dockan och bakgrunden visas på huvudskärmen.
-- Windows-tangenten öppnar fortfarande Windows egen Start, och inloggningen är alltid Windows egen.
+- Windows-tangenten öppnar Glimts Start. För det lyssnar Glimt på tangentbordet, men bara för att se om Windows-tangenten trycks ensam. Inget sparas, och du kan stänga av det i Inställningar → Windows.
+- Wi-Fi-lösenord som du skriver i panelen lämnas direkt till Windows och sparas inte av Glimt.
+- Inloggningen är alltid Windows egen.
 - Innan en app fästs i dockan kontrolleras dess signatur. Det ersätter inte ett antivirusprogram.
 - Ljusspåret minns vilka program du använt under dagen. Det sparas bara på din dator, i mappen `.glimt` i din hemmapp. Glimt skickar ingenting vidare. Väljer du Sök på webben öppnas Google i din webbläsare.
 

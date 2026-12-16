@@ -1,0 +1,409 @@
+//! Bluetooth devices and networks for the quick panel. Windows often takes its time here, so every job has a thread of its own.
+
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
+use windows::Devices::Enumeration::DeviceInformation;
+use windows::Foundation::Collections::IIterable;
+use windows::Foundation::IReference;
+use windows::Networking::Connectivity::NetworkInformation;
+use windows::Win32::Foundation::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
+use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VT_CLSID;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result};
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Device {
+    pub name: String,
+    pub connected: bool,
+    /// Has sound, so Windows lets programs connect it. Everything else connects by itself when it is turned on.
+    pub sound: bool,
+    container: GUID,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lock {
+    Open,
+    /// What Windows calls the kind of password and encryption.
+    Password(&'static str, &'static str),
+    /// Needs more than a password, for example at a company.
+    Other,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Network {
+    pub name: String,
+    ssid: Vec<u8>,
+    /// 0 to 100.
+    pub signal: u32,
+    pub lock: Lock,
+    pub connected: bool,
+    /// The name under which Windows remembers it. Empty for a new one.
+    pub profile: String,
+}
+
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Nearby {
+    /// None until somebody has looked.
+    pub devices: Option<Vec<Device>>,
+    pub networks: Option<Vec<Network>>,
+    /// Windows hides the networks from programs that may not know where the computer is.
+    pub hidden: bool,
+    pub cable: bool,
+    /// What went wrong, for the user.
+    pub message: &'static str,
+}
+
+impl Network {
+    pub fn accepts(&self, password: &str) -> bool {
+        let long = password.chars().count();
+        (8..=63).contains(&long) || long == 64 && password.chars().all(|c| c.is_ascii_hexdigit())
+    }
+}
+
+pub enum Job {
+    Devices,
+    Connect(Device, bool),
+    Networks { scan: bool },
+    Join(Network, String),
+    Leave,
+}
+
+pub type Shared = Arc<Mutex<Nearby>>;
+
+/// Does the job, looks again and then posts `message` to `window`. WPARAM is 1 after something the user has asked for.
+pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let asked = !matches!(job, Job::Devices | Job::Networks { .. });
+        let devices_wanted = matches!(job, Job::Devices | Job::Connect(..));
+        let result = match job {
+            Job::Connect(device, on) => connect(&device, on),
+            Job::Join(network, password) => join(&network, &password),
+            Job::Leave => leave(),
+            Job::Networks { scan: true } => {
+                scan();
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if devices_wanted {
+            let devices = devices();
+            shared.lock().unwrap().devices = Some(devices);
+        } else {
+            let (networks, cable) = (networks(), on_cable());
+            let mut nearby = shared.lock().unwrap();
+            (nearby.hidden, nearby.cable) = (networks.is_err(), cable);
+            nearby.networks = Some(networks.unwrap_or_default());
+        }
+        if asked {
+            shared.lock().unwrap().message = result.err().unwrap_or_default();
+        }
+        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(asked as usize), LPARAM(0)) };
+    });
+}
+
+/// Looks every now and then until it is true or the time is up.
+fn wait_for(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while !done() {
+        if began.elapsed() > Duration::from_secs(seconds) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    true
+}
+
+// ---------- Bluetooth ----------
+
+fn devices() -> Vec<Device> {
+    let sounds: Vec<GUID> = sound_devices().unwrap_or_default().into_iter().map(|s| s.0).collect();
+    let mut found: Vec<Device> = vec![];
+    for selector in [BluetoothDevice::GetDeviceSelectorFromPairingState(true), BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)].into_iter().flatten() {
+        for device in paired(&selector).unwrap_or_default() {
+            // The same thing can be there twice, once for each kind of Bluetooth.
+            match found.iter_mut().find(|f| f.container == device.container) {
+                Some(same) => same.connected |= device.connected,
+                None => found.push(Device { sound: sounds.contains(&device.container), ..device }),
+            }
+        }
+    }
+    found.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
+    found
+}
+
+fn paired(selector: &HSTRING) -> Result<Vec<Device>> {
+    const CONNECTED: &str = "System.Devices.Aep.IsConnected";
+    const CONTAINER: &str = "System.Devices.Aep.ContainerId";
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from(CONNECTED), HSTRING::from(CONTAINER)].into();
+    let found = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(selector, &wanted)?.join()?;
+    Ok(found.into_iter().filter_map(|about| {
+        let (name, properties) = (about.Name().ok()?.to_string_lossy(), about.Properties().ok()?);
+        let connected = properties.Lookup(&HSTRING::from(CONNECTED)).and_then(|v| v.cast::<IReference<bool>>()?.Value()).unwrap_or(false);
+        let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value()).ok()?;
+        (!name.is_empty()).then_some(Device { name, connected, sound: false, container })
+    }).collect())
+}
+
+/// Everything with sound, also what is not connected, and the thing it belongs to.
+fn sound_devices() -> Result<Vec<(GUID, IMMDevice)>> {
+    const CONTAINER: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c), pid: 2 };
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let list = all.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
+        let mut found = vec![];
+        for device in (0..list.GetCount()?).filter_map(|i| list.Item(i).ok()) {
+            let Ok(mut value) = device.OpenPropertyStore(STGM_READ).and_then(|store| store.GetValue(&CONTAINER)) else { continue };
+            let inside = &value.Anonymous.Anonymous;
+            if inside.vt == VT_CLSID && !inside.Anonymous.puuid.is_null() {
+                found.push((*inside.Anonymous.puuid, device));
+            }
+            _ = PropVariantClear(&mut value);
+        }
+        Ok(found)
+    }
+}
+
+fn connect(device: &Device, on: bool) -> std::result::Result<(), &'static str> {
+    let what = if on { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT };
+    let asked = sound_devices().unwrap_or_default().iter().filter(|s| s.0 == device.container).filter(|s| order(&s.1, what, KSPROPERTY_TYPE_GET).is_ok()).count();
+    if asked > 0 && wait_for(12, || devices().iter().any(|d| d.container == device.container && d.connected == on)) {
+        return Ok(());
+    }
+    Err(if on { "Den svarar inte. Är den på och i närheten?" } else { "Den ville inte koppla från" })
+}
+
+fn order(sound: &IMMDevice, what: KSPROPERTY_BTAUDIO, how: u32) -> Result<u32> {
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let parts: IDeviceTopology = sound.Activate(CLSCTX_ALL, None)?;
+        let id = parts.GetConnector(0)?.GetDeviceIdConnectedTo()?;
+        let radio = all.GetDevice(PCWSTR(id.0));
+        CoTaskMemFree(Some(id.0 as *const c_void));
+        let control: IKsControl = radio?.Activate(CLSCTX_ALL, None)?;
+        let (mut order, mut answer, mut size) = (KSIDENTIFIER::default(), 0u32, 0);
+        (order.Anonymous.Anonymous.Set, order.Anonymous.Anonymous.Id, order.Anonymous.Anonymous.Flags) = (KSPROPSETID_BtAudio, what.0 as u32, how);
+        let room = if how == KSPROPERTY_TYPE_GET { 0 } else { size_of::<u32>() as u32 };
+        control.KsProperty(&order, size_of::<KSIDENTIFIER>() as u32, if room == 0 { std::ptr::null_mut() } else { (&raw mut answer).cast() }, room, &mut size)?;
+        Ok(answer)
+    }
+}
+
+// ---------- networks ----------
+
+fn on_cable() -> bool {
+    const ETHERNET: u32 = 6;
+    NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.NetworkAdapter()?.IanaInterfaceType()).is_ok_and(|kind| kind == ETHERNET)
+}
+
+/// The connection to Windows' own Wi-Fi service, and the first adapter.
+struct Wlan(HANDLE, GUID);
+
+impl Drop for Wlan {
+    fn drop(&mut self) {
+        _ = unsafe { WlanCloseHandle(self.0, None) };
+    }
+}
+
+impl Wlan {
+    // shortcut: the first adapter only, add a choice if someone has two
+    fn open() -> Option<Self> {
+        unsafe {
+            let (mut handle, mut version, mut list) = (HANDLE::default(), 0, std::ptr::null_mut());
+            if WlanOpenHandle(2, None, &mut version, &mut handle) != 0 {
+                return None;
+            }
+            let mut wlan = Wlan(handle, GUID::default());
+            if WlanEnumInterfaces(handle, None, &mut list) != 0 {
+                return None;
+            }
+            let found = (*list).dwNumberOfItems > 0;
+            wlan.1 = (*list).InterfaceInfo[0].InterfaceGuid;
+            WlanFreeMemory(list as *const c_void);
+            found.then_some(wlan)
+        }
+    }
+
+    /// The name of the profile in use, and whether the connection is ready.
+    fn connection(&self) -> Option<(String, bool)> {
+        unsafe {
+            let (mut size, mut data) = (0, std::ptr::null_mut());
+            if WlanQueryInterface(self.0, &self.1, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) != 0 {
+                return None;
+            }
+            let now = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+            let answer = (text(&now.strProfileName), now.isState == wlan_interface_state_connected);
+            WlanFreeMemory(data);
+            Some(answer)
+        }
+    }
+}
+
+fn text(letters: &[u16]) -> String {
+    String::from_utf16_lossy(letters.split(|c| *c == 0).next().unwrap_or_default())
+}
+
+/// Asks the adapter to listen. That takes a few seconds, so what it hears shows at a later look.
+fn scan() {
+    if let Some(wlan) = Wlan::open() {
+        unsafe { WlanScan(wlan.0, &wlan.1, None, None, None) };
+    }
+}
+
+/// The strongest first. An error when Windows keeps them secret.
+fn networks() -> std::result::Result<Vec<Network>, ()> {
+    let Some(wlan) = Wlan::open() else { return Ok(vec![]) };
+    let mut list = std::ptr::null_mut();
+    match WIN32_ERROR(unsafe { WlanGetAvailableNetworkList(wlan.0, &wlan.1, 0, None, &mut list) }) {
+        ERROR_SUCCESS => {}
+        ERROR_ACCESS_DENIED => return Err(()),
+        _ => return Ok(vec![]), // for example while the radio is off
+    }
+    // SAFETY: Windows has put `dwNumberOfItems` networks after each other, and they live until WlanFreeMemory.
+    let all = unsafe { std::slice::from_raw_parts(&raw const (*list).Network as *const WLAN_AVAILABLE_NETWORK, (*list).dwNumberOfItems as usize) };
+    let found = all.iter().map(|n| {
+        let ssid = n.dot11Ssid.ucSSID[..(n.dot11Ssid.uSSIDLength as usize).min(32)].to_vec();
+        Network {
+            name: String::from_utf8_lossy(&ssid).into_owned(),
+            ssid,
+            signal: n.wlanSignalQuality,
+            lock: lock(n.bSecurityEnabled.as_bool(), n.dot11DefaultAuthAlgorithm, n.dot11DefaultCipherAlgorithm),
+            connected: n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0,
+            profile: text(&n.strProfileName),
+        }
+    }).collect();
+    unsafe { WlanFreeMemory(list as *const c_void) };
+    Ok(tidy(found))
+}
+
+/// Networks without a name go, and each name stays once: the one in use or remembered before the others.
+fn tidy(mut found: Vec<Network>) -> Vec<Network> {
+    found.retain(|n| !n.name.trim_matches('\0').is_empty());
+    found.sort_by_key(|n| (!n.connected, n.profile.is_empty(), std::cmp::Reverse(n.signal)));
+    let mut seen = vec![];
+    found.retain(|n| !seen.contains(&n.ssid) && { seen.push(n.ssid.clone()); true });
+    found
+}
+
+fn lock(secure: bool, kind: DOT11_AUTH_ALGORITHM, cipher: DOT11_CIPHER_ALGORITHM) -> Lock {
+    let cipher = if cipher == DOT11_CIPHER_ALGO_TKIP { "TKIP" } else { "AES" };
+    match kind {
+        _ if !secure => Lock::Open,
+        DOT11_AUTH_ALGO_RSNA_PSK => Lock::Password("WPA2PSK", cipher),
+        DOT11_AUTH_ALGO_WPA_PSK => Lock::Password("WPAPSK", cipher),
+        DOT11_AUTH_ALGO_WPA3_SAE => Lock::Password("WPA3SAE", "AES"),
+        _ => Lock::Other,
+    }
+}
+
+/// How Windows wants to have a new network described.
+fn profile(network: &Network, password: &str) -> Option<String> {
+    let safe = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;");
+    let hex: String = network.ssid.iter().map(|b| format!("{b:02X}")).collect();
+    let (kind, cipher, key) = match network.lock {
+        Lock::Open => ("open", "none", String::new()),
+        Lock::Password(kind, cipher) => {
+            // 64 signs are the key itself instead of a password.
+            let sort = if password.len() == 64 { "networkKey" } else { "passPhrase" };
+            (kind, cipher, format!("<sharedKey><keyType>{sort}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", safe(password)))
+        }
+        Lock::Other => return None,
+    };
+    let name = safe(&network.name);
+    // Anybody can give an open network the same name, so Windows may not join one by itself.
+    let mode = if network.lock == Lock::Open { "manual" } else { "auto" };
+    Some(format!(
+        r#"<?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1"><name>{name}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{kind}</authentication><encryption>{cipher}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"#
+    ))
+}
+
+fn join(network: &Network, password: &str) -> std::result::Result<(), &'static str> {
+    const FAILED: &str = "Det gick inte att ansluta";
+    let wlan = Wlan::open().ok_or(FAILED)?;
+    let new = network.profile.is_empty();
+    let name = if new { &network.name } else { &network.profile };
+    let wide = HSTRING::from(name);
+    if new {
+        let description = profile(network, password).ok_or(FAILED)?;
+        if unsafe { WlanSetProfile(wlan.0, &wlan.1, 0, &HSTRING::from(description), PCWSTR::null(), false, None, &mut 0) } != 0 {
+            return Err("Windows godtog inte lösenordet");
+        }
+    }
+    let how = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(wide.as_ptr()), dot11BssType: dot11_BSS_type_infrastructure, ..Default::default() };
+    if unsafe { WlanConnect(wlan.0, &wlan.1, &how, None) } == 0 && wait_for(15, || wlan.connection().is_some_and(|(now, ready)| ready && now == *name)) {
+        return Ok(());
+    }
+    if new {
+        // Windows would try the wrong password again and again otherwise.
+        _ = unsafe { WlanDeleteProfile(wlan.0, &wlan.1, &wide, None) };
+        return Err(if network.lock == Lock::Open { FAILED } else { "Det gick inte att ansluta. Kolla lösenordet" });
+    }
+    Err(FAILED)
+}
+
+fn leave() -> std::result::Result<(), &'static str> {
+    let wlan = Wlan::open().ok_or("Hittar inget Wi-Fi")?;
+    if unsafe { WlanDisconnect(wlan.0, &wlan.1, None) } == 0 && wait_for(5, || wlan.connection().is_none()) { Ok(()) } else { Err("Det gick inte att koppla från") }
+}
+
+/// Made up, for the pictures in the tests.
+#[cfg(test)]
+pub fn made_up() -> Nearby {
+    let network = |name: &str, signal, lock, connected, profile: &str| Network { name: name.into(), ssid: name.into(), signal, lock, connected, profile: profile.into() };
+    let password = Lock::Password("WPA2PSK", "AES");
+    let device = |name: &str, connected, sound| Device { name: name.into(), connected, sound, container: GUID::default() };
+    Nearby {
+        devices: Some(vec![device("Hörlurar", true, true), device("Högtalare", false, true), device("Handkontroll", false, false)]),
+        networks: Some(vec![network("Hemma", 92, password, true, "Hemma"), network("Grannen", 61, password, false, ""), network("Kafé", 38, Lock::Open, false, ""), network("Jobbet", 20, Lock::Other, false, "")]),
+        hidden: false,
+        cable: true,
+        message: "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn networks_are_listed_once() {
+        let network = |name: &str, signal, profile: &str| Network { name: name.into(), ssid: name.into(), signal, lock: Lock::Open, connected: false, profile: profile.into() };
+        let found = tidy(vec![network("", 99, ""), network("A", 80, ""), network("B", 90, ""), network("A", 40, "A")]);
+        assert_eq!(found.iter().map(|n| (n.name.as_str(), n.profile.as_str())).collect::<Vec<_>>(), [("A", "A"), ("B", "")]);
+    }
+
+    #[test]
+    fn names_and_passwords_cannot_break_out_of_the_profile() {
+        let network = Network { name: "<a>&\"b'".into(), ssid: b"<a>".to_vec(), signal: 1, lock: Lock::Password("WPA2PSK", "AES"), connected: false, profile: String::new() };
+        let text = profile(&network, "</keyMaterial>&12").unwrap();
+        assert!(text.contains("<name>&lt;a&gt;&amp;&quot;b&apos;</name>") && text.contains("<hex>3C613E</hex>") && text.contains("<keyMaterial>&lt;/keyMaterial&gt;&amp;12</keyMaterial>"));
+        assert!(profile(&Network { lock: Lock::Other, ..network }, "").is_none());
+    }
+
+    /// Asks whether the things with sound understand the order to connect, without giving it.
+    #[test]
+    fn sound_devices_answer() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        for device in devices().iter().filter(|d| d.sound) {
+            for sound in sound_devices().unwrap().iter().filter(|s| s.0 == device.container) {
+                println!("understands: {:?}", order(&sound.1, KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_BASICSUPPORT));
+            }
+        }
+    }
+
+    /// Only looks, so it is safe to run anywhere. Prints how many, never the names.
+    #[test]
+    fn looks_around() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let (devices, networks) = (devices(), networks());
+        println!("devices {:?}, networks {:?}, cable {}", devices.iter().map(|d| (d.connected, d.sound)).collect::<Vec<_>>(), networks.map(|n| n.iter().map(|n| (n.signal, n.lock, n.connected, !n.profile.is_empty())).collect::<Vec<_>>()), on_cable());
+    }
+}

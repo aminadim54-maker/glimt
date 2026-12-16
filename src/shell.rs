@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow};
@@ -14,6 +15,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result, w};
@@ -353,9 +355,63 @@ pub fn guard(process: u32) {
     show_desktop_icons(true);
 }
 
+// ---------- the Windows key ----------
+
+/// No keyboard has this key. Together with the Windows key it is Glimt's shortcut for Start.
+pub const START: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+/// Off during games and when the user wants the Start of Windows.
+pub static OWN_START: AtomicBool = AtomicBool::new(false);
+
+/// Turns the Windows key, pressed on its own, into Glimt's shortcut. The hook goes away together with the process.
+pub fn watch_windows_key() {
+    // A thread of its own, because every key press of the computer waits for the answer.
+    std::thread::spawn(|| unsafe {
+        let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) else { return };
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+    });
+}
+
+/// Whether the Windows key was let go without any other key in between. Remembers the latest key and nothing more.
+fn alone(latest: &AtomicU32, key: u32, down: bool) -> bool {
+    if down {
+        latest.store(key, Ordering::Relaxed);
+    }
+    !down && matches!(VIRTUAL_KEY(key as u16), VK_LWIN | VK_RWIN) && latest.load(Ordering::Relaxed) == key
+}
+
+unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    static LATEST: AtomicU32 = AtomicU32::new(0);
+    if code == HC_ACTION as i32 {
+        // SAFETY: Windows promises this structure for HC_ACTION.
+        let key = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode };
+        if alone(&LATEST, key, matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)) && OWN_START.load(Ordering::Relaxed) {
+            let press = |key, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } };
+            let keys = [press(START, Default::default()), press(START, KEYEVENTF_KEYUP), press(VIRTUAL_KEY(key as u16), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
+            // The release comes back as the last of these. If Windows refuses them the real one goes on, so the key never sticks.
+            if unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32 {
+                return LRESULT(1);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_windows_key_alone_opens_start() {
+        let (win, e, own) = (VK_LWIN.0 as u32, 'E' as u32, START.0 as u32);
+        let latest = AtomicU32::new(0);
+        let last = |keys: &[(u32, bool)]| keys.iter().map(|&(key, down)| alone(&latest, key, down)).last().unwrap();
+        assert!(last(&[(win, true), (win, true), (win, false)]), "also when it is held for a while");
+        assert!(!last(&[(win, true), (e, true), (e, false), (win, false)]));
+        assert!(!last(&[(win, true), (own, true), (own, false), (win, false)]), "Glimt's own keys do not start it again");
+        assert!(!last(&[(win, true), (e, true)]), "Win+L never shows the release");
+        assert!(last(&[(win, true), (win, false)]));
+    }
     use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_LOOP, SND_MEMORY};
 
     /// Plays silence, so only the volume of this test program is touched.
