@@ -8,6 +8,9 @@ Ett eget skrivbord för Windows 11, skrivet i Rust. Glimt ersätter aktivitetsf�
 
 - **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan ligga nere i mitten, nere till vänster eller längs hela vänstra sidan. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list, och om du vill även i helskärm. Välj mellan 41 stilar, 3D-ikoner och hur ikonerna rör sig när du pekar. Stilarna är egna tolkningar av bilderna och namnen i [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler), ingen kod därifrån används.
 - **Ön** högst upp med klocka, musik och vad Claude eller Codex håller på med. När en ny låt börjar eller en notis kommer öppnar den sig en stund, även i spel och helskärm där allt annat försvinner. Peka på den för att styra musiken, klicka på låten för en större spelare och på en notis för att öppna den.
+- **Hyllan i ön:** dra filer till ön så väntar de där, och dra dem vidare när du vill. Glimt minns bara var de ligger och flyttar eller kopierar dem aldrig själv.
+- **Stor klocka** på skrivbordet i fyra stilar, och **åtta färdiga skrivbord** som byter bakgrund, färg, dockstil och klocka med ett klick. Du kan alltid gå tillbaka till ditt eget.
+- **Om du vill:** musik i dockan med omslagets färg, datorns belastning i ön när något täcker skärmen, och fönster som delar på skärmen av sig själva.
 - **Snabbval** för Bluetooth-enheter och Wi-Fi, en egen panel för ljudet och ikonerna för program i bakgrunden.
 - **Rutor** för dator, kalender, fokus och anteckningar. Anteckningar öppnar och sparar vanliga txt-filer.
 - **Sexton levande bakgrunder** som svarar på musen, bland annat en haj, ett svart hål, en neonstad, körsbärsblom vid Fuji, lava och flytande krom. Var och en har ett eget ljud som du kan slå på. Det hörs bara när skrivbordet är i fokus.
@@ -34,7 +37,7 @@ Vill du sluta: Inställningar → Avinstallera → Ta bort Glimt. Då ställs de
 - Wi-Fi-lösenord som du skriver i panelen lämnas direkt till Windows och sparas inte av Glimt.
 - Inloggningen är alltid Windows egen.
 - Innan en app fästs i dockan kontrolleras dess signatur. Det ersätter inte ett antivirusprogram.
-- Ljusspåret minns vilka program du använt under dagen. Det sparas bara på din dator, i mappen `.glimt` i din hemmapp. Där sparas också när och hur ofta appar har använts, för sorteringen i Start, som även läser Windows egna uppgifter om det. Är Ljusspåret pausat sparas inget av detta. Om du öppnar ljudkällan läser Glimt namnen på webbläsarens flikar för att hitta rätt. Notiser läses bara för att visas i ön och sparas inte. Glimt skickar ingenting vidare. Väljer du Sök på webben öppnas Google i din webbläsare.
+- Ljusspåret minns vilka program du använt under dagen. Det sparas bara på din dator, i mappen `.glimt` i din hemmapp. Där sparas också när och hur ofta appar har använts, för sorteringen i Start, som även läser Windows egna uppgifter om det. Är Ljusspåret pausat sparas inget av detta. Om du öppnar ljudkällan läser Glimt namnen på webbläsarens flikar för att hitta rätt. Notiser läses bara för att visas i ön och sparas inte. Från hyllan sparas bara filernas sökvägar. Glimt skickar ingenting vidare. Väljer du Sök på webben öppnas Google i din webbläsare.
 
 ## Bygg själv
 

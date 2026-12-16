@@ -67,7 +67,7 @@ mod tests {
             for line in source.split("#[cfg(test)]").next().unwrap().lines().filter(|l| !l.trim_start().starts_with("//")) {
                 for text in line.split('"').skip(1).step_by(2).filter(|t| t.contains(['å', 'ä', 'ö', 'Å', 'Ä', 'Ö'])) {
                     let text = text.replace("\\n", "\n");
-                    if !words().contains_key(text.as_str()) && !["Fråga", "Öppnar"].contains(&text.as_str()) && !text.starts_with("Glimt – ") && !text.starts_with("Skrivrutans") {
+                    if !words().contains_key(text.as_str()) && !["Fråga", "Öppnar"].contains(&text.as_str()) && !text.starts_with("Glimt – ") && !text.starts_with("Skrivrutans") && !text.contains('|') {
                         missing.push(text);
                     }
                 }

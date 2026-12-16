@@ -12,6 +12,7 @@ mod media;
 mod net;
 mod note;
 mod settings;
+mod shelf;
 mod shell;
 mod sound;
 mod sys;
@@ -36,6 +37,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateMutexW};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -136,6 +138,19 @@ struct Glimt {
     over_window: bool,
     /// The island has moved aside for the pointer.
     aside: bool,
+    /// The button was held down already when the pointer came to the island, so something is being dragged.
+    carrying: bool,
+    /// The shelf should be open. `App::shelf_open` stays until it has closed.
+    shelf_wanted: bool,
+    /// Reads the graphics card while that is shown.
+    graphics: Option<sys::Graphics>,
+    /// Windows that share the screen, in order, and where they were before.
+    tiled: Vec<isize>,
+    before_tiles: HashMap<isize, RECT>,
+    /// Windows that Glimt may not move.
+    fixed: HashSet<isize>,
+    /// How many more times they are put in place, because a new window often moves once more by itself.
+    settling: u8,
     /// The pointer is at the island, and the window behind has nothing to click there.
     free: bool,
     /// The pointer has reached for the hidden dock.
@@ -238,6 +253,8 @@ enum After {
     /// The file, and for the note on the desktop its lower right corner and its size.
     OpenNote(PathBuf, Option<((i32, i32), Option<(i32, i32)>)>),
     Note(HWND, note::Then),
+    /// Files from the shelf, with the pointer.
+    Carry(HWND, Vec<String>),
     /// Lets the user choose an icon for a program in the dock.
     ChooseIcon(String),
     /// True to remove Glimt as well.
@@ -327,7 +344,7 @@ fn main() -> Result<()> {
             file.iter().for_each(|file| send_file(file));
             return Ok(());
         }
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        OleInitialize(None)?;
 
         let folder = data_folder();
         if let Err(error) = std::fs::create_dir_all(&folder) {
@@ -352,7 +369,7 @@ fn main() -> Result<()> {
                 };
             let title = HSTRING::from(format!("Glimt – {}", kind.name()));
             let window = CreateWindowExW(style, w!("Glimt"), &title, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
-            surfaces.push(Surface { kind, window, at: (0, 0), visible: !kind.is_panel() && !state.hidden.contains(kind.name()), shown: false, wanted: false, stale: true, progress: Spring::default(), snapshot: None, from: None, moved: false, hits: vec![] });
+            surfaces.push(Surface { kind, window, at: (0, 0), visible: if kind == Kind::Clock { state.clock > 0 } else { !kind.is_panel() && !state.hidden.contains(kind.name()) }, shown: false, wanted: false, stale: true, progress: Spring::default(), snapshot: None, from: None, moved: false, hits: vec![] });
         }
         let edge = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("Glimt"), None, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
         SetLayeredWindowAttributes(edge, COLORREF(0), 1, LWA_ALPHA)?; // as good as invisible, but it feels the pointer
@@ -399,6 +416,13 @@ fn main() -> Result<()> {
             aside: false,
             tray: None,
             tray_click: None,
+            carrying: false,
+            shelf_wanted: false,
+            graphics: None,
+            tiled: vec![],
+            before_tiles: HashMap::new(),
+            fixed: HashSet::new(),
+            settling: 0,
             free: false,
             grow: Spring::default(),
             reached: false,
@@ -471,6 +495,8 @@ fn main() -> Result<()> {
             _ = settings::set_starts(true);
         }
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
+        glimt.load_shelf();
+        _ = shelf::listen(glimt.surface(Kind::Island).window, on_files);
         GLIMT.set(Some(glimt));
         SetTimer(Some(main_window), SECOND, 1000, None);
         // Another program may own the keys already; the dock still works then.
@@ -490,7 +516,10 @@ fn main() -> Result<()> {
             _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-        with(|g| g.save());
+        with(|g| {
+            g.save();
+            g.untile();
+        });
         shell::restore_windows();
         if message.wParam.0 == 1 {
             let (folder, changed) = with(|g| { g.stop_wallpaper(); (g.folder.clone(), g.app.state.before.clone()) }).unwrap_or_default();
@@ -623,6 +652,18 @@ fn run(after: Option<After>) {
             }
         }
         Some(After::Note(window, then)) => note::then(window, then),
+        Some(After::Carry(window, files)) => match shelf::carry(window, &files) {
+            shelf::Carried::Clicked => {
+                if let [file] = &files[..] {
+                    sys::launch(file);
+                }
+            }
+            shelf::Carried::Away => _ = with(|g| {
+                g.app.state.shelf.retain(|file| !files.contains(file));
+                g.load_shelf();
+            }),
+            shelf::Carried::Back => {}
+        },
         Some(After::Quit(remove)) => match note::unsaved() {
             Some(window) => {
                 focus(window);
@@ -632,6 +673,27 @@ fn run(after: Option<After>) {
         },
         Some(After::Nothing) | None => {}
     }
+}
+
+/// Files are being dragged to the island.
+fn on_files(event: shelf::Event) {
+    with(|g| {
+        g.app.dropping = matches!(event, shelf::Event::Over);
+        match event {
+            shelf::Event::Over => g.open_shelf(),
+            shelf::Event::Left => {}
+            shelf::Event::Dropped(files) => {
+                for file in files {
+                    if !g.app.state.shelf.contains(&file) && g.app.state.shelf.len() < shelf::MOST {
+                        g.app.state.shelf.push(file);
+                    }
+                }
+                g.load_shelf();
+            }
+        }
+        g.stale(Kind::Island);
+        g.start_moving();
+    });
 }
 
 fn focus(window: HWND) {
@@ -881,7 +943,8 @@ impl Glimt {
         let margin = if self.aside { 50.0 } else { 12.0 }; // a little more, so it does not flutter at the border
         let width = self.app.pill + (self.app.open_pill() - self.app.pill) * self.app.open;
         let (at, half) = (self.surface(Kind::Island).at, ((width / 2.0 + margin) * zoom) as i32);
-        let area = RECT { left: at.0 + w / 2 - half, top: at.1, right: at.0 + w / 2 + half, bottom: at.1 + ((46.0 + 120.0 * self.app.grow + margin / 2.0) * zoom) as i32 };
+        let ball = if self.app.shelf.is_empty() { 0 } else { (45.0 * zoom) as i32 };
+        let area = RECT { left: at.0 + w / 2 - half, top: at.1, right: at.0 + w / 2 + half + ball, bottom: at.1 + ((46.0 + 120.0 * self.app.grow + margin / 2.0) * zoom) as i32 };
         let wanted = !self.full_screen && self.surface(Kind::Island).visible;
         let pointer = pointer_now();
         let at_it = unsafe { PtInRect(&area, pointer) }.as_bool();
@@ -894,9 +957,13 @@ impl Glimt {
             shell::only_title_bar(window, &places)
         });
         // Someone who wants a tab behind it clicks at once. Someone who wants the island waits for it.
+        let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+        self.carrying = down && (self.carrying || !at_it);
         if !at_it || behind.is_none() || self.free {
             (self.resting, self.called) = (None, false);
-        } else if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0 {
+        } else if self.carrying {
+            self.called = true; // files on their way to the shelf
+        } else if down {
             self.resting = Some((POINT { x: -1, y: -1 }, None)); // used for the tabs until the pointer has left
         } else {
             match self.resting {
@@ -1333,6 +1400,19 @@ impl Glimt {
         if load != (self.app.cpu, self.app.ram) {
             (self.app.cpu, self.app.ram) = load;
             self.stale(Kind::Computer);
+            if self.app.shows_load() {
+                self.stale(Kind::Island);
+            }
+        }
+        if !self.app.shows_load() {
+            self.graphics = None;
+        } else if let Some(graphics) = self.graphics.as_ref().filter(|_| now.wSecond.is_multiple_of(2)) {
+            let gpu = graphics.read().round();
+            if std::mem::replace(&mut self.app.gpu, gpu) != gpu {
+                self.stale(Kind::Island);
+            }
+        } else if self.graphics.is_none() {
+            self.graphics = sys::Graphics::new();
         }
 
         if let Some(end) = self.app.focus.end {
@@ -1458,6 +1538,10 @@ impl Glimt {
             self.follow(if self.full_screen || !self.fills() { HWND::default() } else { front });
         }
         self.end_splash(front);
+        if std::mem::replace(&mut self.app.game, self.full_screen) != self.full_screen && self.app.state.game_load {
+            self.stale(Kind::Island);
+            self.start_moving();
+        }
         if self.tray.is_none() && self.replaces_taskbar() {
             self.tray = Some(tray::start(self.surfaces[0].window, TRAY_CHANGED));
         }
@@ -1506,6 +1590,7 @@ impl Glimt {
             }
             if !self.full_screen {
                 self.theme_windows(&windows);
+                self.tile(&windows);
             }
         }
         self.tuck();
@@ -1525,6 +1610,71 @@ impl Glimt {
                 SetWindowLongW(window, GWL_EXSTYLE, wanted);
             }
         }
+    }
+
+    /// Windows share the screen, if the user wants that. They are only moved when one has come or gone.
+    fn tile(&mut self, windows: &[(HWND, String)]) {
+        // shortcut: the seventh window and on stay where they are, because six is what fits
+        const MOST: usize = 6;
+        if !self.app.state.tiles {
+            return;
+        }
+        let open: Vec<isize> = windows.iter().map(|w| w.0).filter(|w| !self.fixed.contains(&(w.0 as isize)) && shell::can_share(*w)).map(|w| w.0 as isize).collect();
+        let before = self.tiled.clone();
+        self.tiled.retain(|window| open.contains(window));
+        let new: Vec<isize> = open.into_iter().filter(|window| !self.tiled.contains(window)).collect();
+        self.tiled.extend(new);
+        if self.tiled != before {
+            self.settling = 3;
+        }
+        if self.settling == 0 {
+            return;
+        }
+        self.settling -= 1;
+        let area = sys::work_area();
+        let places = logic::tiles([area.left, area.top, area.right, area.bottom], self.tiled.len().min(MOST), (8.0 * self.scale) as i32);
+        for (window, place) in self.tiled.iter().zip(places) {
+            let (mut r, at) = (RECT::default(), HWND(*window as _));
+            if unsafe { GetWindowRect(at, &mut r) }.is_ok() {
+                self.before_tiles.entry(*window).or_insert(r);
+            }
+            if !shell::place(at, place) {
+                self.fixed.insert(*window);
+            }
+        }
+    }
+
+    /// Every window goes back to where it was.
+    fn untile(&mut self) {
+        for (window, r) in self.before_tiles.drain() {
+            let window = HWND(window as _);
+            if shell::can_share(window) {
+                shell::put(window, &r);
+            }
+        }
+        (self.tiled, self.settling) = (vec![], 0);
+    }
+
+    // ---------- the shelf ----------
+
+    /// Looks up what is on the shelf. Files that have gone away leave it.
+    fn load_shelf(&mut self) {
+        let mut old = std::mem::take(&mut self.app.shelf);
+        let count = self.app.state.shelf.len();
+        self.app.state.shelf.retain(|file| Path::new(file).exists());
+        let size = (52.0 * self.scale).round() as i32;
+        self.app.shelf = self.app.state.shelf.iter().map(|path| match old.iter().position(|o| o.path == *path) {
+            Some(i) => old.swap_remove(i),
+            None => view::Shelved { path: path.clone(), name: Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()), picture: sys::preview(path, size).and_then(|p| self.g.bitmap(&p)).ok() },
+        }).collect();
+        self.unsaved |= !old.is_empty() || count != self.app.state.shelf.len() || self.app.shelf.len() != count;
+        self.stale(Kind::Island);
+        self.start_moving();
+    }
+
+    fn open_shelf(&mut self) {
+        (self.shelf_wanted, self.app.player) = (true, false);
+        self.load_shelf();
     }
 
     /// The window in use gets a frame in the colour of the light, the others a quiet one.
@@ -1934,6 +2084,31 @@ impl Glimt {
                 state.play = play;
                 self.load_icons();
             }
+            Setting::Clock(clock) => {
+                state.clock = clock;
+                self.surface(Kind::Clock).visible = clock > 0;
+            }
+            Setting::Ready(i) => {
+                let now = state.outfit();
+                let worn = logic::READY.iter().any(|r| r.1 == now);
+                if !worn {
+                    state.mine = now;
+                }
+                let wanted = logic::READY.get(i).map_or(state.mine.clone(), |r| r.1.into());
+                let (Some(wanted), Some(now)) = (logic::pieces(&wanted), logic::pieces(&state.outfit())) else { return After::Nothing };
+                // Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
+                for (i, setting) in [Setting::Wallpaper, Setting::Colour, Setting::Glass, Setting::Look, Setting::Clock].into_iter().enumerate() {
+                    if wanted[i] != now[i] {
+                        self.set(setting(wanted[i]));
+                    }
+                }
+            }
+            Setting::DockSong => state.dock_song ^= true,
+            Setting::GameLoad => state.game_load ^= true,
+            Setting::Tiles => {
+                state.tiles ^= true;
+                if self.app.state.tiles { self.windows_changed() } else { self.untile() }
+            }
             Setting::Deep => {
                 state.deep ^= true;
                 self.load_icons();
@@ -1950,6 +2125,7 @@ impl Glimt {
                 state.no_work ^= true;
                 self.work_wanted.store(!state.no_work, Ordering::Relaxed);
             }
+            Setting::Part(Kind::Clock) => return self.set(Setting::Clock(0)), // from its menu
             Setting::Part(kind) => self.toggle_widget(kind),
             Setting::PauseTrail => state.paused ^= true,
             Setting::ClearTrail => return self.ask(t("Rensa Ljusspåret?").into(), t("Dagens ljusspår tas bort. Det går inte att ångra.").into(), t("Rensa"), Some(Question::ClearTrail)),
@@ -2094,8 +2270,16 @@ impl Glimt {
         if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) {
             self.peek(None);
         }
+        let room = self.app.song_room();
         self.app.set_song(&self.g, song);
         self.stale(Kind::Island);
+        if self.app.state.dock_song {
+            self.stale(Kind::Dock);
+        }
+        if self.app.song_room() != room {
+            self.arrange();
+            self.windows_changed(); // the bar follows the dock
+        }
         self.draw();
         After::Nothing
     }
@@ -2175,6 +2359,7 @@ impl Glimt {
                 // Kept on screen, because the screen may have become smaller since.
                 (_, Some((x, y))) => (x.min(area.right - w).max(area.left), y.min(area.bottom - h).max(area.top)),
                 (Kind::Trail, None) => (middle(w), above_dock - h),
+                (Kind::Clock, None) => (area.left + (50.0 * self.scale) as i32, area.top + (110.0 * self.scale) as i32),
                 _ => {
                     if top > area.top && top + h > area.bottom {
                         (right, top) = (right - w + shadow, area.top);
@@ -2535,6 +2720,7 @@ impl Glimt {
                     song.playing ^= command == media::Command::Toggle;
                 }
                 self.stale(Kind::Island);
+                self.stale(Kind::Dock);
                 self.draw();
             }
             Action::Player => {
@@ -2547,6 +2733,20 @@ impl Glimt {
                 if let Some(song) = &self.app.song {
                     return media::source_window(song).map_or_else(|| After::Launch(format!(r"shell:AppsFolder\{}", song.source)), After::Show);
                 }
+            }
+            Action::Shelf => self.open_shelf(),
+            Action::ShelfItem(i) => {
+                let Some(path) = self.app.shelf.get(i).map(|f| f.path.clone()) else { return After::Nothing };
+                return After::Carry(self.surface(Kind::Island).window, vec![path]);
+            }
+            Action::ShelfAll => {
+                let files = self.app.state.shelf.clone();
+                return After::Carry(self.surface(Kind::Island).window, files);
+            }
+            Action::ShelfClear => {
+                self.app.state.shelf.clear();
+                self.unsaved = true;
+                self.load_shelf();
             }
             Action::FocusToggle => {
                 if focus.left.is_zero() {
@@ -2690,9 +2890,15 @@ impl Glimt {
         let mut moving = false;
 
         let app = &mut self.app;
-        let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now());
+        let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now()) || app.dropping;
         app.player &= at_island && app.song.is_some();
-        if go(&mut self.grow, app.player as u8 as f32, SOFT) {
+        self.shelf_wanted &= at_island && (app.dropping || !app.shelf.is_empty());
+        if self.shelf_wanted {
+            app.shelf_open = true;
+        } else if self.grow.at < 0.05 || app.player {
+            app.shelf_open = false;
+        }
+        if go(&mut self.grow, (app.player || self.shelf_wanted) as u8 as f32, SOFT) {
             (app.grow, moving) = (self.grow.at.max(0.0), true);
             self.surfaces.iter_mut().filter(|s| s.kind == Kind::Island).for_each(|s| s.stale = true);
         }

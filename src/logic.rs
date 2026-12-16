@@ -268,6 +268,18 @@ pub struct State {
     pub look: usize,
     /// What an icon does when the pointer comes to it: grow, bounce, swing, rise like in macOS, or nothing.
     pub play: usize,
+    /// The large clock on the desktop: 0 for none, otherwise its style.
+    pub clock: usize,
+    /// The song shows in the dock while there is one.
+    pub dock_song: bool,
+    /// The island shows how busy the computer is while something covers the screen.
+    pub game_load: bool,
+    /// Windows share the screen by themselves.
+    pub tiles: bool,
+    /// Files on the shelf in the island.
+    pub shelf: Vec<String>,
+    /// The look the user had before choosing a ready-made desktop, as in `outfit`.
+    pub mine: String,
     /// Order of all the programs in Start: 0 by name, 1 the latest first, 2 the most used first.
     pub sort: usize,
     /// When each program was last in front, in seconds since 1601 as Windows counts, and how many times. By name, or by its address in Start.
@@ -302,7 +314,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -340,6 +352,12 @@ impl State {
                     }
                 }
                 "play" => state.play = rest.parse().unwrap_or(0).min(4),
+                "clock" => state.clock = rest.parse().ok().filter(|n| *n <= 4).unwrap_or(1),
+                "mine" => state.mine = rest.into(),
+                "dock_song" => state.dock_song = true,
+                "game_load" => state.game_load = true,
+                "tiles" => state.tiles = true,
+                "shelf" if state.shelf.len() < crate::shelf::MOST => state.shelf.push(rest.into()),
                 "deep" => state.deep = true,
                 "square" => state.square = true,
                 "no_game_island" => state.no_game_island = true,
@@ -377,6 +395,11 @@ impl State {
         state
     }
 
+    /// What a ready-made desktop changes: wallpaper, colour, glass, dock style and clock.
+    pub fn outfit(&self) -> String {
+        format!("{}|{}|{}|{}|{}", self.wallpaper, self.colour, self.glass, crate::look::LOOKS[self.look].name, self.clock)
+    }
+
     /// A program came to the front, or was started from Start.
     pub fn use_program(&mut self, name: &str, time: u64) {
         const MOST: usize = 300;
@@ -410,7 +433,7 @@ impl State {
         for name in &self.hidden {
             text += &format!("hidden {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -418,7 +441,10 @@ impl State {
         if !self.wallpaper.is_empty() {
             text += &format!("wallpaper {}\n", self.wallpaper);
         }
-        for (word, value) in [("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place)] {
+        if !self.mine.is_empty() {
+            text += &format!("mine {}\n", self.mine);
+        }
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
@@ -434,6 +460,9 @@ impl State {
         for (name, (time, times)) in &self.used {
             text += &format!("used {time} {times} {name}\n");
         }
+        for file in &self.shelf {
+            text += &format!("shelf {file}\n");
+        }
         for pin in self.pins.iter().flatten() {
             text += &format!("pin {pin}\n");
         }
@@ -444,6 +473,45 @@ impl State {
         let minutes: Vec<String> = self.trail.minutes.iter().map(u16::to_string).collect();
         text + "minutes " + &minutes.join(" ") + "\n"
     }
+}
+
+/// Shares `area` between `n` windows with a gap around each: the first gets half, the next half of the rest, and so on.
+pub fn tiles([left, top, right, bottom]: Area, n: usize, gap: i32) -> Vec<Area> {
+    let mut rest = [left + gap, top + gap, right - gap, bottom - gap];
+    let mut places = vec![];
+    for i in 1..=n {
+        let mut place = rest;
+        if i < n {
+            let side = (rest[3] - rest[1] > rest[2] - rest[0]) as usize; // the longest side is cut
+            let middle = (rest[side] + rest[side + 2]) / 2;
+            (place[side + 2], rest[side]) = (middle - gap / 2, middle - gap / 2 + gap);
+        }
+        places.push(place);
+    }
+    places
+}
+
+/// Ready-made desktops, written like `State::outfit`.
+pub const READY: [(&str, &str); 8] = [
+    ("Lugn", "Pastell|6|0|SimplyTransparent|3"),
+    ("Guldkust", "Paradis|5|1|DockLike|1"),
+    ("Blomning", "Sakura|4|1|RosePine|1"),
+    ("Vinterkväll", "Snöstuga|5|1|FrostedAcrylic|3"),
+    ("Rymdresa", "Svart hål|5|2|LiquidGlass2|1"),
+    ("Neon", "Neonstad|3|2|Luminosity|2"),
+    ("Hacker", "Kod|1|2|Command Center|4"),
+    ("Flytande", "Krom|2|0|OS26 Liquid Glass|2"),
+];
+
+/// Places in the settings of everything in an outfit, the wallpaper counted from 1. None if it is damaged.
+pub fn pieces(outfit: &str) -> Option<[usize; 5]> {
+    let mut parts = outfit.split('|');
+    let scene = parts.next()?;
+    let scene = if scene.is_empty() { 0 } else { crate::wallpaper::SCENES.iter().position(|name| *name == scene)? + 1 };
+    let mut number = |most: usize| parts.next()?.parse().ok().filter(|n| *n <= most);
+    let (colour, glass) = (number(COLOURS.len())?, number(2)?);
+    let look = parts.next()?;
+    Some([scene, colour, glass, crate::look::LOOKS.iter().position(|l| l.name == look)?, parts.next()?.parse().ok().filter(|n| *n <= 4)?])
 }
 
 // ---------- settings of Windows ----------
@@ -535,7 +603,8 @@ mod tests {
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
-        state.sort = 2;
+        (state.sort, state.clock, state.mine) = (2, 4, "Hajen|0|1|Glimt|1".into());
+        (state.dock_song, state.game_load, state.tiles, state.shelf) = (true, true, true, vec![r"C:\en fil.txt".into()]);
         state.use_program("Google Chrome", 77);
         let text = state.to_text();
         assert_eq!(State::parse(&text).to_text(), text);
@@ -546,6 +615,25 @@ mod tests {
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
         assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 1, 0, 0));
         assert_eq!(damaged.trail.minutes.len(), 1440);
+    }
+
+    #[test]
+    fn windows_share_the_screen() {
+        assert_eq!(tiles([0, 0, 1000, 600], 1, 10), [[10, 10, 990, 590]]);
+        assert_eq!(tiles([0, 0, 1000, 600], 3, 10), [[10, 10, 495, 590], [505, 10, 990, 295], [505, 305, 990, 590]]);
+        let many = tiles([-1920, 40, 0, 1080], 6, 8);
+        for (i, a) in many.iter().enumerate() {
+            assert!(a[0] >= -1912 && a[1] >= 48 && a[2] <= -8 && a[3] <= 1072 && a[2] - a[0] > 150 && a[3] - a[1] > 150);
+            assert!(many[..i].iter().all(|b| a[0] >= b[2] || a[2] <= b[0] || a[1] >= b[3] || a[3] <= b[1]), "never on top of each other");
+        }
+        assert!(tiles([0, 0, 9, 9], 0, 1).is_empty());
+    }
+
+    #[test]
+    fn ready_made_desktops_can_be_worn() {
+        assert!(READY.iter().all(|(_, outfit)| pieces(outfit).is_some_and(|p| p[0] > 0 && p[4] > 0)));
+        assert_eq!(pieces(&State::new().outfit()), Some([0, 0, 1, 0, 1]), "the way back");
+        assert!(["", "x", "Kod|9|1|Glimt|1", "Kod|1|1|Glimt"].iter().all(|o| pieces(o).is_none()));
     }
 
     #[test]

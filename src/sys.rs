@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use windows::Win32::System::Performance::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
@@ -39,6 +40,45 @@ impl Cpu {
         let (idle_delta, total_delta) = (idle.saturating_sub(self.idle), total.saturating_sub(self.total));
         (self.idle, self.total) = (idle, total);
         if total_delta == 0 { 0.0 } else { (100.0 - 100.0 * idle_delta as f32 / total_delta as f32).clamp(0.0, 100.0) }
+    }
+}
+
+/// How busy the graphics card is with 3D, the same number as in Task Manager. Windows only counts while this lives.
+pub struct Graphics(PDH_HQUERY, PDH_HCOUNTER);
+
+impl Graphics {
+    pub fn new() -> Option<Self> {
+        let (mut query, mut counter) = Default::default();
+        unsafe {
+            if PdhOpenQueryW(None, 0, &mut query) != 0 {
+                return None;
+            }
+            let added = PdhAddEnglishCounterW(query, w!(r"\GPU Engine(*engtype_3D)\Utilization Percentage"), 0, &mut counter) == 0;
+            let graphics = Graphics(query, counter);
+            PdhCollectQueryData(query); // a share of time needs two readings
+            added.then_some(graphics)
+        }
+    }
+
+    pub fn read(&self) -> f32 {
+        unsafe {
+            PdhCollectQueryData(self.0);
+            let (mut bytes, mut count) = (0, 0);
+            PdhGetFormattedCounterArrayW(self.1, PDH_FMT_DOUBLE, &mut bytes, &mut count, None);
+            // Whole items, because the buffer has to lie right for them. The texts come after them.
+            let mut items = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (bytes as usize).div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())];
+            if items.is_empty() || PdhGetFormattedCounterArrayW(self.1, PDH_FMT_DOUBLE, &mut bytes, &mut count, Some(items.as_mut_ptr())) != 0 {
+                return 0.0;
+            }
+            // One item for each program. SAFETY: they were all asked for as doubles.
+            items[..count as usize].iter().map(|i| i.FmtValue.Anonymous.doubleValue as f32).sum::<f32>().clamp(0.0, 100.0)
+        }
+    }
+}
+
+impl Drop for Graphics {
+    fn drop(&mut self) {
+        unsafe { PdhCloseQuery(self.0) };
     }
 }
 
@@ -149,9 +189,22 @@ pub fn pinned_apps() -> Vec<String> {
 
 /// Premultiplied BGRA pixels of an icon. Some icons come in another size than the one asked for.
 pub fn icon(path: &str, size: i32) -> Result<Picture> {
+    let mut picture = shell_picture(path, size, SIIGBF_ICONONLY)?;
+    if picture.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c < 48)) {
+        picture.pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[3] - p[i])); // a black symbol would not show on dark glass
+    }
+    Ok(picture)
+}
+
+/// What is in a file, or its icon if there is nothing to see.
+pub fn preview(path: &str, size: i32) -> Result<Picture> {
+    shell_picture(path, size, SIIGBF_RESIZETOFIT)
+}
+
+fn shell_picture(path: &str, size: i32, what: SIIGBF) -> Result<Picture> {
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None::<&IBindCtx>)?;
-        let bitmap = item.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)?;
+        let bitmap = item.GetImage(SIZE { cx: size, cy: size }, what)?;
         let mut about = BITMAP::default();
         GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut c_void));
         let (width, height) = (about.bmWidth, about.bmHeight.abs());
@@ -168,9 +221,6 @@ pub fn icon(path: &str, size: i32) -> Result<Picture> {
             pixels.chunks_mut(4).for_each(|p| p[3] = 255); // an old icon without transparency
         }
         pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[i].min(p[3])));
-        if pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c < 48)) {
-            pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[3] - p[i])); // a black symbol would not show on dark glass
-        }
         Ok(Picture { width: width as u32, height: height as u32, pixels })
     }
 }
@@ -248,5 +298,20 @@ pub fn press_key(key: VIRTUAL_KEY) {
     unsafe {
         keybd_event(key.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
         keybd_event(key.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_graphics_card_can_be_read() {
+        let graphics = Graphics::new().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let began = std::time::Instant::now();
+        let busy = graphics.read();
+        println!("GPU {busy} in {:?}", began.elapsed());
+        assert!((0.0..=100.0).contains(&busy));
     }
 }

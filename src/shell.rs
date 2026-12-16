@@ -462,6 +462,34 @@ pub fn only_title_bar(window: HWND, places: &[(i32, i32)]) -> bool {
     })
 }
 
+/// An ordinary window of another program on the main screen that can have any size.
+pub fn can_share(window: HWND) -> bool {
+    unsafe {
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        let style = WINDOW_STYLE(GetWindowLongW(window, GWL_STYLE) as u32);
+        process != GetCurrentProcessId() && style.contains(WS_THICKFRAME) && !IsIconic(window).as_bool() && !IsZoomed(window).as_bool() && on_main_screen(window)
+    }
+}
+
+/// Puts what can be seen of a window in this place. False if the window does not let Glimt move it.
+pub fn place(window: HWND, [left, top, right, bottom]: [i32; 4]) -> bool {
+    let (mut whole, mut seen) = (RECT::default(), RECT::default());
+    unsafe {
+        // Windows has an invisible frame around most windows.
+        GetWindowRect(window, &mut whole).is_ok()
+            && DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_ok()
+            && {
+                let r = RECT { left: left + whole.left - seen.left, top: top + whole.top - seen.top, right: right + whole.right - seen.right, bottom: bottom + whole.bottom - seen.bottom };
+                r == whole || put(window, &r)
+            }
+    }
+}
+
+pub fn put(window: HWND, r: &RECT) -> bool {
+    unsafe { SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) }.is_ok()
+}
+
 // ---------- the same look on every window ----------
 
 /// Colours the frame and title bar of another program's window. None gives it back its own look.
@@ -561,6 +589,22 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With a window of the test's own.
+    #[test]
+    fn a_window_lands_exactly_in_its_place() {
+        unsafe {
+            let window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("Glimt testar"), WS_OVERLAPPEDWINDOW, 50, 50, 300, 200, None, None, None, None).unwrap();
+            _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            assert!(!can_share(window), "never Glimt's own windows");
+            assert!(place(window, [120, 140, 520, 460]));
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let mut seen = RECT::default();
+            DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).unwrap();
+            assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
+            DestroyWindow(window).unwrap();
+        }
+    }
 
     #[test]
     fn only_the_windows_key_alone_opens_start() {
