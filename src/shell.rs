@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender};
 use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
@@ -61,8 +61,100 @@ pub fn show_window(window: HWND) {
     }
 }
 
+/// Windows that have the keyboard for a moment only, while the user goes from one window to another.
+pub fn is_passing(window: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClassNameW(window, &mut name) } as usize;
+    length == 0 || matches!(String::from_utf16_lossy(&name[..length]).as_str(), "ForegroundStaging" | "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame" | "TaskSwitcherWnd")
+}
+
+/// Gives one of Glimt's own windows the keyboard, also when Windows would rather leave it with the program in front.
+pub fn take_keyboard(window: HWND) {
+    unsafe {
+        if SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window {
+            return;
+        }
+        let (front, own) = (GetWindowThreadProcessId(GetForegroundWindow(), None), GetCurrentThreadId());
+        // Never with a program that hangs, because then Glimt would hang as well.
+        if front != 0 && front != own && !IsHungAppWindow(GetForegroundWindow()).as_bool() && AttachThreadInput(own, front, true).as_bool() {
+            _ = SetForegroundWindow(window);
+            _ = AttachThreadInput(own, front, false);
+        }
+    }
+}
+
 pub fn minimise(window: HWND) {
     _ = unsafe { ShowWindowAsync(window, SW_MINIMIZE) };
+}
+
+/// Lets a window grow out of its icon in the dock, or shrink back into it. Windows does not know where that icon is.
+pub fn fly(window: HWND, icon: RECT, out: bool) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        let window = HWND(window as _);
+        let calm = |on: bool| _ = unsafe { DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(on) as *const _ as *const c_void, 4) };
+        calm(true);
+        let change = || if out { show_window(window) } else { minimise(window) };
+        if fly_picture(window, icon, out, change).is_err() {
+            change();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        calm(false);
+    });
+}
+
+/// Moves a living picture of the window, and does `change` with the window itself where nobody sees it.
+fn fly_picture(window: HWND, icon: RECT, out: bool, change: impl Fn()) -> Result<()> {
+    unsafe {
+        let corner = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let mut large = RECT::default();
+        if out {
+            let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(window, &mut place)?;
+            let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            GetMonitorInfoW(MonitorFromRect(&place.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &mut screen).ok()?;
+            large = if place.flags.contains(WPF_RESTORETOMAXIMIZED) { screen.rcWork } else { place.rcNormalPosition };
+        } else {
+            GetWindowRect(window, &mut large)?;
+        }
+        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
+        let stage = CreateWindowExW(style, w!("Static"), None, WS_POPUP, corner.0, corner.1, GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None)?;
+        _ = SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA);
+        let Ok(picture) = DwmRegisterThumbnail(stage, window) else {
+            _ = DestroyWindow(stage);
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        };
+        let show = |size: f32| {
+            // The sides go first, so it looks poured out of the icon.
+            let between = |small: i32, large: i32, part: f32| (small as f32 + (large - small) as f32 * part) as i32;
+            let sides = size.powf(1.5);
+            let place = RECT { left: between(icon.left, large.left, sides) - corner.0, top: between(icon.top, large.top, size) - corner.1, right: between(icon.right, large.right, sides) - corner.0, bottom: between(icon.bottom, large.bottom, size) - corner.1 };
+            let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, opacity: ((size * 4.0).min(1.0) * 255.0) as u8, fVisible: true.into(), ..Default::default() };
+            _ = DwmUpdateThumbnailProperties(picture, &look);
+            _ = DwmFlush(); // waits for the screen
+        };
+        show(if out { 0.0 } else { 1.0 });
+        _ = ShowWindow(stage, SW_SHOWNOACTIVATE);
+        if !out {
+            _ = DwmFlush();
+            change();
+        }
+        let since = std::time::Instant::now();
+        loop {
+            let t = (since.elapsed().as_secs_f32() / 0.28).min(1.0);
+            show(if out { 1.0 - (1.0 - t).powi(3) } else { (1.0 - t).powi(2) });
+            if t == 1.0 {
+                break;
+            }
+        }
+        if out {
+            change();
+            (0..5).for_each(|_| _ = DwmFlush()); // the window is there when its picture goes
+        }
+        _ = DwmUnregisterThumbnail(picture);
+        _ = DestroyWindow(stage);
+    }
+    Ok(())
 }
 
 pub fn close(window: HWND) {
@@ -232,10 +324,29 @@ pub fn set_sound(sound: &Sound) -> Result<()> {
 
 // ---------- the taskbar ----------
 
+/// The taskbar of Windows. Other windows may have the same name, such as Glimt's own in `tray`.
+pub fn taskbar() -> Option<HWND> {
+    unsafe {
+        let process = |window| {
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            process
+        };
+        let (shell, mut last) = (process(GetShellWindow()), None);
+        while let Ok(window) = FindWindowExW(None, last, w!("Shell_TrayWnd"), None) {
+            if process(window) == shell {
+                return Some(window);
+            }
+            last = Some(window);
+        }
+        None
+    }
+}
+
 /// Only hides the window. No Windows setting is changed, so a restart always brings the taskbar back.
 pub fn show_taskbar(show: bool) {
     unsafe {
-        if let Ok(taskbar) = FindWindowW(w!("Shell_TrayWnd"), None)
+        if let Some(taskbar) = taskbar()
             && IsWindowVisible(taskbar).as_bool() != show
         {
             _ = ShowWindowAsync(taskbar, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -370,16 +481,25 @@ pub fn guard(process: u32) {
 
 /// No keyboard has this key. Together with the Windows key it is Glimt's shortcut for Start.
 pub const START: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
-/// Off during games and when the user wants the Start of Windows.
+/// Off when the user wants the Start of Windows.
 pub static OWN_START: AtomicBool = AtomicBool::new(false);
 
 /// Turns the Windows key, pressed on its own, into Glimt's shortcut. The hook goes away together with the process.
 pub fn watch_windows_key() {
     // A thread of its own, because every key press of the computer waits for the answer.
     std::thread::spawn(|| unsafe {
-        let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) else { return };
+        _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
+        // Windows drops a hook without a word when the computer has been too busy for it to answer, so it is renewed now and then.
+        SetTimer(None, 0, 10_000, None);
         let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if message.message == WM_TIMER && let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) {
+                if let Ok(old) = std::mem::replace(&mut hook, Ok(new)) {
+                    _ = UnhookWindowsHookEx(old);
+                }
+            }
+        }
     });
 }
 

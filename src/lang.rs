@@ -1,0 +1,85 @@
+//! The words in every language. `words.tsv` has one line per text: Swedish, which the code uses, and then the others.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// In the order of the settings. English is first, because that is what a new user gets.
+pub const LANGUAGES: [(&str, &str); 4] = [("en", "English"), ("sv", "Svenska"), ("de", "Deutsch"), ("es", "Español")];
+const SWEDISH: usize = 1;
+
+static CHOSEN: AtomicUsize = AtomicUsize::new(0);
+
+pub fn choose(language: usize) {
+    CHOSEN.store(language, Ordering::Relaxed);
+}
+
+/// The text in the chosen language, or as it is if nobody has translated it.
+pub fn t(text: &str) -> &str {
+    let column = match CHOSEN.load(Ordering::Relaxed) {
+        SWEDISH => return text,
+        0 => 0,
+        other => other - 1,
+    };
+    words().get(text).map_or(text, |line| line[column])
+}
+
+/// The same for a text with a gap in it.
+pub fn fill(text: &str, what: impl std::fmt::Display) -> String {
+    t(text).replacen("{}", &what.to_string(), 1)
+}
+
+/// Days and months are written in capitals in the list. Only English and German keep the first one inside a sentence.
+pub fn inside(text: &str) -> String {
+    let small = t(text).to_lowercase();
+    if matches!(CHOSEN.load(Ordering::Relaxed), 0 | 2) { small[..1].to_uppercase() + &small[1..] } else { small }
+}
+
+fn words() -> &'static HashMap<&'static str, [&'static str; 3]> {
+    static WORDS: OnceLock<HashMap<&str, [&str; 3]>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut lines = HashMap::new();
+        for line in include_str!("words.tsv").lines() {
+            let line: &'static str = if line.contains("\\n") { line.replace("\\n", "\n").leak() } else { line };
+            let mut parts = line.split('\t');
+            if let (Some(key), Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next(), parts.next()) {
+                lines.insert(key, [a, b, c]);
+            }
+        }
+        lines
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_has_every_language() {
+        for (i, line) in include_str!("words.tsv").lines().enumerate() {
+            let parts: Vec<_> = line.split('\t').collect();
+            assert!(parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.matches("{}").count() == parts[0].matches("{}").count()), "line {}: {line}", i + 1);
+        }
+        // Texts with Swedish letters in the code that nobody has put in the list.
+        let sources = [include_str!("main.rs"), include_str!("view.rs"), include_str!("note.rs"), include_str!("lock.rs"), include_str!("net.rs"), include_str!("trust.rs"), include_str!("clean.rs"), include_str!("logic.rs"), include_str!("settings.rs"), include_str!("sys.rs")];
+        let mut missing = vec![];
+        for source in sources {
+            for line in source.split("#[cfg(test)]").next().unwrap().lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for text in line.split('"').skip(1).step_by(2).filter(|t| t.contains(['å', 'ä', 'ö', 'Å', 'Ä', 'Ö'])) {
+                    let text = text.replace("\\n", "\n");
+                    if !words().contains_key(text.as_str()) && !["Fråga", "Öppnar"].contains(&text.as_str()) && !text.starts_with("Glimt – ") && !text.starts_with("Skrivrutans") {
+                        missing.push(text);
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    #[test]
+    fn texts_are_translated() {
+        assert_eq!((t("Vila"), t("Spotify"), fill("Stäng {}", "Paint")), ("Sleep", "Spotify", "Close Paint".into()));
+        assert_eq!(inside("DECEMBER"), "December");
+        assert!(t("Ta bort Glimt?") == "Remove Glimt?" && words().keys().any(|k| k.contains("\n\n")));
+    }
+}

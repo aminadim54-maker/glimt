@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
 use crate::draw::{Align, Color, Gfx, Picture, rect, white};
+use crate::lang::{self, t};
 use crate::logic::{COLOURS, SOFT, Spring, State};
 use crate::{sys, view, wallpaper};
 
@@ -60,7 +61,7 @@ fn paint(g: &Gfx, clock: &str, date: &str) {
     let pill = rect(WIDE / 2.0 - 150.0, HIGH - 70.0, 300.0, 42.0);
     g.glass(pill, 21.0);
     g.symbol("\u{E72E}", rect(pill.left + 12.0, pill.top, 30.0, 42.0), 14.0, crate::draw::tone(g.light, 1.0));
-    g.text("Tryck på en tangent för att logga in", rect(pill.left + 42.0, pill.top, 246.0, 42.0), 13.5, 500, Align::Left, white(0.95));
+    g.text(t("Tryck på en tangent för att logga in"), rect(pill.left + 42.0, pill.top, 246.0, 42.0), 13.5, 500, Align::Left, white(0.95));
 }
 
 /// Shows it until somebody touches the computer. A trial run does not lock anything.
@@ -77,6 +78,7 @@ fn show(folder: &Path) -> Result<()> {
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let state = std::fs::read(folder.join("state.txt")).map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| State::new());
+        lang::choose(state.language);
         let scene = wallpaper::SCENES.iter().position(|name| *name == state.wallpaper).unwrap_or(0);
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtLock"), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() });

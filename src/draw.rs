@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+use windows::Win32::UI::WindowsAndMessaging::{HICON, ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -192,7 +192,50 @@ impl Gfx {
         }
     }
 
+    pub fn picture_from_icon(&self, icon: HICON, size: u32) -> Result<Picture> {
+        let source = unsafe { self.images.CreateBitmapFromHICON(icon)? };
+        self.cover(&source, size, size)
+    }
+
     /// The same picture in another size.
+    /// The icon as a thick piece lit from above: its own shape in a darker colour underneath, a bright upper edge and a shaded lower one.
+    pub fn deep(&self, icon: &Picture) -> Result<Picture> {
+        let size = icon.width as usize;
+        let thick = (size / 9).max(2);
+        let small = size - thick;
+        let face = self.resized(icon, small as u32, small as u32)?;
+        let at = |x: isize, y: isize| -> [f32; 4] {
+            if x < 0 || y < 0 || x >= small as isize || y >= small as isize {
+                return [0.0; 4];
+            }
+            let i = (y as usize * small + x as usize) * 4;
+            std::array::from_fn(|k| face.pixels[i + k] as f32)
+        };
+        let (left, reach) = ((thick / 2) as isize, (size as isize / 14).max(1));
+        let mut pixels = vec![0u8; size * size * 4];
+        for (i, pixel) in pixels.chunks_mut(4).enumerate() {
+            let (x, y) = ((i % size) as isize - left, (i / size) as isize);
+            let mut out = [0f32; 4];
+            for down in (0..=thick as isize).rev() {
+                let mut p = at(x, y - down);
+                if down > 0 {
+                    let dark = 0.34 + 0.22 * (1.0 - down as f32 / thick as f32);
+                    (0..3).for_each(|k| p[k] *= dark);
+                } else {
+                    // How much the edge leans towards the light decides how bright it is.
+                    let lean = (at(x, y + reach)[3] - at(x, y - reach)[3] + 0.5 * (at(x + reach, y)[3] - at(x - reach, y)[3])) / 255.0;
+                    let fall = 1.0 - y as f32 / small as f32;
+                    let (bright, shine) = (0.84 + 0.26 * fall + 0.20 * lean.min(0.0), p[3] * (0.46 * lean.max(0.0) + 0.10 * fall * fall));
+                    (0..3).for_each(|k| p[k] = (p[k] * bright + shine).min(p[3]));
+                }
+                let over = 1.0 - p[3] / 255.0;
+                (0..4).for_each(|k| out[k] = p[k] + out[k] * over);
+            }
+            (0..4).for_each(|k| pixel[k] = out[k].round().clamp(0.0, 255.0) as u8);
+        }
+        Ok(Picture { width: icon.width, height: icon.width, pixels })
+    }
+
     pub fn resized(&self, picture: &Picture, width: u32, height: u32) -> Result<Picture> {
         let source = unsafe { self.images.CreateBitmapFromMemory(picture.width, picture.height, &GUID_WICPixelFormat32bppPBGRA, picture.width * 4, &picture.pixels)? };
         self.cover(&source, width, height)
@@ -267,12 +310,49 @@ impl Gfx {
         _ = self.try_glass(r, radius);
     }
 
-    /// A bar that is a window to a blurred picture of `whole`.
-    pub fn bar(&self, shape: Rect, radius: f32, whole: Rect, above: &Picture) {
+    /// The blurred wallpaper, as if this place were a window to it.
+    pub fn frost(&self, r: Rect, radius: f32) {
+        if let Some(wallpaper) = &self.wallpaper {
+            let size = unsafe { wallpaper.GetSize() };
+            let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0, -self.origin.1);
+            if let Ok(brush) = self.picture_brush(wallpaper, place, 1.0) {
+                unsafe { self.target.FillRoundedRectangle(&round(r, radius.min((r.bottom - r.top) / 2.0)), &brush) };
+            }
+        }
+    }
+
+    /// A colour that changes from top to bottom. With `gloss` the upper half is brighter, with a sharp limit.
+    pub fn sheen(&self, r: Rect, radius: f32, top: Color, bottom: Color, gloss: bool) {
+        let radius = radius.min((r.bottom - r.top) / 2.0);
+        _ = (|| unsafe {
+            let shape = round(r, radius);
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: r.left, y: r.top }, endPoint: Vector2 { x: r.left, y: r.bottom } };
+            self.target.FillRoundedRectangle(&shape, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?);
+            if gloss {
+                self.clipped(Rect { bottom: (r.top + r.bottom) / 2.0, ..r }, || self.fill(r, radius, white(0.16)));
+            }
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    /// Turns what `paint` draws around a point.
+    pub fn tilted(&self, degrees: f32, x: f32, y: f32, paint: impl FnOnce()) {
+        let turn = Matrix3x2::rotation_around(degrees, Vector2 { x, y }) * Matrix3x2::translation(self.offset.0, self.offset.1);
+        unsafe { self.target.SetTransform(&turn) };
+        paint();
+        self.reset_transform();
+    }
+
+    /// A window to a blurred picture of `whole`.
+    pub fn mirror(&self, shape: Rect, radius: f32, whole: Rect, above: &Picture) {
         let place = Matrix3x2::scale((whole.right - whole.left) / above.width as f32, (whole.bottom - whole.top) / above.height as f32);
         if let Ok(brush) = self.bitmap(above).and_then(|above| self.picture_brush(&above, place, 1.0)) {
             unsafe { self.target.FillRoundedRectangle(&round(shape, radius), &brush) };
         }
+    }
+
+    /// Glimt's own bar, on top of that picture.
+    pub fn bar(&self, shape: Rect, radius: f32) {
         self.fill(shape, radius, Color { r: 0.06, g: 0.07, b: 0.09, a: (0.62 * self.tint).clamp(0.54, 0.80) }); // the symbols have to show on a white page too
         self.outline(rect(shape.left + 0.5, shape.top + 0.5, shape.right - shape.left - 1.0, shape.bottom - shape.top - 1.0), (radius - 0.5).max(0.0), tone(self.light, 0.26), 1.0);
     }
@@ -287,11 +367,7 @@ impl Gfx {
         let (shape, middle) = (round(r, radius), (r.left + r.right) / 2.0);
         let half = (r.right - r.left) / 2.0;
         unsafe {
-            if let Some(wallpaper) = &self.wallpaper {
-                let size = wallpaper.GetSize();
-                let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0, -self.origin.1);
-                self.target.FillRoundedRectangle(&shape, &self.picture_brush(wallpaper, place, 1.0)?);
-            }
+            self.frost(r, radius);
             let tint = self.target.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: middle, y: r.top }, endPoint: Vector2 { x: middle, y: r.bottom } },
                 None,

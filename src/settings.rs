@@ -160,7 +160,7 @@ fn age(minutes: i64) -> String {
     match minutes {
         ..1 => NOW.into(),
         1..60 => format!("{minutes} min"),
-        60..1440 => format!("{} tim", minutes / 60),
+        60..1440 => format!("{} h", minutes / 60),
         _ => format!("{} d", minutes / 1440),
     }
 }
@@ -539,6 +539,6 @@ mod tests {
         println!("wifi {:?}, bluetooth {:?}, notifications allowed {} ({})", report.wifi, report.bluetooth, report.allowed, report.notices.len());
         println!("may switch radios: {:?}", Radio::RequestAccessAsync().and_then(|r| r.join()));
         may_shut_down().unwrap();
-        assert_eq!([age(0), age(59), age(61), age(3000)], ["nu", "59 min", "1 tim", "2 d"]);
+        assert_eq!([age(0), age(59), age(61), age(3000)], ["nu", "59 min", "1 h", "2 d"]);
     }
 }

@@ -8,6 +8,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{HSTRING, Result};
 
+use crate::lang::{fill, t};
 use crate::logic::{UNWANTED, unwanted};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -37,7 +38,7 @@ pub fn start(window: HWND, message: u32, shared: Shared, remove: Vec<Package>) {
         let results: Vec<_> = remove.into_iter().map(|app| (self::remove(&app.full_name), app)).collect();
         *shared.lock().unwrap() = match find() {
             Ok(found) => Report { message: summary(&results, &found), found },
-            Err(error) => Report { found: vec![], message: format!("Kunde inte läsa listan över appar: {}", error.message()) },
+            Err(error) => Report { found: vec![], message: fill("Kunde inte läsa listan över appar: {}", error.message()) },
         };
         _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
     });
@@ -68,13 +69,13 @@ fn summary(results: &[(Result<()>, Package)], left: &[Package]) -> String {
     let (failed, removed): (Vec<_>, Vec<_>) = results.iter().partition(|(result, app)| result.is_err() || left.iter().any(|l| l.full_name == app.full_name));
     let mut parts = vec![];
     if !removed.is_empty() {
-        parts.push(format!("{} borttagna.", removed.len()));
+        parts.push(fill("{} borttagna.", removed.len()));
     }
     if let Some((result, app)) = failed.first() {
         let reason = result.as_ref().err().map(|e| e.message()).unwrap_or_default();
         let reason = reason.lines().next().unwrap_or_default();
-        let others = if failed.len() > 1 { format!(" och {} till", failed.len() - 1) } else { String::new() };
-        parts.push(format!("Kunde inte ta bort {}{others}. {reason}", app.name));
+        let others = if failed.len() > 1 { fill(" och {} till", failed.len() - 1) } else { String::new() };
+        parts.push(format!("{}{others}. {reason}", fill("Kunde inte ta bort {}", t(app.name))));
     }
     parts.join(" ")
 }
@@ -95,8 +96,8 @@ mod tests {
     fn only_what_is_gone_counts_as_removed() {
         let app = |name: &'static str| Package { order: 0, name, loss: "", full_name: name.into() };
         assert_eq!(summary(&[], &[app("A")]), "");
-        assert_eq!(summary(&[(Ok(()), app("A")), (Ok(()), app("B"))], &[app("C")]), "2 borttagna.");
-        assert!(summary(&[(Ok(()), app("A"))], &[app("A")]).starts_with("Kunde inte ta bort A."), "Windows said yes but it is still there");
-        assert!(summary(&[(Ok(()), app("A")), (Err(E_FAIL.into()), app("B")), (Err(E_FAIL.into()), app("C"))], &[]).starts_with("1 borttagna. Kunde inte ta bort B och 1 till."));
+        assert_eq!(summary(&[(Ok(()), app("A")), (Ok(()), app("B"))], &[app("C")]), "2 removed.");
+        assert!(summary(&[(Ok(()), app("A"))], &[app("A")]).starts_with("Could not remove A."), "Windows said yes but it is still there");
+        assert!(summary(&[(Ok(()), app("A")), (Err(E_FAIL.into()), app("B")), (Err(E_FAIL.into()), app("C"))], &[]).starts_with("1 removed. Could not remove B and 1 more."));
     }
 }

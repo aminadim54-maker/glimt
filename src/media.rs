@@ -66,6 +66,9 @@ impl Song {
 pub type Shared = Arc<Mutex<Option<Song>>>;
 
 /// Posts `message` to `window` every time the song changes.
+/// The island keeps a paused song this long.
+const PAUSE: Duration = Duration::from_secs(120);
+
 pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
     let (sender, commands) = channel();
     let shared = Shared::default();
@@ -74,6 +77,8 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|m| m.join()).ok();
         let mut last: Option<Song> = None;
+        // A song that has been paused for long is not playing any more.
+        let mut heard: Option<Instant> = None;
         // The session that tells when it changes. It stops as soon as it is let go.
         let mut watched: Option<(String, GlobalSystemMediaTransportControlsSession)> = None;
         // A player needs a moment for a command, so it is watched closely until then.
@@ -81,7 +86,7 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
         loop {
             let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
             let source = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|id| id.to_string_lossy());
-            if last.is_none() || watched.as_ref().map(|w| &w.0) != source.as_ref() {
+            if watched.as_ref().map(|w| &w.0) != source.as_ref() {
                 watched = source.zip(session.clone());
                 if let Some((_, session)) = &watched {
                     let (playback, words, time) = (wake.clone(), wake.clone(), wake.clone());
@@ -100,6 +105,10 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
                 }
             }
             let song = session.as_ref().and_then(|s| read(s, last.as_ref()).ok()).filter(|s| !s.title.is_empty()); // some programs say that they play, but nothing more
+            if song.as_ref().is_some_and(|s| s.playing) {
+                heard = Some(Instant::now());
+            }
+            let song = song.filter(|_| heard.is_some_and(|at| at.elapsed() < PAUSE));
             // The island has already shown what was asked for, so afterwards it always hears how it went.
             let answer = settled.take_if(|until| *until <= Instant::now()).is_some();
             let same = match (&song, &last) {

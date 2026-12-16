@@ -107,7 +107,7 @@ pub fn launch(path: &str) {
     unsafe {
         let result = ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
         if result.0 as isize <= 32 && GetLastError() != ERROR_CANCELLED {
-            let text = format!("Kunde inte öppna {}.", display_name(path));
+            let text = crate::lang::fill("Kunde inte öppna {}.", display_name(path));
             MessageBoxW(None, &HSTRING::from(text), w!("Glimt"), MB_ICONWARNING);
         }
     }

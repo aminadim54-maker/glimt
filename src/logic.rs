@@ -187,6 +187,8 @@ pub type Feel = (f32, f32);
 pub const SOFT: Feel = (300.0, 29.0);
 pub const LIVELY: Feel = (420.0, 25.0);
 pub const QUICK: Feel = (900.0, 62.0);
+/// Swings for a while.
+pub const LOOSE: Feel = (260.0, 6.0);
 
 impl Spring {
     pub fn resting(at: f32) -> Self {
@@ -258,6 +260,18 @@ pub struct State {
     pub place: usize,
     pub still: bool,
     pub no_field: bool,
+    /// The dock stays in full screen too, as a bar from edge to edge.
+    pub full_dock: bool,
+    /// A square behind what the pointer is at in the dock, instead of a circle.
+    pub square: bool,
+    /// Place in `look::LOOKS`.
+    pub look: usize,
+    /// What an icon does when the pointer comes to it: grow, bounce, swing, rise like in macOS, or nothing.
+    pub play: usize,
+    /// Icons with thickness and light.
+    pub deep: bool,
+    /// Place in `lang::LANGUAGES`.
+    pub language: usize,
     pub no_game_island: bool,
     /// Notifications are not shown in the island.
     pub no_news: bool,
@@ -282,7 +296,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -308,6 +322,12 @@ impl State {
                 "still" => state.still = true,
                 "place" => state.place = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "no_field" => state.no_field = true,
+                "full_dock" => state.full_dock = true,
+                "language" => state.language = crate::lang::LANGUAGES.iter().position(|l| l.0 == rest).unwrap_or(0),
+                "look" => state.look = crate::look::LOOKS.iter().position(|l| l.name == rest).unwrap_or(0),
+                "play" => state.play = rest.parse().unwrap_or(0).min(4),
+                "deep" => state.deep = true,
+                "square" => state.square = true,
                 "no_game_island" => state.no_game_island = true,
                 "no_news" => state.no_news = true,
                 "no_work" => state.no_work = true,
@@ -351,7 +371,7 @@ impl State {
         for name in &self.hidden {
             text += &format!("hidden {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -362,6 +382,8 @@ impl State {
         for (word, value) in [("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place)] {
             text += &format!("{word} {value}\n");
         }
+        text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
+        text += &format!("language {}\n", crate::lang::LANGUAGES[self.language].0);
         for (id, values) in &self.before {
             let values: Vec<String> = values.iter().map(|v| v.map_or("-".into(), |v| v.to_string())).collect();
             text += &format!("before {id} {}\n", values.join(" "));
@@ -465,7 +487,7 @@ mod tests {
         state.hidden.insert("Fokus".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
         (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 2, true, true, true, true, true, true, true, true, true);
-        state.place = 2;
+        (state.place, state.square, state.language, state.look, state.play, state.deep) = (2, true, 2, 13, 3, true);
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);

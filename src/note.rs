@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Result, w};
 
 use crate::draw::{Align, Color, Gfx, Rect, contains, rect, tone, white};
+use crate::lang::{fill, t};
 
 // ---------- text files ----------
 
@@ -179,15 +180,15 @@ pub fn open(path: &Path, home: bool, corner: Option<(i32, i32)>, size: Option<(i
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let too_large = std::fs::metadata(path).is_ok_and(|m| m.len() > LARGEST);
     let contents = match std::fs::read(path) {
-        _ if too_large => Err(format!("{name} är för stor för att öppnas här.")),
-        Ok(bytes) => decode(&bytes).ok_or(format!("{name} är ingen textfil.")),
+        _ if too_large => Err(fill("{} är för stor för att öppnas här.", &name)),
+        Ok(bytes) => decode(&bytes).ok_or(fill("{} är ingen textfil.", &name)),
         Err(error) if home && error.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), NEW)),
-        Err(error) => Err(format!("Kunde inte öppna {name}.\n{error}")),
+        Err(error) => Err(format!("{}\n{error}", fill("Kunde inte öppna {}.", &name))),
     };
     let (text, format) = match contents {
         Ok(contents) => contents,
         Err(text) => {
-            crate::tell("Öppna textfil", text);
+            crate::tell(t("Öppna textfil"), text);
             return Ok(());
         }
     };
@@ -239,7 +240,7 @@ fn number([r, g, b]: crate::logic::Rgb) -> COLORREF {
 }
 
 fn title(name: &str, home: bool) -> String {
-    if home { "Anteckning".into() } else { name.into() }
+    if home { t("Anteckning").into() } else { name.into() }
 }
 
 /// Also forgets what could be undone, because that belonged to another text.
@@ -282,7 +283,7 @@ fn save(window: HWND, overwrite: bool) -> bool {
     let Some((edit, path, format, saved)) = note(window, |n| (n.edit, n.path.clone(), n.format, n.saved)) else { return false };
     if !overwrite && changed(&path).is_some() && changed(&path) != saved {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        crate::ask_about_note(window, format!("Skriva över {name}?"), "Ett annat program har ändrat filen sedan du öppnade den. Sparar du nu försvinner de ändringarna.", "Skriv över", "", Then::Overwrite);
+        crate::ask_about_note(window, fill("Skriva över {}?", &name), t("Ett annat program har ändrat filen sedan du öppnade den. Sparar du nu försvinner de ändringarna."), t("Skriv över"), "", Then::Overwrite);
         return false;
     }
     let result = write(&path, &encode(&text_of(edit), format));
@@ -290,8 +291,8 @@ fn save(window: HWND, overwrite: bool) -> bool {
         unsafe { SendMessageW(edit, EM_SETMODIFY, Some(WPARAM(0)), Some(LPARAM(0))) };
     }
     note(window, |n| match &result {
-        Ok(()) => (n.saved, n.modified, n.message) = (changed(&path), false, "Sparad".into()),
-        Err(error) => n.message = format!("Kunde inte spara: {error}"),
+        Ok(()) => (n.saved, n.modified, n.message) = (changed(&path), false, t("Sparad").into()),
+        Err(error) => n.message = fill("Kunde inte spara: {}", &error),
     });
     refresh(window);
     result.is_ok()
@@ -341,7 +342,7 @@ fn close(window: HWND) {
         _ = unsafe { DestroyWindow(window) };
     } else if !home || note(window, |n| n.message.starts_with("Kunde inte")) == Some(true) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        crate::ask_about_note(window, format!("Spara ändringarna i {name}?"), "Annars försvinner det du har skrivit sedan du sparade senast.", "Spara", "Spara inte", Then::SaveAndClose);
+        crate::ask_about_note(window, fill("Spara ändringarna i {}?", &name), t("Annars försvinner det du har skrivit sedan du sparade senast."), t("Spara"), t("Spara inte"), Then::SaveAndClose);
     }
 }
 
@@ -430,9 +431,9 @@ fn paint(g: &Gfx, width: f32, height: f32, look: &Look) {
         g.fill(area, 9.0, if strong { tone(g.light, 1.0) } else { white(if pointed { 0.16 } else if quiet { 0.0 } else { 0.07 }) });
         let color = if strong { Color { r: 0.05, g: 0.06, b: 0.09, a: 1.0 } } else { white(0.95) };
         match button {
-            Button::Open => g.text("Öppna…", area, 13.0, 600, Align::Center, color),
-            Button::Save => g.text("Spara", area, 13.0, 600, Align::Center, color),
-            Button::SaveAs => g.text("Spara som…", area, 13.0, 600, Align::Center, color),
+            Button::Open => g.text(t("Öppna…"), area, 13.0, 600, Align::Center, color),
+            Button::Save => g.text(t("Spara"), area, 13.0, 600, Align::Center, color),
+            Button::SaveAs => g.text(t("Spara som…"), area, 13.0, 600, Align::Center, color),
             Button::Larger => g.symbol(if look.large { "\u{E923}" } else { "\u{E922}" }, area, 11.0, color),
             Button::Close => g.symbol("\u{E711}", area, 11.0, color),
         }
