@@ -1,0 +1,1630 @@
+//! What every part of Glimt shows and where it can be clicked.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, SYSTEMTIME};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+
+use crate::ai::Work;
+use crate::clean::Package;
+use crate::draw::*;
+use crate::logic::*;
+use crate::media::{Command, Song};
+use crate::settings::{Notice, Power, Report};
+use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Status};
+use crate::sys;
+use crate::wallpaper::SCENES;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Dock,
+    Island,
+    Computer,
+    Month,
+    Focus,
+    Note,
+    Trail,
+    Search,
+    Clean,
+    Mixer,
+    Notices,
+    Settings,
+    Menu,
+    Ask,
+    Splash,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 15] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    /// Opened when needed, never at the start.
+    pub fn is_panel(self) -> bool {
+        self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
+    }
+
+    /// Closes by itself when the user goes on with something else.
+    pub fn is_popup(self) -> bool {
+        matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Menu | Kind::Ask)
+    }
+
+    pub const WIDGETS: [Kind; 5] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Dock => "Docka",
+            Kind::Island => "Ö",
+            Kind::Computer => "Dator",
+            Kind::Month => "Kalender",
+            Kind::Focus => "Fokus",
+            Kind::Note => "Anteckning",
+            Kind::Trail => "Ljusspåret",
+            Kind::Search => "Sök",
+            Kind::Clean => "Rensa appar",
+            Kind::Mixer => "Ljud",
+            Kind::Notices => "Aviseringar",
+            Kind::Settings => "Inställningar",
+            Kind::Menu => "Meny",
+            Kind::Ask => "Fråga",
+            Kind::Splash => "Öppnar",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Search,
+    Item(usize),
+    Notices,
+    Installed,
+    Result(usize),
+    Mixer,
+    Mute(usize),
+    Level(usize),
+    Wifi,
+    Bluetooth,
+    Networks,
+    Notice(usize),
+    Dismiss(usize),
+    DismissAll,
+    AllowNotices,
+    Tick(usize),
+    RemoveTicked,
+    OtherPrograms,
+    Close(Kind),
+    ShowParts,
+    Media(Command),
+    FocusToggle,
+    FocusStart(u64),
+    OpenNote,
+    Trail,
+    Power(Power),
+    Settings,
+    Clean,
+    Quit,
+    /// The program that the menu was opened for.
+    CloseProgram,
+    Pin(bool),
+    /// Choose an own icon, or take back the old one.
+    Icon(bool),
+    Yes,
+    No,
+    /// The third answer, such as to throw the changes away.
+    Other,
+    Set(Setting),
+}
+
+/// What can be changed in the settings.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Setting {
+    Tab(usize),
+    Colour(usize),
+    Glass(usize),
+    Dock(usize),
+    /// 0 for none.
+    Wallpaper(usize),
+    Still,
+    Field,
+    Part(Kind),
+    GameIsland,
+    Work,
+    PauseTrail,
+    ClearTrail,
+    Taskbar,
+    Theme,
+    Tweak(usize),
+    LockPicture(bool),
+    /// The dock moves aside for windows.
+    /// 0 hides the dock, 1 lets it move aside and 2 keeps it.
+    Aside(usize),
+    OpenText,
+    OwnLock,
+    TryLock,
+    RemoveGlimt,
+    Apps,
+    DesktopIcons,
+    Start,
+}
+
+pub type Hits = Vec<(Rect, Action)>;
+
+/// One program in the dock.
+pub struct Item {
+    /// What to open when it is not running: a shortcut or a program.
+    pub launch: String,
+    pub program: String,
+    pub name: String,
+    pub icon: Option<ID2D1Bitmap>,
+    /// For the Start panel and for growing under the pointer.
+    pub big: Option<ID2D1Bitmap>,
+    pub pinned: bool,
+    /// Its open windows, frontmost first.
+    pub windows: Vec<HWND>,
+    /// 0 at rest, 1 lifted by the pointer.
+    pub lift: Spring,
+}
+
+/// One program in the Start menu of Windows.
+pub struct Program {
+    pub name: String,
+    pub target: String,
+    pub icon: Option<Picture>,
+}
+
+pub struct Found {
+    pub name: String,
+    pub target: String,
+    pub icon: Option<ID2D1Bitmap>,
+    /// Shown instead of an icon.
+    pub symbol: &'static str,
+}
+
+#[derive(Default)]
+pub struct Search {
+    pub query: String,
+    /// With nothing typed: the pinned programs first and then all of them, as a grid.
+    pub results: Vec<Found>,
+    pub chosen: usize,
+    pub pins: usize,
+    /// First visible row of all the programs.
+    pub scroll: usize,
+}
+
+/// A question that has to be answered before anything happens.
+pub struct Ask {
+    pub title: String,
+    pub text: String,
+    /// What the yes button says. Empty while there is nothing to agree to.
+    pub yes: &'static str,
+    /// A third button, or empty.
+    pub other: &'static str,
+}
+
+/// The tile that shows that a program is on its way.
+pub struct Splash {
+    pub icon: Option<ID2D1Bitmap>,
+    pub name: String,
+    /// Where it starts, in pixels on the screen.
+    pub from: (f32, f32),
+    /// 0 at the start, 1 in the middle of the screen.
+    pub t: Spring,
+    pub since: Instant,
+    /// The window in use when it began.
+    pub front: HWND,
+}
+
+/// One row in the mixer.
+pub struct Channel {
+    pub sound: Sound,
+    pub name: String,
+    pub icon: Option<ID2D1Bitmap>,
+}
+
+/// The panel for removing preinstalled apps.
+#[derive(Default)]
+pub struct Clean {
+    pub found: Vec<Package>,
+    pub ticked: BTreeSet<usize>,
+    pub message: String,
+    /// Looking or removing.
+    pub busy: bool,
+}
+
+pub struct FocusTimer {
+    pub length: Duration,
+    pub left: Duration,
+    /// Set while running.
+    pub end: Option<Instant>,
+}
+
+pub struct App {
+    pub state: State,
+    pub now: SYSTEMTIME,
+    pub items: Vec<Item>,
+    /// The window the user is working in.
+    pub front: HWND,
+    pub status: Status,
+    /// Width of the screen.
+    pub room: f32,
+    pub search: Search,
+    pub clean: Clean,
+    pub mixer: Vec<Channel>,
+    /// Radios and notifications. None until Windows has answered.
+    pub outside: Option<Report>,
+    /// Symbol, text and action of each row.
+    pub menu: Vec<(&'static str, String, Action)>,
+    pub ask: Option<Ask>,
+    pub splash: Option<Splash>,
+    pub tab: usize,
+    pub tweaks: [bool; TWEAKS.len()],
+    pub lock_note: &'static str,
+    /// There is an earlier lock screen picture to go back to.
+    pub lock_back: bool,
+    pub own_lock: bool,
+    pub opens_text: bool,
+    /// The dock lies on a bar of its own instead of on glass.
+    pub on_bar: bool,
+    pub starts: bool,
+    /// Small pictures of the wallpapers, while the settings have been used.
+    pub scenes: Vec<ID2D1Bitmap>,
+    /// Another wallpaper program is running.
+    pub other_wallpaper: bool,
+    /// The last window in use that belongs to a program in the dock.
+    pub used: HWND,
+    pub work: Work,
+    pub work_since: Option<Instant>,
+    /// Shows for a moment that the work is done.
+    pub work_done: Option<(&'static str, Instant)>,
+    /// Moves the dots.
+    pub beat: usize,
+    /// Claude and Codex.
+    pub work_icons: [Option<ID2D1Bitmap>; 2],
+    /// Width of the closed island right now.
+    pub pill: f32,
+    /// 0 = closed island, 1 = fully open.
+    pub open: f32,
+    pub song: Option<Song>,
+    pub cover: Option<ID2D1Bitmap>,
+    pub focus: FocusTimer,
+    pub cpu: f32,
+    pub ram: f32,
+    pub note: String,
+    pub trail_bar: Option<usize>,
+    /// The pointer, in the coordinates of the part it is over.
+    pub pointer: Option<(Kind, f32, f32)>,
+    /// The button that the keyboard has reached.
+    pub keyboard: Option<(Kind, usize)>,
+    looks: HashMap<String, (String, Color)>,
+}
+
+/// Space around the glass for its shadow.
+pub const SIDE: f32 = 24.0;
+pub const TOP: f32 = 12.0;
+const CARD: f32 = 200.0;
+/// Room above the dock for the name of the program under the pointer.
+pub const DOCK_TOP: f32 = 38.0;
+pub const DOCK: f32 = 44.0;
+pub const STEP: f32 = 44.0;
+const ICON: f32 = 26.0;
+/// Under the pointer.
+const LIFTED: f32 = 33.0;
+const FIELD: f32 = 168.0;
+const ROW: f32 = 44.0;
+const SEARCH: f32 = 608.0;
+pub const COLUMNS: usize = 6;
+const GRID_ROWS: usize = 3;
+const TILE: f32 = 86.0;
+pub const BIG: f32 = 40.0;
+const NOTICE: f32 = 64.0;
+// shortcut: the six newest notifications, the rest appear as those are cleared
+const NOTICES: usize = 6;
+const MENU: f32 = 236.0;
+const LINE: f32 = 36.0;
+const ASK: f32 = 440.0;
+const SETTINGS: (f32, f32) = (800.0, 492.0);
+const SETTING: f32 = 52.0;
+pub const SPLASH: f32 = 150.0;
+pub const DOCK_SIZES: [f32; 3] = [0.85, 1.0, 1.2];
+pub const TINTS: [f32; 3] = [0.72, 1.0, 1.28];
+/// On top of the light and on white.
+const INK: Color = Color { r: 0.05, g: 0.06, b: 0.09, a: 1.0 };
+const CLEAN: f32 = 760.0;
+const MIXER: f32 = 360.0;
+const CHANNEL: f32 = 52.0;
+// shortcut: the first eight programs with sound, add scrolling if more play at once
+const CHANNELS: usize = 9;
+/// As many as fit on a small screen.
+// shortcut: two columns show 24 apps and the rest appear as those are removed, add scrolling if someone has more
+const CLEAN_ROWS: usize = 12;
+const ISLAND: (f32, f32) = (96.0, 460.0);
+const BAR: f32 = 4.0;
+
+/// In capitals so that `capitalised` can write them the way they are needed.
+const WEEKDAYS: [&str; 7] = ["SÖNDAG", "MÅNDAG", "TISDAG", "ONSDAG", "TORSDAG", "FREDAG", "LÖRDAG"];
+const MONTHS: [&str; 12] = ["JANUARI", "FEBRUARI", "MARS", "APRIL", "MAJ", "JUNI", "JULI", "AUGUSTI", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DECEMBER"];
+
+impl App {
+    pub fn new(state: State, now: SYSTEMTIME) -> Self {
+        let length = Duration::from_secs(25 * 60);
+        App {
+            state,
+            now,
+            items: vec![],
+            front: HWND::default(),
+            status: Status::default(),
+            room: 1600.0,
+            search: Search::default(),
+            clean: Clean::default(),
+            mixer: vec![],
+            outside: None,
+            menu: vec![],
+            ask: None,
+            splash: None,
+            tab: 0,
+            tweaks: Default::default(),
+            lock_note: "",
+            lock_back: false,
+            own_lock: false,
+            opens_text: false,
+            on_bar: false,
+            starts: false,
+            scenes: vec![],
+            other_wallpaper: false,
+            used: HWND::default(),
+            work: Work::default(),
+            work_since: None,
+            work_done: None,
+            beat: 0,
+            work_icons: [None, None],
+            pill: ISLAND.0,
+            open: 0.0,
+            song: None,
+            cover: None,
+            focus: FocusTimer { length, left: length, end: None },
+            cpu: 0.0,
+            ram: 0.0,
+            note: String::new(),
+            trail_bar: None,
+            pointer: None,
+            keyboard: None,
+            looks: HashMap::new(),
+        }
+    }
+
+    pub fn icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
+        if let Some(own) = self.state.icons.get(path).filter(|own| std::path::Path::new(own).exists()) {
+            let picture = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"].iter().any(|end| own.to_lowercase().ends_with(end));
+            let loaded = if picture { g.picture_from_file(own, size as u32, size as u32) } else { sys::icon(own, size as i32) };
+            if let Some(icon) = loaded.and_then(|picture| g.bitmap(&picture)).ok() {
+                return Some(icon);
+            }
+        }
+        // The large picture made smaller is sharper than what the shell makes of an odd size such as 31.
+        let picture = sys::icon(path, 256).and_then(|large| g.resized(&large, size as u32, size as u32)).or_else(|_| sys::icon(path, 48)).ok()?;
+        g.bitmap(&picture).ok()
+    }
+
+    /// Puts the pinned programs in the dock. The running ones are added by `set_windows`.
+    pub fn load_pins(&mut self, g: &Gfx, scale: f32) {
+        let pins = self.state.pins.clone().unwrap_or_else(sys::pinned_apps);
+        self.items = pins.into_iter().map(|path| self.item(g, scale, path, true)).collect();
+    }
+
+    fn item(&self, g: &Gfx, scale: f32, launch: String, pinned: bool) -> Item {
+        let shortcut = launch.to_lowercase().ends_with(".lnk");
+        // The shortcut to File Explorer points to a place instead of a program.
+        let program = if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { launch.clone() };
+        let name = if shortcut { std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { sys::display_name(&launch) };
+        Item { icon: self.icon(g, &launch, (ICON * scale).round()), big: self.icon(g, &launch, (LIFTED * scale).round()), launch, program, name, pinned, windows: vec![], lift: Spring::default() }
+    }
+
+    /// Returns true if the dock looks different.
+    pub fn set_windows(&mut self, g: &Gfx, scale: f32, windows: &[(HWND, String)], front: HWND) -> bool {
+        let mut changed = std::mem::replace(&mut self.front, front) != front;
+        for (_, program) in windows {
+            if !self.items.iter().any(|i| i.program.eq_ignore_ascii_case(program)) {
+                let item = self.item(g, scale, program.clone(), false);
+                self.items.push(item);
+            }
+        }
+        for item in &mut self.items {
+            let open: Vec<HWND> = windows.iter().filter(|(_, p)| p.eq_ignore_ascii_case(&item.program)).map(|w| w.0).collect();
+            changed |= open.len() != item.windows.len();
+            item.windows = open;
+        }
+        self.items.retain(|i| i.pinned || !i.windows.is_empty());
+        if self.items.iter().any(|i| i.windows.contains(&front)) {
+            self.used = front;
+        }
+        changed
+    }
+
+    /// How many programs fit between the search field and the status symbols.
+    // shortcut: programs that do not fit are left out, add an overflow list if docks get that full
+    fn shown_items(&self) -> usize {
+        if self.state.no_apps {
+            return 0;
+        }
+        self.items.len().min(((self.room - 520.0) / STEP).max(1.0) as usize)
+    }
+
+    pub fn find(&mut self, g: &Gfx, programs: &[Program]) {
+        let query = self.search.query.trim().to_string();
+        let found = |p: &Program| Found { name: p.name.clone(), target: p.target.clone(), icon: p.icon.as_ref().and_then(|i| g.bitmap(i).ok()), symbol: "\u{E7C3}" };
+        let search = &mut self.search;
+        search.chosen = 0;
+        if query.is_empty() {
+            search.results = self.items.iter().filter(|i| i.pinned).take(2 * COLUMNS).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
+            search.pins = search.results.len();
+            search.results.extend(programs.iter().map(found));
+            return;
+        }
+        let mut ranked: Vec<_> = programs.iter().enumerate().filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
+        ranked.sort();
+        search.results = ranked.into_iter().take(6).map(|(_, _, i)| found(&programs[i])).collect();
+        let address = encoded(&query);
+        search.results.push(Found { name: format!("Sök efter filer: {query}"), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
+        search.results.push(Found { name: format!("Sök på webben: {query}"), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
+        (search.pins, search.scroll) = (0, 0);
+    }
+
+    pub fn is_grid(&self) -> bool {
+        self.search.query.trim().is_empty()
+    }
+
+    /// Row and column in the grid.
+    fn cell(&self, i: usize) -> (usize, usize) {
+        let pins = self.search.pins;
+        if i < pins { (i / COLUMNS, i % COLUMNS) } else { (pins.div_ceil(COLUMNS) + (i - pins) / COLUMNS, (i - pins) % COLUMNS) }
+    }
+
+    /// Moves the choice by rows or by single places, and scrolls to it.
+    pub fn choose(&mut self, rows: isize, places: isize) {
+        let (count, here) = (self.search.results.len(), self.search.chosen);
+        let chosen = if rows != 0 && self.is_grid() {
+            let (row, column) = self.cell(here);
+            let wanted = row as isize + rows;
+            (0..count).filter(|&i| self.cell(i).0 as isize == wanted && self.cell(i).1 <= column).max().unwrap_or(here)
+        } else {
+            here.saturating_add_signed(rows + places).min(count.saturating_sub(1))
+        };
+        self.search.chosen = chosen;
+        if let Some(row) = chosen.checked_sub(self.search.pins).map(|i| i / COLUMNS) {
+            self.search.scroll = self.search.scroll.clamp((row + 1).saturating_sub(GRID_ROWS), row);
+        }
+    }
+
+    /// Returns true if it moved.
+    pub fn scroll(&mut self, rows: isize) -> bool {
+        let last = (self.search.results.len() - self.search.pins).div_ceil(COLUMNS).saturating_sub(GRID_ROWS);
+        let scroll = self.search.scroll.saturating_add_signed(rows).min(last);
+        self.is_grid() && std::mem::replace(&mut self.search.scroll, scroll) != scroll
+    }
+
+    /// Returns true if the mixer looks different.
+    pub fn set_sounds(&mut self, g: &Gfx, scale: f32, sounds: Vec<Sound>) -> bool {
+        if sounds.len() == self.mixer.len() && sounds.iter().all(|s| self.mixer.iter().any(|c| c.sound == *s)) {
+            return false;
+        }
+        let mut old = std::mem::take(&mut self.mixer);
+        let mut mixer: Vec<Channel> = sounds
+            .into_iter()
+            .map(|sound| match old.iter().position(|c| c.sound.program == sound.program) {
+                Some(i) => Channel { sound, ..old.swap_remove(i) },
+                None => {
+                    let (name, icon) = match sound.program.as_str() {
+                        MASTER => ("Allt ljud".into(), None),
+                        SYSTEM_SOUNDS => ("Systemljud".into(), None),
+                        path => (sys::display_name(path), self.icon(g, path, (24.0 * scale).round())),
+                    };
+                    Channel { sound, name, icon }
+                }
+            })
+            .collect();
+        // The loudspeaker first, Windows' own sounds last and the programs by name between them.
+        mixer.sort_by_key(|c| (c.sound.program != MASTER, c.sound.program == SYSTEM_SOUNDS, c.name.to_lowercase()));
+        self.mixer = mixer;
+        true
+    }
+
+    pub fn set_song(&mut self, g: &Gfx, song: Option<Song>) {
+        self.cover = song.as_ref().filter(|s| !s.cover.is_empty()).and_then(|s| g.bitmap(&g.picture_from_bytes(&s.cover, 64, 64).ok()?).ok());
+        self.song = song;
+    }
+
+    pub fn size(&self, kind: Kind) -> (f32, f32) {
+        let card = |height: f32| (CARD + 2.0 * SIDE, TOP + height + SIDE);
+        match kind {
+            Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + DOCK + 2.0),
+            Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.pin_area() + 26.0 + GRID_ROWS as f32 * TILE + 52.0 + SIDE),
+            Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
+            Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
+            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.tiles() + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + SIDE),
+            Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
+            Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
+            Kind::Menu => (MENU + 2.0 * SIDE, TOP + 12.0 + self.menu.len() as f32 * LINE + SIDE),
+            Kind::Ask => {
+                // About 58 letters fit on a line.
+                let lines: usize = self.ask.iter().flat_map(|a| a.text.lines()).map(|line| line.chars().count() / 58 + 1).sum();
+                (ASK + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
+            }
+            Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
+            Kind::Island => (ISLAND.1 + 40.0, 66.0),
+            Kind::Computer => card(196.0),
+            Kind::Month => card(206.0),
+            Kind::Focus => card(190.0),
+            Kind::Note => card(160.0),
+            Kind::Trail => (BARS as f32 * BAR + 40.0 + 2.0 * SIDE, TOP + 108.0 + SIDE),
+        }
+    }
+
+    // ---------- Ljusspåret ----------
+
+    pub fn day_and_minute(&self) -> (u32, usize) {
+        let n = &self.now;
+        (n.wYear as u32 * 10000 + n.wMonth as u32 * 100 + n.wDay as u32, n.wHour as usize * 60 + n.wMinute as usize)
+    }
+
+    pub fn bars(&self) -> Vec<Bar> {
+        let (day, minute) = self.day_and_minute();
+        self.state.trail.bars(day, minute)
+    }
+
+    pub fn trail_program(&self) -> Option<String> {
+        Some(self.state.trail.apps[self.bars()[self.trail_bar?].app?].clone())
+    }
+
+    /// Names and colours of the programs in the trail, looked up once each.
+    pub fn look_up_programs(&mut self) {
+        for path in &self.state.trail.apps {
+            if !self.looks.contains_key(path) {
+                let color = sys::icon(path, 32).map(|picture| main_color(&picture.pixels)).unwrap_or(white(0.7));
+                self.looks.insert(path.clone(), (sys::display_name(path), color));
+            }
+        }
+    }
+
+    // ---------- parts ----------
+
+    pub fn paint(&self, g: &Gfx, kind: Kind) -> Hits {
+        let mut hits = match kind {
+            Kind::Dock => self.dock(g),
+            Kind::Island => self.island(g),
+            Kind::Computer => self.computer(g),
+            Kind::Month => self.month(g),
+            Kind::Focus => self.focus_timer(g),
+            Kind::Note => self.note(g),
+            Kind::Trail => self.trail(g),
+            Kind::Search => self.search_panel(g),
+            Kind::Clean => self.clean_panel(g),
+            Kind::Mixer => self.mixer_panel(g),
+            Kind::Notices => self.notices_panel(g),
+            Kind::Settings => self.settings_panel(g),
+            Kind::Menu => self.menu_panel(g),
+            Kind::Ask => self.ask_panel(g),
+            Kind::Splash => self.splash(g),
+        };
+        if let Some((at, index)) = self.keyboard
+            && at == kind
+            && let Some((r, _)) = hits.get(index)
+        {
+            g.outline(*r, 8.0, white(0.95), 2.0);
+        }
+        hits.shrink_to_fit();
+        hits
+    }
+
+    fn pointed(&self, kind: Kind, r: &Rect) -> bool {
+        self.pointer.is_some_and(|(at, x, y)| at == kind && contains(r, x, y))
+    }
+
+    fn card(&self, g: &Gfx, kind: Kind) -> Rect {
+        let (width, height) = self.size(kind);
+        g.glass(rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE), 20.0);
+        rect(SIDE + 18.0, TOP + 14.0, width - 2.0 * SIDE - 36.0, height - TOP - SIDE - 28.0)
+    }
+
+    /// A button with a text or a symbol. One without an action is grey.
+    #[allow(clippy::too_many_arguments)]
+    fn button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, area: Rect, text: &str, strong: bool, action: Option<Action>) {
+        let on = action.is_some();
+        let fill = if strong && on { tone(g.light, 1.0) } else { white(if on && self.pointed(kind, &area) { 0.16 } else { 0.07 }) };
+        g.fill(area, 9.0, fill);
+        let color = if strong && on { INK } else { white(if on { 0.95 } else { 0.4 }) };
+        // Symbols have their place in a part of Unicode that no text uses.
+        if text.starts_with(|c| ('\u{E000}'..'\u{F8FF}').contains(&c)) { g.symbol(text, area, 11.0, color) } else { g.text(text, area, 13.0, 600, Align::Center, color) }
+        hits.extend(action.map(|a| (area, a)));
+    }
+
+    fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
+        self.button(g, kind, hits, rect(r.right - 28.0, r.top - 4.0, 28.0, 28.0), "\u{E711}", false, Some(Action::Close(kind)));
+    }
+
+    fn heading(&self, g: &Gfx, r: Rect, text: &str) {
+        g.text(text, rect(r.left, r.top, r.right - r.left, 18.0), 13.0, 600, Align::Left, white(0.95));
+    }
+
+    fn status_width(&self) -> f32 {
+        if self.status.battery.is_some() { 112.0 } else { 68.0 }
+    }
+
+    fn field(&self) -> f32 {
+        if self.state.no_field { 0.0 } else { FIELD }
+    }
+
+    fn dock_width(&self) -> f32 {
+        6.0 + 38.0 + self.field() + 12.0 + self.shown_items() as f32 * STEP + 12.0 + self.status_width() + 34.0 + 6.0
+    }
+
+    fn dock(&self, g: &Gfx) -> Hits {
+        let (width, _) = self.size(Kind::Dock);
+        let whole = rect(SIDE, DOCK_TOP, width - 2.0 * SIDE, DOCK);
+        // Windows only gives Glimt clicks where something has been painted.
+        if self.on_bar { g.fill(whole, 0.0, white(0.006)) } else { g.glass(whole, 14.0) }
+        let mut hits = vec![];
+        let mut label: Option<(f32, &str)> = None;
+        let mut x = SIDE + 6.0;
+        let mut button = |x: &mut f32, wide: f32, action: Action, name: Option<&'static str>| {
+            let area = rect(*x, DOCK_TOP + 4.0, wide, DOCK - 8.0);
+            *x += wide;
+            if self.pointed(Kind::Dock, &area) {
+                g.fill(area, 9.0, white(0.10));
+            }
+            if self.pointed(Kind::Dock, &area) || self.keyboard == Some((Kind::Dock, hits.len())) {
+                label = name.map(|n| ((area.left + area.right) / 2.0, n)).or(label);
+            }
+            hits.push((area, action));
+            area
+        };
+
+        let start = button(&mut x, 38.0, Action::Search, Some("Start"));
+        for (dx, dy) in [(0.0, 0.0), (8.5, 0.0), (0.0, 8.5), (8.5, 8.5)] {
+            g.fill(rect(start.left + 11.0 + dx, start.top + 10.0 + dy, 7.5, 7.5), 1.5, tone(g.light, 1.0));
+        }
+        x += 4.0;
+        if !self.state.no_field {
+            let field = button(&mut x, FIELD, Action::Search, None);
+            g.fill(field, 9.0, white(0.07));
+            g.symbol("\u{E721}", rect(field.left + 6.0, field.top, 24.0, 36.0), 13.0, white(0.7));
+            g.text("Sök", rect(field.left + 34.0, field.top, 100.0, 36.0), 13.0, 400, Align::Left, white(0.7));
+        }
+        x += 8.0;
+
+        for (i, item) in self.items.iter().enumerate().take(self.shown_items()) {
+            let area = button(&mut x, STEP, Action::Item(i), None);
+            let active = item.windows.contains(&self.front);
+            let middle = (area.left + area.right) / 2.0;
+            let tile = rect(area.left + 2.0, area.top, STEP - 4.0, 36.0);
+            if active {
+                g.fill(tile, 9.0, white(0.09));
+            }
+            // Grows upwards under the pointer. Above 1 it is hopping, because its program has just been started.
+            let lift = item.lift.at;
+            let wide = ICON + (LIFTED - ICON) * lift.clamp(0.0, 1.0);
+            let place = if lift == 0.0 { rect((middle - ICON / 2.0).round(), area.top + 4.0, ICON, ICON) } else { rect(middle - wide / 2.0, area.top + 4.0 + ICON - wide - 2.0 * lift - 26.0 * (lift - 1.0).max(0.0), wide, wide) };
+            match if lift == 0.0 { &item.icon } else { &item.big } {
+                Some(icon) => g.icon(icon, place),
+                None => g.symbol("\u{E7C3}", place, 18.0, white(0.9)),
+            }
+            if !item.windows.is_empty() {
+                let wide = if active { 16.0 } else { 5.0 };
+                g.fill(rect(middle - wide / 2.0, area.bottom - 3.0, wide, 3.0), 1.5, if active { tone(g.light, 1.0) } else { white(0.55) });
+            }
+        }
+        x += 12.0;
+
+        let network = button(&mut x, 34.0, Action::Mixer, Some("Snabbval"));
+        g.symbol(if self.status.online { "\u{E774}" } else { "\u{E783}" }, network, 15.0, white(0.9));
+        let speaker = button(&mut x, 34.0, Action::Mixer, Some("Ljud"));
+        let sound = match self.status.volume {
+            None | Some(0) => "\u{E74F}",
+            Some(1..=33) => "\u{E993}",
+            Some(34..=66) => "\u{E994}",
+            Some(_) => "\u{E995}",
+        };
+        g.symbol(sound, speaker, 15.0, white(0.9));
+        if let Some((percent, charging)) = self.status.battery {
+            let color = if charging || percent > 20 { white(0.9) } else { Color { r: 1.0, g: 0.5, b: 0.45, a: 1.0 } };
+            let place = button(&mut x, 44.0, Action::Mixer, Some("Batteri"));
+            g.text(&format!("{percent}%"), place, 12.5, 500, Align::Center, color);
+        }
+        let bell = button(&mut x, 34.0, Action::Notices, Some("Aviseringar"));
+        g.symbol("\u{EA8F}", bell, 15.0, white(0.9));
+
+        // Names of programs, looked up here because they live as long as the list itself.
+        for (area, action) in &hits {
+            if let Action::Item(i) = action
+                && (self.pointed(Kind::Dock, area) || self.keyboard.is_some_and(|(k, n)| k == Kind::Dock && hits.get(n).is_some_and(|h| h.1 == *action)))
+            {
+                label = Some(((area.left + area.right) / 2.0, &self.items[*i].name));
+            }
+        }
+        if let Some((middle, name)) = label {
+            let wide = (name.chars().count() as f32 * 7.2 + 24.0).min(width - 8.0);
+            let r = rect((middle - wide / 2.0).clamp(4.0, width - wide - 4.0), 4.0, wide, 26.0);
+            g.fill(r, 8.0, Color { r: 0.075, g: 0.085, b: 0.11, a: 0.94 });
+            g.text(name, rect(r.left + 8.0, r.top, wide - 16.0, 26.0), 12.0, 500, Align::Center, white(1.0));
+        }
+        hits
+    }
+
+    fn search_panel(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Search);
+        let search = &self.search;
+        let field = rect(r.left - 4.0, r.top - 2.0, r.right - r.left + 8.0, 44.0);
+        g.fill(field, 12.0, white(0.08));
+        g.symbol("\u{E721}", rect(field.left + 8.0, field.top, 28.0, 44.0), 16.0, tone(g.light, 1.0));
+        let text = rect(field.left + 44.0, field.top, field.right - field.left - 56.0, 44.0);
+        if search.query.is_empty() {
+            g.text("Sök program, filer och webben", text, 16.0, 400, Align::Left, white(0.55));
+        } else {
+            g.text(&format!("{}|", search.query), text, 16.0, 400, Align::Left, white(1.0));
+        }
+        if self.is_grid() {
+            return self.grid(g, field, r);
+        }
+        let mut hits = vec![];
+        for (i, found) in search.results.iter().enumerate() {
+            let row = rect(field.left, field.bottom + 8.0 + i as f32 * ROW, field.right - field.left, ROW);
+            if i == search.chosen || self.pointed(Kind::Search, &row) {
+                g.fill(rect(row.left, row.top + 1.0, row.right - row.left, ROW - 2.0), 10.0, white(if i == search.chosen { 0.11 } else { 0.06 }));
+            }
+            let place = rect(row.left + 9.0, row.top + 8.0, 28.0, 28.0);
+            match &found.icon {
+                Some(icon) => g.picture(icon, place, 0.0, 1.0),
+                None => g.symbol(found.symbol, place, 16.0, white(0.85)),
+            }
+            g.text(&found.name, rect(row.left + 48.0, row.top, row.right - row.left - 60.0, ROW), 14.0, 400, Align::Left, white(0.97));
+            hits.push((row, Action::Result(i)));
+        }
+        hits
+    }
+
+    /// Height of the pinned programs with their heading.
+    fn pin_area(&self) -> f32 {
+        if self.search.pins == 0 { 0.0 } else { 26.0 + self.search.pins.div_ceil(COLUMNS) as f32 * TILE }
+    }
+
+    fn grid(&self, g: &Gfx, field: Rect, r: Rect) -> Hits {
+        let search = &self.search;
+        let mut hits = vec![];
+        let (pins_top, all_top) = (field.bottom + 34.0, field.bottom + 34.0 + self.pin_area());
+        let title = |text: &str, top: f32| g.text(text, rect(r.left + 4.0, top - 24.0, 300.0, 18.0), 12.5, 600, Align::Left, white(0.75));
+        if search.pins > 0 {
+            title("Fästa", pins_top);
+        }
+        title("Alla program", all_top);
+        let wide = (field.right - field.left) / COLUMNS as f32;
+        for (i, found) in search.results.iter().enumerate() {
+            let (top, place) = if i < search.pins {
+                (pins_top, i)
+            } else if let Some(place) = (i - search.pins).checked_sub(search.scroll * COLUMNS).filter(|p| *p < GRID_ROWS * COLUMNS) {
+                (all_top, place)
+            } else {
+                continue;
+            };
+            let tile = rect(field.left + (place % COLUMNS) as f32 * wide + 1.0, top + (place / COLUMNS) as f32 * TILE, wide - 2.0, TILE - 2.0);
+            if i == search.chosen || self.pointed(Kind::Search, &tile) {
+                g.fill(tile, 12.0, white(if i == search.chosen { 0.11 } else { 0.07 }));
+            }
+            let middle = (tile.left + tile.right) / 2.0;
+            let icon = rect((middle - BIG / 2.0).round(), tile.top + 10.0, BIG, BIG);
+            match &found.icon {
+                Some(picture) => g.picture(picture, icon, 0.0, 1.0),
+                None => g.symbol(found.symbol, icon, 22.0, white(0.6)),
+            }
+            g.text(&found.name, rect(tile.left + 5.0, tile.top + 56.0, wide - 12.0, 20.0), 12.0, 400, Align::Center, white(0.92));
+            hits.push((tile, Action::Result(i)));
+        }
+        let rows = (search.results.len() - search.pins).div_ceil(COLUMNS);
+        if rows > GRID_ROWS {
+            let track = GRID_ROWS as f32 * TILE - 8.0;
+            let (high, step) = (track * GRID_ROWS as f32 / rows as f32, track / rows as f32);
+            g.fill(rect(r.right + 8.0, all_top + 4.0 + step * search.scroll as f32, 3.0, high), 1.5, white(0.35));
+        }
+        let foot = r.bottom - 32.0;
+        self.button(g, Kind::Search, &mut hits, rect(r.left, foot, 116.0, 32.0), "Inställningar", false, Some(Action::Settings));
+        let mut x = r.right;
+        for (text, wide, power) in [("Stäng av", 84.0, Power::Off), ("Starta om", 90.0, Power::Restart), ("Vila", 58.0, Power::Sleep), ("Lås", 54.0, Power::Lock)] {
+            self.button(g, Kind::Search, &mut hits, rect(x - wide, foot, wide, 32.0), text, false, Some(Action::Power(power)));
+            x -= wide + 8.0;
+        }
+        hits
+    }
+
+    /// Room for the radio switches, if the computer has any.
+    fn tiles(&self) -> f32 {
+        if self.outside.as_ref().is_some_and(|o| o.wifi.is_some() || o.bluetooth.is_some()) { 62.0 } else { 0.0 }
+    }
+
+    fn notices(&self) -> &[Notice] {
+        self.outside.as_ref().map_or(&[], |o| &o.notices)
+    }
+
+    fn notices_panel(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Notices);
+        self.heading(g, r, "Aviseringar");
+        let mut hits = vec![];
+        let body = rect(r.left, r.top + 30.0, r.right - r.left, NOTICE);
+        let info = |text: &str| g.text(text, rect(body.left, body.top, r.right - r.left, 34.0), 13.0, 400, Align::Center, white(0.65));
+        match &self.outside {
+            None => info("Hämtar…"),
+            Some(o) if !o.allowed => {
+                info("Windows låter inte Glimt läsa aviseringar");
+                self.button(g, Kind::Notices, &mut hits, rect((r.left + r.right) / 2.0 - 50.0, r.top + 68.0, 100.0, 28.0), "Tillåt…", false, Some(Action::AllowNotices));
+            }
+            Some(o) if o.notices.is_empty() => info("Inget nytt"),
+            Some(_) => self.button(g, Kind::Notices, &mut hits, rect(r.right - 128.0, r.top - 4.0, 92.0, 28.0), "Rensa alla", false, Some(Action::DismissAll)),
+        }
+        self.close_button(g, Kind::Notices, &mut hits, r);
+        for (i, notice) in self.notices().iter().enumerate().take(NOTICES) {
+            let row = rect(r.left - 6.0, body.top + i as f32 * NOTICE, r.right - r.left + 12.0, NOTICE - 6.0);
+            g.fill(row, 11.0, white(if self.pointed(Kind::Notices, &row) { 0.12 } else { 0.06 }));
+            let line = |top: f32, size: f32, weight: i32, text: &str, alpha: f32| g.text(text, rect(row.left + 12.0, row.top + top, row.right - row.left - 48.0, 17.0), size, weight, Align::Left, white(alpha));
+            line(4.0, 11.5, 400, &if notice.app.is_empty() { notice.age.clone() } else { format!("{} · {}", notice.app, notice.age) }, 0.65);
+            line(20.0, 13.0, 600, &notice.title, 0.97);
+            line(37.0, 12.0, 400, &notice.text, 0.8);
+            self.button(g, Kind::Notices, &mut hits, rect(row.right - 32.0, row.top + 8.0, 24.0, 24.0), "\u{E711}", false, Some(Action::Dismiss(i)));
+            if !notice.target.is_empty() {
+                hits.push((row, Action::Notice(i)));
+            }
+        }
+        hits
+    }
+
+    fn menu_panel(&self, g: &Gfx) -> Hits {
+        let (width, height) = self.size(Kind::Menu);
+        g.glass(rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE), 14.0);
+        let mut hits = vec![];
+        for (i, (symbol, text, action)) in self.menu.iter().enumerate() {
+            let row = rect(SIDE + 6.0, TOP + 6.0 + i as f32 * LINE, MENU - 12.0, LINE);
+            if self.pointed(Kind::Menu, &row) {
+                g.fill(row, 9.0, white(0.12));
+            }
+            g.symbol(symbol, rect(row.left + 6.0, row.top, 28.0, LINE), 14.0, tone(g.light, 1.0));
+            g.text(text, rect(row.left + 42.0, row.top, MENU - 62.0, LINE), 13.5, 400, Align::Left, white(0.97));
+            hits.push((row, *action));
+        }
+        hits
+    }
+
+    fn ask_panel(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Ask);
+        let mut hits = vec![];
+        let Some(ask) = &self.ask else { return hits };
+        let wide = r.right - r.left;
+        g.text(&ask.title, rect(r.left, r.top, wide, 26.0), 18.0, 600, Align::Left, white(1.0));
+        g.text(&ask.text, rect(r.left, r.top + 34.0, wide, r.bottom - r.top - 78.0), 13.0, 400, Align::Page, white(0.85));
+        let foot = r.bottom - 34.0;
+        // The careful answer comes first, so that is the one the keyboard stands on.
+        let (left, text) = if ask.yes.is_empty() { (r.right - 110.0, "OK") } else { (r.right - 262.0, "Avbryt") };
+        self.button(g, Kind::Ask, &mut hits, rect(left, foot, 110.0, 34.0), text, false, Some(Action::No));
+        if !ask.yes.is_empty() {
+            self.button(g, Kind::Ask, &mut hits, rect(r.right - 142.0, foot, 142.0, 34.0), ask.yes, true, Some(Action::Yes));
+        }
+        if !ask.other.is_empty() {
+            self.button(g, Kind::Ask, &mut hits, rect(r.left, foot, 120.0, 34.0), ask.other, false, Some(Action::Other));
+        }
+        hits
+    }
+
+    fn splash(&self, g: &Gfx) -> Hits {
+        let Some(splash) = &self.splash else { return vec![] };
+        let t = splash.t.at;
+        let (middle_x, middle_y) = (SIDE + SPLASH / 2.0, TOP + SPLASH / 2.0);
+        let wide = ICON + 8.0 + (SPLASH - ICON - 8.0) * t;
+        g.glass(rect(middle_x - wide / 2.0, middle_y - wide / 2.0, wide, wide), 9.0 + 19.0 * t);
+        let icon = ICON + (72.0 - ICON) * t;
+        let place = rect(middle_x - icon / 2.0, middle_y - icon / 2.0 - 10.0 * t, icon, icon);
+        match &splash.icon {
+            Some(picture) => g.picture(picture, place, 0.0, 1.0),
+            None => g.symbol("\u{E7C3}", place, icon * 0.6, white(0.9)),
+        }
+        let alpha = ((t - 0.7) / 0.3).clamp(0.0, 1.0);
+        if alpha > 0.0 {
+            g.text(&splash.name, rect(SIDE + 10.0, TOP + SPLASH - 32.0, SPLASH - 20.0, 20.0), 12.5, 500, Align::Center, white(0.95 * alpha));
+        }
+        vec![]
+    }
+
+    // ---------- settings ----------
+
+    fn settings_panel(&self, g: &Gfx) -> Hits {
+        const SIDEBAR: f32 = 176.0;
+        let r = self.card(g, Kind::Settings);
+        let mut hits = vec![];
+        g.text("Inställningar", rect(r.left, r.top - 2.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
+        for (i, (symbol, name)) in [("\u{E790}", "Utseende"), ("\u{E91B}", "Bakgrund"), ("\u{E80A}", "Delar"), ("\u{E770}", "Windows"), ("\u{E74D}", "Avinstallera")].into_iter().enumerate() {
+            let row = rect(r.left - 6.0, r.top + 44.0 + i as f32 * 42.0, SIDEBAR - 14.0, 38.0);
+            if self.tab == i || self.pointed(Kind::Settings, &row) {
+                g.fill(row, 10.0, white(if self.tab == i { 0.12 } else { 0.06 }));
+            }
+            g.symbol(symbol, rect(row.left + 6.0, row.top, 28.0, 38.0), 15.0, tone(g.light, 1.0));
+            g.text(name, rect(row.left + 42.0, row.top, 110.0, 38.0), 14.0, 500, Align::Left, white(0.97));
+            hits.push((row, Action::Set(Setting::Tab(i))));
+        }
+        self.button(g, Kind::Settings, &mut hits, rect(r.left, r.bottom - 34.0, SIDEBAR - 26.0, 34.0), "Avsluta Glimt", false, Some(Action::Quit));
+        self.close_button(g, Kind::Settings, &mut hits, r);
+
+        let (left, top) = (r.left + SIDEBAR, std::cell::Cell::new(r.top + 30.0));
+        let row = |name: &str, detail: &str| {
+            let area = rect(left, top.replace(top.get() + SETTING), r.right - left, SETTING);
+            g.fill(rect(left, area.bottom - 1.0, r.right - left, 1.0), 0.0, white(0.06));
+            if detail.is_empty() {
+                g.text(name, rect(left, area.top, 400.0, SETTING), 14.0, 500, Align::Left, white(0.97));
+            } else {
+                g.text(name, rect(left, area.top + 7.0, 400.0, 20.0), 14.0, 500, Align::Left, white(0.97));
+                g.text(detail, rect(left, area.top + 27.0, 400.0, 17.0), 11.5, 400, Align::Left, white(0.65));
+            }
+            area
+        };
+        let state = &self.state;
+        match self.tab {
+            0 => {
+                let area = row("Färg", "Följ dagens ljus eller välj en egen");
+                for i in 0..=COLOURS.len() {
+                    let dot = rect(area.right - 34.0 * (COLOURS.len() + 1 - i) as f32 + 6.0, area.top + 12.0, 28.0, 28.0);
+                    let color = if i == 0 { light_color(self.now.wHour as f32 + self.now.wMinute as f32 / 60.0) } else { COLOURS[i - 1] };
+                    g.fill(rect(dot.left + 4.0, dot.top + 4.0, 20.0, 20.0), 10.0, tone(color, 1.0));
+                    if i == 0 {
+                        g.symbol("\u{E706}", dot, 12.0, INK);
+                    }
+                    if state.colour == i || self.pointed(Kind::Settings, &dot) {
+                        g.outline(dot, 14.0, white(if state.colour == i { 1.0 } else { 0.4 }), 2.0);
+                    }
+                    hits.push((dot, Action::Set(Setting::Colour(i))));
+                }
+                let area = row("Glas", "");
+                self.choice(g, &mut hits, area, &["Klart", "Normalt", "Mörkt"], state.glass, Setting::Glass);
+                let area = row("Dockans storlek", "");
+                self.choice(g, &mut hits, area, &["Liten", "Normal", "Stor"], state.dock, Setting::Dock);
+                let detail = ["Kommer fram när musen är längst ner", "Flyttar sig för fönster, musen längst ner visar den", "En hel list som fönster aldrig täcker"];
+                let mode = if state.hide_dock { 0 } else if state.keep_dock { 2 } else { 1 };
+                let area = row("Visa dockan", detail[mode]);
+                self.choice(g, &mut hits, area, &["Göm", "Auto", "Alltid"], mode, Setting::Aside);
+                let area = row("Animationer", "Mjuka rörelser när appar och paneler öppnas");
+                self.switch(g, &mut hits, area, !state.still, Setting::Still);
+                let area = row("Sökfält i dockan", "");
+                self.switch(g, &mut hits, area, !state.no_field, Setting::Field);
+                let area = row("Appar i dockan", "Göm alla för en ren docka. Du når dem från Start");
+                self.switch(g, &mut hits, area, !state.no_apps, Setting::Apps);
+                let area = row("Ikoner på skrivbordet", "");
+                self.switch(g, &mut hits, area, !state.no_desktop_icons, Setting::DesktopIcons);
+            }
+            1 => {
+                let scene = SCENES.iter().position(|name| *name == state.wallpaper);
+                let area = row("Levande bakgrund", if self.other_wallpaper { "Väntar, ett annat program är igång" } else { "Rör musen eller klicka på skrivbordet, så svarar den" });
+                self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { 1 }));
+                let (gap, high) = (10.0, 106.0);
+                let wide = (r.right - left - 2.0 * gap) / 3.0;
+                for (i, name) in SCENES.iter().enumerate() {
+                    let card = rect(left + (i % 3) as f32 * (wide + gap), top.get() + gap + (i / 3) as f32 * (high + gap), wide, high);
+                    match self.scenes.get(i) {
+                        Some(picture) => g.picture(picture, card, 12.0, 1.0),
+                        None => g.fill(card, 12.0, white(0.08)),
+                    }
+                    let label = rect(card.left + 8.0, card.bottom - 30.0, name.chars().count() as f32 * 8.0 + 18.0, 22.0);
+                    g.fill(label, 11.0, Color { a: 0.55, ..Default::default() });
+                    g.text(name, label, 12.5, 600, Align::Center, white(1.0));
+                    if scene == Some(i) || self.pointed(Kind::Settings, &card) {
+                        g.outline(card, 12.0, if scene == Some(i) { tone(g.light, 1.0) } else { white(0.5) }, if scene == Some(i) { 3.0 } else { 1.5 });
+                    }
+                    hits.push((card, Action::Set(Setting::Wallpaper(i + 1))));
+                }
+                top.set(top.get() + 2.0 * (high + gap) + gap);
+                let area = row("Glimts låsskärm", "Levande. Visas när du trycker Lås i Start, och efter en stund utan dig");
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), "Prova", false, Some(Action::Set(Setting::TryLock)));
+                self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
+                let area = row("Win+L och när datorn startar", if self.lock_note.is_empty() { "Windows visar samma bild bakom sin egen klocka" } else { self.lock_note });
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 230.0, area.top + 10.0, 110.0, 32.0), "Glimts bild…", false, Some(Action::Set(Setting::LockPicture(true))));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), "Förra bilden", false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
+            }
+            2 => {
+                let on = |kind: Kind| !state.hidden.contains(kind.name());
+                let area = row("Ön", "Klocka, musik och programmet du använder");
+                self.switch(g, &mut hits, area, on(Kind::Island), Setting::Part(Kind::Island));
+                let area = row("Visa när AI tänker", "Claude Code och Codex. Glimt ser bara om de arbetar.");
+                self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
+                let area = row("Ön i spel", "Stäng av om du vill ha skärmen helt ren");
+                self.switch(g, &mut hits, area, !state.no_game_island, Setting::GameIsland);
+                // Two in a row, because they are small.
+                for pair in [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note].chunks(2) {
+                    let area = row(pair[0].name(), "");
+                    let middle = (area.left + area.right) / 2.0;
+                    self.switch(g, &mut hits, Rect { right: middle - 16.0, ..area }, on(pair[0]), Setting::Part(pair[0]));
+                    let right = Rect { left: middle + 16.0, ..area };
+                    g.text(pair[1].name(), right, 14.0, 500, Align::Left, white(0.97));
+                    self.switch(g, &mut hits, right, on(pair[1]), Setting::Part(pair[1]));
+                }
+                let area = row("Ljusspåret", "Visar vilka program du använt idag");
+                self.switch(g, &mut hits, area, on(Kind::Trail), Setting::Part(Kind::Trail));
+                let area = row("Pausa Ljusspåret", "");
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), "Rensa…", false, Some(Action::Set(Setting::ClearTrail)));
+                self.switch(g, &mut hits, area, state.paused, Setting::PauseTrail);
+                let area = row("Textfiler", "Visa Glimt under Öppna med i Utforskaren");
+                self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
+            }
+            3 => {
+                let area = row("Ersätt aktivitetsfältet", "Stäng av för att se Windows eget fält och dess små ikoner");
+                self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
+                let area = row("Samma tema på alla fönster", "Ram och namnlist i dagens ljus");
+                self.switch(g, &mut hits, area, !state.plain_windows, Setting::Theme);
+                for (i, tweak) in TWEAKS.iter().enumerate() {
+                    let area = row(tweak.name, tweak.detail);
+                    self.switch(g, &mut hits, area, self.tweaks[i], Setting::Tweak(i));
+                }
+                let area = row("Starta Glimt med datorn", "Glimt öppnas när du har loggat in");
+                self.switch(g, &mut hits, area, self.starts, Setting::Start);
+            }
+            _ => {
+                let area = row("Onödiga appar", "Se vad som följde med Windows och välj själv");
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), "Visa…", false, Some(Action::Clean));
+                let area = row("Alla program", "Öppnar listan i Windows, där du kan ta bort vilket som helst");
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), "Öppna…", false, Some(Action::Installed));
+                let area = row("Glimt", "Allt i Windows blir som innan du började med Glimt");
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), "Ta bort…", false, Some(Action::Set(Setting::RemoveGlimt)));
+            }
+        }
+        hits
+    }
+
+    fn switch(&self, g: &Gfx, hits: &mut Hits, area: Rect, on: bool, setting: Setting) {
+        let track = rect(area.right - 42.0, area.top + (SETTING - 24.0) / 2.0, 42.0, 24.0);
+        let bright = if self.pointed(Kind::Settings, &area) { 0.22 } else { 0.14 };
+        g.fill(track, 12.0, if on { tone(g.light, 1.0) } else { white(bright) });
+        g.fill(rect(if on { track.right - 21.0 } else { track.left + 3.0 }, track.top + 3.0, 18.0, 18.0), 9.0, if on { INK } else { white(0.85) });
+        hits.push((area, Action::Set(setting)));
+    }
+
+    fn choice(&self, g: &Gfx, hits: &mut Hits, area: Rect, names: &[&str], chosen: usize, setting: fn(usize) -> Setting) {
+        const WIDE: f32 = 78.0;
+        let left = area.right - names.len() as f32 * WIDE;
+        g.fill(rect(left, area.top + 9.0, area.right - left, 34.0), 11.0, white(0.07));
+        for (i, name) in names.iter().enumerate() {
+            let place = rect(left + i as f32 * WIDE + 2.0, area.top + 11.0, WIDE - 4.0, 30.0);
+            if i == chosen {
+                g.fill(place, 9.0, tone(g.light, 1.0));
+            } else if self.pointed(Kind::Settings, &place) {
+                g.fill(place, 9.0, white(0.10));
+            }
+            g.text(name, place, 12.5, 600, Align::Center, if i == chosen { INK } else { white(0.92) });
+            hits.push((place, Action::Set(setting(i))));
+        }
+    }
+
+    fn mixer_panel(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Mixer);
+        self.heading(g, r, "Snabbval");
+        let mut hits = vec![];
+        let tiles = self.tiles();
+        if tiles > 0.0 && let Some(outside) = &self.outside {
+            let wide = (r.right - r.left - 10.0) / 2.0;
+            let radios = [("\u{E701}", "Wi-Fi", outside.wifi, Action::Wifi), ("\u{E702}", "Bluetooth", outside.bluetooth, Action::Bluetooth)];
+            for (i, (symbol, name, on, action)) in radios.into_iter().filter(|radio| radio.2.is_some()).enumerate() {
+                let (on, tile) = (on == Some(true), rect(r.left + i as f32 * (wide + 10.0), r.top + 32.0, wide, 48.0));
+                g.fill(tile, 13.0, if on { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Mixer, &tile) { 0.16 } else { 0.08 }) });
+                let color = |alpha: f32| if on { Color { a: alpha, ..INK } } else { white(alpha) };
+                g.symbol(symbol, rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, color(1.0));
+                g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide - 50.0, 18.0), 13.0, 600, Align::Left, color(1.0));
+                g.text(if on { "På" } else { "Av" }, rect(tile.left + 44.0, tile.top + 24.0, wide - 50.0, 16.0), 11.5, 400, Align::Left, color(0.75));
+                hits.push((tile, action));
+            }
+        }
+        self.button(g, Kind::Mixer, &mut hits, rect(r.right - 120.0, r.top - 4.0, 84.0, 28.0), "Nätverk…", false, Some(Action::Networks));
+        self.close_button(g, Kind::Mixer, &mut hits, r);
+        let r = Rect { top: r.top + tiles, ..r };
+        if self.mixer.is_empty() {
+            g.text("Ingen ljudenhet hittades", rect(r.left, r.top + 26.0, r.right - r.left, CHANNEL), 14.0, 400, Align::Center, white(0.6));
+        }
+        for (i, channel) in self.mixer.iter().enumerate().take(CHANNELS) {
+            let Sound { level, muted, .. } = channel.sound;
+            let top = r.top + 28.0 + i as f32 * CHANNEL;
+            let alpha = if muted { 0.4 } else { 1.0 };
+            let mute = rect(r.left - 4.0, top + 6.0, 36.0, 36.0);
+            if self.pointed(Kind::Mixer, &mute) {
+                g.fill(mute, 9.0, white(0.10));
+            }
+            let place = rect(mute.left + 6.0, mute.top + 6.0, 24.0, 24.0);
+            match &channel.icon {
+                _ if muted => g.symbol("\u{E74F}", place, 16.0, white(0.6)),
+                Some(icon) => g.picture(icon, place, 0.0, 1.0),
+                None => g.symbol(if i == 0 { "\u{E995}" } else { "\u{E7F4}" }, place, 16.0, white(0.9)),
+            }
+            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - 92.0, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
+            g.text(&format!("{:.0}", level * 100.0), rect(r.right - 44.0, top + 4.0, 44.0, 18.0), 12.0, 500, Align::Right, white(0.75 * alpha));
+            let slider = rect(r.left + 42.0, top + 22.0, r.right - r.left - 42.0, 22.0);
+            let (middle, wide) = (slider.top + 11.0, slider.right - slider.left);
+            g.fill(rect(slider.left, middle - 2.0, wide, 4.0), 2.0, white(0.14));
+            g.fill(rect(slider.left, middle - 2.0, wide * level, 4.0), 2.0, tone(g.light, alpha));
+            let grip = if self.pointed(Kind::Mixer, &slider) { 8.0 } else { 6.5 };
+            g.fill(rect(slider.left + (wide * level).clamp(grip, wide - grip) - grip, middle - grip, 2.0 * grip, 2.0 * grip), grip, if muted { white(0.5) } else { white(1.0) });
+            hits.extend([(mute, Action::Mute(i)), (slider, Action::Level(i))]);
+        }
+        hits
+    }
+
+    fn clean_panel(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Clean);
+        let clean = &self.clean;
+        let wide = r.right - r.left;
+        g.text("Rensa onödiga appar", rect(r.left, r.top - 4.0, wide - 50.0, 30.0), 20.0, 600, Align::Left, white(1.0));
+        let info = if clean.busy {
+            "Arbetar…"
+        } else if !clean.message.is_empty() {
+            &clean.message
+        } else if clean.found.is_empty() {
+            "Inga kända onödiga appar hittades."
+        } else {
+            "Kryssa i det du inte använder. Inget tas bort förrän du har bekräftat."
+        };
+        g.text(info, rect(r.left, r.top + 26.0, wide - 50.0, 18.0), 12.5, 400, Align::Left, white(0.75));
+
+        let mut hits = vec![];
+        let foot = r.bottom - 34.0;
+        self.close_button(g, Kind::Clean, &mut hits, r);
+        self.button(g, Kind::Clean, &mut hits, rect(r.left, foot, 190.0, 34.0), "Andra program i Windows", false, Some(Action::OtherPrograms));
+        let count = clean.ticked.len();
+        let text = if count == 0 { "Ta bort".into() } else { format!("Ta bort {count}…") };
+        self.button(g, Kind::Clean, &mut hits, rect(r.right - 130.0, foot, 130.0, 34.0), &text, true, (count > 0 && !clean.busy).then_some(Action::RemoveTicked));
+
+        let column = (wide - 12.0) / 2.0;
+        for (i, app) in clean.found.iter().enumerate().take(2 * CLEAN_ROWS) {
+            let row = rect(r.left + (i % 2) as f32 * (column + 12.0), r.top + 54.0 + (i / 2) as f32 * ROW, column, ROW);
+            let ticked = clean.ticked.contains(&i);
+            let alpha = if clean.busy { 0.45 } else { 1.0 };
+            if ticked || self.pointed(Kind::Clean, &row) {
+                g.fill(rect(row.left, row.top + 1.0, column, ROW - 2.0), 10.0, white(if ticked { 0.11 } else { 0.06 }));
+            }
+            let tick = rect(row.left + 11.0, row.top + 12.0, 20.0, 20.0);
+            if ticked {
+                g.fill(tick, 6.0, tone(g.light, alpha));
+                g.symbol("\u{E73E}", tick, 12.0, INK);
+            } else {
+                g.outline(tick, 6.0, white(0.45 * alpha), 1.5);
+            }
+            g.text(app.name, rect(row.left + 44.0, row.top + 4.0, column - 54.0, 19.0), 14.0, 500, Align::Left, white(0.97 * alpha));
+            g.text(app.loss, rect(row.left + 44.0, row.top + 22.0, column - 54.0, 16.0), 11.5, 400, Align::Left, white(0.65 * alpha));
+            if !clean.busy {
+                hits.push((row, Action::Tick(i)));
+            }
+        }
+        hits
+    }
+
+    /// Width that the closed island wants: the clock, the program in use and any AI at work.
+    pub fn closed_pill(&self) -> f32 {
+        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 }
+    }
+
+    fn used_icon(&self) -> Option<&ID2D1Bitmap> {
+        self.items.iter().find(|i| i.windows.contains(&self.used))?.icon.as_ref()
+    }
+
+    /// Who works, or just finished, and whether it is still going on.
+    pub fn working(&self) -> Option<(&'static str, bool)> {
+        match self.work {
+            Work { claude: 1.., .. } => Some(("Claude", true)),
+            Work { codex: 1.., .. } => Some(("Codex", true)),
+            _ => self.work_done.map(|(name, _)| (name, false)),
+        }
+    }
+
+    fn island(&self, g: &Gfx) -> Hits {
+        let (full, _) = self.size(Kind::Island);
+        let (middle, shown) = (full / 2.0, self.open);
+        let width = self.pill + (ISLAND.1 - self.pill) * shown;
+        let pill = rect(middle - width / 2.0, 8.0, width, 38.0);
+        g.glass(pill, 19.0);
+        let mix = |closed: f32, open: f32| closed + (open - closed) * shown;
+        let (used, working) = (self.used_icon(), self.working());
+        let edge = middle - self.pill / 2.0;
+        let clock = rect(mix(edge + if used.is_some() { 24.0 } else { 0.0 }, middle - ISLAND.0 / 2.0), pill.top, ISLAND.0, 38.0);
+        g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, white(1.0));
+        let mut hits = vec![(clock, Action::ShowParts)];
+        if let Some(icon) = used.filter(|_| shown < 0.98) {
+            g.picture(icon, rect(edge + 11.0, pill.top + 9.0, 20.0, 20.0), 0.0, 1.0 - shown);
+        }
+        if let Some((name, busy)) = working {
+            let x = mix(clock.right - 12.0, middle + 49.0);
+            g.clipped(pill, || {
+                let place = rect(x, pill.top + 10.0, 18.0, 18.0);
+                match &self.work_icons[(name == "Codex") as usize] {
+                    Some(icon) => g.picture(icon, place, 4.0, 1.0),
+                    None => g.symbol("\u{E945}", place, 14.0, tone(g.light, 1.0)),
+                }
+                if busy {
+                    for i in 0..3 {
+                        let alpha = [1.0, 0.65, 0.35, 0.35][(self.beat + 3 - i) % 4];
+                        g.fill(rect(x + 25.0 + i as f32 * 8.0, pill.top + 17.0, 5.0, 5.0), 2.5, tone(g.light, alpha));
+                    }
+                } else {
+                    g.symbol("\u{E73E}", rect(x + 23.0, pill.top + 9.0, 20.0, 20.0), 13.0, tone(g.light, 1.0));
+                }
+            });
+        }
+        if shown < 0.02 {
+            return hits;
+        }
+
+        g.clipped(pill, || {
+            let left = middle - ISLAND.1 / 2.0;
+            if let Some(song) = &self.song {
+                let cover = rect(left + 7.0, pill.top + 6.0, 26.0, 26.0);
+                match &self.cover {
+                    Some(bitmap) => g.picture(bitmap, cover, 8.0, shown),
+                    None => g.symbol("\u{E8D6}", cover, 15.0, tone(g.light, shown)),
+                }
+                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, 132.0, h), size, weight, Align::Left, white(alpha * shown));
+                if song.artist.is_empty() {
+                    text(0.0, 38.0, 12.5, 600, &song.title, 1.0);
+                } else {
+                    text(4.0, 16.0, 12.0, 600, &song.title, 1.0);
+                    text(19.0, 15.0, 11.0, 400, &song.artist, 0.75);
+                }
+            } else {
+                let date = format!("{} {} {}", capitalised(WEEKDAYS[self.now.wDayOfWeek as usize % 7]), self.now.wDay, MONTHS[(self.now.wMonth as usize + 11) % 12].to_lowercase());
+                let text = match working {
+                    Some((name, true)) => {
+                        let jobs = self.work.claude + self.work.codex;
+                        let minutes = self.work_since.map_or(0, |t| t.elapsed().as_secs() / 60);
+                        format!("{name} tänker{}{}", if minutes > 0 { format!(" · {minutes} min") } else { String::new() }, if jobs > 1 { format!(" · {jobs} jobb") } else { String::new() })
+                    }
+                    Some((name, false)) => format!("{name} är klar"),
+                    None => date,
+                };
+                g.text(&text, rect(left + 18.0, pill.top, 164.0, 38.0), 13.0, 400, Align::Left, white(0.8 * shown));
+            }
+            let playing = self.song.as_ref().is_some_and(|s| s.playing);
+            for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
+                let r = rect(middle + ISLAND.1 / 2.0 - 126.0 + i as f32 * 39.0, pill.top + 3.0, 36.0, 32.0);
+                if self.pointed(Kind::Island, &r) {
+                    g.fill(r, 16.0, white(0.14));
+                }
+                g.symbol(symbol, r, 14.0, tone(g.light, shown));
+                if shown > 0.5 {
+                    hits.push((r, Action::Media(command)));
+                }
+            }
+        });
+        hits
+    }
+
+    fn computer(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Computer);
+        self.heading(g, r, &capitalised(WEEKDAYS[self.now.wDayOfWeek as usize % 7]));
+        g.text(&self.now.wDay.to_string(), rect(r.left - 2.0, r.top + 16.0, 160.0, 68.0), 52.0, 600, Align::Left, white(1.0));
+        for (x, value, name) in [(r.left + 37.0, self.cpu, "CPU"), (r.right - 37.0, self.ram, "RAM")] {
+            let y = r.bottom - 37.0;
+            g.ring(x, y, 33.0, value / 100.0);
+            g.text(&format!("{value:.0}%"), rect(x - 30.0, y - 18.0, 60.0, 22.0), 16.0, 600, Align::Center, white(1.0));
+            g.text(name, rect(x - 30.0, y + 2.0, 60.0, 16.0), 11.0, 400, Align::Center, white(0.75));
+        }
+        vec![]
+    }
+
+    fn month(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Month);
+        let n = &self.now;
+        self.heading(g, r, &capitalised(MONTHS[(n.wMonth as usize + 11) % 12]));
+        let cell = (r.right - r.left) / 7.0;
+        let place = |column: u16, row: u16| rect(r.left + column as f32 * cell, r.top + 22.0 + row as f32 * 22.0, cell, 22.0);
+        for (i, day) in ["M", "T", "O", "T", "F", "L", "S"].iter().enumerate() {
+            g.text(day, place(i as u16, 0), 11.0, 400, Align::Center, white(0.65));
+        }
+        let first = first_column(n.wDay, n.wDayOfWeek);
+        for day in 1..=days_in_month(n.wYear, n.wMonth) {
+            let at = first + day - 1;
+            let box_ = place(at % 7, 1 + at / 7);
+            let today = day == n.wDay;
+            if today {
+                g.fill(rect((box_.left + box_.right) / 2.0 - 11.0, box_.top, 22.0, 22.0), 11.0, tone(g.light, 1.0));
+            }
+            let color = if today { INK } else { white(0.95) };
+            g.text(&day.to_string(), box_, 12.0, if today { 700 } else { 400 }, Align::Center, color);
+        }
+        vec![]
+    }
+
+    fn focus_timer(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Focus);
+        let (x, y) = ((r.left + r.right) / 2.0, r.top + 60.0);
+        let seconds = self.focus.left.as_secs_f32().ceil() as u32;
+        g.ring(x, y, 54.0, self.focus.left.as_secs_f32() / self.focus.length.as_secs_f32());
+        g.text(&format!("{:02}:{:02}", seconds / 60, seconds % 60), rect(x - 50.0, y - 22.0, 100.0, 32.0), 24.0, 600, Align::Center, white(1.0));
+        let status = if self.focus.end.is_some() { "Pausa" } else if seconds == 0 { "Klar" } else { "Starta" };
+        g.text(status, rect(x - 50.0, y + 8.0, 100.0, 16.0), 11.0, 400, Align::Center, white(0.75));
+        let mut hits = vec![(rect(x - 57.0, y - 57.0, 114.0, 114.0), Action::FocusToggle)];
+        for (i, minutes) in [5u64, 15, 25, 50].into_iter().enumerate() {
+            let b = rect(r.left + i as f32 * 41.0, r.bottom - 26.0, 38.0, 26.0);
+            g.fill(b, 9.0, white(if self.pointed(Kind::Focus, &b) { 0.16 } else { 0.07 }));
+            g.text(&minutes.to_string(), b, 13.0, 500, Align::Center, white(0.95));
+            hits.push((b, Action::FocusStart(minutes)));
+        }
+        hits
+    }
+
+    fn note(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Note);
+        self.heading(g, r, "Anteckning");
+        let page = rect(r.left, r.top + 24.0, r.right - r.left, r.bottom - r.top - 24.0);
+        let empty = self.note.trim().is_empty();
+        g.text(if empty { "Klicka för att skriva" } else { &self.note }, page, 14.0, 400, Align::Page, white(if empty { 0.6 } else { 0.95 }));
+        vec![(page, Action::OpenNote)]
+    }
+
+    fn trail(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Trail);
+        self.heading(g, r, "Ljusspåret");
+        let bars = self.bars();
+        let chosen = self.trail_bar.filter(|&b| bars[b].app.is_some());
+        let (from, to) = chosen.map_or((0, BARS - 1), |b| stretch(&bars, b));
+        let info = match chosen.and_then(|b| bars[b].app) {
+            Some(app) => {
+                let (_, minute) = self.day_and_minute();
+                let start = |bar: usize| (minute / BAR_MINUTES + bar + 1 - BARS) * BAR_MINUTES;
+                let clock = |m: usize| format!("{:02}:{:02}", m / 60, m % 60);
+                let path = &self.state.trail.apps[app];
+                format!("{}–{}   {}", clock(start(from)), clock((start(to) + BAR_MINUTES).min(minute)), self.looks.get(path).map_or(path.as_str(), |l| &l.0))
+            }
+            None if self.state.paused => "Pausat".into(),
+            None => "Klicka på ljuset för att hoppa tillbaka".into(),
+        };
+        g.text(&info, rect(r.left + 100.0, r.top, r.right - r.left - 100.0, 18.0), 12.0, 400, Align::Right, white(0.85));
+
+        let area = rect(r.left, r.top + 28.0, BARS as f32 * BAR, 52.0);
+        let middle = area.top + 26.0;
+        for (i, bar) in bars.iter().enumerate() {
+            let x = area.left + i as f32 * BAR;
+            let Some(app) = bar.app else {
+                g.fill(rect(x, middle - 1.5, BAR - 1.0, 3.0), 1.5, white(0.18));
+                continue;
+            };
+            let height = 12.0 + 40.0 * bar.active as f32 / BAR_MINUTES as f32;
+            let mut color = self.looks.get(&self.state.trail.apps[app]).map_or(white(0.7), |l| l.1);
+            if !(from..=to).contains(&i) {
+                color.a *= 0.3;
+            }
+            g.fill(rect(x, middle - height / 2.0, BAR - 1.0, height), 1.5, color);
+        }
+        vec![(area, Action::Trail)]
+    }
+}
+
+/// The volume at a point on a slider.
+pub fn level_at(slider: &Rect, x: f32) -> f32 {
+    ((x - slider.left) / (slider.right - slider.left)).clamp(0.0, 1.0)
+}
+
+/// The bar under a point in the trail's clickable area.
+pub fn bar_at(area: &Rect, x: f32) -> usize {
+    (((x - area.left) / BAR).max(0.0) as usize).min(BARS - 1)
+}
+
+/// For example "Onsdag 16 december".
+pub fn long_date(now: &SYSTEMTIME) -> String {
+    format!("{} {} {}", capitalised(WEEKDAYS[now.wDayOfWeek as usize % 7]), now.wDay, MONTHS[(now.wMonth as usize).clamp(1, 12) - 1].to_lowercase())
+}
+
+fn capitalised(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().into_iter().chain(letters.flat_map(char::to_lowercase)).collect()
+}
+
+/// Average icon colour where vivid pixels count most, lifted so it stays visible on dark glass.
+fn main_color(pixels: &[u8]) -> Color {
+    let (mut total, mut weights) = ([0f32; 3], 0.001f32);
+    for p in pixels.chunks(4) {
+        let (low, high) = (p[..3].iter().min().unwrap(), p[..3].iter().max().unwrap());
+        let vivid = (high - low) as f32;
+        let weight = (vivid * vivid + 1.0) * p[3] as f32;
+        (0..3).for_each(|i| total[i] += p[2 - i] as f32 / 255.0 * weight);
+        weights += weight;
+    }
+    let mean = total.map(|t| t / weights);
+    let lift = (0.78 / mean.iter().cloned().fold(0.01, f32::max)).max(1.0);
+    tone(mean.map(|c| (c * lift).min(1.0)), 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+    /// Draws every part on the real wallpaper: glimt-preview.png now, glimt-ljus.png at three times of day.
+    #[test]
+    fn pictures() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 16, wDayOfWeek: 3, wHour: 16, wMinute: 42, ..Default::default() });
+        app.load_pins(&g, 1.0);
+        assert!(app.items.iter().all(|i| i.icon.is_some()), "every pinned program has an icon");
+        let pinned = app.items.len();
+        let open = |n: isize, path: &str| (HWND(n as _), path.to_string());
+        let windows = [open(1, r"C:\Windows\explorer.exe"), open(2, r"C:\Windows\regedit.exe"), open(3, r"C:\Windows\REGEDIT.exe")];
+        assert!(app.set_windows(&g, 1.0, &windows, HWND(2 as _)));
+        assert!(!app.set_windows(&g, 1.0, &windows, HWND(2 as _)), "nothing new, nothing to redraw");
+        assert_eq!(app.items.last().unwrap().windows.len(), 2, "two windows of one program share a place");
+        app.status = Status { volume: Some(60), online: true, battery: None };
+        (app.cpu, app.ram, app.note) = (23.0, 64.0, "Ring tandläkaren\nKöp kaffe".into());
+        let song = Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![1, 2, 3] };
+        app.set_song(&g, Some(song));
+        assert!(app.cover.is_none(), "a damaged cover is ignored");
+
+        // A made-up day, only for the picture.
+        let programs = [r"C:\Windows\explorer.exe", r"C:\Windows\regedit.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\mmc.exe"];
+        for m in (300..=1002).filter(|m| m / 47 % 5 != 3 && (m * 7 + m / 9) % 5 >= m / 30 % 3) {
+            app.state.trail.record(20261216, m, programs[m / 55 % 4]);
+        }
+        app.look_up_programs();
+        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok() };
+        let programs = [program("Paint", r"C:\Windows\System32\mspaint.exe"), program("Registereditorn", r"C:\Windows\regedit.exe"), program("Kontrollpanelen", r"C:\Windows\System32\control.exe")];
+        app.search.query = "p".into();
+        app.find(&g, &programs);
+        assert_eq!(app.search.results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Paint", "Kontrollpanelen", "Sök efter filer: p", "Sök på webben: p"]);
+
+        let path = sys::wallpaper_path();
+        let wall = g.picture_from_file(&path, 1600, 900).and_then(|p| g.bitmap(&p)).ok();
+        g.load_wallpaper(&path);
+        let parts = [
+            (Kind::Computer, 1352.0, 0.0, 0.0), (Kind::Month, 1352.0, 210.0, 0.0), (Kind::Focus, 1352.0, 430.0, 0.0), (Kind::Note, 1352.0, 635.0, 0.0),
+            (Kind::Trail, 90.0, 700.0, 0.0), (Kind::Search, 472.0, 570.0, 0.0), (Kind::Dock, 560.0, 816.0, 0.0), (Kind::Island, 550.0, 0.0, 0.0), (Kind::Island, 550.0, 60.0, 1.0),
+        ];
+        for (file, hour) in [("glimt-preview.png", 16.7), ("glimt-07.png", 7.5), ("glimt-12.png", 12.0), ("glimt-23.png", 23.0)] {
+            g.set_hour(hour);
+            g.origin = (0.0, 0.0);
+            // One canvas per part, stacked by hand, because `paint` draws from the corner of its own window.
+            let mut picture = g.canvas(1600, 900, 1.0, |g| match &wall {
+                Some(wall) => g.picture(wall, rect(0.0, 0.0, 1600.0, 900.0), 0.0, 1.0),
+                None => g.fill(rect(0.0, 0.0, 1600.0, 900.0), 0.0, tone([0.3, 0.4, 0.5], 1.0)),
+            }, |_, pixels| Ok(pixels.to_vec())).unwrap();
+            for (kind, x, y, open) in parts {
+                (g.origin, app.open) = ((x, y), open);
+                let size = app.size(kind);
+                let (w, h) = (size.0 as usize, size.1 as usize);
+                let part = g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, kind), |_, pixels| Ok(pixels.to_vec())).unwrap();
+                for (row, col) in (0..h.min(900 - y as usize)).flat_map(|r| (0..w).map(move |c| (r, c))) {
+                    let (from, to) = ((row * w + col) * 4, ((row + y as usize) * 1600 + col + x as usize) * 4);
+                    let rest = 255 - part[from + 3] as u32;
+                    (0..4).for_each(|i| picture[to + i] = (part[from + i] as u32 + picture[to + i] as u32 * rest / 255).min(255) as u8);
+                }
+            }
+            app.set_windows(&g, 1.0, &windows[..1], HWND(1 as _));
+            assert_eq!(app.items.len(), pinned.max(1), "a closed program leaves the dock");
+            app.set_windows(&g, 1.0, &windows, HWND(2 as _));
+            save_png(&g.images, file, 1600, 900, &picture).unwrap();
+        }
+    }
+
+    /// Writes glimt-*.png of every new panel, with made-up contents.
+    #[test]
+    fn panels() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        g.set_hour(16.7);
+        g.origin = (400.0, 200.0);
+        let mut app = App::new(State::new(), sys::now());
+        app.now.wHour = 16;
+        let draw = |app: &App, g: &Gfx, kind: Kind, file: &str| {
+            let (w, h) = app.size(kind);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, kind), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "everything fits in {file}");
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+
+        // Start: eight pins and twenty programs.
+        let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
+        app.state.pins = Some(files.map(|f| format!(r"C:\Windows\{f}")).into());
+        app.load_pins(&g, 1.0);
+        let programs: Vec<Program> = (0..20).map(|i| Program { name: format!("Program {i}"), target: String::new(), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok() }).collect();
+        app.find(&g, &programs);
+        assert_eq!((app.search.pins, app.search.results.len()), (8, 28));
+        app.choose(1, 0);
+        assert_eq!(app.search.chosen, 6, "straight down");
+        app.choose(0, 1);
+        app.choose(1, 0);
+        assert_eq!(app.search.chosen, 9, "on to all programs");
+        (0..9).for_each(|_| app.choose(1, 0));
+        assert_eq!((app.search.chosen, app.search.scroll), (27, 1), "the last row is in view");
+        assert!(app.scroll(-1) && !app.scroll(-1));
+        app.search.chosen = 0;
+        let hits = draw(&app, &g, Kind::Search, "glimt-start.png");
+        assert_eq!(hits.iter().filter(|h| matches!(h, Action::Result(_))).count(), 8 + 18);
+
+        app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
+        for tab in 0..5 {
+            app.tab = tab;
+            app.tweaks[0] = true;
+            let hits = draw(&app, &g, Kind::Settings, ["glimt-installningar.png", "glimt-installningar-bakgrund.png", "glimt-installningar-delar.png", "glimt-installningar-windows.png", "glimt-installningar-avinstallera.png"][tab]);
+            assert!(hits.contains(&Action::Quit) && hits.contains(&Action::Close(Kind::Settings)));
+        }
+
+        app.menu = vec![("\u{E711}", "Stäng Google Chrome".into(), Action::CloseProgram), ("\u{E718}", "Fäst i dockan".into(), Action::Pin(true)), ("\u{E713}", "Inställningar".into(), Action::Settings), ("\u{E7E8}", "Avsluta Glimt".into(), Action::Quit)];
+        draw(&app, &g, Kind::Menu, "glimt-meny.png");
+        app.ask = Some(Ask { title: "Stänga av datorn?".into(), text: "Program med osparat arbete får fråga först.".into(), yes: "Stäng av", other: "" });
+        assert!(draw(&app, &g, Kind::Ask, "glimt-fraga.png") == [Action::No, Action::Yes], "the careful answer first");
+
+        app.ask = Some(Ask { title: "Spara ändringarna i Inköp.txt?".into(), text: "Annars försvinner det du har skrivit sedan du sparade senast.".into(), yes: "Spara", other: "Spara inte" });
+        assert!(draw(&app, &g, Kind::Ask, "glimt-spara.png") == [Action::No, Action::Yes, Action::Other]);
+        draw(&app, &g, Kind::Notices, "glimt-aviseringar.png");
+        let notice = Notice::made_up;
+        app.outside = Some(Report { wifi: Some(true), bluetooth: Some(false), allowed: true, notices: vec![notice("Discord", "Exempel", "Det här är en påhittad avisering", "nu"), notice("Kalender", "Möte", "Börjar om en kvart", "12 min")] });
+        draw(&app, &g, Kind::Notices, "glimt-aviseringar.png");
+        app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.6, muted: false }]);
+        assert!(draw(&app, &g, Kind::Mixer, "glimt-snabbval.png").contains(&Action::Close(Kind::Mixer)), "the sound panel can always be closed");
+
+        app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
+        draw(&app, &g, Kind::Splash, "glimt-oppnar.png");
+
+        app.set_windows(&g, 1.0, &[(HWND(7 as _), r"C:\Windows\explorer.exe".into())], HWND(7 as _));
+        app.work = Work { claude: 1, codex: 0 };
+        for (open, file) in [(0.0, "glimt-o.png"), (1.0, "glimt-o-oppen.png")] {
+            (app.open, app.pill, app.beat) = (open, app.closed_pill(), 2);
+            draw(&app, &g, Kind::Island, file);
+        }
+    }
+
+    #[test]
+    fn clean_panel_picture() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        g.set_hour(16.7);
+        g.origin = (400.0, 100.0);
+        let mut app = App::new(State::new(), sys::now());
+        app.clean.found = UNWANTED.iter().enumerate().take(22).map(|(order, &(id, name, loss))| Package { order, name, loss, full_name: id.into() }).collect();
+        let hits = |app: &App, g: &Gfx| {
+            let (w, h) = app.size(Kind::Clean);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Clean), |_, pixels| save_png(&g.images, "glimt-rensa.png", w as u32, h as u32, pixels)).unwrap();
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+        assert!(!hits(&app, &g).contains(&Action::RemoveTicked), "nothing is ticked from the start");
+        app.clean.ticked = [3, 4].into();
+        assert!(hits(&app, &g).contains(&Action::RemoveTicked));
+        app.clean.busy = true;
+        assert!(hits(&app, &g) == [Action::Close(Kind::Clean), Action::OtherPrograms], "nothing can be changed while it works");
+        app.clean.busy = false;
+        hits(&app, &g);
+    }
+
+    #[test]
+    fn mixer_keeps_its_order_and_its_levels() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        g.set_hour(16.7);
+        g.origin = (900.0, 500.0);
+        let mut app = App::new(State::new(), sys::now());
+        let sound = |program: &str, level: f32, muted| Sound { program: program.into(), level, muted };
+        let sounds = vec![sound(SYSTEM_SOUNDS, 1.0, false), sound(r"C:\Windows\regedit.exe", 0.35, false), sound(r"C:\Windows\explorer.exe", 0.6, true), sound(MASTER, 0.72, false)];
+        assert!(app.set_sounds(&g, 1.0, sounds.clone()));
+        assert!(!app.set_sounds(&g, 1.0, sounds), "nothing new, nothing to redraw");
+        assert_eq!((app.mixer[0].sound.level, app.mixer[3].name.as_str()), (0.72, "Systemljud"));
+        let (w, h) = app.size(Kind::Mixer);
+        let mut hits = vec![];
+        g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud.png", w as u32, h as u32, pixels)).unwrap();
+        let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
+        assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn every_hit_lies_inside_its_window() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let mut app = App::new(State::new(), sys::now());
+        app.load_pins(&g, 1.0);
+        app.open = 1.0;
+        app.clean.found = UNWANTED.iter().map(|&(id, name, loss)| Package { order: 0, name, loss, full_name: id.into() }).collect();
+        app.clean.ticked.insert(0);
+        for kind in Kind::ALL {
+            let (w, h) = app.size(kind);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, kind), |_, _| Ok(())).unwrap();
+            assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "{kind:?}");
+        }
+    }
+}

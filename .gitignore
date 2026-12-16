@@ -1,0 +1,4 @@
+/target
+*.exe
+/glimt-*.png
+/gammal-csharp

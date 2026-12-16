@@ -1,0 +1,390 @@
+//! Taking over from the Windows taskbar: open windows, installed programs, status, window theme and the guard that restores it all.
+
+use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender};
+use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
+use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result, w};
+
+use crate::logic::Rgb;
+use crate::sys;
+
+// ---------- open windows ----------
+
+/// Windows that belong in a taskbar, frontmost first, with the path of their program.
+pub fn app_windows() -> Vec<(HWND, String)> {
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(data.0 as *mut Vec<HWND>) };
+        if is_app_window(window) {
+            list.push(window);
+        }
+        true.into()
+    }
+    let mut windows: Vec<HWND> = vec![];
+    _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut windows as *mut _ as isize)) };
+    windows.into_iter().filter_map(|window| Some((window, sys::process_path(window)?))).collect()
+}
+
+fn is_app_window(window: HWND) -> bool {
+    unsafe {
+        let style = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
+        let owned = GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
+        let mut cloaked = 0u32; // suspended Store apps and windows on other desktops
+        _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+        IsWindowVisible(window).as_bool()
+            && GetWindowTextLengthW(window) > 0
+            && cloaked == 0
+            && (style.contains(WS_EX_APPWINDOW) || !owned && !style.contains(WS_EX_TOOLWINDOW) && !style.contains(WS_EX_NOACTIVATE))
+    }
+}
+
+pub fn show_window(window: HWND) {
+    unsafe {
+        if IsIconic(window).as_bool() {
+            _ = ShowWindowAsync(window, SW_RESTORE);
+        }
+        _ = SetForegroundWindow(window);
+    }
+}
+
+pub fn minimise(window: HWND) {
+    _ = unsafe { ShowWindowAsync(window, SW_MINIMIZE) };
+}
+
+pub fn close(window: HWND) {
+    _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }; // the program may still ask about unsaved work
+}
+
+/// The program that a shortcut starts.
+pub fn shortcut_target(path: &str) -> Option<String> {
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(path), None::<&IBindCtx>).ok()?;
+        Some(owned(item.GetString(&PKEY_Link_TargetParsingPath).ok()?))
+    }
+}
+
+/// Whether a shortcut tells its program what to do.
+pub fn has_arguments(path: &str) -> bool {
+    unsafe {
+        let item: Result<IShellItem2> = SHCreateItemFromParsingName(&HSTRING::from(path), None::<&IBindCtx>);
+        item.and_then(|i| i.GetString(&PKEY_Link_Arguments)).is_ok_and(|text| !owned(text).trim().is_empty())
+    }
+}
+
+fn owned(text: PWSTR) -> String {
+    unsafe {
+        let copy = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as *const c_void));
+        copy
+    }
+}
+
+// ---------- programs to search ----------
+
+/// Name and address of everything in the Start menu, Store apps included.
+pub fn all_programs() -> Result<Vec<(String, String)>> {
+    unsafe {
+        let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None::<&IBindCtx>)?;
+        let items: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
+        let mut programs = vec![];
+        loop {
+            let mut next = [None];
+            _ = items.Next(&mut next, None);
+            let [Some(item)] = next else { return Ok(programs) };
+            if let (Ok(name), Ok(id)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) {
+                programs.push((owned(name), format!(r"shell:AppsFolder\{}", owned(id))));
+            }
+        }
+    }
+}
+
+pub fn clipboard_text() -> Option<String> {
+    const UNICODE_TEXT: u32 = 13;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(UNICODE_TEXT).ok().and_then(|data| {
+            let memory = HGLOBAL(data.0);
+            let start = GlobalLock(memory) as *const u16;
+            let text = (!start.is_null()).then(|| windows::core::PCWSTR(start).to_string().ok()).flatten();
+            _ = GlobalUnlock(memory);
+            text
+        });
+        _ = CloseClipboard();
+        text
+    }
+}
+
+// ---------- status ----------
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Status {
+    /// Percent, 0 when muted, None without a sound device.
+    pub volume: Option<u8>,
+    pub online: bool,
+    /// Percent and whether it is charging. None on a desktop computer.
+    pub battery: Option<(u8, bool)>,
+}
+
+/// Asking about the network is slower, so that is only done when wanted.
+pub fn status(with_network: bool) -> Status {
+    unsafe {
+        let sound = || -> Result<u8> {
+            let volume: IAudioEndpointVolume = sound_part()?;
+            Ok(if volume.GetMute()?.as_bool() { 0 } else { (volume.GetMasterVolumeLevelScalar()? * 100.0).round() as u8 })
+        };
+        let network = || CoCreateInstance::<_, INetworkListManager>(&NetworkListManager, None, CLSCTX_ALL)?.IsConnected();
+        let mut power = SYSTEM_POWER_STATUS::default();
+        _ = GetSystemPowerStatus(&mut power);
+        Status {
+            volume: sound().ok(),
+            online: with_network && network().is_ok_and(|yes| yes.as_bool()),
+            battery: (power.BatteryLifePercent <= 100 && power.BatteryFlag & 128 == 0).then_some((power.BatteryLifePercent, power.ACLineStatus == 1)),
+        }
+    }
+}
+
+// ---------- sound ----------
+
+/// The loudspeaker itself, which sets the limit for everything else.
+pub const MASTER: &str = "";
+pub const SYSTEM_SOUNDS: &str = "system";
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Sound {
+    /// Path of the program, or one of the two names above.
+    pub program: String,
+    /// 0 to 1.
+    pub level: f32,
+    pub muted: bool,
+}
+
+fn sound_part<T: Interface>() -> Result<T> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)
+    }
+}
+
+/// The volume of every program that has opened the sound device. A program may have several.
+fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
+    unsafe {
+        let all = sound_part::<IAudioSessionManager2>()?.GetSessionEnumerator()?;
+        let mut found = vec![];
+        for i in 0..all.GetCount()? {
+            let Ok(session) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+            if session.GetState() == Ok(AudioSessionStateExpired) {
+                continue;
+            }
+            let program = if session.IsSystemSoundsSession() == S_OK { Some(SYSTEM_SOUNDS.into()) } else { session.GetProcessId().ok().and_then(sys::path_of_process) };
+            if let (Some(program), Ok(volume)) = (program, session.cast()) {
+                found.push((program, volume));
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The loudspeaker first and then one entry for each program. Empty without a sound device.
+pub fn sounds() -> Vec<Sound> {
+    let read = || -> Result<Vec<Sound>> {
+        unsafe {
+            let master: IAudioEndpointVolume = sound_part()?;
+            let mut sounds = vec![Sound { program: MASTER.into(), level: master.GetMasterVolumeLevelScalar()?, muted: master.GetMute()?.as_bool() }];
+            for (program, volume) in sessions()? {
+                if !sounds.iter().any(|s| s.program.eq_ignore_ascii_case(&program)) {
+                    sounds.push(Sound { program, level: volume.GetMasterVolume()?, muted: volume.GetMute()?.as_bool() });
+                }
+            }
+            Ok(sounds)
+        }
+    };
+    read().unwrap_or_default()
+}
+
+pub fn set_sound(sound: &Sound) -> Result<()> {
+    unsafe {
+        if sound.program == MASTER {
+            let master: IAudioEndpointVolume = sound_part()?;
+            master.SetMasterVolumeLevelScalar(sound.level, std::ptr::null())?;
+            return master.SetMute(sound.muted, std::ptr::null());
+        }
+        for (_, volume) in sessions()?.into_iter().filter(|(program, _)| program.eq_ignore_ascii_case(&sound.program)) {
+            volume.SetMasterVolume(sound.level, std::ptr::null())?;
+            volume.SetMute(sound.muted, std::ptr::null())?;
+        }
+        Ok(())
+    }
+}
+
+// ---------- the taskbar ----------
+
+/// Only hides the window. No Windows setting is changed, so a restart always brings the taskbar back.
+pub fn show_taskbar(show: bool) {
+    unsafe {
+        if let Ok(taskbar) = FindWindowW(w!("Shell_TrayWnd"), None)
+            && IsWindowVisible(taskbar).as_bool() != show
+        {
+            _ = ShowWindowAsync(taskbar, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+}
+
+/// Only hides the list, like the taskbar. Right-clicking the desktop works as before.
+pub fn show_desktop_icons(show: bool) {
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+        unsafe {
+            if let Ok(view) = FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), None) {
+                *(data.0 as *mut HWND) = FindWindowExW(Some(view), None, w!("SysListView32"), None).unwrap_or_default();
+            }
+            (*(data.0 as *mut HWND)).is_invalid().into()
+        }
+    }
+    let mut list = HWND::default();
+    unsafe {
+        _ = EnumWindows(Some(visit), LPARAM(&mut list as *mut _ as isize));
+        // Someone who has turned them off in Windows itself keeps it that way.
+        if !list.is_invalid() && IsWindowVisible(list).as_bool() != show && !(show && crate::settings::hides_icons()) {
+            _ = ShowWindowAsync(list, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+}
+
+/// Lets windows use the screen down to `floor`, also the strip of the hidden taskbar, or gives the strip back.
+/// Lasts until Windows restarts at most, because nothing is saved.
+// shortcut: forgets strips that other docks have reserved, add those up if someone runs two docks
+pub fn fill_screen(floor: Option<i32>) {
+    unsafe {
+        let mut area = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: floor.unwrap_or_else(|| GetSystemMetrics(SM_CYSCREEN)) };
+        let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+        if floor.is_none() && SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE == 0 && SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0 {
+            match bar.uEdge {
+                ABE_BOTTOM => area.bottom = bar.rc.top,
+                ABE_TOP => area.top = bar.rc.bottom,
+                ABE_LEFT => area.left = bar.rc.right,
+                _ => area.right = bar.rc.left,
+            }
+        }
+        // The taskbar takes its strip back at once if it hears about this, so only the windows themselves are told.
+        let tell = if floor.is_some() { Default::default() } else { SPIF_SENDCHANGE };
+        if sys::work_area() == area || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), tell).is_err() {
+            return;
+        }
+        // Windows that are maximised already keep their old size otherwise.
+        for (window, _) in app_windows() {
+            _ = PostMessageW(Some(window), WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
+            let mut r = RECT::default();
+            if IsZoomed(window).as_bool() && GetWindowRect(window, &mut r).is_ok() && on_main_screen(window) {
+                let frame = (area.left - r.left).max(0); // the frame lies outside the screen
+                let (width, height) = (area.right - area.left + 2 * frame, area.bottom - area.top + 2 * frame);
+                _ = SetWindowPos(window, None, area.left - frame, area.top - frame, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
+    }
+}
+
+fn on_main_screen(window: HWND) -> bool {
+    unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
+}
+
+/// Whether the visible part of a window reaches into an area of the screen.
+pub fn reaches(window: HWND, area: &RECT) -> bool {
+    let mut r = RECT::default();
+    unsafe {
+        IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool()
+            && DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_ok()
+            && r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top
+    }
+}
+
+// ---------- the same look on every window ----------
+
+/// Colours the frame and title bar of another program's window. None gives it back its own look.
+// shortcut: programs that draw their own title bar (browsers, Discord) only get the frame, more would need code injected into them
+pub fn theme(window: HWND, frame: Option<Rgb>) {
+    const OWN_LOOK: u32 = 0xFFFF_FFFF;
+    let number = |[r, g, b]: Rgb| (r * 255.0) as u32 | ((g * 255.0) as u32) << 8 | ((b * 255.0) as u32) << 16;
+    let (border, caption, text) = match frame {
+        Some(color) => (number(color), number([0.075, 0.085, 0.11]), number([0.95, 0.95, 0.97])),
+        None => (OWN_LOOK, OWN_LOOK, OWN_LOOK),
+    };
+    for (what, color) in [(DWMWA_BORDER_COLOR, border), (DWMWA_CAPTION_COLOR, caption), (DWMWA_TEXT_COLOR, text)] {
+        _ = unsafe { DwmSetWindowAttribute(window, what, &color as *const _ as *const c_void, 4) };
+    }
+}
+
+// ---------- the guard ----------
+
+pub fn restore_windows() {
+    show_taskbar(true);
+    fill_screen(None);
+    show_desktop_icons(true);
+    for (window, _) in app_windows() {
+        theme(window, None);
+    }
+}
+
+/// Starts a second, idle copy of Glimt that restores Windows when this one ends for any reason, crashes included.
+pub fn start_guard() -> std::io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?).args(["--guard", &std::process::id().to_string()]).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    Ok(())
+}
+
+pub fn guard(process: u32) {
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
+            WaitForSingleObject(handle, INFINITE);
+        }
+    }
+    restore_windows();
+    // Explorer can miss the first call while the live wallpaper leaves the same window.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    show_desktop_icons(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_LOOP, SND_MEMORY};
+
+    /// Plays silence, so only the volume of this test program is touched.
+    #[test]
+    fn the_volume_of_one_program_changes_alone() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if sounds().is_empty() {
+            return; // a computer without a sound device
+        }
+        let length = 88200u32;
+        let mut silence = b"RIFF".to_vec();
+        silence.extend((36 + length).to_le_bytes());
+        silence.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xAC\0\0\x88\x58\x01\0\x02\0\x10\0data");
+        silence.extend(length.to_le_bytes());
+        silence.resize(44 + length as usize, 0);
+        let sound = windows::core::PCWSTR(silence.as_ptr() as *const u16);
+        assert!(unsafe { PlaySoundW(sound, None, SND_MEMORY | SND_ASYNC | SND_LOOP) }.as_bool());
+
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let find = || sounds().into_iter().find(|s| s.program.eq_ignore_ascii_case(&me));
+        let before = (0..50).find_map(|_| find().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(100)); None })).expect("this program is heard");
+        let others = || sounds().into_iter().filter(|s| !s.program.eq_ignore_ascii_case(&me)).collect::<Vec<_>>();
+        let untouched = others();
+        set_sound(&Sound { level: 0.3, muted: true, ..before.clone() }).unwrap();
+        let after = find().unwrap();
+        let rest = others();
+        set_sound(&Sound { level: 1.0, muted: false, ..before }).unwrap(); // Windows remembers the level for the next run
+        unsafe { _ = PlaySoundW(windows::core::PCWSTR::null(), None, Default::default()) };
+        assert!((after.level - 0.3).abs() < 0.01 && after.muted, "{after:?}");
+        assert_eq!(rest, untouched);
+    }
+}

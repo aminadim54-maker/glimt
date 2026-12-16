@@ -1,0 +1,498 @@
+//! What Glimt reads and changes in Windows itself, and only when the user clicks: radios, notifications, a few settings, power and the lock screen.
+
+use std::ffi::c_void;
+use std::collections::BTreeMap;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
+use windows::Foundation::Uri;
+use windows::Storage::StorageFile;
+use windows::System::UserProfile::LockScreen;
+use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::Win32::Foundation::*;
+use windows::Win32::Security::*;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+use crate::logic::{CONTENT, TWEAKS, Tweak};
+
+// ---------- radios and notifications ----------
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Notice {
+    id: u32,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    pub age: String,
+    /// Address that opens the program behind it.
+    pub target: String,
+}
+
+#[cfg(test)]
+impl Notice {
+    pub fn made_up(app: &str, title: &str, text: &str, age: &str) -> Self {
+        Notice { id: 0, app: app.into(), title: title.into(), text: text.into(), age: age.into(), target: "x".into() }
+    }
+}
+
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Report {
+    /// Whether each radio is on. None for a computer without it.
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    /// Newest first. Kept in memory only.
+    pub notices: Vec<Notice>,
+    /// False when Windows does not let programs read notifications.
+    pub allowed: bool,
+}
+
+pub enum Job {
+    Look,
+    Wifi(bool),
+    Bluetooth(bool),
+    Dismiss(Vec<Notice>),
+}
+
+pub type Shared = Arc<Mutex<Report>>;
+
+/// Does the job on a thread of its own, looks again and then posts `message` to `window`.
+pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        // Whatever Windows refuses shows in the new look, which tells how things really are.
+        _ = match job {
+            Job::Look => Ok(()),
+            Job::Wifi(on) => switch(RadioKind::WiFi, on),
+            Job::Bluetooth(on) => switch(RadioKind::Bluetooth, on),
+            Job::Dismiss(notices) => UserNotificationListener::Current().map(|l| notices.iter().for_each(|n| _ = l.RemoveNotification(n.id))),
+        };
+        *shared.lock().unwrap() = look();
+        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+    });
+}
+
+fn look() -> Report {
+    let radio = |kind| radios(kind).ok()?.first().map(|r| r.State() == Ok(RadioState::On));
+    let notices = notices();
+    Report { wifi: radio(RadioKind::WiFi), bluetooth: radio(RadioKind::Bluetooth), allowed: notices.is_ok(), notices: notices.unwrap_or_default() }
+}
+
+fn radios(kind: RadioKind) -> Result<Vec<Radio>> {
+    Ok(Radio::GetRadiosAsync()?.join()?.into_iter().filter(|r| r.Kind() == Ok(kind)).collect())
+}
+
+fn switch(kind: RadioKind, on: bool) -> Result<()> {
+    if Radio::RequestAccessAsync()?.join()? != RadioAccessStatus::Allowed {
+        return Err(E_ACCESSDENIED.into());
+    }
+    for radio in radios(kind)? {
+        radio.SetStateAsync(if on { RadioState::On } else { RadioState::Off })?.join()?;
+    }
+    Ok(())
+}
+
+fn notices() -> Result<Vec<Notice>> {
+    let listener = UserNotificationListener::Current()?;
+    if listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
+        return Err(E_ACCESSDENIED.into());
+    }
+    let time = unsafe { GetSystemTimeAsFileTime() };
+    let now = ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64;
+    let mut found: Vec<(i64, Notice)> = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter().filter_map(|n| read(&n, now).ok()).collect();
+    found.sort_by_key(|(age, _)| *age);
+    Ok(found.into_iter().map(|(_, notice)| notice).collect())
+}
+
+fn read(notice: &UserNotification, now: i64) -> Result<(i64, Notice)> {
+    let lines: Vec<String> = notice.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?.GetTextElements()?.into_iter().filter_map(|t| Some(t.Text().ok()?.to_string_lossy())).collect();
+    let minutes = (now - notice.CreationTime()?.universal_time) / 600_000_000;
+    // Some programs send without saying who they are.
+    let app = notice.AppInfo();
+    Ok((minutes, Notice {
+        id: notice.Id()?,
+        app: app.as_ref().ok().and_then(|a| a.DisplayInfo().ok()?.DisplayName().ok()).map(|n| n.to_string_lossy()).unwrap_or_default(),
+        title: lines.first().cloned().unwrap_or_default(),
+        text: lines.get(1..).unwrap_or_default().join(" "),
+        age: age(minutes),
+        target: app.and_then(|a| a.AppUserModelId()).map(|id| format!(r"shell:AppsFolder\{}", id.to_string_lossy())).unwrap_or_default(),
+    }))
+}
+
+fn age(minutes: i64) -> String {
+    match minutes {
+        ..1 => "nu".into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{} tim", minutes / 60),
+        _ => format!("{} d", minutes / 1440),
+    }
+}
+
+// ---------- settings ----------
+
+/// The tests keep to a corner of their own in the registry.
+pub const REAL: &str = "";
+
+fn value(root: &str, key: &str, name: &str) -> Option<u32> {
+    let (mut number, mut size) = (0u32, 4u32);
+    let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{key}")), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut number as *mut _ as *mut c_void), Some(&mut size)) };
+    result.is_ok().then_some(number)
+}
+
+fn set_value(root: &str, key: &str, name: &str, number: Option<u32>) -> Result<()> {
+    let (key, name) = (HSTRING::from(format!("{root}{key}")), HSTRING::from(name));
+    unsafe {
+        match number {
+            Some(number) => RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_DWORD.0, Some(&number as *const _ as *const c_void), 4).ok(),
+            None => match RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name) {
+                ERROR_FILE_NOT_FOUND => Ok(()),
+                result => result.ok(),
+            },
+        }
+    }
+}
+
+pub fn is_on(root: &str, tweak: &Tweak) -> bool {
+    tweak.values.iter().all(|(key, name, wanted)| value(root, key, name) == Some(*wanted))
+}
+
+/// Sets the values and returns the ones that were there before.
+pub fn turn_on(root: &str, tweak: &Tweak) -> Result<Vec<Option<u32>>> {
+    let before: Vec<Option<u32>> = tweak.values.iter().map(|(key, name, _)| value(root, key, name)).collect();
+    for (key, name, wanted) in tweak.values {
+        if let Err(error) = set_value(root, key, name, Some(*wanted)) {
+            _ = turn_off(root, tweak, Some(&before)); // all or nothing
+            return Err(error);
+        }
+    }
+    Ok(before)
+}
+
+/// Puts back what was there, or the usual value if someone else turned it on.
+pub fn turn_off(root: &str, tweak: &Tweak, before: Option<&Vec<Option<u32>>>) -> Result<()> {
+    for (i, (key, name, wanted)) in tweak.values.iter().enumerate() {
+        set_value(root, key, name, before.map_or(Some(1 - wanted), |b| b[i]))?;
+    }
+    Ok(())
+}
+
+/// Makes open windows, such as File Explorer, change at once.
+pub fn announce() {
+    std::thread::spawn(|| unsafe {
+        _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ImmersiveColorSet").0 as isize), SMTO_ABORTIFHUNG, 1000, None);
+    });
+}
+
+// ---------- text files ----------
+
+const TEXT: &str = r"Software\Classes\Glimt.Text";
+const TEXT_PROGRAMS: &str = r"Software\Classes\.txt\OpenWithProgids";
+
+fn words(key: &str, name: &str) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut size = size_of_val(&buffer) as u32;
+    let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr() as *mut c_void), Some(&mut size)) };
+    result.is_ok().then(|| String::from_utf16_lossy(&buffer[..(size as usize / 2).saturating_sub(1)]))
+}
+
+fn set_words(key: &str, name: &str, text: Option<&str>) -> Result<()> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    unsafe {
+        let Some(text) = text else {
+            _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name);
+            return Ok(());
+        };
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(text.as_ptr() as *const c_void), size_of_val(&text[..]) as u32).ok()
+    }
+}
+
+pub fn opens_text() -> bool {
+    words(TEXT_PROGRAMS, "Glimt.Text").is_some()
+}
+
+/// Puts Glimt in the "Open with" menu for text files. The program that opens them by default stays the same.
+pub fn open_text(wanted: bool) -> Result<()> {
+    if wanted {
+        let program = std::env::current_exe().map_err(|_| E_FAIL)?;
+        set_words(TEXT, "", Some("Textdokument"))?;
+        set_words(&format!(r"{TEXT}\Application"), "ApplicationName", Some("Glimt"))?;
+        set_words(&format!(r"{TEXT}\shell\open\command"), "", Some(&format!("\"{}\" \"%1\"", program.display())))?;
+        set_words(TEXT_PROGRAMS, "Glimt.Text", Some(""))?;
+    } else {
+        set_words(TEXT_PROGRAMS, "Glimt.Text", None)?;
+        _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(TEXT)) };
+    }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
+}
+
+// ---------- starting with Windows ----------
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub fn starts() -> bool {
+    words(RUN, "Glimt").is_some()
+}
+
+pub fn set_starts(wanted: bool) -> Result<()> {
+    let program = std::env::current_exe().map_err(|_| E_FAIL)?;
+    set_words(RUN, "Glimt", wanted.then(|| format!("\"{}\"", program.display())).as_deref())
+}
+
+pub fn hides_icons() -> bool {
+    value(REAL, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideIcons") == Some(1)
+}
+
+// ---------- Glimt's own lock screen ----------
+
+/// Windows runs a screen saver on a desktop of its own and asks for the code afterwards, so Glimt never sees the code.
+const DESKTOP: &str = r"Control Panel\Desktop";
+const SAVER: [&str; 4] = ["SCRNSAVE.EXE", "ScreenSaveActive", "ScreenSaveTimeOut", "ScreenSaverIsSecure"];
+const SAVER_BEFORE: &str = "saver-before.txt";
+const SAVER_FILE: &str = "Glimt.scr";
+
+pub fn own_lock(folder: &Path) -> bool {
+    words(DESKTOP, SAVER[0]).is_some_and(|file| Path::new(&file) == folder.join(SAVER_FILE)) && words(DESKTOP, SAVER[3]).as_deref() == Some("1")
+}
+
+/// A copy in Glimt's own folder, so that it works wherever Glimt itself lies.
+pub fn copy_saver(folder: &Path) -> std::io::Result<()> {
+    std::fs::copy(std::env::current_exe()?, folder.join(SAVER_FILE)).map(|_| ())
+}
+
+pub fn set_own_lock(folder: &Path, wanted: bool) -> Result<()> {
+    let before = folder.join(SAVER_BEFORE);
+    if wanted {
+        copy_saver(folder).map_err(|_| E_ACCESSDENIED)?;
+        if !own_lock(folder) {
+            let now: Vec<String> = SAVER.iter().map(|name| words(DESKTOP, name).unwrap_or("-".into())).collect();
+            std::fs::write(&before, now.join("\n")).map_err(|_| E_ACCESSDENIED)?;
+        }
+        let minutes = words(DESKTOP, SAVER[2]).filter(|t| t.parse::<u32>().is_ok_and(|t| t >= 60)).unwrap_or("300".into());
+        set_saver(&[&folder.join(SAVER_FILE).to_string_lossy(), "1", &minutes, "1"])
+    } else {
+        let old = std::fs::read_to_string(&before).unwrap_or("-\n-\n-\n-".into());
+        set_saver(&old.split('\n').collect::<Vec<_>>())?;
+        _ = std::fs::remove_file(before);
+        Ok(())
+    }
+}
+
+fn set_saver(values: &[&str]) -> Result<()> {
+    let [file, active, time, secure] = values else { return Err(E_INVALIDARG.into()) };
+    let number = |text: &str, usual| text.parse().unwrap_or(usual);
+    unsafe {
+        // Windows reads these once and has to be told. It also saves them.
+        let tell = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE;
+        SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, number(time, 0), None, tell)?;
+        SystemParametersInfoW(SPI_SETSCREENSAVESECURE, number(secure, 0), None, tell)?;
+        SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, if *file == "-" { 0 } else { number(active, 1) }, None, tell)?;
+    }
+    for (name, text) in SAVER.iter().zip([file, active, time, secure]) {
+        set_words(DESKTOP, name, (*text != "-").then_some(*text))?;
+    }
+    Ok(())
+}
+
+const SC_SCREENSAVE: usize = 0xF140;
+
+/// Shows Glimt's lock screen, or the one of Windows if that does not start, so the computer is never left open.
+fn lock(own: bool) {
+    unsafe {
+        if own && PostMessageW(Some(GetDesktopWindow()), WM_SYSCOMMAND, WPARAM(SC_SCREENSAVE), LPARAM(0)).is_ok() {
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let mut runs = windows::core::BOOL(0);
+                _ = SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, Some(&mut runs as *mut _ as *mut c_void), Default::default());
+                if runs.as_bool() {
+                    return;
+                }
+            }
+        }
+        _ = LockWorkStation();
+    }
+}
+
+// ---------- leaving ----------
+
+/// Puts back everything Glimt has changed in Windows, and then throws its folder and shortcut in the recycle bin.
+/// If something cannot be put back, the folder stays, because it holds the old values.
+pub fn remove(folder: &Path, changed: &BTreeMap<String, Vec<Option<u32>>>) -> Result<()> {
+    for tweak in &TWEAKS {
+        if let Some(before) = changed.get(tweak.id) {
+            turn_off(REAL, tweak, Some(before))?;
+        }
+    }
+    announce();
+    if folder.join(LOCK_BEFORE).exists() {
+        let process = std::process::Command::new(std::env::current_exe().map_err(|_| E_FAIL)?).arg("--lock-picture").arg(folder).arg("back").creation_flags(CREATE_NO_WINDOW.0).status();
+        process.ok().filter(|code| code.success()).ok_or(E_FAIL)?;
+    }
+    if own_lock(folder) {
+        set_own_lock(folder, false)?;
+    }
+    if opens_text() {
+        open_text(false)?;
+    }
+    set_starts(false)?;
+    let shortcut = Path::new(&std::env::var_os("APPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Start Menu\Programs\Glimt.lnk");
+    for path in [folder, &shortcut] {
+        if path.exists() {
+            recycle(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn recycle(path: &Path) -> Result<()> {
+    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect(); // a list, so it ends twice
+    let mut work = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16, ..Default::default() };
+    match unsafe { SHFileOperationW(&mut work) } {
+        0 if !work.fAnyOperationsAborted.as_bool() => Ok(()),
+        _ => Err(E_FAIL.into()),
+    }
+}
+
+// ---------- power ----------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Power {
+    Lock,
+    Sleep,
+    Restart,
+    Off,
+}
+
+pub fn power(power: Power, folder: &Path) {
+    match power {
+        Power::Lock => {
+            let own = own_lock(folder);
+            std::thread::spawn(move || lock(own));
+        }
+        Power::Sleep => {
+            if may_shut_down().is_ok() {
+                _ = unsafe { SetSuspendState(0, 0, 0) };
+            }
+        }
+        // Without /f and with no delay, programs may still stop it to ask about unsaved work.
+        Power::Restart | Power::Off => {
+            let flag = if power == Power::Off { "/s" } else { "/r" };
+            _ = std::process::Command::new(r"C:\Windows\System32\shutdown.exe").args([flag, "/t", "0"]).creation_flags(CREATE_NO_WINDOW.0).spawn();
+        }
+    }
+}
+
+/// Windows wants every program to ask for this right before it puts the computer to sleep.
+fn may_shut_down() -> Result<()> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token)?;
+        let mut right = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+        right.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        let result = LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut right.Privileges[0].Luid).and_then(|_| AdjustTokenPrivileges(token, false, Some(&right), 0, None, None));
+        _ = CloseHandle(token);
+        result
+    }
+}
+
+// ---------- the lock screen ----------
+
+/// The picture that was there before Glimt's, and on the next line whether Windows changed it every day.
+pub const LOCK_BEFORE: &str = "lock-before.txt";
+const ROTATING: &str = "RotatingLockScreenEnabled";
+
+/// Windows answers with an address such as file:///C:/Windows/Web/a%20b.jpg.
+fn lock_picture_now() -> Result<String> {
+    let address = Uri::UnescapeComponent(&LockScreen::OriginalImageFile()?.Path()?)?.to_string_lossy();
+    Ok(address.trim_start_matches('/').replace('/', "\\"))
+}
+
+/// Runs in a process of its own, because the graphics code would otherwise stay in memory.
+/// Puts a scene on the lock screen, or without a scene the picture that was there before.
+pub fn lock_picture(folder: &Path, scene: Option<usize>) -> Result<()> {
+    _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let before = folder.join(LOCK_BEFORE);
+    let picture = match scene {
+        Some(scene) => {
+            let picture = folder.join("lock.png");
+            crate::wallpaper::save_picture(scene, &picture.to_string_lossy())?;
+            if !before.exists() {
+                let rotating = value(REAL, CONTENT, ROTATING).unwrap_or(0);
+                std::fs::write(&before, format!("{}\n{rotating}", lock_picture_now()?)).map_err(|_| E_ACCESSDENIED)?;
+            }
+            picture.to_string_lossy().into_owned()
+        }
+        None => std::fs::read_to_string(&before).map_err(|_| ERROR_FILE_NOT_FOUND)?,
+    };
+    let (picture, rotating) = picture.split_once('\n').unwrap_or((&picture, "0"));
+    LockScreen::SetImageFileAsync(&StorageFile::GetFileFromPathAsync(&HSTRING::from(picture))?.join()?)?.join()?;
+    if scene.is_none() {
+        if rotating == "1" {
+            set_value(REAL, CONTENT, ROTATING, Some(1))?; // Windows turned it off when the picture was set
+        }
+        _ = std::fs::remove_file(&before);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logic::TWEAKS;
+
+    /// Looks only. Without this path the earlier picture could not be put back.
+    #[test]
+    fn the_picture_on_the_lock_screen_is_found() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let now = lock_picture_now().unwrap();
+        println!("lock screen: {now}");
+        assert!(Path::new(&now).is_file(), "{now}");
+        StorageFile::GetFileFromPathAsync(&HSTRING::from(now)).unwrap().join().unwrap();
+    }
+
+    /// Uses a corner of the registry that only this test knows, so no setting of Windows changes.
+    #[test]
+    fn a_setting_comes_back_exactly_as_it_was() {
+        const ROOT: &str = r"Software\GlimtTest\";
+        let clear = || _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\GlimtTest")) };
+        clear();
+        for tweak in &TWEAKS {
+            let (key, name, _) = tweak.values[0];
+            set_value(ROOT, key, name, Some(1)).unwrap(); // the others do not exist
+            assert!(!is_on(ROOT, tweak));
+            let before = turn_on(ROOT, tweak).unwrap();
+            assert!(is_on(ROOT, tweak));
+            turn_off(ROOT, tweak, Some(&before)).unwrap();
+            let now: Vec<_> = tweak.values.iter().map(|(key, name, _)| value(ROOT, key, name)).collect();
+            assert_eq!((now[0], &now), (Some(1), &before), "{}", tweak.id);
+            assert!(now[1..].iter().all(Option::is_none));
+            turn_on(ROOT, tweak).unwrap();
+            turn_off(ROOT, tweak, None).unwrap();
+            assert!(!is_on(ROOT, tweak));
+        }
+        clear();
+    }
+
+    /// Only looks. Switching a radio here could cut the user's connection.
+    #[test]
+    fn looking_at_radios_and_notifications_works() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let report = look();
+        println!("wifi {:?}, bluetooth {:?}, notifications allowed {} ({})", report.wifi, report.bluetooth, report.allowed, report.notices.len());
+        println!("may switch radios: {:?}", Radio::RequestAccessAsync().and_then(|r| r.join()));
+        may_shut_down().unwrap();
+        assert_eq!([age(0), age(59), age(61), age(3000)], ["nu", "59 min", "1 tim", "2 d"]);
+    }
+}

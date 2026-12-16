@@ -1,0 +1,513 @@
+//! Pure logic: the light of the day, Ljusspåret and what is saved. No Windows calls here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Rgb = [f32; 3];
+
+// ---------- light ----------
+
+const DAY: [(f32, Rgb); 9] = [
+    (0.0, [0.62, 0.70, 1.0]),
+    (5.0, [0.62, 0.70, 1.0]),
+    (7.5, [1.0, 0.69, 0.62]),
+    (10.0, [0.62, 0.91, 0.82]),
+    (14.0, [0.62, 0.91, 0.82]),
+    (17.0, [1.0, 0.78, 0.48]),
+    (19.5, [1.0, 0.62, 0.48]),
+    (22.0, [0.62, 0.70, 1.0]),
+    (24.0, [0.62, 0.70, 1.0]),
+];
+
+pub fn light_color(hour: f32) -> Rgb {
+    let next = DAY.iter().position(|d| d.0 > hour).unwrap_or(DAY.len() - 1).max(1);
+    let (from, to) = (DAY[next - 1], DAY[next]);
+    let t = ((hour - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
+    std::array::from_fn(|i| from.1[i] + (to.1[i] - from.1[i]) * t)
+}
+
+/// Colours to choose instead of the light of the day.
+pub const COLOURS: [Rgb; 6] = [[0.62, 0.91, 0.82], [0.55, 0.76, 1.0], [0.79, 0.68, 1.0], [1.0, 0.66, 0.80], [1.0, 0.78, 0.48], [0.93, 0.95, 1.0]];
+
+/// -1 = light from the left (06:00), 0 = from above, 1 = from the right (18:00).
+pub fn light_side(hour: f32) -> f32 {
+    ((hour - 12.0) / 12.0 * std::f32::consts::PI).sin()
+}
+
+// ---------- calendar ----------
+
+pub fn days_in_month(year: u16, month: u16) -> u16 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Monday-based column (0-6) of the first day of the month. `weekday` is 0 for Sunday, as Windows reports it.
+pub fn first_column(day: u16, weekday: u16) -> u16 {
+    (weekday + 6 + 35 - (day - 1)) % 7
+}
+
+// ---------- Ljusspåret ----------
+
+pub const BARS: usize = 144;
+pub const BAR_MINUTES: usize = 5;
+
+pub struct Trail {
+    /// yyyymmdd
+    pub day: u32,
+    pub apps: Vec<String>,
+    /// For every minute of the day: 0 = nothing, otherwise position in `apps` + 1.
+    pub minutes: Vec<u16>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Bar {
+    pub app: Option<usize>,
+    pub active: usize,
+}
+
+impl Trail {
+    pub fn new(day: u32) -> Self {
+        Trail { day, apps: vec![], minutes: vec![0; 1440] }
+    }
+
+    /// Returns true if something new was stored.
+    pub fn record(&mut self, day: u32, minute: usize, app: &str) -> bool {
+        if self.day != day {
+            *self = Trail::new(day);
+        }
+        let index = self.apps.iter().position(|a| a == app).unwrap_or_else(|| {
+            self.apps.push(app.to_string());
+            self.apps.len() - 1
+        });
+        let value = index as u16 + 1;
+        std::mem::replace(&mut self.minutes[minute], value) != value
+    }
+
+    /// The last twelve hours. The last bar contains the current minute.
+    pub fn bars(&self, day: u32, minute: usize) -> Vec<Bar> {
+        (0..BARS)
+            .map(|bar| {
+                let back = BARS - 1 - bar;
+                let Some(slot) = (minute / BAR_MINUTES).checked_sub(back).filter(|_| self.day == day) else {
+                    return Bar::default();
+                };
+                let used: Vec<u16> = self.minutes[slot * BAR_MINUTES..(slot + 1) * BAR_MINUTES].iter().copied().filter(|&m| m > 0).collect();
+                let most = used.iter().copied().max_by_key(|m| used.iter().filter(|n| *n == m).count());
+                Bar { app: most.map(|m| m as usize - 1), active: used.len() }
+            })
+            .collect()
+    }
+}
+
+/// First and last bar of the unbroken stretch with the same program.
+pub fn stretch(bars: &[Bar], at: usize) -> (usize, usize) {
+    let same = |b: &&Bar| b.app == bars[at].app;
+    (at - bars[..at].iter().rev().take_while(same).count(), at + bars[at + 1..].iter().take_while(same).count())
+}
+
+// ---------- search ----------
+
+/// How well a name matches: 0 = starts with the query, 1 = one of its words does, 2 = contains it.
+pub fn rank(name: &str, query: &str) -> Option<usize> {
+    let (name, query) = (name.to_lowercase(), query.trim().to_lowercase());
+    if name.starts_with(&query) {
+        Some(0)
+    } else if name.split([' ', '-', '_', '.']).any(|word| word.starts_with(&query)) {
+        Some(1)
+    } else {
+        name.contains(&query).then_some(2)
+    }
+}
+
+/// Makes typed text safe inside an address.
+pub fn encoded(text: &str) -> String {
+    text.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+// ---------- unwanted apps ----------
+
+/// The only apps Glimt offers to remove: exact package name, name for the user and what disappears with it.
+/// Left out on purpose: the Store, codecs, drivers, what games need, basic tools, parental controls and apps that keep the user's own notes.
+pub const UNWANTED: [(&str, &str, &str); 34] = [
+    ("king.com.CandyCrushSaga", "Candy Crush Saga", "Spel"),
+    ("king.com.CandyCrushSodaSaga", "Candy Crush Soda Saga", "Spel"),
+    ("C27EB4BA.DropboxOEM", "Dropbox-erbjudande", "Reklam från datortillverkaren"),
+    ("Microsoft.BingNews", "Nyheter", "Microsofts nyhetsapp"),
+    ("Microsoft.BingWeather", "Väder", "Microsofts väderapp"),
+    ("Microsoft.BingFinance", "Ekonomi", "Börskurser"),
+    ("Microsoft.BingSports", "Sport", "Sportresultat"),
+    ("Microsoft.BingSearch", "Bing-sökning", "Webbträffar i Windows sökning"),
+    ("Microsoft.WindowsFeedbackHub", "Feedbackhubben", "Skicka synpunkter till Microsoft"),
+    ("Microsoft.GetHelp", "Få hjälp", "Microsofts support och felsökare"),
+    ("Microsoft.Getstarted", "Tips", "Tips om Windows"),
+    ("Microsoft.MixedReality.Portal", "Mixed Reality-portalen", "Behövs för äldre VR-headset"),
+    ("Microsoft.Microsoft3DViewer", "3D-visaren", "Visa 3D-modeller"),
+    ("Microsoft.Print3D", "Print 3D", "3D-utskrift"),
+    ("Microsoft.3DBuilder", "3D Builder", "Bygga 3D-modeller"),
+    ("Microsoft.People", "Kontakter", "Gammal kontaktbok"),
+    ("Microsoft.SkypeApp", "Skype", "Nedlagd samtalstjänst"),
+    ("Microsoft.OneConnect", "Mobilabonnemang", "Köpa mobildata"),
+    ("Microsoft.WindowsMaps", "Kartor", "Microsofts kartor"),
+    ("Microsoft.ZuneVideo", "Filmer och TV", "Spela upp videofiler"),
+    ("microsoft.windowscommunicationsapps", "E-post och Kalender", "Gammal e-postapp, ersatt av Outlook"),
+    ("MicrosoftTeams", "Teams (gamla)", "Den äldre privata versionen"),
+    ("MSTeams", "Microsoft Teams", "Möten och chatt"),
+    ("Microsoft.OutlookForWindows", "Outlook (nya)", "E-post och kalender"),
+    ("Microsoft.MicrosoftOfficeHub", "Microsoft 365 Copilot", "Startsida för Office, inte Word och Excel"),
+    ("Microsoft.Copilot", "Copilot", "Microsofts AI-assistent"),
+    ("Microsoft.MicrosoftSolitaireCollection", "Patiens", "Kortspel med reklam"),
+    ("Clipchamp.Clipchamp", "Clipchamp", "Videoredigering"),
+    ("Microsoft.PowerAutomateDesktop", "Power Automate", "Automatiska arbetsflöden"),
+    ("Microsoft.Windows.DevHome", "Dev Home", "Nedlagd app för utvecklare"),
+    ("Microsoft.YourPhone", "Mobillänk", "Mobilens sms, samtal och bilder på datorn"),
+    ("MicrosoftCorporationII.QuickAssist", "Snabbhjälp", "Fjärrhjälp via skärmdelning"),
+    ("MicrosoftWindows.Client.WebExperience", "Widgetpanelen", "Windows egna widgetar (Win+W)"),
+    ("7EE7776C.LinkedInforWindows", "LinkedIn", "Genväg till LinkedIn"),
+];
+
+/// Place in the list. The whole name must match, because similar names belong to parts that Windows needs.
+pub fn unwanted(package: &str) -> Option<usize> {
+    UNWANTED.iter().position(|(name, ..)| name.eq_ignore_ascii_case(package))
+}
+
+// ---------- movement ----------
+
+/// A value on its way, pulled towards its goal as by a spring.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Spring {
+    pub at: f32,
+    pub speed: f32,
+}
+
+/// How hard the spring pulls and how much it is held back.
+pub type Feel = (f32, f32);
+pub const SOFT: Feel = (300.0, 29.0);
+pub const LIVELY: Feel = (420.0, 25.0);
+pub const QUICK: Feel = (900.0, 62.0);
+
+impl Spring {
+    pub fn resting(at: f32) -> Self {
+        Spring { at, speed: 0.0 }
+    }
+
+    /// Moves on by `time` seconds. False once it lies still at the goal.
+    pub fn step(&mut self, goal: f32, (pull, hold): Feel, time: f32) -> bool {
+        if *self == Spring::resting(goal) {
+            return false;
+        }
+        let steps = (time / 0.002).ceil().max(1.0); // small steps keep it stable on a slow screen as well
+        let time = time / steps;
+        for _ in 0..steps as usize {
+            self.speed += ((goal - self.at) * pull - self.speed * hold) * time;
+            self.at += self.speed * time;
+        }
+        if (goal - self.at).abs() < 0.003 && self.speed.abs() < 0.08 {
+            *self = Spring::resting(goal);
+        }
+        true
+    }
+}
+
+/// How much an icon in the dock grows when the pointer is this many places away.
+pub fn wave(places: f32) -> f32 {
+    let near = (1.0 - places.abs() / 2.3).clamp(0.0, 1.0);
+    near * near * (3.0 - 2.0 * near)
+}
+
+// ---------- places ----------
+
+/// Left, top, right and bottom.
+pub type Area = [i32; 4];
+
+/// The place nearest to `wanted`, with the same size, that covers none of the `taken` ones. `wanted` itself if there is no room.
+pub fn free_place(wanted: Area, taken: &[Area], screen: Area, gap: i32) -> Area {
+    let [left, top, right, bottom] = wanted;
+    let (w, h) = (right - left, bottom - top);
+    let free = |a: &Area| taken.iter().all(|t| a[0] >= t[2] || a[2] <= t[0] || a[1] >= t[3] || a[3] <= t[1]);
+    if free(&wanted) {
+        return wanted;
+    }
+    let xs: Vec<i32> = taken.iter().flat_map(|t| [t[0] - gap - w, t[2] + gap]).chain([left]).collect();
+    let ys: Vec<i32> = taken.iter().flat_map(|t| [t[1] - gap - h, t[3] + gap]).chain([top]).collect();
+    let places = xs.iter().flat_map(|x| ys.iter().map(move |y| [*x, *y, x + w, y + h]));
+    let inside = |a: &Area| a[0] >= screen[0] && a[1] >= screen[1] && a[2] <= screen[2] && a[3] <= screen[3];
+    places.filter(|a| inside(a) && free(a)).min_by_key(|a| (a[0] - left).abs() + (a[1] - top).abs()).unwrap_or(wanted)
+}
+
+// ---------- saved state ----------
+
+pub struct State {
+    pub positions: BTreeMap<String, (i32, i32)>,
+    pub hidden: BTreeSet<String>,
+    pub paused: bool,
+    /// The user wants the Windows taskbar back.
+    pub windows_taskbar: bool,
+    /// The user wants other programs to keep their own look.
+    pub plain_windows: bool,
+    /// Name of the moving wallpaper, empty for none.
+    pub wallpaper: String,
+    /// 0 follows the light of the day, the others are places in `COLOURS`, counted from 1.
+    pub colour: usize,
+    /// 0 to 2, with the usual look in the middle.
+    pub glass: usize,
+    pub dock: usize,
+    pub still: bool,
+    pub no_field: bool,
+    pub no_game_island: bool,
+    pub no_work: bool,
+    /// The dock keeps a strip of the screen for itself instead of moving aside for windows.
+    pub keep_dock: bool,
+    /// The dock only shows itself to the pointer at the bottom of the screen.
+    pub hide_dock: bool,
+    /// No programs in the dock.
+    pub no_apps: bool,
+    pub no_desktop_icons: bool,
+    /// Icons that the user has chosen, by what the dock opens.
+    pub icons: BTreeMap<String, String>,
+    /// What Windows had before Glimt changed it, per entry in `TWEAKS`. None for a value that did not exist.
+    pub before: BTreeMap<String, Vec<Option<u32>>>,
+    /// None until the user changes the dock; until then it follows the pins of the Windows taskbar.
+    pub pins: Option<Vec<String>>,
+    pub trail: Trail,
+}
+
+impl State {
+    pub fn new() -> Self {
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, still: false, no_field: false, no_game_island: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+    }
+
+    /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
+    pub fn parse(text: &str) -> Self {
+        let mut state = State::new();
+        for line in text.lines() {
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "position" => {
+                    let mut parts = rest.splitn(3, ' ');
+                    if let (Some(Ok(x)), Some(Ok(y)), Some(name)) = (parts.next().map(str::parse), parts.next().map(str::parse), parts.next()) {
+                        state.positions.insert(name.into(), (x, y));
+                    }
+                }
+                "hidden" => _ = state.hidden.insert(rest.into()),
+                "paused" => state.paused = true,
+                "windows_taskbar" => state.windows_taskbar = true,
+                "plain_windows" => state.plain_windows = true,
+                "wallpaper" => state.wallpaper = rest.into(),
+                "colour" => state.colour = rest.parse().ok().filter(|n| *n <= COLOURS.len()).unwrap_or(0),
+                "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "still" => state.still = true,
+                "no_field" => state.no_field = true,
+                "no_game_island" => state.no_game_island = true,
+                "no_work" => state.no_work = true,
+                "keep_dock" => state.keep_dock = true,
+                "hide_dock" => state.hide_dock = true,
+                "no_apps" => state.no_apps = true,
+                "no_desktop_icons" => state.no_desktop_icons = true,
+                "icon" => _ = rest.split_once('|').map(|(program, icon)| state.icons.insert(program.into(), icon.into())), // a path never has this sign
+                "before" => {
+                    let mut words = rest.split(' ');
+                    let id = words.next();
+                    let tweak = TWEAKS.iter().find(|t| Some(t.id) == id);
+                    let values: Vec<Option<u32>> = words.map(|w| w.parse().ok()).collect();
+                    if let Some(tweak) = tweak.filter(|t| t.values.len() == values.len()) {
+                        state.before.insert(tweak.id.into(), values);
+                    }
+                }
+                "own_pins" => _ = state.pins.get_or_insert_default(),
+                "pin" => state.pins.get_or_insert_default().push(rest.into()),
+                "day" => state.trail.day = rest.parse().unwrap_or(0),
+                "app" if state.trail.apps.len() < 1440 => state.trail.apps.push(rest.into()),
+                "minutes" => {
+                    for (slot, value) in state.trail.minutes.iter_mut().zip(rest.split(' ')) {
+                        *slot = value.parse().unwrap_or(0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let known = state.trail.apps.len() as u16;
+        state.trail.minutes.iter_mut().filter(|m| **m > known).for_each(|m| *m = 0);
+        state
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut text = String::new();
+        for (name, (x, y)) in &self.positions {
+            text += &format!("position {x} {y} {name}\n");
+        }
+        for name in &self.hidden {
+            text += &format!("hidden {name}\n");
+        }
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.no_game_island, "no_game_island"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.pins.is_some(), "own_pins")] {
+            if on {
+                text += &format!("{word}\n");
+            }
+        }
+        if !self.wallpaper.is_empty() {
+            text += &format!("wallpaper {}\n", self.wallpaper);
+        }
+        for (word, value) in [("colour", self.colour), ("glass", self.glass), ("dock", self.dock)] {
+            text += &format!("{word} {value}\n");
+        }
+        for (id, values) in &self.before {
+            let values: Vec<String> = values.iter().map(|v| v.map_or("-".into(), |v| v.to_string())).collect();
+            text += &format!("before {id} {}\n", values.join(" "));
+        }
+        for (program, icon) in &self.icons {
+            text += &format!("icon {program}|{icon}\n");
+        }
+        for pin in self.pins.iter().flatten() {
+            text += &format!("pin {pin}\n");
+        }
+        text += &format!("day {}\n", self.trail.day);
+        for app in &self.trail.apps {
+            text += &format!("app {app}\n");
+        }
+        let minutes: Vec<String> = self.trail.minutes.iter().map(u16::to_string).collect();
+        text + "minutes " + &minutes.join(" ") + "\n"
+    }
+}
+
+// ---------- settings of Windows ----------
+
+/// A switch for values under HKEY_CURRENT_USER. All of them are 1 in an untouched Windows.
+pub struct Tweak {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub detail: &'static str,
+    /// Key, name and the number that the switch sets.
+    pub values: &'static [(&'static str, &'static str, u32)],
+}
+
+pub const CONTENT: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const LOOK: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+pub const TWEAKS: [Tweak; 4] = [
+    Tweak { id: "dark", name: "Mörkt i Utforskaren och Windows", detail: "Utforskaren, menyer och appar följer Glimts mörka glas", values: &[(LOOK, "AppsUseLightTheme", 0), (LOOK, "SystemUsesLightTheme", 0)] },
+    Tweak {
+        id: "ads",
+        name: "Stoppa reklam och tips",
+        detail: "Inga appförslag, tips eller appar som installeras av sig själva",
+        values: &[(CONTENT, "SilentInstalledAppsEnabled", 0), (CONTENT, "SystemPaneSuggestionsEnabled", 0), (CONTENT, "SoftLandingEnabled", 0), (CONTENT, "SubscribedContent-338388Enabled", 0), (CONTENT, "SubscribedContent-338389Enabled", 0)],
+    },
+    Tweak { id: "adid", name: "Stäng av reklam-ID", detail: "Appar kan inte följa dig med Windows reklamnummer", values: &[(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0)] },
+    Tweak { id: "capture", name: "Stoppa spelinspelning i bakgrunden", detail: "Mer kraft till spelet, men Xbox Game Bar kan inte spela in", values: &[(r"System\GameConfigStore", "GameDVR_Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)] },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trail_groups_minutes_into_bars_and_stretches() {
+        let mut trail = Trail::new(1);
+        (720..730).for_each(|m| _ = trail.record(1, m, "A"));
+        (730..735).for_each(|m| _ = trail.record(1, m, "B"));
+        let bars = trail.bars(1, 734);
+        assert_eq!(bars[BARS - 1], Bar { app: Some(1), active: 5 });
+        assert_eq!(bars[BARS - 2].app, Some(0));
+        assert_eq!(stretch(&bars, BARS - 2), (BARS - 3, BARS - 2));
+        assert_eq!(stretch(&bars, 0), (0, BARS - 4));
+        assert!(trail.bars(1, 0)[..BARS - 1].iter().all(|b| b.app.is_none()), "nothing before midnight");
+        assert!(trail.bars(2, 734).iter().all(|b| b.app.is_none()), "yesterday is not shown");
+    }
+
+    #[test]
+    fn a_new_day_starts_empty() {
+        let mut trail = Trail::new(1);
+        trail.record(1, 1439, "A");
+        assert!(trail.record(2, 0, "B"));
+        assert!(!trail.record(2, 0, "B"), "unchanged minutes need no save");
+        assert_eq!((trail.apps.len(), trail.minutes[1439]), (1, 0));
+    }
+
+    #[test]
+    fn springs_arrive_at_any_speed() {
+        for feel in [SOFT, LIVELY, QUICK] {
+            for time in [1.0 / 240.0, 1.0 / 60.0, 1.0 / 25.0] {
+                let mut spring = Spring::default();
+                let mut highest = 0f32;
+                let steps = (0..).take_while(|_| { highest = highest.max(spring.at); spring.step(1.0, feel, time) }).count();
+                assert_eq!(spring, Spring::resting(1.0));
+                assert!((steps as f32 * time) < 0.9 && highest < 1.15, "{feel:?} {time}: {} s, {highest}", steps as f32 * time);
+            }
+        }
+        assert!(wave(0.0) == 1.0 && wave(1.0) > 0.4 && wave(3.0) == 0.0);
+    }
+
+    #[test]
+    fn parts_never_cover_each_other() {
+        let screen = [0, 0, 1000, 800];
+        let computer = [700, 10, 900, 200];
+        assert_eq!(free_place([100, 10, 300, 200], &[computer], screen, 12), [100, 10, 300, 200], "stays when there is room");
+        assert_eq!(free_place([701, 5, 901, 205], &[computer], screen, 12), [701, 212, 901, 412], "moves below");
+        assert_eq!(free_place([701, 5, 901, 205], &[computer, [700, 212, 900, 780]], screen, 12), [488, 5, 688, 205], "moves beside");
+        assert_eq!(free_place([0, 0, 900, 700], &[computer], screen, 12), [0, 0, 900, 700], "no room anywhere");
+    }
+
+    #[test]
+    fn state_survives_saving_and_damage() {
+        let mut state = State::new();
+        state.positions.insert("Ljusspåret".into(), (-5, 40));
+        state.hidden.insert("Fokus".into());
+        (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
+        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons) = (3, 0, 2, true, true, true, true, true, true, true);
+        state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
+        state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
+        state.pins = Some(vec![r"C:\a b.lnk".into()]);
+        state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
+        let text = state.to_text();
+        assert_eq!(State::parse(&text).to_text(), text);
+        assert_eq!(State::parse(&text).before, state.before);
+
+        let damaged = State::parse("colour 99\nglass -1\ndock\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
+        assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
+        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.before.len()), (0, 1, 1, 0));
+        assert_eq!(damaged.trail.minutes.len(), 1440);
+    }
+
+    #[test]
+    fn search_prefers_the_start_of_words_and_encodes_addresses() {
+        let found = |name| rank(name, " Code ");
+        assert_eq!((found("CodeBlocks"), found("Visual Studio Code"), found("Barcode"), found("Paint")), (Some(0), Some(1), Some(2), None));
+        assert_eq!(rank("Övrigt", "öv"), Some(0));
+        assert_eq!(encoded(" å&b=c \"x "), "%C3%A5%26b%3Dc%20%22x");
+    }
+
+    #[test]
+    fn an_emptied_dock_stays_empty() {
+        let mut state = State::new();
+        state.pins = Some(vec![]);
+        assert_eq!(State::parse(&state.to_text()).pins, Some(vec![]));
+        assert_eq!(State::parse("").pins, None);
+    }
+
+    #[test]
+    fn apps_that_are_needed_are_never_offered_for_removal() {
+        let needed = "Microsoft.WindowsStore Microsoft.StorePurchaseApp Microsoft.DesktopAppInstaller Microsoft.Winget.Source MicrosoftCorporationII.WinAppRuntime.Main.1.8 \
+            Microsoft.AV1VideoExtension Microsoft.AVCEncoderVideoExtension Microsoft.HEIFImageExtension Microsoft.HEVCVideoExtension Microsoft.MPEG2VideoExtension Microsoft.RawImageExtension \
+            Microsoft.VP9VideoExtensions Microsoft.WebMediaExtensions Microsoft.WebpImageExtension Microsoft.Paint Microsoft.WindowsCalculator Microsoft.ScreenSketch Microsoft.WindowsTerminal \
+            Microsoft.WindowsNotepad Microsoft.WindowsCamera Microsoft.WindowsAlarms Microsoft.WindowsSoundRecorder Microsoft.ZuneMusic Microsoft.MicrosoftStickyNotes Microsoft.MicrosoftJournal \
+            Microsoft.GamingApp Microsoft.GamingServices Microsoft.Xbox.TCUI Microsoft.XboxIdentityProvider Microsoft.XboxGamingOverlay Microsoft.XboxGameOverlay \
+            NVIDIACorp.NVIDIAControlPanel RealtekSemiconductorCorp.RealtekAudioControl A-Volute.Nahimic E046963F.LenovoCompanion Microsoft.LanguageExperiencePacken-GB \
+            Microsoft.MicrosoftEdge.Stable Microsoft.VisualStudioCode Claude OpenAI.Codex WinRAR.ShellExtension aimgr Microsoft.6365217CE6EB4 MicrosoftCorporationII.MicrosoftFamily \
+            Microsoft.ApplicationCompatibilityEnhancements Microsoft.SecHealthUI Microsoft.AAD.BrokerPlugin Microsoft.Windows.ShellExperienceHost Microsoft.Windows.StartMenuExperienceHost \
+            MicrosoftWindows.Client.CBS MicrosoftWindows.Client.Core MicrosoftWindows.CrossDevice Microsoft.WidgetsPlatformRuntime Microsoft Microsoft.Windows MicrosoftWindows.Client";
+        assert_eq!(needed.split_whitespace().filter(|name| unwanted(name).is_some()).collect::<Vec<_>>(), [""; 0]);
+        assert_eq!(unwanted(""), None);
+        assert_eq!(unwanted("microsoft.bingnews").map(|i| UNWANTED[i].1), Some("Nyheter"));
+    }
+
+    #[test]
+    fn light_and_calendar() {
+        assert!(light_side(6.0) < -0.99 && light_side(12.0).abs() < 0.01 && light_side(18.0) > 0.99);
+        (0..240).for_each(|h| assert!(light_color(h as f32 / 10.0).iter().all(|c| (0.0..=1.0).contains(c))));
+        assert_eq!((days_in_month(2028, 2), days_in_month(2100, 2), days_in_month(2026, 12)), (29, 28, 31));
+        assert_eq!(first_column(16, 3), 1, "1 December 2026 is a Tuesday");
+        assert_eq!(first_column(31, 4), 1, "also when asked on the 31st");
+    }
+}

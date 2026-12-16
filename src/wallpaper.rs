@@ -1,0 +1,409 @@
+//! Moving wallpapers behind the desktop icons, drawn by the graphics card in a process of their own.
+//! Glimt ends that process during games, which gives back all of its memory, and whenever another wallpaper program is running.
+
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct3D::Fxc::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, Interface, PCSTR, Result, s, w};
+
+use crate::draw::{Gfx, Picture, save_png};
+use crate::logic::{light_color, Rgb};
+use crate::sys;
+
+pub const SCENES: [&str; 6] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden"];
+/// Small pictures of them for the settings.
+pub const PICTURES: [&[u8]; 6] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg")];
+const FRAME: Duration = Duration::from_millis(33);
+/// While the pointer moves over the desktop.
+const QUICK: Duration = Duration::from_millis(16);
+
+// ---------- painting ----------
+
+#[repr(C)]
+struct Now {
+    size: [f32; 2],
+    time: f32,
+    hour: f32,
+    light: Rgb,
+    unused: f32,
+    touch: Touch,
+    unused_too: [f32; 2],
+}
+
+/// What the user does to the picture. Places are in heights of the screen, counted upwards.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Touch {
+    pointer: [f32; 2],
+    spot: [f32; 2],
+    since: f32,
+    alive: f32,
+}
+
+impl Touch {
+    /// Follows the pointer softly and notices clicks on the desktop itself.
+    fn follow(&mut self, size: (i32, i32), time: f32) -> bool {
+        let mut at = POINT::default();
+        let (_, clicked, front) = unsafe { (GetCursorPos(&mut at), GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0, GetForegroundWindow()) };
+        let goal = [at.x as f32 / size.1 as f32, 1.0 - at.y as f32 / size.1 as f32];
+        if self.alive == 0.0 {
+            *self = Touch { pointer: goal, since: 99.0, alive: 1.0, ..*self };
+        }
+        let part = 1.0 - (-time * 9.0).exp();
+        let way = [goal[0] - self.pointer[0], goal[1] - self.pointer[1]];
+        self.pointer = [self.pointer[0] + way[0] * part, self.pointer[1] + way[1] * part];
+        self.since += time;
+        if clicked && self.since > 0.3 && is_desktop(front) {
+            (self.spot, self.since) = (goal, 0.0);
+        }
+        way[0].abs() + way[1].abs() > 0.002 || self.since < 3.0
+    }
+}
+
+pub struct Painter {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    now: ID3D11Buffer,
+}
+
+impl Painter {
+    pub fn new(scene: usize) -> Result<Self> {
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
+            let (device, context): (ID3D11Device, ID3D11DeviceContext) = (device.unwrap(), context.unwrap());
+            let (mut corners, mut picture, mut now) = (None, None, None);
+            device.CreateVertexShader(&compile(scene, s!("corners"), s!("vs_4_0"))?, None, Some(&mut corners))?;
+            device.CreatePixelShader(&compile(scene, s!("picture"), s!("ps_4_0"))?, None, Some(&mut picture))?;
+            let about = D3D11_BUFFER_DESC { ByteWidth: size_of::<Now>() as u32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            device.CreateBuffer(&about, None, Some(&mut now))?;
+            context.VSSetShader(corners.as_ref(), None);
+            context.PSSetShader(picture.as_ref(), None);
+            context.PSSetConstantBuffers(0, Some(&[now.clone()]));
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            Ok(Painter { device, context, now: now.unwrap() })
+        }
+    }
+
+    pub fn paint(&self, onto: &ID3D11Texture2D, size: (u32, u32), time: f32, hour: f32, touch: Touch) -> Result<()> {
+        unsafe {
+            let mut view = None;
+            self.device.CreateRenderTargetView(onto, None, Some(&mut view))?;
+            let now = Now { size: [size.0 as f32, size.1 as f32], time, hour, light: light_color(hour), unused: 0.0, touch, unused_too: [0.0; 2] };
+            self.context.UpdateSubresource(&self.now, 0, None, &now as *const _ as *const c_void, 0, 0);
+            self.context.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            self.context.OMSetRenderTargets(Some(&[view]), None);
+            self.context.Draw(3, 0);
+            Ok(())
+        }
+    }
+}
+
+impl Painter {
+    /// What a window shows. `pixels` is stretched to the size of the window.
+    pub fn chain(&self, window: HWND, pixels: (u32, u32)) -> Result<IDXGISwapChain1> {
+        let about = DXGI_SWAP_CHAIN_DESC1 {
+            Width: pixels.0,
+            Height: pixels.1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+        unsafe {
+            let factory: IDXGIFactory2 = self.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            factory.CreateSwapChainForHwnd(&self.device, window, &about, None, None)
+        }
+    }
+
+    /// One picture as rows of BGRA pixels.
+    pub fn still(&self, size: (u32, u32), time: f32, hour: f32) -> Result<Vec<u8>> {
+        self.touched(size, time, hour, Touch::default())
+    }
+
+    fn touched(&self, size: (u32, u32), time: f32, hour: f32, touch: Touch) -> Result<Vec<u8>> {
+        let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+        let readable = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
+        let (mut canvas, mut copy) = (None, None);
+        unsafe {
+            self.device.CreateTexture2D(&about, None, Some(&mut canvas))?;
+            self.device.CreateTexture2D(&readable, None, Some(&mut copy))?;
+            let (canvas, copy) = (canvas.unwrap(), copy.unwrap());
+            self.paint(&canvas, size, time, hour, touch)?;
+            self.context.CopyResource(&copy, &canvas);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let rows = std::slice::from_raw_parts(map.pData as *const u8, (map.RowPitch * size.1) as usize);
+            let pixels = rows.chunks(map.RowPitch as usize).flat_map(|row| &row[..size.0 as usize * 4]).copied().collect();
+            self.context.Unmap(&copy, 0);
+            Ok(pixels)
+        }
+    }
+}
+
+/// Writes a scene, as it looks right now, to a picture that fills the main screen.
+pub fn save_picture(scene: usize, file: &str) -> Result<()> {
+    let now = sys::now();
+    _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let (width, height) = screen();
+    let size = (width as u32, height as u32);
+    let pixels = Painter::new(scene)?.still(size, 60.0, now.wHour as f32 + now.wMinute as f32 / 60.0)?;
+    save_png(&Gfx::new()?.images, file, size.0, size.1, &pixels)
+}
+
+/// Only the wanted scene is compiled, because all of them together take seconds.
+fn compile(scene: usize, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
+    let source = include_str!("wallpaper.hlsl");
+    let number = [b'0' + scene as u8, 0];
+    let names = [D3D_SHADER_MACRO { Name: s!("SCENE"), Definition: PCSTR(number.as_ptr()) }, D3D_SHADER_MACRO::default()];
+    unsafe {
+        let (mut code, mut errors) = (None, None);
+        let result = D3DCompile(source.as_ptr() as *const c_void, source.len(), None, Some(names.as_ptr()), None, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors));
+        let bytes = |blob: &ID3DBlob| std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()).to_vec();
+        if let Some(errors) = &errors && result.is_err() {
+            eprintln!("{}", String::from_utf8_lossy(&bytes(errors)));
+        }
+        result?;
+        Ok(bytes(&code.unwrap()))
+    }
+}
+
+// ---------- the layer behind the icons ----------
+
+/// The window to live in and the window to lie right below, if any.
+fn place() -> Result<(HWND, Option<HWND>)> {
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+        unsafe {
+            if FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), None).is_ok() {
+                *(data.0 as *mut HWND) = FindWindowExW(None, Some(window), w!("WorkerW"), None).unwrap_or_default();
+            }
+        }
+        true.into()
+    }
+    unsafe {
+        const MAKE_WALLPAPER_LAYER: u32 = 0x052C; // not documented, but what every wallpaper program uses
+        let desktop = FindWindowW(w!("Progman"), None)?;
+        _ = SendMessageTimeoutW(desktop, MAKE_WALLPAPER_LAYER, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, None);
+        // Newer Windows 11 keeps icons and wallpaper as children of one window, older versions use a window of its own.
+        if GetWindowLongW(desktop, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP.0 != 0 {
+            return Ok((desktop, Some(FindWindowExW(Some(desktop), None, w!("SHELLDLL_DefView"), None)?)));
+        }
+        let mut layer = HWND::default();
+        _ = EnumWindows(Some(visit), LPARAM(&mut layer as *mut _ as isize));
+        if layer.is_invalid() { Err(E_FAIL.into()) } else { Ok((layer, None)) }
+    }
+}
+
+/// Windows that act as wallpaper right now: Glimt's own and one from another program, such as Wallpaper Engine or Lively.
+pub fn running() -> (Option<HWND>, Option<HWND>) {
+    struct Look {
+        explorer: u32,
+        own: Option<HWND>,
+        other: Option<HWND>,
+    }
+    unsafe extern "system" fn child(window: HWND, data: LPARAM) -> BOOL {
+        let look = unsafe { &mut *(data.0 as *mut Look) };
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        if process != look.explorer && unsafe { IsWindowVisible(window) }.as_bool() && covers_screen(window) {
+            let mut name = [0u16; 32];
+            let length = unsafe { GetClassNameW(window, &mut name) } as usize;
+            if String::from_utf16_lossy(&name[..length]) == "GlimtWallpaper" { look.own = Some(window) } else { _ = look.other.get_or_insert(window) }
+        }
+        true.into()
+    }
+    unsafe extern "system" fn top(window: HWND, data: LPARAM) -> BOOL {
+        if is_desktop(window) {
+            _ = unsafe { EnumChildWindows(Some(window), Some(child), data) };
+        }
+        true.into()
+    }
+    let mut look = Look { explorer: 0, own: None, other: None };
+    unsafe {
+        if let Ok(desktop) = FindWindowW(w!("Progman"), None) {
+            GetWindowThreadProcessId(desktop, Some(&mut look.explorer));
+            _ = EnumWindows(Some(top), LPARAM(&mut look as *mut _ as isize));
+        }
+    }
+    (look.own, look.other)
+}
+
+fn screen() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+fn covers_screen(window: HWND) -> bool {
+    let mut r = RECT::default();
+    let size = screen();
+    unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.left <= 0 && r.top <= 0 && r.right >= size.0 && r.bottom >= size.1
+}
+
+/// A small copy of what a wallpaper window shows on the main screen, for the glass.
+pub fn capture(window: HWND, width: i32, height: i32) -> Option<Picture> {
+    const WITH_GRAPHICS_CARD: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+    unsafe {
+        let mut r = RECT::default();
+        if IsHungAppWindow(window).as_bool() || GetWindowRect(window, &mut r).is_err() {
+            return None;
+        }
+        let (size, desktop) = (screen(), GetDC(None));
+        let (large, small) = (CreateCompatibleDC(Some(desktop)), CreateCompatibleDC(Some(desktop)));
+        let (from, to) = (CreateCompatibleBitmap(desktop, r.right - r.left, r.bottom - r.top), CreateCompatibleBitmap(desktop, width, height));
+        let (old_from, old_to) = (SelectObject(large, from.into()), SelectObject(small, to.into()));
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut done = PrintWindow(window, large, WITH_GRAPHICS_CARD).as_bool();
+        SetStretchBltMode(small, HALFTONE);
+        done &= StretchBlt(small, 0, 0, width, height, Some(large), -r.left, -r.top, size.0, size.1, SRCCOPY).as_bool();
+        (SelectObject(large, old_from), SelectObject(small, old_to));
+        done &= GetDIBits(desktop, to, 0, height as u32, Some(pixels.as_mut_ptr() as *mut c_void), &mut sys::top_down_bitmap(width, height), DIB_RGB_COLORS) == height;
+        _ = (DeleteObject(from.into()), DeleteObject(to.into()), DeleteDC(large), DeleteDC(small));
+        ReleaseDC(None, desktop);
+        // Some programs refuse and leave it black.
+        if !done || pixels.chunks(4).all(|p| p[0].max(p[1]).max(p[2]) == 0) {
+            return None;
+        }
+        pixels.chunks_mut(4).for_each(|p| p[3] = 255);
+        Some(Picture { width: width as u32, height: height as u32, pixels })
+    }
+}
+
+// ---------- the process ----------
+
+pub fn start(scene: usize) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string()]).spawn()
+}
+
+fn is_desktop(window: HWND) -> bool {
+    let mut name = [0u16; 32];
+    let length = unsafe { GetClassNameW(window, &mut name) } as usize;
+    matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
+}
+
+/// Nobody sees the wallpaper behind a maximised window.
+fn covered() -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::full_screen_app_running()
+}
+
+/// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.
+pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
+    if SCENES[scene] == "Hajen" { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
+}
+
+/// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
+// shortcut: the main screen only, start one for each screen when somebody asks for it
+pub fn run(glimt: u32, scene: usize) -> Result<()> {
+    unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+    unsafe {
+        _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let glimt = OpenProcess(PROCESS_SYNCHRONIZE, false, glimt)?;
+        let (parent, above) = place()?;
+        let size = screen();
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtWallpaper"), ..Default::default() });
+        let window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT, w!("GlimtWallpaper"), w!(""), WS_POPUP, 0, 0, size.0, size.1, None, None, Some(instance), None)?;
+        SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)?;
+
+        let painter = Painter::new(scene)?;
+        let pixels = sharpness((size.0 as u32, size.1 as u32), scene);
+        let chain = painter.chain(window, pixels)?;
+
+        SetWindowLongW(window, GWL_STYLE, WS_CHILD.0 as i32);
+        SetParent(window, Some(parent))?;
+        let mut corner = [POINT::default()]; // the desktop may begin on a screen to the left
+        MapWindowPoints(None, Some(parent), &mut corner);
+        SetWindowPos(window, above, corner[0].x, corner[0].y, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW | if above.is_none() { SWP_NOZORDER } else { Default::default() })?;
+
+        let began = Instant::now();
+        let mut message = MSG::default();
+        let (mut frame, mut hidden, mut busy) = (0u32, false, false);
+        let (mut touch, mut last) = (Touch::default(), Instant::now());
+        while IsWindow(Some(window)).as_bool() && screen() == size {
+            if frame.is_multiple_of(15) || hidden {
+                hidden = covered();
+            }
+            if !hidden || frame == 0 {
+                let now = sys::now();
+                let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
+                busy = touch.follow(size, last.elapsed().as_secs_f32().min(0.1));
+                last = Instant::now();
+                painter.paint(&chain.GetBuffer(0)?, pixels, began.elapsed().as_secs_f32() % 36000.0, hour, touch)?;
+                chain.Present(0, DXGI_PRESENT(0)).ok()?;
+            }
+            frame = frame.wrapping_add(1);
+            let next = Instant::now() + if hidden { Duration::from_millis(400) } else if busy { QUICK } else { FRAME };
+            // The desktop waits for this window's answers, so messages are handled during the pause as well.
+            while let wait = next.saturating_duration_since(Instant::now()) && !wait.is_zero() {
+                if MsgWaitForMultipleObjects(Some(&[glimt]), false, wait.as_millis() as u32 + 1, QS_ALLINPUT) == WAIT_OBJECT_0 {
+                    return Ok(());
+                }
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+    /// Draws every scene off screen and writes glimt-bakgrund-*.png.
+    #[test]
+    fn scenes() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let painters: Vec<Painter> = match (0..SCENES.len()).map(|scene| {
+            let began = Instant::now();
+            let painter = Painter::new(scene);
+            println!("{} is ready after {} ms", SCENES[scene], began.elapsed().as_millis());
+            painter
+        }).collect::<Result<_>>() {
+            Err(error) if error.code() == DXGI_ERROR_UNSUPPORTED => return, // a computer without a graphics card
+            other => other.unwrap(),
+        };
+        let images = Gfx::new().unwrap().images;
+        let size = (1600, 900);
+        for (file, scene, touch) in [
+            ("hajen-vinkar", 3, Touch { pointer: [1.08, 0.50], spot: [0.4, 0.4], since: 9.0, alive: 1.0 }),
+            ("hajen-hoppar", 3, Touch { pointer: [0.6, 0.6], spot: [0.6, 0.6], since: 0.25, alive: 1.0 }),
+            ("eldflugor-pekare", 4, Touch { pointer: [0.9, 0.35], spot: [0.0, 0.0], since: 9.0, alive: 1.0 }),
+        ] {
+            let picture = painters[scene].touched(size, 60.0, 13.0, touch).unwrap();
+            assert!(picture != painters[scene].still(size, 60.0, 13.0).unwrap(), "{file} answers the pointer");
+            save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();
+        }
+        // Bubbles after a click far away from the shark: the upper left part of the picture.
+        let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive }).unwrap();
+        let changed = click(1.0).chunks(4).zip(click(0.0).chunks(4)).enumerate().filter(|(i, (a, b))| i % 1600 < 500 && *i < 1600 * 450 && a != b).count();
+        assert!(changed > 200, "bubbles: {changed}");
+        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0)] {
+            let shot = |time: f32| painters[scene].still(size, time, hour).unwrap();
+            let picture = shot(60.0);
+            save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();
+            let (low, high) = picture.chunks(4).map(|p| p[1]).fold((255, 0), |(l, h), g| (l.min(g), h.max(g)));
+            assert!(high - low > 60, "{file} shows something");
+            let moved = picture.iter().zip(shot(70.0)).filter(|(a, b)| a.abs_diff(*b) > 6).count();
+            assert!(moved > 1_000, "{file} moves");
+        }
+    }
+}

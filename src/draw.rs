@@ -1,0 +1,473 @@
+//! Drawing with Direct2D in software mode: no graphics driver is loaded, which keeps memory low.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
+use windows_numerics::{Matrix3x2, Vector2};
+
+use crate::logic::{Rgb, light_color, light_side};
+use crate::sys::top_down_bitmap;
+
+pub type Rect = D2D_RECT_F;
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn contains(r: &Rect, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+pub type Color = D2D1_COLOR_F;
+
+pub const fn white(a: f32) -> Color {
+    Color { r: 1.0, g: 1.0, b: 1.0, a }
+}
+
+pub fn tone([r, g, b]: Rgb, a: f32) -> Color {
+    Color { r, g, b, a }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+    /// Several lines from the top left corner.
+    Page,
+}
+
+const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+pub struct Gfx {
+    factory: ID2D1Factory,
+    target: ID2D1DCRenderTarget,
+    write: IDWriteFactory,
+    /// Whether the Windows 11 fonts for text and symbols are installed.
+    modern: bool,
+    symbols: bool,
+    pub images: IWICImagingFactory,
+    dc: HDC,
+    fonts: RefCell<HashMap<(u32, i32, u8, bool), IDWriteTextFormat>>,
+    wallpaper: Option<ID2D1Bitmap>,
+    /// Screen size and the position of the surface being drawn, in unscaled units.
+    pub screen: (f32, f32),
+    pub origin: (f32, f32),
+    /// Where the surface lies on the canvas. Only the test picture uses anything but zero.
+    pub offset: (f32, f32),
+    pub light: Rgb,
+    pub side: f32,
+    /// How dark the glass is, 1 for the usual look.
+    pub tint: f32,
+}
+
+impl Gfx {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: PIXELS, ..Default::default() })?;
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            // Smooth in both directions, with a little extra contrast for light text on dark glass.
+            target.SetTextRenderingParams(&write.CreateCustomRenderingParams(1.6, 0.7, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC)?);
+            let mut fonts = None;
+            write.GetSystemFontCollection(&mut fonts, false)?;
+            let exists = |name: PCWSTR| {
+                let (mut index, mut found) = (0, BOOL(0));
+                fonts.as_ref().is_some_and(|f| f.FindFamilyName(name, &mut index, &mut found).is_ok()) && found.as_bool()
+            };
+            let (modern, symbols) = (exists(w!("Segoe UI Variable Text")), exists(w!("Segoe Fluent Icons")));
+            Ok(Gfx {
+                factory,
+                target,
+                write,
+                modern,
+                symbols,
+                images: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
+                dc: CreateCompatibleDC(None),
+                fonts: Default::default(),
+                wallpaper: None,
+                screen: (1.0, 1.0),
+                origin: (0.0, 0.0),
+                offset: (0.0, 0.0),
+                light: [1.0; 3],
+                side: 0.0,
+                tint: 1.0,
+            })
+        }
+    }
+
+    pub fn set_hour(&mut self, hour: f32) {
+        (self.light, self.side) = (light_color(hour), light_side(hour));
+    }
+
+    // ---------- canvases ----------
+
+    /// Runs `paint` on a new canvas of the given pixel size, then hands over the finished bitmap.
+    pub fn canvas<R>(&self, width: i32, height: i32, scale: f32, paint: impl FnOnce(&Self), finish: impl FnOnce(HDC, &[u8]) -> Result<R>) -> Result<R> {
+        unsafe {
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let old = SelectObject(self.dc, bitmap.into());
+            let result = (|| {
+                self.target.BindDC(self.dc, &RECT { left: 0, top: 0, right: width, bottom: height })?;
+                self.target.SetDpi(96.0 * scale, 96.0 * scale);
+                self.target.BeginDraw();
+                self.target.Clear(Some(&Color::default()));
+                self.reset_transform();
+                paint(self);
+                self.target.EndDraw(None, None)?;
+                _ = GdiFlush();
+                // SAFETY: the bitmap is width * height * 4 bytes and lives until DeleteObject below.
+                finish(self.dc, std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize))
+            })();
+            SelectObject(self.dc, old);
+            _ = DeleteObject(bitmap.into());
+            result
+        }
+    }
+
+    pub fn show(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self)) -> Result<()> {
+        self.canvas(size.0, size.1, scale, paint, |dc, _| unsafe {
+            UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA)
+        })
+    }
+
+    /// Moves and fades what the window already shows, which is far cheaper than painting it again.
+    pub fn fade(window: HWND, at: (i32, i32), opacity: f32) -> Result<()> {
+        unsafe { UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), None, None, None, COLORREF(0), Some(&blend(opacity)), ULW_ALPHA) }
+    }
+
+    fn reset_transform(&self) {
+        unsafe { self.target.SetTransform(&Matrix3x2::translation(self.offset.0, self.offset.1)) }
+    }
+
+    // ---------- pictures ----------
+
+    /// Decodes and crops an image so that it covers the given size.
+    pub fn cover(&self, frame: &IWICBitmapSource, width: u32, height: u32) -> Result<Picture> {
+        unsafe {
+            let (mut w, mut h) = (0, 0);
+            frame.GetSize(&mut w, &mut h)?;
+            let factor = (width as f64 / w.max(1) as f64).max(height as f64 / h.max(1) as f64);
+            let (sw, sh) = (((w as f64 * factor).round() as u32).max(width), ((h as f64 * factor).round() as u32).max(height));
+            let scaler = self.images.CreateBitmapScaler()?;
+            scaler.Initialize(frame, sw, sh, WICBitmapInterpolationModeHighQualityCubic)?;
+            let converter = self.images.CreateFormatConverter()?;
+            converter.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+            let mut pixels = vec![0; (width * height * 4) as usize];
+            let part = WICRect { X: ((sw - width) / 2) as i32, Y: ((sh - height) / 2) as i32, Width: width as i32, Height: height as i32 };
+            converter.CopyPixels(&part, width * 4, &mut pixels)?;
+            Ok(Picture { width, height, pixels })
+        }
+    }
+
+    pub fn picture_from_file(&self, path: &str, width: u32, height: u32) -> Result<Picture> {
+        let frame = unsafe { self.images.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?.GetFrame(0)? };
+        self.cover(&frame, width, height)
+    }
+
+    pub fn picture_from_bytes(&self, bytes: &[u8], width: u32, height: u32) -> Result<Picture> {
+        unsafe {
+            let stream = self.images.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            let frame = self.images.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+            self.cover(&frame, width, height)
+        }
+    }
+
+    /// The same picture in another size.
+    pub fn resized(&self, picture: &Picture, width: u32, height: u32) -> Result<Picture> {
+        let source = unsafe { self.images.CreateBitmapFromMemory(picture.width, picture.height, &GUID_WICPixelFormat32bppPBGRA, picture.width * 4, &picture.pixels)? };
+        self.cover(&source, width, height)
+    }
+
+    pub fn bitmap(&self, picture: &Picture) -> Result<ID2D1Bitmap> {
+        let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0 };
+        let size = D2D_SIZE_U { width: picture.width, height: picture.height };
+        unsafe { self.target.CreateBitmap(size, Some(picture.pixels.as_ptr() as *const c_void), picture.width * 4, &properties) }
+    }
+
+    // shortcut: blurs the wallpaper, not windows behind the glass, and assumes the "Fill" mode on the main screen
+    pub fn load_wallpaper(&mut self, path: &str) {
+        let (width, height) = self.small_screen();
+        self.set_wallpaper(self.picture_from_file(path, width, height).ok());
+    }
+
+    /// Enough pixels for something that is blurred anyway.
+    pub fn small_screen(&self) -> (u32, u32) {
+        (320, ((320.0 * self.screen.1 / self.screen.0) as u32).max(1))
+    }
+
+    /// None for a plain colour or an unreadable picture: the dark tint alone still works.
+    pub fn set_wallpaper(&mut self, picture: Option<Picture>) {
+        self.wallpaper = picture.and_then(|mut picture| {
+            blur(&mut picture, 6);
+            self.bitmap(&picture).ok()
+        });
+    }
+
+    // ---------- shapes ----------
+
+    fn solid(&self, color: Color) -> Result<ID2D1SolidColorBrush> {
+        unsafe { self.target.CreateSolidColorBrush(&color, None) }
+    }
+
+    fn stops(&self, from: Color, to: Color) -> Result<ID2D1GradientStopCollection> {
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
+        unsafe { self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
+    }
+
+    pub fn fill(&self, r: Rect, radius: f32, color: Color) {
+        if let Ok(brush) = self.solid(color) {
+            unsafe { self.target.FillRoundedRectangle(&round(r, radius), &brush) }
+        }
+    }
+
+    pub fn outline(&self, r: Rect, radius: f32, color: Color, width: f32) {
+        if let Ok(brush) = self.solid(color) {
+            unsafe { self.target.DrawRoundedRectangle(&round(r, radius), &brush, width, None) }
+        }
+    }
+
+    /// A sheet of glass lit from the current direction of the light.
+    pub fn glass(&self, r: Rect, radius: f32) {
+        const SHADOW: i32 = 14;
+        for i in 1..=SHADOW {
+            let grow = i as f32;
+            let moved = rect(r.left - grow - self.side * 4.0, r.top - grow + 4.0, r.right - r.left + 2.0 * grow, r.bottom - r.top + 2.0 * grow);
+            self.fill(moved, radius + grow, Color { a: 0.018, ..Default::default() });
+        }
+        _ = self.try_glass(r, radius);
+    }
+
+    /// A bar that is a window to a blurred picture of `whole`.
+    pub fn bar(&self, shape: Rect, radius: f32, whole: Rect, above: &Picture) {
+        let place = Matrix3x2::scale((whole.right - whole.left) / above.width as f32, (whole.bottom - whole.top) / above.height as f32);
+        if let Ok(brush) = self.bitmap(above).and_then(|above| self.picture_brush(&above, place, 1.0)) {
+            unsafe { self.target.FillRoundedRectangle(&round(shape, radius), &brush) };
+        }
+        self.fill(shape, radius, Color { r: 0.06, g: 0.07, b: 0.09, a: (0.62 * self.tint).clamp(0.54, 0.80) }); // the symbols have to show on a white page too
+        self.outline(rect(shape.left + 0.5, shape.top + 0.5, shape.right - shape.left - 1.0, shape.bottom - shape.top - 1.0), (radius - 0.5).max(0.0), tone(self.light, 0.26), 1.0);
+    }
+
+    /// Glass from edge to edge, for a window that Windows itself gives its shape and shadow.
+    pub fn sheet(&self, r: Rect) {
+        self.fill(r, 0.0, Color { r: 0.1, g: 0.11, b: 0.14, a: 1.0 });
+        _ = self.try_glass(r, 0.0);
+    }
+
+    fn try_glass(&self, r: Rect, radius: f32) -> Result<()> {
+        let (shape, middle) = (round(r, radius), (r.left + r.right) / 2.0);
+        let half = (r.right - r.left) / 2.0;
+        unsafe {
+            if let Some(wallpaper) = &self.wallpaper {
+                let size = wallpaper.GetSize();
+                let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0, -self.origin.1);
+                self.target.FillRoundedRectangle(&shape, &self.picture_brush(wallpaper, place, 1.0)?);
+            }
+            let tint = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: middle, y: r.top }, endPoint: Vector2 { x: middle, y: r.bottom } },
+                None,
+                &self.stops(Color { r: 0.075, g: 0.085, b: 0.11, a: 0.66 * self.tint }, Color { r: 0.055, g: 0.06, b: 0.08, a: 0.74 * self.tint })?,
+            )?;
+            self.target.FillRoundedRectangle(&shape, &tint);
+
+            let source = Vector2 { x: middle + self.side * half, y: r.top };
+            let reach = half.clamp(60.0, 190.0);
+            let glow = self.target.CreateRadialGradientBrush(
+                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: source, radiusX: reach, radiusY: reach, ..Default::default() },
+                None,
+                &self.stops(tone(self.light, 0.10), tone(self.light, 0.0))?,
+            )?;
+            self.target.FillRoundedRectangle(&shape, &glow);
+
+            let edge = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: source, endPoint: Vector2 { x: middle - self.side * half, y: r.bottom } },
+                None,
+                &self.stops(tone(self.light, 0.42), white(0.07))?,
+            )?;
+            let inner = rect(r.left + 0.5, r.top + 0.5, r.right - r.left - 1.0, r.bottom - r.top - 1.0);
+            self.target.DrawRoundedRectangle(&round(inner, radius - 0.5), &edge, 1.0, None);
+        }
+        Ok(())
+    }
+
+    fn picture_brush(&self, bitmap: &ID2D1Bitmap, transform: Matrix3x2, opacity: f32) -> Result<ID2D1BitmapBrush> {
+        let look = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+        unsafe { self.target.CreateBitmapBrush(bitmap, Some(&look), Some(&D2D1_BRUSH_PROPERTIES { opacity, transform })) }
+    }
+
+    pub fn picture(&self, bitmap: &ID2D1Bitmap, r: Rect, radius: f32, opacity: f32) {
+        unsafe {
+            let size = bitmap.GetSize();
+            let place = Matrix3x2::scale((r.right - r.left) / size.width, (r.bottom - r.top) / size.height) * Matrix3x2::translation(r.left, r.top);
+            if let Ok(brush) = self.picture_brush(bitmap, place, opacity) {
+                self.target.FillRoundedRectangle(&round(r, radius), &brush);
+            }
+        }
+    }
+
+    /// A picture that was made for this size gets exactly its own pixels on the screen. In between two pixels it would be blurred.
+    pub fn icon(&self, bitmap: &ID2D1Bitmap, r: Rect) {
+        let (mut dpi, mut unused, wide) = (0.0, 0.0, unsafe { bitmap.GetSize() }.width);
+        unsafe { self.target.GetDpi(&mut dpi, &mut unused) };
+        let scale = dpi / 96.0;
+        let exact = ((r.right - r.left) * scale - wide).abs() < 0.6;
+        self.picture(bitmap, if exact { rect((r.left * scale).round() / scale, (r.top * scale).round() / scale, wide / scale, wide / scale) } else { r }, 0.0, 1.0);
+    }
+
+    pub fn ring(&self, x: f32, y: f32, radius: f32, part: f32) {
+        const STROKE: f32 = 5.0;
+        let circle = D2D1_ELLIPSE { point: Vector2 { x: x, y: y }, radiusX: radius, radiusY: radius };
+        _ = (|| unsafe {
+            self.target.DrawEllipse(&circle, &self.solid(white(0.10))?, STROKE, None);
+            if part > 0.001 {
+                // Dash lengths are measured in stroke widths.
+                let dashes = [part.min(1.0) * std::f32::consts::TAU * radius / STROKE, 1000.0];
+                let style = self.factory.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashCap: D2D1_CAP_STYLE_ROUND, dashStyle: D2D1_DASH_STYLE_CUSTOM, miterLimit: 10.0, ..Default::default() }, Some(&dashes))?;
+                let turn = Matrix3x2::rotation_around(90.0, Vector2 { x: x, y: y }) * Matrix3x2::translation(self.offset.0, self.offset.1);
+                self.target.SetTransform(&turn);
+                self.target.DrawEllipse(&circle, &self.solid(tone(self.light, 1.0))?, STROKE, &style);
+                self.reset_transform();
+            }
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    pub fn clipped(&self, r: Rect, paint: impl FnOnce()) {
+        unsafe {
+            self.target.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            paint();
+            self.target.PopAxisAlignedClip();
+        }
+    }
+
+    // ---------- text ----------
+
+    pub fn text(&self, text: &str, r: Rect, size: f32, weight: i32, align: Align, color: Color) {
+        self.write_text(text, r, size, weight, align, color, false);
+    }
+
+    /// Symbols from the icon font that ships with Windows 10 and 11.
+    pub fn symbol(&self, symbol: &str, r: Rect, size: f32, color: Color) {
+        self.write_text(symbol, r, size, 400, Align::Center, color, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_text(&self, text: &str, r: Rect, size: f32, weight: i32, align: Align, color: Color, symbol: bool) {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        if let (Ok(font), Ok(brush)) = (self.font(size, weight, align, symbol), self.solid(color)) {
+            unsafe { self.target.DrawText(&text, &font, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL) }
+        }
+    }
+
+    fn font(&self, size: f32, weight: i32, align: Align, symbol: bool) -> Result<IDWriteTextFormat> {
+        let key = ((size * 10.0) as u32, weight, align as u8, symbol);
+        if let Some(font) = self.fonts.borrow().get(&key) {
+            return Ok(font.clone());
+        }
+        // Every size has a cut that was drawn for it.
+        let family = match (symbol, self.modern) {
+            (true, _) => if self.symbols { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") },
+            (_, false) => w!("Segoe UI"),
+            _ if size < 11.5 => w!("Segoe UI Variable Small"),
+            _ if size < 20.0 => w!("Segoe UI Variable Text"),
+            _ => w!("Segoe UI Variable Display"),
+        };
+        unsafe {
+            let font = self.write.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("sv-SE"))?;
+            font.SetTextAlignment(match align {
+                Align::Left | Align::Page => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            })?;
+            if align != Align::Page {
+                font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let dots = self.write.CreateEllipsisTrimmingSign(&font)?;
+                font.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dots)?;
+            }
+            self.fonts.borrow_mut().insert(key, font.clone());
+            Ok(font)
+        }
+    }
+}
+
+fn blend(opacity: f32) -> BLENDFUNCTION {
+    BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (opacity * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }
+}
+
+fn round(rect: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }
+}
+
+/// Three box blurs in each direction look like a Gaussian blur.
+pub fn blur(picture: &mut Picture, radius: usize) {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    for _ in 0..3 {
+        for (lines, length, line_step, step) in [(h, w, w * 4, 4), (w, h, 4, w * 4)] {
+            let mut line = vec![0u8; length];
+            for start in (0..lines).flat_map(|l| (0..4).map(move |c| l * line_step + c)) {
+                (0..length).for_each(|i| line[i] = picture.pixels[start + i * step]);
+                let at = |i: isize| line[i.clamp(0, length as isize - 1) as usize] as usize;
+                let r = radius as isize;
+                let mut sum: usize = (-r..=r).map(at).sum();
+                for i in 0..length as isize {
+                    picture.pixels[start + i as usize * step] = (sum / (2 * radius + 1)) as u8;
+                    sum = sum + at(i + r + 1) - at(i - r);
+                }
+            }
+        }
+    }
+}
+
+pub fn save_png(images: &IWICImagingFactory, path: &str, width: u32, height: u32, pixels: &[u8]) -> Result<()> {
+    unsafe {
+        let stream = images.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
+        let encoder = images.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.unwrap();
+        frame.Initialize(None)?;
+        frame.SetSize(width, height)?;
+        let mut format = GUID_WICPixelFormat32bppBGRA;
+        frame.SetPixelFormat(&mut format)?;
+        frame.WritePixels(height, width * 4, pixels)?;
+        frame.Commit()?;
+        encoder.Commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_keeps_flat_areas_and_softens_edges() {
+        let mut flat = Picture { width: 20, height: 10, pixels: vec![90; 800] };
+        blur(&mut flat, 3);
+        assert!(flat.pixels.iter().all(|&p| p == 90));
+        let mut edge = Picture { width: 20, height: 10, pixels: (0..800).map(|i| if i / 4 % 20 < 10 { 0 } else { 200 }).collect() };
+        blur(&mut edge, 3);
+        assert!((60..140).contains(&edge.pixels[10 * 4]) && edge.pixels[0] < 10);
+    }
+}
