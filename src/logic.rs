@@ -254,6 +254,8 @@ pub struct State {
     /// 0 to 2, with the usual look in the middle.
     pub glass: usize,
     pub dock: usize,
+    /// Where the dock is: 0 in the middle at the bottom, 1 at the left end there, 2 along the whole left side.
+    pub place: usize,
     pub still: bool,
     pub no_field: bool,
     pub no_game_island: bool,
@@ -280,7 +282,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, still: false, no_field: false, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -304,6 +306,7 @@ impl State {
                 "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "still" => state.still = true,
+                "place" => state.place = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "no_field" => state.no_field = true,
                 "no_game_island" => state.no_game_island = true,
                 "no_news" => state.no_news = true,
@@ -356,7 +359,7 @@ impl State {
         if !self.wallpaper.is_empty() {
             text += &format!("wallpaper {}\n", self.wallpaper);
         }
-        for (word, value) in [("colour", self.colour), ("glass", self.glass), ("dock", self.dock)] {
+        for (word, value) in [("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place)] {
             text += &format!("{word} {value}\n");
         }
         for (id, values) in &self.before {
@@ -462,6 +465,7 @@ mod tests {
         state.hidden.insert("Fokus".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
         (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 2, true, true, true, true, true, true, true, true, true);
+        state.place = 2;
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);
@@ -470,9 +474,9 @@ mod tests {
         assert_eq!(State::parse(&text).to_text(), text);
         assert_eq!(State::parse(&text).before, state.before);
 
-        let damaged = State::parse("colour 99\nglass -1\ndock\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
+        let damaged = State::parse("colour 99\nglass -1\ndock\nplace 3\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
-        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.before.len()), (0, 1, 1, 0));
+        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 1, 0, 0));
         assert_eq!(damaged.trail.minutes.len(), 1440);
     }
 

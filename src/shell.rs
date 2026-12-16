@@ -263,14 +263,14 @@ pub fn show_desktop_icons(show: bool) {
     }
 }
 
-/// Lets windows use the screen down to `floor`, also the strip of the hidden taskbar, or gives the strip back.
+/// Lets windows use `space`, also the strip of the hidden taskbar, or gives the strip back.
 /// Lasts until Windows restarts at most, because nothing is saved.
 // shortcut: forgets strips that other docks have reserved, add those up if someone runs two docks
-pub fn fill_screen(floor: Option<i32>) {
+pub fn fill_screen(space: Option<RECT>) {
     unsafe {
-        let mut area = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: floor.unwrap_or_else(|| GetSystemMetrics(SM_CYSCREEN)) };
+        let mut area = space.unwrap_or_else(|| RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) });
         let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
-        if floor.is_none() && SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE == 0 && SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0 {
+        if space.is_none() && SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE == 0 && SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0 {
             match bar.uEdge {
                 ABE_BOTTOM => area.bottom = bar.rc.top,
                 ABE_TOP => area.top = bar.rc.bottom,
@@ -279,8 +279,9 @@ pub fn fill_screen(floor: Option<i32>) {
             }
         }
         // The taskbar takes its strip back at once if it hears about this, so only the windows themselves are told.
-        let tell = if floor.is_some() { Default::default() } else { SPIF_SENDCHANGE };
-        if sys::work_area() == area || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), tell).is_err() {
+        let tell = if space.is_some() { Default::default() } else { SPIF_SENDCHANGE };
+        let before = sys::work_area();
+        if before == area || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), tell).is_err() {
             return;
         }
         // Windows that are maximised already keep their old size otherwise.
@@ -288,7 +289,8 @@ pub fn fill_screen(floor: Option<i32>) {
             _ = PostMessageW(Some(window), WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
             let mut r = RECT::default();
             if IsZoomed(window).as_bool() && GetWindowRect(window, &mut r).is_ok() && on_main_screen(window) {
-                let frame = (area.left - r.left).max(0); // the frame lies outside the screen
+                // The frame lies outside, and the window may already have moved by itself.
+                let frame = [before.left, area.left].map(|left| left - r.left).into_iter().find(|f| (0..=32).contains(f)).unwrap_or(0);
                 let (width, height) = (area.right - area.left + 2 * frame, area.bottom - area.top + 2 * frame);
                 _ = SetWindowPos(window, None, area.left - frame, area.top - frame, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }

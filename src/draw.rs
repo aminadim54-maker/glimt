@@ -240,6 +240,16 @@ impl Gfx {
         }
     }
 
+    /// The logo of Windows 11, for the button that opens Start.
+    pub fn windows_logo(&self, r: Rect) {
+        let (ends, pane) = (D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: r.left, y: r.top }, endPoint: Vector2 { x: r.right, y: r.bottom } }, (r.right - r.left - 1.0) / 2.0);
+        let colours = self.stops(Color { r: 0.42, g: 0.86, b: 1.0, a: 1.0 }, Color { r: 0.0, g: 0.47, b: 0.83, a: 1.0 });
+        let Ok(brush) = colours.and_then(|colours| unsafe { self.target.CreateLinearGradientBrush(&ends, None, &colours) }) else { return };
+        for (x, y) in [(r.left, r.top), (r.left + pane + 1.0, r.top), (r.left, r.top + pane + 1.0), (r.left + pane + 1.0, r.top + pane + 1.0)] {
+            unsafe { self.target.FillRoundedRectangle(&round(rect(x, y, pane, pane), 1.0), &brush) };
+        }
+    }
+
     pub fn outline(&self, r: Rect, radius: f32, color: Color, width: f32) {
         if let Ok(brush) = self.solid(color) {
             unsafe { self.target.DrawRoundedRectangle(&round(r, radius), &brush, width, None) }

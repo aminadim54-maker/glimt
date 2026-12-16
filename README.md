@@ -6,7 +6,7 @@ Ett eget skrivbord för Windows 11, skrivet i Rust. Glimt ersätter aktivitetsf�
 
 ## Det här finns
 
-- **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list.
+- **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan ligga nere i mitten, nere till vänster eller längs hela vänstra sidan. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list.
 - **Ön** högst upp med klocka, musik och vad Claude eller Codex håller på med. När en ny låt börjar eller en notis kommer öppnar den sig en stund, även i spel och helskärm där allt annat försvinner. Peka på den för att styra musiken, klicka på låten för en större spelare och på en notis för att öppna den.
 - **Snabbval** för ljud, Bluetooth-enheter och Wi-Fi.
 - **Rutor** för dator, kalender, fokus och anteckningar. Anteckningar öppnar och sparar vanliga txt-filer.

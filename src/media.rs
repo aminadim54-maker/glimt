@@ -99,7 +99,7 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
                     }));
                 }
             }
-            let song = session.as_ref().and_then(|s| read(s, last.as_ref()).ok());
+            let song = session.as_ref().and_then(|s| read(s, last.as_ref()).ok()).filter(|s| !s.title.is_empty()); // some programs say that they play, but nothing more
             // The island has already shown what was asked for, so afterwards it always hears how it went.
             let answer = settled.take_if(|until| *until <= Instant::now()).is_some();
             let same = match (&song, &last) {
