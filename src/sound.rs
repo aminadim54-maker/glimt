@@ -470,7 +470,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
         }
-        "Rymden" => {
+        "Rymden" | "Planeten" => {
             // A shooting star.
             for &(at, k) in &hits {
                 let (top, mut filter) = (2600.0 + 500.0 * k as f32, Filter::default());
@@ -488,7 +488,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.organ(at, 1.8, hertz(69 + [0, 3, 7, 10, 12, 15][k]), 0.5, 0.035));
             ((0.94, 1.4), 2.6, (50.0, 380.0, 1.10))
         }
-        "Neonstad" | "Retrosol" => {
+        "Neonstad" => {
             for &(at, k) in &hits {
                 [57, 60, 64, 69].into_iter().for_each(|note| {
                     let pitch = hertz(note + [0, -4, 3, -2][k]);
@@ -875,6 +875,134 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
             }
             m.echo(&signals, 0.234375, 0.5);
             m.room(0.86, 0.5);
+        }
+        // Soft light in deep water: a harp, voices and bubbles.
+        "Manet" => {
+            m.noise(51, (70.0, 170.0), 0.8, 0.5, 0.45);
+            m.noise(53, (260.0, 560.0), 0.9, 0.1, 0.10);
+            for (i, chord) in [[50, 57, 62, 66, 69], [47, 54, 59, 62, 66], [43, 55, 59, 62, 66], [45, 57, 61, 64, 69]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.choir(i as f32 * 10.0, 15.0, hertz(note), 0.1 + 0.2 * k as f32, if k == 0 { 0.020 } else { 0.026 });
+                }
+                for step in 0..8 {
+                    let note = chord[[1, 2, 3, 4, 3, 4, 2, 3][step]] + if step % 3 == 2 { 24 } else { 12 };
+                    m.pluck(i as f32 * 10.0 + step as f32 * 1.25 + 0.05 * some(i * 8 + step, 1), hertz(note), 1.2, 0.2 + 0.6 * some(i * 8 + step, 2), 0.035);
+                }
+            }
+            for i in 0..60 {
+                let pitch = 450.0 + 1100.0 * some(i, 3);
+                m.add(anywhere(i), 0.16, some(i, 4), |t| (TAU * pitch * t * (1.0 + 3.0 * t)).sin() * (t * 300.0).min(1.0) * (-t * 30.0).exp() * 0.06 * some(i, 5));
+            }
+            m.room(0.93, 1.2);
+        }
+        // A wind that has never met anyone, and something that hums in the crystals.
+        "Planeten" => {
+            m.noise(55, (160.0, 520.0), 1.8, 0.2, 0.16);
+            m.wide(57, (200.0, 2600.0), 0.25, 0.050);
+            for (i, chord) in [[40, 52, 59, 64, 66], [36, 52, 55, 64, 67], [45, 52, 57, 60, 64], [43, 50, 59, 62, 66]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.pad(i as f32 * 10.0, 14.5, hertz(note), 0.15 + 0.17 * k as f32, if k == 0 { 0.045 } else { 0.026 });
+                }
+            }
+            for i in 0..22 {
+                m.bell(anywhere(i), hertz([76, 78, 83, 88, 90, 95][(some(i, 1) * 5.99) as usize]), 2.2, some(i, 2), 0.008 + 0.018 * some(i, 3));
+            }
+            m.room(0.94, 1.3);
+        }
+        // A storm: the sea against the rock, a wind that howls and a foghorn.
+        "Fyren" => {
+            m.wide(61, (70.0, 1500.0), 0.35, 0.42);
+            m.wide(63, (900.0, 8500.0), 0.45, 0.065);
+            m.noise(65, (330.0, 820.0), 5.0, 0.05, 0.11);
+            for i in 0..7 {
+                let (mut body, mut spray) = (Filter::default(), Filter::default());
+                m.add((i as f32 + 0.5 * some(i, 1)) * SECONDS as f32 / 7.0, 5.0, 0.3 + 0.4 * some(i, 2), |t| {
+                    let hiss = chance((t * RATE as f32) as usize, 310 + i) * 2.0 - 1.0;
+                    let hit = (t * 1.6).min(1.0).powi(2) * (-(t - 0.6).max(0.0) * 1.1).exp();
+                    body.pass(hiss, 160.0 + 320.0 * hit, 0.6).0 * hit * 0.85 + spray.pass(hiss, 2600.0, 0.5).1 * hit * hit * 0.12
+                });
+            }
+            for at in [7.0, 27.0] {
+                m.add(at, 3.6, 0.72, |t| (1..8).map(|k| (TAU * 87.3 * k as f32 * t).sin() / (k as f32).powf(1.3)).sum::<f32>() * (t * 4.0).min(1.0) * ((3.6 - t) * 1.6).min(1.0) * 0.050);
+            }
+            let mut filter = Filter::default();
+            m.add(16.0, 7.0, 0.25, |t| filter.pass(chance((t * RATE as f32) as usize, 333) * 2.0 - 1.0, 65.0 + 120.0 * (-t * 0.7).exp(), 0.7).0 * (t * 3.0).min(1.0) * (-t * 0.55).exp() * (0.5 + 0.5 * (t * 5.0).sin().powi(2)) * 2.2);
+            m.room(0.86, 0.5);
+        }
+        // A day in July: the wind in the grass, birds, a bumblebee and a guitar.
+        "Sommaräng" => {
+            m.wide(67, (500.0, 6500.0), 0.15, 0.055);
+            for i in 0..34 {
+                let (kind, side, at) = (i % 4, some(i / 3, 2), anywhere(i / 3) + 0.9 * (i % 3) as f32);
+                for k in 0..3 + kind {
+                    let mut phase = 0.0;
+                    let (pitch, long) = ([3400.0, 4300.0, 2700.0, 5000.0][kind] * (1.0 + 0.08 * some(i, 3)), [0.10, 0.07, 0.17, 0.05][kind]);
+                    m.add(at + k as f32 * (long + 0.05), long, side, |t| {
+                        phase += TAU * pitch * (1.0 + [0.20, -0.25, 0.12, 0.35][kind] * (t / long * TAU / 2.0).sin() + 0.05 * k as f32 * [1.0, -1.0, -1.5, 0.5][kind]) / RATE as f32;
+                        phase.sin() * (t / long * TAU / 2.0).sin().powi(2) * (0.010 + 0.012 * some(i, 4))
+                    });
+                }
+            }
+            for (at, side) in [(5.0, 0.0), (24.0, 1.0)] {
+                for ear in [0.0f32, 1.0] {
+                    m.add(at, 6.0, ear, |t| {
+                        let near = (-((t - 3.0) / 1.1).powi(2)).exp() * if (ear - side).abs() < 0.5 { (1.0 - t / 6.0).max(0.1) } else { (t / 6.0).max(0.1) };
+                        (1..7).map(|k| (TAU * 172.0 * k as f32 * (t - 0.004 * (t - 3.0).tanh()) + 0.3 * (t * 23.0).sin()).sin() / k as f32).sum::<f32>() * near * 0.030
+                    });
+                }
+            }
+            for (bar, chord) in [[43, 50, 55, 59, 62, 67], [40, 47, 55, 59, 64, 67], [36, 48, 55, 60, 64, 67], [38, 50, 57, 62, 66, 69]].into_iter().cycle().take(8).enumerate() {
+                for (k, string) in [0, 2, 3, 4, 5, 3, 4, 2].into_iter().enumerate() {
+                    m.pluck(bar as f32 * 5.0 + k as f32 * 0.625 + 0.015 * some(bar * 8 + k, 5), hertz(chord[string]), 0.9, 0.42 + 0.03 * string as f32, if k == 0 { 0.060 } else { 0.040 });
+                }
+            }
+            m.room(0.80, 0.35);
+        }
+        // Drops that fall into a deep bowl, and long tones under them.
+        "Bläck" => {
+            for (i, chord) in [[38, 53, 57, 60, 65], [34, 53, 58, 62, 65], [41, 53, 57, 60, 67], [36, 52, 55, 60, 64]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.pad(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.15 * k as f32, if k == 0 { 0.045 } else { 0.030 });
+                }
+            }
+            m.noise(71, (120.0, 330.0), 0.8, 0.3, 0.16);
+            let mut drops = Mix::new();
+            for i in 0..26 {
+                let pitch = hertz([65, 69, 72, 74, 77, 81][(some(i, 1) * 5.99) as usize]);
+                drops.add(anywhere(i), 0.5, 0.5, |t| (TAU * pitch * t * (1.0 + 0.9 * t)).sin() * (t * 500.0).min(1.0) * (-t * 12.0).exp() * (0.04 + 0.08 * some(i, 2)));
+            }
+            m.echo(&drops, 0.42, 0.55);
+            m.room(0.94, 1.2);
+        }
+        // Morning among the spruces: a faint wind high up, a cuckoo, and a woodpecker now and then.
+        "Dimskog" => {
+            m.wide(73, (260.0, 3000.0), 0.20, 0.12);
+            for (at, gain) in [(4.0, 0.030), (5.7, 0.030), (7.4, 0.028), (25.0, 0.016), (26.7, 0.016)] {
+                for (later, pitch, long) in [(0.0, 660.0, 0.22), (0.42, 524.0, 0.34)] {
+                    m.add(at + later, long, 0.30, |t| ((TAU * pitch * t).sin() + 0.12 * (TAU * 2.0 * pitch * t).sin()) * (t / long * TAU / 2.0).sin().powf(0.7) * gain);
+                }
+            }
+            for at in [14.0, 33.0] {
+                for k in 0..13 {
+                    m.add(at + 0.052 * k as f32, 0.05, 0.78, |t| ((TAU * 1150.0 * t).sin() + 0.6 * (TAU * 1870.0 * t).sin()) * (t * 2000.0).min(1.0) * (-t * 95.0).exp() * 0.055 * (1.0 - 0.05 * k as f32));
+                }
+            }
+            for i in 0..18 {
+                let (at, side) = (anywhere(i), some(i, 2));
+                for k in 0..2 + i % 4 {
+                    let (mut phase, pitch) = (0.0, 2900.0 + 1500.0 * some(i, 3) - 130.0 * k as f32);
+                    m.add(at + 0.17 * k as f32, 0.12, side, |t| {
+                        phase += TAU * pitch * (1.0 - 0.18 * (t / 0.12 * TAU / 2.0).sin()) / RATE as f32;
+                        phase.sin() * (t / 0.12 * TAU / 2.0).sin().powi(2) * 0.012
+                    });
+                }
+            }
+            for (i, chord) in [[50, 57, 64], [47, 54, 62], [43, 55, 62], [45, 57, 61]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.pad(i as f32 * 10.0, 14.0, hertz(note), 0.25 + 0.25 * k as f32, 0.016);
+                }
+            }
+            m.room(0.90, 0.9);
         }
         // Rain on the window, drops on the sill and thunder far away.
         _ => {
