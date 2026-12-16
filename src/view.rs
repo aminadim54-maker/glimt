@@ -128,6 +128,14 @@ pub enum Page {
     Networks,
 }
 
+/// The island opens by itself for a moment.
+pub struct Peek {
+    /// None for a new song.
+    pub notice: Option<Notice>,
+    pub icon: Option<ID2D1Bitmap>,
+    pub until: Instant,
+}
+
 /// What can be changed in the settings.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Setting {
@@ -141,6 +149,7 @@ pub enum Setting {
     Field,
     Part(Kind),
     GameIsland,
+    News,
     Work,
     PauseTrail,
     ClearTrail,
@@ -304,6 +313,7 @@ pub struct App {
     pub pill: f32,
     /// 0 = closed island, 1 = fully open.
     pub open: f32,
+    pub peek: Option<Peek>,
     pub song: Option<Song>,
     pub cover: Option<ID2D1Bitmap>,
     pub focus: FocusTimer,
@@ -406,6 +416,7 @@ impl App {
             work_icons: [None, None],
             pill: ISLAND.0,
             open: 0.0,
+            peek: None,
             song: None,
             cover: None,
             focus: FocusTimer { length, left: length, end: None },
@@ -1054,8 +1065,12 @@ impl App {
                 self.switch(g, &mut hits, area, on(Kind::Island), Setting::Part(Kind::Island));
                 let area = row("Visa när AI tänker", "Claude Code och Codex. Glimt ser bara om de arbetar.");
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
-                let area = row("Ön i spel", "Stäng av om du vill ha skärmen helt ren");
-                self.switch(g, &mut hits, area, !state.no_game_island, Setting::GameIsland);
+                let area = row("Ön i helskärm", "");
+                let middle = (area.left + area.right) / 2.0;
+                self.switch(g, &mut hits, Rect { right: middle - 16.0, ..area }, !state.no_game_island, Setting::GameIsland);
+                let right = Rect { left: middle + 16.0, ..area };
+                g.text("Notiser i ön", right, 14.0, 500, Align::Left, white(0.97));
+                self.switch(g, &mut hits, right, !state.no_news, Setting::News);
                 // Two in a row, because they are small.
                 for pair in [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note].chunks(2) {
                     let area = row(pair[0].name(), "");
@@ -1076,7 +1091,7 @@ impl App {
             3 => {
                 let area = row("Ersätt aktivitetsfältet", "Stäng av för att se Windows eget fält och dess små ikoner");
                 self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
-                let area = row("Windows-knappen öppnar Glimts Start", "I spel i helskärm öppnar den Windows egen");
+                let area = row("Windows-knappen öppnar Glimts Start", "Även i spel och helskärm");
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
                 let area = row("Samma tema på alla fönster", "Ram och namnlist i dagens ljus");
                 self.switch(g, &mut hits, area, !state.plain_windows, Setting::Theme);
@@ -1365,9 +1380,10 @@ impl App {
         let pill = rect(middle - width / 2.0, 8.0, width, 38.0);
         g.glass(pill, 19.0);
         let mix = |closed: f32, open: f32| closed + (open - closed) * shown;
-        let (used, working) = (self.used_icon(), self.working());
+        let news = self.peek.as_ref().and_then(|p| Some((p.notice.as_ref()?, &p.icon)));
+        let (used, working) = (self.used_icon(), self.working().filter(|_| news.is_none() || shown < 0.3));
         let edge = middle - self.pill / 2.0;
-        let clock = rect(mix(edge + if used.is_some() { 24.0 } else { 0.0 }, middle - ISLAND.0 / 2.0), pill.top, ISLAND.0, 38.0);
+        let clock = rect(mix(edge + if used.is_some() { 24.0 } else { 0.0 }, if news.is_some() { middle + ISLAND.1 / 2.0 - 80.0 } else { middle - ISLAND.0 / 2.0 }), pill.top, ISLAND.0, 38.0);
         g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, white(1.0));
         let mut hits = vec![(clock, Action::ShowParts)];
         if let Some(icon) = used.filter(|_| shown < 0.98) {
@@ -1397,6 +1413,18 @@ impl App {
 
         g.clipped(pill, || {
             let left = middle - ISLAND.1 / 2.0;
+            if let Some((notice, icon)) = news {
+                let place = rect(left + 9.0, pill.top + 7.0, 24.0, 24.0);
+                match icon {
+                    Some(icon) => g.picture(icon, place, 5.0, shown),
+                    None => g.symbol("\u{EA8F}", place, 15.0, tone(g.light, shown)),
+                }
+                let line = |y, size, weight, text: &str, alpha: f32| g.text(text, rect(left + 42.0, pill.top + y, 336.0, 16.0), size, weight, Align::Left, white(alpha * shown));
+                let title = if notice.app.is_empty() { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
+                line(if notice.text.is_empty() { 11.0 } else { 4.0 }, 12.0, 600, &title, 1.0);
+                line(19.0, 11.0, 400, &notice.text, 0.8);
+                return;
+            }
             if let Some(song) = &self.song {
                 let cover = rect(left + 7.0, pill.top + 6.0, 26.0, 26.0);
                 match &self.cover {
@@ -1733,6 +1761,8 @@ mod tests {
             (app.open, app.pill, app.beat) = (open, app.closed_pill(), 2);
             draw(&app, &g, Kind::Island, file);
         }
+        app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now() });
+        assert!(!draw(&app, &g, Kind::Island, "glimt-o-notis.png").iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
     }
 
     #[test]

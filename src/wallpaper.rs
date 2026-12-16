@@ -297,7 +297,7 @@ fn is_desktop(window: HWND) -> bool {
 /// Nobody sees the wallpaper behind a maximised window.
 fn covered() -> bool {
     let front = unsafe { GetForegroundWindow() };
-    front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::full_screen_app_running()
+    front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
 }
 
 /// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.

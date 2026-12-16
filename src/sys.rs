@@ -223,17 +223,10 @@ pub fn animations_on() -> bool {
     on.as_bool()
 }
 
-/// Films in full screen should not have a clock on top, games may.
-pub fn is_video_program(path: &str) -> bool {
-    let name = path.rsplit('\\').next().unwrap_or_default().to_lowercase();
-    matches!(name.as_str(), "chrome.exe" | "msedge.exe" | "firefox.exe" | "opera.exe" | "brave.exe" | "vivaldi.exe" | "arc.exe" | "vlc.exe" | "mpc-hc64.exe" | "mpv.exe" | "netflix.exe" | "spotify.exe" | "microsoft.media.player.exe" | "video.ui.exe" | "powerpnt.exe")
-}
-
-/// True when a borderless window, such as a game or a film, covers the whole main screen.
+/// True when `window` is a borderless one that, such as a game or a film, covers the whole main screen.
 /// Windows' own SHQueryUserNotificationState also says yes to some windows that are only maximised.
-pub fn full_screen_app_running() -> bool {
+pub fn fills_screen(window: HWND) -> bool {
     unsafe {
-        let window = GetForegroundWindow();
         let mut name = [0u16; 32];
         let length = GetClassNameW(window, &mut name) as usize;
         let desktop = matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW" | "Glimt");

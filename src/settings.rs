@@ -57,8 +57,18 @@ pub struct Report {
     pub allowed: bool,
 }
 
+impl Report {
+    /// The newest notification that was not there `before`.
+    pub fn news(&self, before: &Report) -> Option<&Notice> {
+        // An old one can come back when it was dismissed while Windows was being asked.
+        self.notices.iter().find(|n| before.allowed && n.age == NOW && !before.notices.iter().any(|b| b.id == n.id))
+    }
+}
+
 pub enum Job {
     Look,
+    /// Only the notifications.
+    Listen,
     Wifi(bool),
     Bluetooth(bool),
     Dismiss(Vec<Notice>),
@@ -71,21 +81,30 @@ pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
     let window = window.0 as isize;
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let listen = matches!(job, Job::Listen);
         // Whatever Windows refuses shows in the new look, which tells how things really are.
         _ = match job {
-            Job::Look => Ok(()),
+            Job::Look | Job::Listen => Ok(()),
             Job::Wifi(on) => switch(RadioKind::WiFi, on),
             Job::Bluetooth(on) => switch(RadioKind::Bluetooth, on),
             Job::Dismiss(notices) => UserNotificationListener::Current().map(|l| notices.iter().for_each(|n| _ = l.RemoveNotification(n.id))),
         };
-        *shared.lock().unwrap() = look();
+        if listen {
+            let known = shared.lock().unwrap().notices.clone();
+            let notices = notices(&known);
+            let mut report = shared.lock().unwrap();
+            (report.allowed, report.notices) = (notices.is_ok(), notices.unwrap_or_default());
+        } else {
+            let report = look();
+            *shared.lock().unwrap() = report;
+        }
         _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
     });
 }
 
 fn look() -> Report {
     let radio = |kind| radios(kind).ok()?.first().map(|r| r.State() == Ok(RadioState::On));
-    let notices = notices();
+    let notices = notices(&[]);
     Report { wifi: radio(RadioKind::WiFi), bluetooth: radio(RadioKind::Bluetooth), allowed: notices.is_ok(), notices: notices.unwrap_or_default() }
 }
 
@@ -103,25 +122,30 @@ fn switch(kind: RadioKind, on: bool) -> Result<()> {
     Ok(())
 }
 
-fn notices() -> Result<Vec<Notice>> {
+/// What is `known` from before is not asked for again, because the names of the programs take Windows a long time.
+fn notices(known: &[Notice]) -> Result<Vec<Notice>> {
     let listener = UserNotificationListener::Current()?;
     if listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
         return Err(E_ACCESSDENIED.into());
     }
     let time = unsafe { GetSystemTimeAsFileTime() };
     let now = ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64;
-    let mut found: Vec<(i64, Notice)> = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter().filter_map(|n| read(&n, now).ok()).collect();
+    let mut found: Vec<(i64, Notice)> = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter().filter_map(|n| read(&n, now, known).ok()).collect();
     found.sort_by_key(|(age, _)| *age);
     Ok(found.into_iter().map(|(_, notice)| notice).collect())
 }
 
-fn read(notice: &UserNotification, now: i64) -> Result<(i64, Notice)> {
-    let lines: Vec<String> = notice.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?.GetTextElements()?.into_iter().filter_map(|t| Some(t.Text().ok()?.to_string_lossy())).collect();
+fn read(notice: &UserNotification, now: i64, known: &[Notice]) -> Result<(i64, Notice)> {
     let minutes = (now - notice.CreationTime()?.universal_time) / 600_000_000;
+    let id = notice.Id()?;
+    if let Some(same) = known.iter().find(|k| k.id == id) {
+        return Ok((minutes, Notice { age: age(minutes), ..same.clone() }));
+    }
+    let lines: Vec<String> = notice.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?.GetTextElements()?.into_iter().filter_map(|t| Some(t.Text().ok()?.to_string_lossy())).collect();
     // Some programs send without saying who they are.
     let app = notice.AppInfo();
     Ok((minutes, Notice {
-        id: notice.Id()?,
+        id,
         app: app.as_ref().ok().and_then(|a| a.DisplayInfo().ok()?.DisplayName().ok()).map(|n| n.to_string_lossy()).unwrap_or_default(),
         title: lines.first().cloned().unwrap_or_default(),
         text: lines.get(1..).unwrap_or_default().join(" "),
@@ -130,9 +154,11 @@ fn read(notice: &UserNotification, now: i64) -> Result<(i64, Notice)> {
     }))
 }
 
+const NOW: &str = "nu";
+
 fn age(minutes: i64) -> String {
     match minutes {
-        ..1 => "nu".into(),
+        ..1 => NOW.into(),
         1..60 => format!("{minutes} min"),
         60..1440 => format!("{} tim", minutes / 60),
         _ => format!("{} d", minutes / 1440),
@@ -451,6 +477,26 @@ pub fn lock_picture(folder: &Path, scene: Option<usize>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::logic::TWEAKS;
+
+    #[test]
+    fn only_new_notifications_are_news() {
+        let notice = |id, age: &str| Notice { id, ..Notice::made_up("Discord", "Hej", "", age) };
+        let report = |allowed, notices| Report { allowed, notices, ..Default::default() };
+        let now = report(true, vec![notice(3, NOW), notice(2, NOW), notice(1, "5 min")]);
+        assert_eq!(now.news(&report(true, vec![notice(2, NOW)])).map(|n| n.id), Some(3));
+        assert!(now.news(&now).is_none() && now.news(&report(true, vec![notice(3, NOW), notice(2, NOW)])).is_none(), "the old one is no news");
+        assert!(now.news(&report(false, vec![])).is_none(), "everything looks new after Windows has refused");
+    }
+
+    /// Looks only. Prints how many and how long it took, never what they say.
+    #[test]
+    fn listens_quickly() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let known = notices(&[]).unwrap_or_default();
+        let began = std::time::Instant::now();
+        let found = notices(&known).map(|n| n.len());
+        println!("notifications {found:?} in {:?}", began.elapsed());
+    }
 
     /// Looks only. Without this path the earlier picture could not be put back.
     #[test]

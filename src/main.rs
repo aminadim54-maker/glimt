@@ -43,7 +43,7 @@ use windows::core::{HSTRING, Result, w};
 use draw::{Gfx, Picture, contains, rect};
 use logic::{LIVELY, QUICK, SOFT, Spring, State};
 use settings::{Job, Power};
-use view::{Action, App, Ask, Hits, Kind, Page, Program, Setting, Splash, bar_at, level_at};
+use view::{Action, App, Ask, Hits, Kind, Page, Peek, Program, Setting, Splash, bar_at, level_at};
 
 const SECOND: usize = 1;
 const TUCK: usize = 2;
@@ -185,7 +185,8 @@ struct Glimt {
     guarded: bool,
     /// A game or film covers the screen.
     full_screen: bool,
-    film: bool,
+    /// One of Glimt's own windows is in front, for example Start on top of a game.
+    own_front: bool,
     themed: HashMap<isize, logic::Rgb>,
     /// The process that draws the moving wallpaper.
     wallpaper: Option<std::process::Child>,
@@ -407,7 +408,7 @@ fn main() -> Result<()> {
             cleaned: Default::default(),
             guarded: shell::start_guard().is_ok(),
             full_screen: false,
-            film: false,
+            own_front: false,
             themed: HashMap::new(),
             wallpaper: None,
             behind: None,
@@ -429,6 +430,7 @@ fn main() -> Result<()> {
         if settings::starts() {
             _ = settings::set_starts(true);
         }
+        shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
         GLIMT.set(Some(glimt));
         SetTimer(Some(main_window), SECOND, 1000, None);
         // Another program may own the keys already; the dock still works then.
@@ -715,11 +717,11 @@ impl Glimt {
     /// In a game everything except the island goes away.
     fn update_shown(&mut self) {
         let (game, animated) = (self.full_screen, self.animated());
-        let island = !self.film && !self.app.state.no_game_island;
+        let (island, own_front) = (!self.app.state.no_game_island, self.own_front);
         let (tucked, aside) = (self.tucked, self.aside);
         let mut gone = vec![];
         for surface in &mut self.surfaces {
-            let show = surface.visible && (!game || surface.kind == Kind::Island && island) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
+            let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind.is_panel() && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
             surface.stale |= show && !surface.wanted;
             surface.wanted = show;
             if show && !surface.shown {
@@ -754,7 +756,7 @@ impl Glimt {
             self.close(other);
         }
         self.app.keyboard = (kind == Kind::Ask).then_some((kind, 0));
-        self.popup_since = Instant::now();
+        (self.popup_since, self.own_front) = (Instant::now(), true);
         let surface = self.surface(kind);
         surface.visible = true;
         let window = surface.window;
@@ -1002,14 +1004,16 @@ impl Glimt {
         }
     }
 
+    /// Closes a panel and goes back to the game, if there is one.
+    fn dismiss(&mut self, kind: Kind) -> After {
+        self.close(kind);
+        if self.full_screen { After::Show(self.last_front) } else { After::Nothing }
+    }
+
     /// Opens a panel, or closes it if it is open.
     fn toggle(&mut self, kind: Kind) -> After {
         if self.surface(kind).visible && kind.is_popup() {
-            self.close(kind);
-            return After::Nothing;
-        }
-        if self.full_screen {
-            return After::Nothing;
+            return self.dismiss(kind);
         }
         match kind {
             Kind::Search => {
@@ -1199,6 +1203,12 @@ impl Glimt {
             self.ask_windows(Job::Look);
             self.look_around(false);
         }
+        if now.wSecond.is_multiple_of(2) && !self.app.state.no_news && self.surface(Kind::Island).shown {
+            self.ask_windows(Job::Listen);
+        }
+        if self.app.peek.as_ref().is_some_and(|p| p.until <= Instant::now()) {
+            self.start_moving(); // it closes again
+        }
         self.windows_changed();
         self.update_wallpaper();
         After::Nothing
@@ -1260,12 +1270,12 @@ impl Glimt {
     /// Runs every second and at once when the user switches window.
     fn windows_changed(&mut self) {
         let front = unsafe { GetForegroundWindow() };
-        self.full_screen = sys::full_screen_app_running();
-        self.share_start_key();
-        self.film = self.full_screen && sys::process_path(front).is_some_and(|p| sys::is_video_program(&p));
-        if self.kind_of(front).is_none() {
+        self.own_front = self.kind_of(front).is_some();
+        // A game is still there while Start is open on top of it.
+        self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
+        if !self.own_front {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
-            if self.full_screen || self.app.pointer.is_none() && self.popup_since.elapsed() > Duration::from_millis(700) {
+            if (self.full_screen || self.app.pointer.is_none()) && self.popup_since.elapsed() > Duration::from_millis(700) {
                 Kind::ALL.into_iter().filter(|k| k.is_popup()).for_each(|kind| self.close(kind));
             }
             self.last_front = front;
@@ -1496,7 +1506,7 @@ impl Glimt {
 
     /// Radios and notifications, answered by `outside_done`.
     fn ask_windows(&mut self, job: Job) {
-        if self.outside_busy && matches!(job, Job::Look) {
+        if self.outside_busy && matches!(job, Job::Look | Job::Listen) {
             return;
         }
         self.outside_busy = true;
@@ -1538,16 +1548,15 @@ impl Glimt {
         After::Nothing
     }
 
-    /// Games keep the key, so that there is always a way out to Windows.
-    fn share_start_key(&self) {
-        shell::OWN_START.store(!self.app.state.windows_start && !self.full_screen, Ordering::Relaxed);
-    }
-
     fn outside_done(&mut self) -> After {
         self.outside_busy = false;
         let report = self.outside.lock().unwrap().clone();
         if self.app.outside.as_ref() != Some(&report) {
+            let news = self.app.outside.as_ref().and_then(|before| report.news(before)).cloned();
             self.app.outside = Some(report);
+            if let Some(notice) = news.filter(|_| !self.app.state.no_news) {
+                self.peek(Some(notice));
+            }
             self.arrange();
             self.draw();
         }
@@ -1687,6 +1696,7 @@ impl Glimt {
             Setting::Still => state.still ^= true,
             Setting::Field => state.no_field ^= true,
             Setting::GameIsland => state.no_game_island ^= true,
+            Setting::News => state.no_news ^= true,
             Setting::Work => {
                 state.no_work ^= true;
                 self.work_wanted.store(!state.no_work, Ordering::Relaxed);
@@ -1701,7 +1711,7 @@ impl Glimt {
             }
             Setting::WindowsKey => {
                 state.windows_start ^= true;
-                self.share_start_key();
+                shell::OWN_START.store(!state.windows_start, Ordering::Relaxed);
             }
             Setting::Start => {
                 _ = settings::set_starts(!self.app.starts);
@@ -1812,8 +1822,24 @@ impl Glimt {
         self.unsaved = saved.is_err(); // tries again next minute
     }
 
+    /// Opens the island for a moment, for a notification or a new song.
+    fn peek(&mut self, notice: Option<settings::Notice>) {
+        let now = Instant::now();
+        // A song does not push away something that is being read.
+        if notice.is_none() && self.app.peek.as_ref().is_some_and(|p| p.notice.is_some() && p.until > now) {
+            return;
+        }
+        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.icon(&self.g, &n.target, (24.0 * self.scale).round()));
+        self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.is_some() { 6 } else { 4 }), notice, icon });
+        self.stale(Kind::Island);
+        self.start_moving();
+    }
+
     fn song_changed(&mut self) -> After {
         let song = self.song.lock().unwrap().clone();
+        if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) {
+            self.peek(None);
+        }
         self.app.set_song(&self.g, song);
         self.stale(Kind::Island);
         self.draw();
@@ -2048,7 +2074,7 @@ impl Glimt {
             Action::Notices => return self.toggle(Kind::Notices),
             Action::Settings => return self.toggle(Kind::Settings),
             Action::Clean => return self.toggle(Kind::Clean),
-            Action::Close(kind) => self.close(kind),
+            Action::Close(kind) => return self.dismiss(kind),
             Action::Set(setting) => return self.set(setting),
             Action::Yes => return self.answer(true),
             Action::No => return self.answer(false),
@@ -2265,8 +2291,7 @@ impl Glimt {
                     return self.act(Action::Result(chosen));
                 }
                 VK_ESCAPE => {
-                    self.close(Kind::Search);
-                    return After::Nothing;
+                    return self.dismiss(Kind::Search);
                 }
                 _ => return After::Nothing,
             }
@@ -2309,7 +2334,7 @@ impl Glimt {
             VK_RETURN | VK_SPACE => {
                 return action.map_or(After::Nothing, |a| self.act(a));
             }
-            VK_ESCAPE if let Some(kind) = self.kind_of(window).filter(|k| k.is_panel()) => self.close(kind),
+            VK_ESCAPE if let Some(kind) = self.kind_of(window).filter(|k| k.is_panel()) => return self.dismiss(kind),
             VK_ESCAPE => (self.app.keyboard, self.app.trail_bar) = (None, None),
             VK_APPS => {
                 let Some((kind, i)) = self.app.keyboard else { return After::Nothing };
@@ -2334,7 +2359,10 @@ impl Glimt {
         let mut moving = false;
 
         let app = &mut self.app;
-        let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island);
+        let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now());
+        if !at_island && self.open.at < 0.02 {
+            app.peek = None; // kept until now, so that the words stay while it closes
+        }
         if go(&mut self.open, at_island as u8 as f32, SOFT) | go(&mut self.pill, app.closed_pill() / 100.0, SOFT) {
             (app.open, app.pill, moving) = (self.open.at.max(0.0), self.pill.at * 100.0, true);
             self.stale(Kind::Island);
