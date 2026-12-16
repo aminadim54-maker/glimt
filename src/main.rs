@@ -489,7 +489,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_LBUTTONUP => with(|g| g.released()),
         WM_RBUTTONUP => with(|g| g.open_menu(window, point)),
         WM_MOUSEWHEEL => with(|g| g.wheel_turned((wparam.0 >> 16) as i16 as i32)),
-        WM_MOUSEACTIVATE if with(|g| g.kind_of(window)) == Some(Some(Kind::Dock)) => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if matches!(with(|g| g.kind_of(window)), Some(Some(Kind::Dock | Kind::Island))) => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
         WM_HOTKEY if matches!(wparam.0 as i32, SEARCH | START) => with(|g| g.toggle(Kind::Search)),
@@ -721,7 +721,7 @@ impl Glimt {
         let (tucked, aside) = (self.tucked, self.aside);
         let mut gone = vec![];
         for surface in &mut self.surfaces {
-            let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind.is_panel() && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
+            let show = surface.visible && (!game || surface.kind == Kind::Island && island || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
             surface.stale |= show && !surface.wanted;
             surface.wanted = show;
             if show && !surface.shown {
@@ -1006,6 +1006,7 @@ impl Glimt {
 
     /// Closes a panel and goes back to the game, if there is one.
     fn dismiss(&mut self, kind: Kind) -> After {
+        self.own_front &= !self.full_screen; // the dock leaves together with the panel
         self.close(kind);
         if self.full_screen { After::Show(self.last_front) } else { After::Nothing }
     }
@@ -1295,6 +1296,8 @@ impl Glimt {
             if self.app.state.no_desktop_icons {
                 shell::show_desktop_icons(false); // Explorer shows them again when it restarts
             }
+        }
+        if !self.full_screen || self.own_front {
             let windows = shell::app_windows();
             self.others = windows.iter().map(|w| w.0).chain(note::windows()).collect();
             let places = self.app.items.len();
@@ -1306,7 +1309,9 @@ impl Glimt {
             if self.app.items.len() != places {
                 self.arrange();
             }
-            self.theme_windows(&windows);
+            if !self.full_screen {
+                self.theme_windows(&windows);
+            }
         }
         self.tuck();
         let area = self.dock_area();
@@ -1316,7 +1321,7 @@ impl Glimt {
 
     /// In a game and over other windows, clicks go through the island.
     fn let_clicks_through(&mut self) {
-        let through = self.full_screen || self.over_window;
+        let through = self.over_window;
         let window = self.surface(Kind::Island).window;
         unsafe {
             let style = GetWindowLongW(window, GWL_EXSTYLE);
@@ -2215,7 +2220,14 @@ impl Glimt {
                 return self.confirm_removal(apps);
             }
             Action::OtherPrograms => return After::Launch("ms-settings:appsfeatures".into()),
+            Action::ShowParts if self.full_screen => return self.toggle(Kind::Search),
             Action::ShowParts => return After::ShowParts,
+            Action::Peek => {
+                let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target);
+                self.stale(Kind::Island);
+                self.start_moving();
+                return target.map_or(After::Nothing, After::Launch);
+            }
             Action::Media(command) => _ = self.media.send(command),
             Action::FocusToggle => {
                 if focus.left.is_zero() {

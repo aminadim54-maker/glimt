@@ -94,6 +94,8 @@ pub enum Action {
     Notice(usize),
     Dismiss(usize),
     DismissAll,
+    /// The notification in the island.
+    Peek,
     AllowNotices,
     Tick(usize),
     RemoveTicked,
@@ -1423,6 +1425,9 @@ impl App {
                 let title = if notice.app.is_empty() { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
                 line(if notice.text.is_empty() { 11.0 } else { 4.0 }, 12.0, 600, &title, 1.0);
                 line(19.0, 11.0, 400, &notice.text, 0.8);
+                if !notice.target.is_empty() {
+                    hits.insert(0, (pill, Action::Peek)); // before the clock
+                }
                 return;
             }
             if let Some(song) = &self.song {
@@ -1762,7 +1767,8 @@ mod tests {
             draw(&app, &g, Kind::Island, file);
         }
         app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now() });
-        assert!(!draw(&app, &g, Kind::Island, "glimt-o-notis.png").iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
+        let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
+        assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
     }
 
     #[test]
