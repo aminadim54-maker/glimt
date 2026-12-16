@@ -1660,14 +1660,14 @@ impl Glimt {
     /// Looks up what is on the shelf. Files that have gone away leave it.
     fn load_shelf(&mut self) {
         let mut old = std::mem::take(&mut self.app.shelf);
-        let count = self.app.state.shelf.len();
+        let before: Vec<String> = old.iter().map(|o| o.path.clone()).collect();
         self.app.state.shelf.retain(|file| Path::new(file).exists());
         let size = (52.0 * self.scale).round() as i32;
         self.app.shelf = self.app.state.shelf.iter().map(|path| match old.iter().position(|o| o.path == *path) {
             Some(i) => old.swap_remove(i),
             None => view::Shelved { path: path.clone(), name: Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()), picture: sys::preview(path, size).and_then(|p| self.g.bitmap(&p)).ok() },
         }).collect();
-        self.unsaved |= !old.is_empty() || count != self.app.state.shelf.len() || self.app.shelf.len() != count;
+        self.unsaved |= before != self.app.state.shelf;
         self.stale(Kind::Island);
         self.start_moving();
     }
