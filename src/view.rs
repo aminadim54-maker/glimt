@@ -1260,23 +1260,24 @@ impl App {
                 let scene = SCENES.iter().position(|name| *name == state.wallpaper);
                 let area = row(t("Levande bakgrund"), if self.other_wallpaper { t("Väntar, ett annat program är igång") } else { t("Rör musen eller klicka på skrivbordet, så svarar den") });
                 self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { 1 }));
-                let (gap, high) = (10.0, 106.0);
-                let wide = (r.right - left - 2.0 * gap) / 3.0;
+                const ROW_OF: usize = 4;
+                let (gap, high) = (8.0, 79.0);
+                let wide = (r.right - left - (ROW_OF - 1) as f32 * gap) / ROW_OF as f32;
                 for (i, name) in SCENES.iter().enumerate() {
-                    let card = rect(left + (i % 3) as f32 * (wide + gap), top.get() + gap + (i / 3) as f32 * (high + gap), wide, high);
+                    let card = rect(left + (i % ROW_OF) as f32 * (wide + gap), top.get() + gap + (i / ROW_OF) as f32 * (high + gap), wide, high);
                     match self.scenes.get(i) {
                         Some(picture) => g.picture(picture, card, 12.0, 1.0),
                         None => g.fill(card, 12.0, white(0.08)),
                     }
-                    let label = rect(card.left + 8.0, card.bottom - 30.0, t(name).chars().count() as f32 * 8.0 + 18.0, 22.0);
+                    let label = rect(card.left + 6.0, card.bottom - 25.0, t(name).chars().count() as f32 * 7.0 + 18.0, 19.0);
                     g.fill(label, 11.0, Color { a: 0.55, ..Default::default() });
-                    g.text(t(name), label, 12.5, 600, Align::Center, white(1.0));
+                    g.text(t(name), label, 11.5, 600, Align::Center, white(1.0));
                     if scene == Some(i) || self.pointed(Kind::Settings, &card) {
                         g.outline(card, 12.0, if scene == Some(i) { tone(g.light, 1.0) } else { white(0.5) }, if scene == Some(i) { 3.0 } else { 1.5 });
                     }
                     hits.push((card, Action::Set(Setting::Wallpaper(i + 1))));
                 }
-                top.set(top.get() + SCENES.len().div_ceil(3) as f32 * (high + gap) + gap);
+                top.set(top.get() + SCENES.len().div_ceil(ROW_OF) as f32 * (high + gap) + gap);
                 let area = row(t("Ljud till bakgrunden"), t("Hörs när skrivbordet är i fokus, tar inget minne annars"));
                 self.switch(g, &mut hits, area, state.sound, Setting::Sound);
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));

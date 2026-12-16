@@ -10,7 +10,7 @@ Ett eget skrivbord för Windows 11, skrivet i Rust. Glimt ersätter aktivitetsf�
 - **Ön** högst upp med klocka, musik och vad Claude eller Codex håller på med. När en ny låt börjar eller en notis kommer öppnar den sig en stund, även i spel och helskärm där allt annat försvinner. Peka på den för att styra musiken, klicka på låten för en större spelare och på en notis för att öppna den.
 - **Snabbval** för Bluetooth-enheter och Wi-Fi, en egen panel för ljudet och ikonerna för program i bakgrunden.
 - **Rutor** för dator, kalender, fokus och anteckningar. Anteckningar öppnar och sparar vanliga txt-filer.
-- **Nio levande bakgrunder** som svarar på musen, bland annat en haj, ett svart hål, en neonstad och regn mot ett fönster. Var och en har ett eget ljud som du kan slå på. Det hörs bara när skrivbordet är i fokus.
+- **Sexton levande bakgrunder** som svarar på musen, bland annat en haj, ett svart hål, en neonstad, körsbärsblom vid Fuji, lava och flytande krom. Var och en har ett eget ljud som du kan slå på. Det hörs bara när skrivbordet är i fokus.
 - **Fyra språk:** engelska, svenska, tyska och spanska. Engelska från början, byt i Settings → Look.
 - **Eget tema, egna appikoner, egen låsskärm** och en lista där du kan ta bort appar du inte vill ha.
 - **Lätt:** runt 25 MB RAM när den mättes på en dator med 16 GB.

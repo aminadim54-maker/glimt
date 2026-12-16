@@ -699,6 +699,537 @@ float3 rain(float2 p, float wide) {
     return color * (1.12 - 0.75 * dot(edge, edge));
 }
 
+// ---------- Sakura ----------
+
+float3 fuji(float2 p, float wide, float shore) {
+    float high = (p.y - shore) / (1 - shore);
+    float3 low = float3(1.55, 0.82, 0.62);
+    float3 color = lerp(low, float3(1.10, 0.46, 0.56), smoothstep(0.02, 0.36, high));
+    color = lerp(color, float3(0.46, 0.30, 0.64), smoothstep(0.30, 0.72, high));
+    color = lerp(color, float3(0.17, 0.17, 0.46), smoothstep(0.66, 1.10, high));
+    float shift = alive * (pointer.x - wide / 2);
+    float2 sun = p - float2(wide * 0.60 - shift * 0.010, shore + 0.40);
+    color += float3(1.0, 0.36, 0.22) * exp(-length(sun) * 5) * 0.55;
+    color = lerp(color, lerp(float3(1.9, 0.52, 0.34), float3(2.2, 1.05, 0.62), smoothstep(-0.11, 0.11, sun.y)), smoothstep(0.1215, 0.1200, length(sun)));
+    float streak = smoothstep(0.50, 0.80, clouds(float2(p.x * 1.1 + time * 0.005, p.y * 11 + 3), 5) * 1.12);
+    color = lerp(color, float3(1.55, 0.80, 0.80), streak * 0.50 * smoothstep(1.0, 0.45, high));
+
+    float x = p.x - wide * 0.44 + shift * 0.006, d = abs(x);
+    float rough = clouds(float2(x * 14, 3), 5) - 0.47;
+    float ridge = min(shore + 0.50 * exp(-d * 2.25), shore + 0.415 + 0.014 * noise(float2(x * 46, 1)) - 0.05 * d) + rough * 0.016;
+    float gully = clouds(float2(x * 26 / (0.35 + d * 2.2), p.y * 5), 4);
+    float lit = saturate(0.55 + x * 2.0 + (gully - 0.47) * 1.5);
+    float3 rock = lerp(float3(0.21, 0.17, 0.42), float3(0.72, 0.36, 0.48), lit);
+    float3 snow = lerp(float3(0.72, 0.62, 1.10), float3(2.0, 1.45, 1.35), lit);
+    float line_ = shore + 0.255 + (gully - 0.47) * 0.30 + d * 0.10;
+    float3 hill = lerp(rock, snow, smoothstep(-0.012, 0.012, p.y - line_));
+    hill = lerp(hill, low * 0.95, exp(-(p.y - shore) * 9) * 0.80);
+    color = lerp(color, hill, smoothstep(0.0012, -0.0012, p.y - ridge));
+    for (int i = 0; i < 3; i++) {
+        float far = p.x * (2.2 + i) + i * 19.7 + shift * 0.02 * (i + 1);
+        float wood = shore + 0.090 - 0.026 * i + 0.075 * (clouds(float2(far, i * 5.0), 4) - 0.45) + 0.010 * noise(float2(far * 34, i));
+        float3 tint = lerp(float3(0.74, 0.38, 0.56), float3(0.17, 0.10, 0.27), (i + 0.4) / 2.4);
+        tint = lerp(tint, low * 0.8, 0.35 * noise(float2(p.x * 3 - time * 0.02, i)) * smoothstep(0.05, 0.0, p.y - shore));
+        color = lerp(color, tint, smoothstep(0.0012, -0.0012, p.y - wood));
+    }
+    return color;
+}
+
+/// The gate: in x how much of it is here and in y how much of that is the dark roof.
+float2 gate(float2 p) {
+    const float soft = 0.0010;
+    float post = abs(abs(p.x) - (0.094 - p.y * 0.055)) - 0.0100 - 0.004 * smoothstep(0.020, 0.0, p.y);
+    float shape = max(post, max(-p.y, p.y - 0.262));
+    shape = min(shape, max(abs(p.y - 0.205) - 0.0095, abs(p.x) - 0.118));
+    shape = min(shape, max(abs(p.y - 0.235) - 0.030, abs(p.x) - 0.0085));
+    float bow = 0.268 + 0.95 * p.x * p.x;
+    float roof = max(abs(p.y - bow) - 0.0155, abs(p.x) - 0.150 - (p.y - bow) * 0.5);
+    shape = min(shape, roof);
+    return float2(smoothstep(soft, -soft, shape), smoothstep(soft, -soft, max(roof, bow + 0.003 - p.y)));
+}
+
+/// Above 0 where there are flowers.
+float crown(float2 p, float wide) {
+    float left = p.y - 0.55 - 0.42 * smoothstep(0.0, wide * 0.46, p.x);
+    float right = p.y - 0.72 - 0.30 * smoothstep(0.0, wide * 0.30, wide - p.x);
+    return max(left, right) * 2.6 + (clouds(p * 4.6 + 2, 4) - 0.50) * 1.9;
+}
+
+float3 sakura(float2 p, float wide) {
+    const float shore = 0.235;
+    const float2 stand = float2(wide * 0.765, 0.150);
+    float2 q = p;
+    float depth = shore - p.y;
+    float swell = 0;
+    if (depth > 0) {
+        swell = (noise(float2(p.x * 9, p.y * 150 - time * 0.6)) - 0.5) * (0.010 + depth * 0.09) + ring(p) * 0.02;
+        q = float2(p.x + swell, shore + depth * 1.5 + swell * 0.4);
+    }
+    float3 color = fuji(q, wide, shore);
+    if (depth > 0) {
+        color = color * lerp(0.86, 0.42, saturate(depth / shore)) * float3(0.92, 0.92, 1.06);
+        color += pow(saturate(noise(float2(p.x * 40, p.y * 380 - time))), 9) * float3(1.4, 0.8, 0.6) * 0.35;
+    }
+    color += float3(1.5, 0.80, 0.66) * exp(-abs(p.y - shore) * 75) * 0.22 * (0.4 + noise(float2(p.x * 3 + time * 0.03, 2)));
+
+    // The gate stands in the water.
+    float2 g = (p - stand) / 1.35;
+    float2 under = float2(g.x + swell * 1.4, -g.y * 1.02);
+    float2 mirror = gate(under) * step(g.y, 0);
+    color = lerp(color, lerp(float3(0.62, 0.12, 0.13), float3(0.08, 0.04, 0.09), mirror.y), mirror.x * 0.72 * smoothstep(0.30, 0.0, -g.y));
+    float2 here = gate(g);
+    float3 wood = float3(1.15, 0.17, 0.10) * (0.62 + 0.55 * smoothstep(0.012, -0.012, abs(g.x) - 0.094 + g.y * 0.055) * step(0.0, -g.x) + 0.25 * noise(g * float2(160, 18)));
+    color = lerp(color, lerp(wood, float3(0.10, 0.05, 0.10), here.y), here.x * smoothstep(-0.002, 0.004, g.y));
+    color += float3(1.2, 0.9, 0.9) * exp(-abs(g.y) * 240) * exp(-pow((abs(g.x) - 0.094) * 42, 2)) * 0.35;
+
+    // Cherry trees in front.
+    float2 wind = p + float2(sin(time * 0.7 + p.x * 5), cos(time * 0.9 + p.x * 7)) * 0.0022;
+    for (int b = 0; b < 4; b++) {
+        bool other = b == 3;
+        float x = other ? wide - wind.x : wind.x, long_ = wide * (other ? 0.20 : 0.42 - 0.10 * b);
+        float run = saturate(x / long_);
+        float y = (other ? 0.935 : 0.900 - 0.095 * b) + (b == 1 ? -0.10 : 0.10 - 0.10 * b) * run + 0.022 * sin(x * 17 + b * 2) + 0.010 * sin(x * 43 + b);
+        float thick = 0.0125 * (1 - run) + 0.0012;
+        float bark = smoothstep(thick, thick - 0.0018, abs(wind.y - y)) * step(x, long_);
+        color = lerp(color, float3(0.11, 0.060, 0.10) + 0.14 * float3(1, 0.5, 0.5) * smoothstep(0, thick, wind.y - y), bark);
+    }
+    float leaves = -1;
+    [branch] if (p.y > 0.50) leaves = crown(wind, wide);
+    color = lerp(color, float3(0.85, 0.34, 0.52), smoothstep(0.02, 0.45, leaves) * 0.62);
+    [branch] if (leaves > -0.45) for (int k = 0; k < 5; k++) {
+        float many = 34 - 2.5 * k;
+        float2 f = turned(wind, k * 0.73) * many + k * 7.7, id = floor(f), at = frac(f) - 0.5;
+        float seed = hash(id + k), kind = hash(id + 31 + k);
+        float2 middle = turned((id + 0.5 - k * 7.7) / many, -k * 0.73);
+        if (crown(middle, wide) < 0.04 + 0.42 * kind) continue;
+        at -= (float2(hash(id + 3), hash(id + 9)) - 0.5) * 0.16;
+        float r = length(at), a = atan2(at.y, at.x) * 2.5 + seed * 6.28;
+        float petal = 0.27 + 0.13 * sqrt(abs(cos(a)));
+        float3 tint = lerp(float3(1.25, 0.36, 0.60), lerp(float3(1.75, 1.00, 1.22), float3(2.1, 1.65, 1.70), kind), smoothstep(0.02, 0.26, r));
+        tint *= 0.58 + 0.115 * k + 0.22 * at.y + 0.10 * cos(a * 2);
+        tint = lerp(tint, float3(1.9, 1.25, 0.5), smoothstep(0.055, 0.035, abs(r - 0.085) + 0.03 * step(0.3, cos(a * 4))) * 0.5);
+        color = lerp(color, tint, smoothstep(petal, petal - 0.05, r));
+    }
+    // Petals in the wind, which move away from the pointer.
+    for (int n = 0; n < 48; n++) {
+        float seed = hash(float2(n, 5)), other = hash(float2(n, 23)), third = hash(float2(n, 41));
+        float fall = frac(seed * 7 + time * (0.020 + 0.026 * other));
+        float2 at = float2(frac(third * 5 + time * 0.012 + fall * 0.25) * (wide + 0.2) - 0.1 + 0.035 * sin(time * 0.8 + n * 2.1), 1.08 - fall * 1.2);
+        float2 away = at - pointer;
+        at += alive * away * 0.45 * exp(-dot(away, away) * 45);
+        [branch] if (abs(p.x - at.x) + abs(p.y - at.y) > 0.035) continue;
+        float2 o = turned(p - at, time * (0.5 + seed) + n) / (0.0042 + 0.0075 * other * other);
+        o.y /= 0.45 + 0.40 * abs(sin(time * (0.9 + third) + n));
+        float leaf = smoothstep(1.0, 0.80 - 0.4 * other * other, length(o) + 0.25 * step(0.75, o.x) * step(abs(o.y), 0.16));
+        color = lerp(color, float3(1.9, 1.05, 1.25) * (0.75 + 0.25 * o.x), leaf * 0.92);
+    }
+    return color;
+}
+
+// ---------- Paradis ----------
+
+/// How much of a palm is here.
+float palm(float2 p, float2 root, float2 top, float seed) {
+    float sway = sin(time * 0.55 + seed * 9) * 0.006;
+    top.x += sway;
+    float t = saturate((p.y - root.y) / (top.y - root.y));
+    float middle = lerp(root.x, top.x, t * t * 0.6 + t * 0.4);
+    float thick = lerp(0.0125, 0.0062, t) * (1 + 0.045 * sin(t * 190)) + 0.010 * smoothstep(0.10, 0.0, t);
+    float shape = smoothstep(0.0012, -0.0012, abs(p.x - middle) - thick) * step(p.y, top.y);
+    [branch] if (length(p - top) > 0.42) return shape;
+    for (int i = 0; i < 12; i++) {
+        float other = hash(float2(i, seed * 31));
+        float a = lerp(-0.62, PI + 0.62, (i + 0.3 + 0.4 * other) / 12) + 0.035 * sin(time * (0.7 + 0.4 * other) + i);
+        float long_ = 0.215 + 0.075 * other, drop = 0.085 + 0.085 * abs(cos(a)) + 0.05 * other;
+        float2 way = float2(cos(a), sin(a) * 0.85), q = p - top;
+        float s = 0;
+        for (int k = 0; k < 4; k++) s = saturate(dot(q + float2(0, drop * s * s), way) / (long_ * dot(way, way)));
+        float2 off = q + float2(0, drop * s * s) - way * s * long_;
+        float comb = abs(frac(s * 38 + off.y * 46 * sign(way.x)) - 0.5) * 2;
+        float broad = 0.052 * pow(sin(PI * pow(s * 0.97 + 0.01, 0.62)), 0.8) * (off.y > 0 ? 0.40 : 1.0);
+        float leaf = smoothstep(0.0012, -0.0012, length(off) - broad * smoothstep(0.05, 0.75, comb + 0.30 * (1 - length(off) / max(broad, 0.001))));
+        leaf = max(leaf, smoothstep(0.0010, -0.0010, length(off) - 0.0026 * (1.2 - s)));
+        shape = max(shape, leaf * step(0.002, s) * step(s, 0.998));
+    }
+    return max(shape, smoothstep(0.012, 0.010, min(length(p - top - float2(0.011, -0.012)), length(p - top + float2(0.012, 0.014)))));
+}
+
+float3 evening(float2 p, float2 sun) {
+    float h = p.y - 0.44;
+    float3 color = lerp(float3(2.0, 0.92, 0.34), float3(1.35, 0.42, 0.40), smoothstep(0.0, 0.17, h));
+    color = lerp(color, float3(0.52, 0.26, 0.58), smoothstep(0.13, 0.36, h));
+    color = lerp(color, float3(0.10, 0.17, 0.46), smoothstep(0.30, 0.64, h));
+    float away = length(p - sun);
+    color += float3(1.6, 0.72, 0.22) * (exp(-away * 5) * 0.55 + exp(-away * 17) * 0.8);
+    color = lerp(color, float3(3.6, 2.5, 1.25), smoothstep(0.0585, 0.0570, away));
+    for (int i = 0; i < 2; i++) {
+        float2 c = float2(p.x * (1.2 + i * 0.5) + time * (0.004 + 0.003 * i) + i * 9, h * (5.5 + 5 * i) + 2);
+        float body = clouds(c, 6), above = clouds(c + float2((sun.x - p.x) * 0.10, -0.22), 5);
+        float cover = smoothstep(0.50, 0.74, body) * smoothstep(0.02, 0.10, h) * smoothstep(0.62, 0.30, h);
+        float3 tint = lerp(float3(0.36, 0.17, 0.40), float3(2.1, 0.80, 0.42), saturate((body - above) * 3.4 + 0.42));
+        color = lerp(color, tint, cover * 0.80);
+    }
+    return color;
+}
+
+float3 paradise(float2 p, float wide) {
+    const float far = 0.44;
+    float shift = alive * (pointer.x - wide / 2);
+    float2 sun = float2(wide * 0.36 - shift * 0.01, far + 0.072);
+    float3 color = 0;
+    [branch] if (p.y > far - 0.002) color = evening(p, sun);
+    // Islands far out.
+    float isle = far + 0.075 * exp(-pow((p.x - wide * 0.70) * 5.5, 2)) + 0.045 * exp(-pow((p.x - wide * 0.585) * 9, 2)) + 0.010 * (clouds(float2(p.x * 22, 1), 4) - 0.5) - 0.004;
+    color = lerp(color, float3(0.46, 0.17, 0.33), smoothstep(0.0012, -0.0012, p.y - isle) * 0.88);
+    // Every wave rolls in, stops and runs back again.
+    float tide = 0.185 + 0.018 * sin(p.x * 2.1 + 1) + 0.012 * noise(float2(p.x * 7, time * 0.10));
+    float beat = time * 0.125, part = frac(beat);
+    float front = tide + 0.034 * cos(part * 2 * PI) - 0.020 * clouds(float2(p.x * 11 + floor(beat + 0.5) * 7, 4), 4);
+    if (p.y < far) {
+        float d = far - p.y, z = 1 / (d + 0.016);
+        float2 s = float2((p.x - wide / 2) * z * 0.9, z * 1.35);
+        float rough = noise(s * float2(1.1, 2.4) + float2(time * 0.22, time * 0.9)) + 0.5 * noise(s * float2(2.7, 5.1) - float2(time * 0.35, -time * 1.3)) - 0.75;
+        float2 up = float2(p.x + rough * 0.03, far + d * 0.8 + abs(rough) * 0.10);
+        float3 deep = lerp(float3(0.02, 0.16, 0.26), float3(0.10, 0.62, 0.60), smoothstep(0.10, 0.26, d));
+        float3 above = 0;
+        [branch] if (p.y > front - 0.004) above = evening(up, sun);
+        float3 sea = lerp(above * float3(0.80, 0.78, 0.86), deep, saturate(0.16 + 1.9 * d + rough * 0.40));
+        float path = exp(-pow((p.x - sun.x) / (0.035 + d * 0.55), 2));
+        sea += float3(2.6, 1.35, 0.50) * path * pow(saturate(rough + 0.62), 3) * 1.7;
+        sea += ring(float2(p.x, (p.y - spot.y) * 2.2 + spot.y)) * 0.18;
+        // Two lines of foam on their way in.
+        for (int k = 0; k < 2; k++) {
+            float come = frac(beat * 0.5 + k * 0.5), y = lerp(0.315, 0.195, come) + 0.010 * sin(p.x * 3 + k * 4) + 0.006 * noise(float2(p.x * 12, k + floor(beat * 0.5 + k * 0.5)));
+            float foam = smoothstep(0.011 * (0.4 + come), 0.0, abs(p.y - y)) * smoothstep(0.36, 0.60, clouds(float2(p.x * 26, p.y * 95 + time * 0.4), 5) + 0.22 * come) * sin(PI * come);
+            sea = lerp(sea, float3(2.0, 1.45, 1.20), foam * 0.75);
+        }
+        color = sea;
+        // The sand, dark and shining where the water has just been.
+        float dry = front - p.y;
+        float grain = hash(floor(p * 900)) * 0.10 + clouds(p * float2(9, 26), 4) * 0.35;
+        float3 sand = float3(0.95, 0.52, 0.31) * (0.52 + grain) * lerp(1.0, 0.62, smoothstep(0.16, 0.0, p.y));
+        float wet = smoothstep(0.060, 0.0, dry);
+        [branch] if (wet > 0.001 && dry > -0.002) sand = lerp(sand, sand * 0.40 + evening(float2(p.x, far + dry * 1.6 + 0.02), sun) * 0.42, wet);
+        float edge = smoothstep(-0.0012, 0.0012, dry);
+        color = lerp(color, sand, edge);
+        float lace = smoothstep(0.024, 0.0, abs(dry + 0.007)) * smoothstep(0.36, 0.58, clouds(float2(p.x * 34, p.y * 80 - time * 0.2), 6) + 0.30 * smoothstep(0.006, 0.0, abs(dry)));
+        color = lerp(color, float3(2.3, 1.75, 1.50), lace * 0.85);
+    }
+    float trees = palm(p, float2(wide * 0.875, 0.02), float2(wide * 0.795 + shift * 0.012, 0.755), 0.31);
+    trees = max(trees, palm(p, float2(wide * 0.940, 0.00), float2(wide * 0.945 + shift * 0.016, 0.600), 0.77));
+    float bush = 0.05 + 0.16 * smoothstep(wide * 0.74, wide, p.x) + 0.05 * noise(float2(p.x * 30, 7)) * smoothstep(wide * 0.72, wide * 0.85, p.x) - 0.06;
+    trees = max(trees, smoothstep(0.0015, -0.0015, p.y - bush) * step(wide * 0.72, p.x));
+    color = lerp(color, float3(0.050, 0.022, 0.060), trees);
+    // Birds.
+    for (int b = 0; b < 6; b++) {
+        float seed = hash(float2(b, 61));
+        float2 at = p - float2(frac(seed + time * 0.0045) * (wide + 0.3) - 0.15 + b * 0.028, 0.74 + 0.018 * b * (b % 2 ? 1 : -1) + 0.008 * sin(time * 0.5 + b));
+        at /= 0.011 + 0.004 * seed;
+        float wing = abs(at.x) * (0.55 + 0.45 * sin(time * 3.2 + seed * 40)) - at.x * at.x * 0.45;
+        color = lerp(color, float3(0.09, 0.04, 0.12), smoothstep(0.13, 0.04, abs(at.y - wing)) * step(abs(at.x), 1));
+    }
+    return color;
+}
+
+// ---------- Lava ----------
+
+/// Distance to the nearest crack and a number for the stone.
+float2 crust(float2 p) {
+    float2 cell = floor(p), at = frac(p), nearest = 0, to = 0;
+    float best = 9, id = 0;
+    int i, j;
+    for (j = -1; j <= 1; j++) for (i = -1; i <= 1; i++) {
+        float2 n = float2(i, j), o = float2(hash(cell + n), hash(cell + n + 57));
+        float2 r = n + 0.5 + 0.40 * sin(time * 0.05 + 6.28 * o) - at;
+        float d = dot(r, r);
+        if (d < best) { best = d; to = r; nearest = n; id = o.x; }
+    }
+    best = 9;
+    for (j = -2; j <= 2; j++) for (i = -2; i <= 2; i++) {
+        float2 n = nearest + float2(i, j), o = float2(hash(cell + n), hash(cell + n + 57));
+        float2 r = n + 0.5 + 0.40 * sin(time * 0.05 + 6.28 * o) - at;
+        if (dot(to - r, to - r) > 1e-4) best = min(best, dot(0.5 * (to + r), normalize(r - to)));
+    }
+    return float2(best, id);
+}
+
+float3 heat(float h) {
+    return float3(2.6, 0.52, 0.06) * pow(saturate(h), 1.4) + float3(1.5, 1.25, 0.28) * pow(saturate(h - 0.42) * 1.6, 2) + float3(1.2, 1.3, 1.0) * pow(saturate(h - 0.82) * 3, 2);
+}
+
+float3 lava(float2 p, float wide) {
+    float z = 1 / (1.24 - p.y * 0.80);
+    float2 ground = float2((p.x - wide / 2 + alive * (pointer.x - wide / 2) * 0.015) * z * 2.3, z * 3.1 + time * 0.010);
+    float2 bend = float2(clouds(ground * 1.4 + time * 0.012, 4), clouds(ground * 1.4 + 9 - time * 0.010, 4)) - 0.47;
+    float2 q = ground + bend * 0.75;
+    float2 c = crust(q), fine = crust(q * 2.9 + 5);
+    float open = smoothstep(0.40, 0.72, clouds(ground * 0.75 + float2(3, time * 0.008), 3) * 1.15); // where the stone has melted
+    float flow = clouds(q * 2.6 + float2(time * 0.05, -time * 0.03), 5);
+    float pulse = 0.82 + 0.18 * sin(time * 0.6 + c.y * 40);
+    float glow = exp(-c.x * lerp(17, 5.0, open)) * pulse;
+    glow = max(glow, exp(-fine.x * 24) * 0.50 * smoothstep(0.40, 0.0, c.x) * (0.4 + open));
+    glow *= 0.62 + 0.95 * flow;
+    float2 to = p - pointer;
+    glow += alive * 0.45 * exp(-dot(to, to) * 60) * (0.4 + flow); // it melts under the pointer
+    glow += max(ring(p), 0) * 0.5;
+
+    const float e = 0.012;
+    float here = clouds(q * 6, 5);
+    float2 slope = float2(clouds((q + float2(e, 0)) * 6, 5) - here, clouds((q + float2(0, e)) * 6, 5) - here) / e;
+    float3 normal = normalize(float3(-slope * 0.16, 1));
+    float3 stone = float3(0.050, 0.040, 0.044) * (0.30 + 1.3 * saturate(dot(normal, normalize(float3(-0.5, 0.7, 0.6))))) * (0.7 + 0.6 * c.y);
+    stone += float3(0.95, 0.17, 0.03) * exp(-c.x * 4.2) * 0.26 * (0.5 + open) * saturate(0.6 + normal.x * 0.5 - normal.y * 0.5);
+    float3 color = stone * smoothstep(0.0, 0.10, c.x) + heat(glow);
+
+    float back = smoothstep(0.50, 1.05, p.y);
+    float smoke = clouds(float2(p.x * 1.7 + time * 0.015, p.y * 2.4 - time * 0.05), 5);
+    color = lerp(color, float3(0.52, 0.10, 0.035) * (0.25 + 1.5 * smoke * smoke), back * (0.55 + 0.45 * smoke));
+    for (int n = 0; n < 44; n++) {
+        float seed = hash(float2(n, 7)), other = hash(float2(n, 19)), rise = frac(seed * 9 + time * (0.035 + 0.06 * other));
+        float2 at = float2(wide * frac(seed * 3.7 + other) + 0.05 * sin(time * 0.7 + n + rise * 6) + 0.06 * (smoke - 0.5), -0.05 + rise * 1.15);
+        float fade = sin(PI * rise) * (0.6 + 0.4 * sin(time * 9 + n * 4));
+        float2 o = p - at;
+        color += float3(2.4, 0.75, 0.14) * fade * (exp(-dot(o, o) * lerp(5e5, 6e4, other * other)) + exp(-length(o) * 95) * 0.11);
+    }
+    return color;
+}
+
+// ---------- Snöstuga ----------
+
+/// A spruce: in x how much of it is here and in y how much snow lies on it.
+float2 spruce(float2 p, float2 foot, float high, float seed) {
+    float y = (p.y - foot.y) / high;
+    if (y < -0.02 || y > 1.02) return 0;
+    float x = (p.x - foot.x) / high;
+    float rows = 6, at = y * rows, row = floor(at), in_ = frac(at);
+    float jag = (noise(float2(x * 60 + seed * 9, row * 5)) - 0.5) * 0.35;
+    float broad = 0.275 * (1.04 - (row + 0.15) / rows) * (1.0 - 0.72 * saturate(in_ + jag));
+    float shape = smoothstep(0.006, -0.006, abs(x) - broad) * step(0.05, y);
+    shape = max(shape, step(abs(x), 0.018) * step(y, 0.08) * step(-0.02, y));
+    float snow = smoothstep(0.30, 0.62, in_ + (noise(float2(x * 26 + seed * 5, y * 30)) - 0.5) * 0.7) * smoothstep(-0.9, 0.5, -x / max(broad, 0.01) + 0.2);
+    return float2(shape, snow);
+}
+
+float hillside(float x, int i) {
+    return i == 0 ? 0.375 + 0.11 * (clouds(float2(x * 1.3 + 3, 1), 5) - 0.45) * 1.6
+         : i == 1 ? 0.285 + 0.050 * sin(x * 1.9 + 0.6) + 0.030 * (noise(float2(x * 3.1, 5)) - 0.5)
+         : 0.130 + 0.055 * sin(x * 1.5 + 3.6) + 0.030 * (noise(float2(x * 2.3, 8)) - 0.5);
+}
+
+float3 cabin(float2 p, float wide) {
+    float shift = alive * (pointer.x - wide / 2);
+    float3 color = lerp(float3(0.16, 0.25, 0.46), float3(0.012, 0.024, 0.085), smoothstep(0.30, 0.95, p.y));
+    color += stars(p) * float3(0.85, 0.92, 1.1) * smoothstep(0.42, 0.65, p.y) * 1.2;
+    float2 moon = p - float2(wide * 0.20, 0.80);
+    color += float3(0.42, 0.55, 0.85) * (exp(-length(moon) * 4.5) * 0.45 + exp(-length(moon) * 16) * 0.35);
+    color = lerp(color, float3(1.7, 1.75, 1.85) * (0.74 + 0.36 * clouds(moon * 22 + 5, 4)), smoothstep(0.0500, 0.0485, length(moon)));
+    float bend = clouds(float2(p.x * 1.2, time * 0.018), 3);
+    float over = p.y - 0.56 - 0.35 * (bend - 0.45) - 0.05 * p.x;
+    color += (over > 0 ? exp(-over * 7) : exp(over * 45)) * (0.35 + 0.65 * noise(float2(p.x * 30 + bend * 18, time * 0.12))) * smoothstep(0.35, 0.75, noise(float2(p.x * 1.3 - time * 0.012, 2))) * lerp(float3(0.05, 0.72, 0.50), float3(0.30, 0.25, 0.80), saturate(over * 4)) * 0.55;
+
+    // Mountains, then two slopes with trees.
+    float peak = 0.43 + 0.40 * (clouds(float2(p.x * 1.55 + 5, 3), 7) - 0.40) - shift * 0;
+    float face = clouds(float2(p.x * 9 - p.y * 6, p.y * 10), 5);
+    float3 rock = lerp(float3(0.10, 0.15, 0.30), float3(0.48, 0.60, 0.92), smoothstep(0.36, 0.60, face)) * 0.72;
+    rock = lerp(rock, float3(0.16, 0.25, 0.46), smoothstep(0.50, 0.30, p.y) * 0.75);
+    color = lerp(color, rock, smoothstep(0.0015, -0.0015, p.y - peak));
+
+    float2 home = float2(wide * 0.615 - shift * 0.012, 0);
+    home.y = hillside(home.x, 1) - 0.006;
+    for (int i = 0; i < 3; i++) {
+        float move = shift * (0.006 + 0.006 * i), x = p.x + move;
+        float ground = hillside(x, i);
+        // The trees stand behind the edge of their slope.
+        for (int n = 0; n < 15; n++) {
+            float seed = hash(float2(n, i * 13 + 2)), other = hash(float2(n, i * 13 + 7));
+            float at = wide * (n + 0.2 + 0.7 * seed) / 15;
+            float high = (0.085 + 0.075 * other) * (1 + 0.75 * i);
+            [branch] if (abs(x - at) > high * 0.31) continue;
+            if (i == 1 && abs(at - wide * 0.615) < 0.155) continue;
+            if (i == 2 && abs(at - wide * 0.56) < wide * 0.27) continue;
+            float2 tree = spruce(float2(x, p.y), float2(at, hillside(at, i) - 0.010), high, seed + n);
+            float3 needles = lerp(float3(0.075, 0.125, 0.22), float3(0.012, 0.026, 0.050), i / 2.0);
+            float3 white_ = lerp(float3(0.30, 0.41, 0.66), float3(0.44, 0.56, 0.86), i / 2.0);
+            float warm = i == 1 ? exp(-abs(at - home.x) * 9) : 0;
+            color = lerp(color, lerp(needles, white_, tree.y * 0.80) + float3(0.9, 0.38, 0.10) * warm * 0.35, tree.x);
+        }
+        if (i == 1) {
+            // Smoke from the chimney.
+            float up = p.y - home.y - 0.172;
+            float puff = p.x - home.x - 0.048 - 0.020 * sin(up * 16 - time * 0.5) - up * 0.30;
+            float plume = exp(-pow(puff / (0.008 + up * 0.15), 2)) * step(0, up) * exp(-up * 4.2) * (0.35 + clouds(float2(puff * 24, up * 14 - time * 0.35), 4));
+            color = lerp(color, float3(0.50, 0.56, 0.72), saturate(plume * 0.75));
+            // The house.
+            float2 h = p - home;
+            float roof = 0.152 - abs(h.x) * 0.74;
+            float body = step(abs(h.x), 0.098) * step(0, h.y) * step(h.y, roof);
+            float logs = 0.5 + 0.5 * sin(h.y * 480);
+            float3 wall = float3(0.135, 0.062, 0.036) * (0.55 + 0.6 * logs) * (0.8 + 0.4 * noise(h * float2(50, 500)));
+            color = lerp(color, float3(0.10, 0.07, 0.075), step(abs(h.x - 0.048), 0.011) * step(0.09, h.y) * step(h.y, 0.166));
+            color = lerp(color, float3(0.85, 0.96, 1.25), step(abs(h.x - 0.048), 0.0135) * smoothstep(0.0055, 0.0045, abs(h.y - 0.170)));
+            color = lerp(color, wall, body);
+            float flicker = 0.90 + 0.10 * noise(float2(time * 3.1, 3));
+            float panes = 0;
+            for (int w = 0; w < 3; w++) {
+                float2 o = h - (w == 0 ? float2(-0.054, 0.046) : w == 1 ? float2(0.056, 0.046) : float2(0, 0.102)), s = w == 2 ? float2(0.0125, 0.0125) : float2(0.0200, 0.0170);
+                float in_ = smoothstep(0.0008, -0.0008, max(abs(o.x) - s.x, abs(o.y) - s.y));
+                float cross_ = smoothstep(0.0020, 0.0011, min(abs(o.x), abs(o.y)));
+                color = lerp(color, float3(0.07, 0.030, 0.020), smoothstep(0.0008, -0.0008, max(abs(o.x) - s.x, abs(o.y) - s.y) - 0.0034));
+                color = lerp(color, float3(2.9, 1.45, 0.42) * flicker * (0.8 + 0.5 * noise(o * 130)) * (1 - cross_ * 0.85), in_);
+                panes += exp(-length(o) * 24);
+            }
+            color = lerp(color, float3(0.060, 0.026, 0.018), smoothstep(0.0008, -0.0008, max(abs(h.x) - 0.0135, abs(h.y - 0.029) - 0.029)));
+            color += float3(1.5, 0.62, 0.17) * panes * 0.24 * flicker;
+            // Thick snow on the roof.
+            float lid = h.y - roof, thick = 0.017 + 0.004 * noise(float2(h.x * 60, 2));
+            float cover = smoothstep(0.0010, -0.0010, abs(lid - thick * 0.45) - thick * 0.5) * step(abs(h.x), 0.122);
+            color = lerp(color, lerp(float3(0.40, 0.52, 0.82), float3(0.95, 1.10, 1.40), smoothstep(-0.004, 0.014, lid)) * (h.x < 0 ? 1.08 : 0.80), cover);
+        }
+        float below = ground - p.y;
+        float3 snow = lerp(float3(0.36, 0.48, 0.80), float3(0.085, 0.14, 0.32), saturate(below * (4.2 - i))) * (0.80 + 0.30 * clouds(float2(x * 5, p.y * 17 + i * 3), 4));
+        snow = lerp(snow, float3(0.20, 0.30, 0.54), i == 0 ? 0.45 : 0);
+        snow += step(0.988, hash(floor(p * 420))) * pow(0.5 + 0.5 * sin(time * 1.3 + hash(floor(p * 420) + 5) * 40), 6) * 0.55;
+        if (i > 0) {
+            float2 spill = (p - home - float2(0, -0.020)) / float2(0.17, 0.062);
+            snow += float3(1.30, 0.55, 0.15) * exp(-dot(spill, spill)) * (i == 1 ? 0.62 : 0.10);
+        }
+        color = lerp(color, snow, smoothstep(-0.0012, 0.0012, below));
+    }
+    // Snowflakes in four depths.
+    for (int k = 0; k < 4; k++) {
+        float many = 26 - 5.5 * k;
+        float2 f = float2(p.x + 0.016 * sin(time * 0.5 + p.y * 5 + k) + time * 0.007 * (k + 1) + shift * 0.02 * k, p.y + time * (0.026 + 0.017 * k)) * many + k * 13.1;
+        float2 id = floor(f), at = frac(f) - 0.5;
+        float seed = hash(id);
+        at -= (float2(hash(id + 4), hash(id + 8)) - 0.5) * 0.66;
+        float big = (0.035 + 0.055 * seed) * (0.75 + 0.22 * k);
+        color += step(0.40, seed) * smoothstep(big, big * 0.25, length(at)) * float3(0.80, 0.92, 1.15) * (0.34 + 0.15 * k);
+    }
+    return color;
+}
+
+// ---------- Krom ----------
+
+float metal(float3 p) {
+    float d = 9;
+    for (int i = 0; i < 6; i++) {
+        float t = time * (0.11 + 0.017 * i) + i * 2.4;
+        float3 at = float3(sin(t * 1.1 + i) * 1.75, cos(t * 0.9 + i * 1.7) * 0.78, sin(t * 0.7 + i * 2.1) * 0.65);
+        d = blend(d, length(p - at) - 0.46 - 0.16 * sin(i * 2.3), 0.85);
+    }
+    float2 aim = (pointer - float2(size.x / size.y / 2, 0.5)) * 3.1;
+    if (alive > 0) d = blend(d, length(p - float3(aim, 0.1)) - 0.24, 0.80); // a drop that follows the pointer
+    return d + 0.018 * sin(p.x * 4.1 + time * 0.5) * sin(p.y * 4.7 - time * 0.4) * sin(p.z * 3.9);
+}
+
+float3 studio(float3 v) {
+    float3 color = lerp(float3(0.020, 0.012, 0.060), float3(0.16, 0.10, 0.36), smoothstep(-0.7, 0.8, v.y));
+    color += float3(2.2, 2.1, 2.3) * smoothstep(0.075, 0.0, abs(v.y - 0.55 - 0.18 * v.x)) * smoothstep(1.0, 0.4, abs(v.x));
+    color += float3(1.9, 0.34, 1.05) * pow(saturate(dot(v, normalize(float3(-0.85, 0.10, -0.45)))), 5) * 1.25;
+    color += float3(0.16, 0.85, 2.0) * pow(saturate(dot(v, normalize(float3(0.90, -0.15, -0.35)))), 5) * 1.25;
+    color += float3(1.9, 0.82, 0.26) * pow(saturate(dot(v, normalize(float3(0.15, -0.95, -0.2)))), 7) * 0.9;
+    color += float3(1.6, 1.6, 1.9) * smoothstep(0.035, 0.0, abs(v.x + 0.32 + 0.12 * v.y)) * smoothstep(-0.5, 0.1, v.y) * 0.55;
+    return color;
+}
+
+float3 chrome(float2 p, float wide) {
+    float2 q = (p - float2(wide / 2, 0.5)) * 2;
+    float3 back = lerp(float3(0.030, 0.016, 0.085), float3(0.12, 0.045, 0.24), smoothstep(1.3, -0.2, length(q - float2(-0.5, 0.4))));
+    back += float3(0.04, 0.16, 0.34) * smoothstep(1.5, 0.0, length(q - float2(1.1, -0.6)));
+    back += float3(0.34, 0.06, 0.22) * smoothstep(1.2, 0.0, length(q - float2(-1.3, -0.8))) * 0.7;
+    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.75));
+    float far = 2.2, near = 9;
+    float3 at = from;
+    for (int i = 0; i < 64; i++) {
+        at = from + way * far;
+        float d = metal(at);
+        near = min(near, d);
+        if (d < 0.002 || far > 7) break;
+        far += d * 0.82;
+    }
+    if (far > 7 || near > 0.01) return back + float3(0.30, 0.16, 0.60) * exp(-near * 7) * 0.30;
+    const float2 e = float2(0.004, 0);
+    float3 normal = normalize(float3(metal(at + e.xyy) - metal(at - e.xyy), metal(at + e.yxy) - metal(at - e.yxy), metal(at + e.yyx) - metal(at - e.yyx)));
+    float facing = saturate(-dot(normal, way)), rim = pow(1 - facing, 3);
+    float3 color = studio(reflect(way, normal));
+    float film = facing * 1.25 + at.y * 0.16 + at.x * 0.07 + time * 0.012;
+    float3 rainbow = 0.55 + 0.45 * cos(2 * PI * (film + float3(0.0, 0.33, 0.67)));
+    color *= lerp(1.0, rainbow * 1.55, 0.58);
+    color += rainbow * rim * 0.85 + float3(0.07, 0.06, 0.12) * rainbow;
+    float inner = saturate(metal(at + normal * 0.35) / 0.35);
+    return color * (0.40 + 0.60 * inner) + max(ring(p), 0) * 0.25;
+}
+
+// ---------- Pastell ----------
+
+float3 pastel(float2 p, float wide) {
+    const float3 tints[6] = { float3(0.62, 0.98, 1.90), float3(0.86, 0.66, 1.75), float3(1.70, 0.66, 1.15), float3(2.00, 0.88, 0.72), float3(2.10, 1.35, 0.70), float3(0.66, 1.60, 1.30) };
+    float2 to = p - pointer;
+    float lift = alive * 0.035 * exp(-dot(to, to) * 9);
+    float3 color = lerp(float3(1.5, 1.4, 2.1), float3(0.80, 1.05, 2.0), p.y) + float3(0.8, 0.5, 0.3) * exp(-length(p - float2(wide * 0.78, 0.92)) * 2.6);
+    for (int i = 0; i < 7; i++) {
+        float t = time * (0.030 + 0.006 * i), x = p.x * (1.05 + 0.10 * i);
+        float edge = 0.93 - 0.150 * i + 0.115 * sin(x * 1.35 + i * 1.75 + t) + 0.050 * sin(x * 2.9 - i * 2.3 - t * 1.4) + lift + ring(p) * 0.006;
+        float slope = 0.155 * cos(x * 1.35 + i * 1.75 + t) + 0.145 * cos(x * 2.9 - i * 2.3 - t * 1.4);
+        float below = clamp((edge - p.y) / sqrt(1 + slope * slope), -0.5, 1);
+        color *= 1 - 0.30 * exp(-max(-below, 0) * 16) * step(below, 0); // the shadow on the sheet behind
+        float turn = frac(i / 6.0 + 0.10 * sin(p.x * 1.2 + i + t)) * 6;
+        float3 tint = lerp(tints[(int)turn % 6], tints[((int)turn + 1) % 6], smoothstep(0, 1, frac(turn)));
+        float3 next = lerp(tints[((int)turn + 2) % 6], tints[((int)turn + 3) % 6], smoothstep(0, 1, frac(turn)));
+        float3 sheet = lerp(tint * 1.10, next * 0.86, smoothstep(0.0, 0.42, below + 0.10 * slope));
+        sheet *= 0.94 + 0.16 * saturate(0.5 - slope * 1.6);
+        sheet += 1.0 * exp(-max(below, 0) * 260) + 0.32 * exp(-max(below, 0) * 20); // light along the edge
+        color = lerp(color, sheet, smoothstep(-0.0011, 0.0011, below) * 0.97);
+    }
+    return color;
+}
+
+// ---------- Kod ----------
+
+float3 code(float2 p, float wide) {
+    float3 color = float3(0.002, 0.012, 0.007) + float3(0.0, 0.040, 0.022) * exp(-pow((p.x - wide / 2) * 1.2, 2));
+    float2 lean = alive * (pointer - float2(wide / 2, 0.5));
+    float2 to = p - pointer;
+    float near = alive * exp(-dot(to, to) * 26), wave = length(p - spot) - since * 0.6;
+    float hit = alive * exp(-wave * wave * 500) * exp(-since * 1.3);
+    for (int k = 0; k < 4; k++) {
+        float tall = 0.0150 + 0.0085 * k;
+        float2 box = float2(tall * 0.66, tall), q = p - lean * 0.012 * k + k * 3.17;
+        float column = floor(q.x / box.x), row = floor(q.y / box.y);
+        float light_ = 0, head = 0;
+        // Two showers in every column.
+        for (int s = 0; s < 2; s++) {
+            float seed = hash(float2(column, k * 7 + s * 3)), other = hash(float2(column + 11, k * 5 + s));
+            if (seed < 0.28) continue;
+            float speed = (0.055 + 0.13 * other) * (0.65 + 0.22 * k), long_ = 0.22 + 0.55 * hash(float2(column, s + 41));
+            float way = 1.15 + long_ + 0.5 * seed;
+            float front = 1.06 + k * 3.17 - frac(time * speed / way + seed * 13) * way;
+            float behind = (row + 0.5) * box.y - front;
+            if (behind < -box.y * 0.5 || behind > long_) continue;
+            light_ = max(light_, pow(1 - behind / long_, 1.6));
+            head = max(head, step(behind, box.y * 0.5));
+        }
+        light_ = max(light_, (near * 0.55 + hit) * step(0.35, hash(float2(column, row) + k)));
+        if (light_ < 0.004) continue;
+        // The signs are made of strokes on a small grid, and now and then one changes into another.
+        float change = floor(time * (0.25 + 2.5 * step(0.90, hash(float2(column, row + 3)))) + hash(float2(column, row)) * 20);
+        float2 in_ = frac(q / box), dot_ = (in_ - float2(0.12, 0.10)) / float2(0.76, 0.80) * float2(4, 5);
+        float2 cell = floor(dot_), at = frac(dot_) - 0.5;
+        float sign_ = 0;
+        if (cell.x >= 0 && cell.x < 4 && cell.y >= 0 && cell.y < 5) {
+            float seed = hash(float2(column * 3.1 + change, row * 1.7 + k * 9));
+            float side = hash(float2(cell.x + seed * 91, seed * 37)) > 0.48, flat_ = hash(float2(cell.y + seed * 53, seed * 71)) > 0.52;
+            float on = max(side * step(0.30, hash(cell + seed * 19)), flat_ * step(0.22, hash(cell + seed * 43)));
+            sign_ = on * smoothstep(0.62, 0.40, max(abs(at.x), abs(at.y)));
+        }
+        float3 tint = lerp(float3(0.02, 0.62, 0.26), float3(0.10, 1.35, 0.55), light_);
+        tint = lerp(tint, float3(0.8, 1.7, 1.15), head);
+        float deep = 0.22 + 0.26 * k;
+        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + near + hit * 2);
+    }
+    return color * (0.90 + 0.10 * sin(p.y * 900));
+}
+
 float4 picture(float4 at : SV_Position) : SV_Target {
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
@@ -718,8 +1249,22 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     float3 color = hole(p, wide);
 #elif SCENE == 7
     float3 color = city(p, wide);
-#else
+#elif SCENE == 8
     float3 color = rain(p, wide);
+#elif SCENE == 9
+    float3 color = sakura(p, wide);
+#elif SCENE == 10
+    float3 color = paradise(p, wide);
+#elif SCENE == 11
+    float3 color = lava(p, wide);
+#elif SCENE == 12
+    float3 color = cabin(p, wide);
+#elif SCENE == 13
+    float3 color = chrome(p, wide);
+#elif SCENE == 14
+    float3 color = pastel(p, wide);
+#elif SCENE == 15
+    float3 color = code(p, wide);
 #endif
     float2 edge = at.xy / size - 0.5;
     color = color * (1 - 0.38 * dot(edge, edge));

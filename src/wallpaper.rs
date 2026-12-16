@@ -23,9 +23,9 @@ use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
 use crate::{sound, sys};
 
-pub const SCENES: [&str; 9] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn"];
+pub const SCENES: [&str; 16] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod"];
 /// Small pictures of them for the settings.
-pub const PICTURES: [&[u8]; 9] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg")];
+pub const PICTURES: [&[u8]; 16] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg")];
 const FRAME: Duration = Duration::from_millis(33);
 /// While the pointer moves over the desktop.
 const QUICK: Duration = Duration::from_millis(16);
@@ -170,7 +170,7 @@ pub fn save_picture(scene: usize, file: &str) -> Result<()> {
 /// Only the wanted scene is compiled, because all of them together take seconds.
 fn compile(scene: usize, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     let source = include_str!("wallpaper.hlsl");
-    let number = [b'0' + scene as u8, 0];
+    let number = format!("{scene}\0");
     let names = [D3D_SHADER_MACRO { Name: s!("SCENE"), Definition: PCSTR(number.as_ptr()) }, D3D_SHADER_MACRO::default()];
     unsafe {
         let (mut code, mut errors) = (None, None);
@@ -313,7 +313,7 @@ fn in_focus(glimt: u32) -> bool {
 
 /// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.
 pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
-    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
+    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
 }
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
@@ -413,7 +413,7 @@ mod tests {
         let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive }).unwrap();
         let changed = click(1.0).chunks(4).zip(click(0.0).chunks(4)).enumerate().filter(|(i, (a, b))| i % 1600 < 500 && *i < 1600 * 450 && a != b).count();
         assert!(changed > 200, "bubbles: {changed}");
-        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0), ("svart-hal", 6, 22.0), ("neonstad", 7, 22.0), ("regn", 8, 22.0)] {
+        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0), ("svart-hal", 6, 22.0), ("neonstad", 7, 22.0), ("regn", 8, 22.0), ("sakura", 9, 18.0), ("paradis", 10, 18.0), ("lava", 11, 18.0), ("snostuga", 12, 18.0), ("krom", 13, 18.0), ("pastell", 14, 18.0), ("kod", 15, 18.0)] {
             let shot = |time: f32| painters[scene].still(size, time, hour).unwrap();
             let picture = shot(60.0);
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();

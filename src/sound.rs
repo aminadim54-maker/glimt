@@ -211,6 +211,33 @@ impl Mix {
         }
     }
 
+    /// Adds something that is repeated more and more quietly, on the other side every time.
+    fn echo(&mut self, what: &Mix, wait: f32, left_over: f32) {
+        for turn in 0..5usize {
+            let (late, gain) = ((turn as f32 * wait * RATE as f32) as usize, left_over.powi(turn as i32));
+            for side in 0..2 {
+                let gain = gain * if turn == 0 { 1.0 } else if turn % 2 == side { 1.3 } else { 0.5 };
+                for i in 0..ALL {
+                    self.0[side][(i + late) % ALL] += what.0[side][i] * gain;
+                }
+            }
+        }
+    }
+
+    /// A string that is plucked: bright at first and then softer.
+    fn pluck(&mut self, at: f32, hertz: f32, rings: f32, side: f32, gain: f32) {
+        self.add(at, rings * 4.0, side, |t| (1..9).map(|k| (TAU * hertz * k as f32 * t).sin() / k as f32 * (-t * (0.6 + 0.55 * k as f32) / rings * 1.6).exp()).sum::<f32>() * (t * 900.0).min(1.0) * gain);
+    }
+
+    /// Short dry cracks, as from a fire.
+    fn crackle(&mut self, many: usize, seed: usize, gain: f32) {
+        for i in 0..many {
+            let (at, pitch, loud) = (chance(i, seed) * SECONDS as f32, 700.0 + 2600.0 * chance(i, seed + 1), chance(i, seed + 2).powi(5));
+            let mut filter = Filter::default();
+            self.add(at, 0.03, 0.2 + 0.6 * chance(i, seed + 3), |t| filter.pass(chance((t * RATE as f32) as usize, seed + i) * 2.0 - 1.0, pitch, 1.4).1 * (-t * 260.0).exp() * gain * (0.10 + loud));
+        }
+    }
+
     /// The same loudness for every scene. Hard tops are rounded.
     fn finish(self) -> Vec<[i16; 2]> {
         const LOUD: f32 = 0.06;
@@ -356,17 +383,118 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 let bright = 3.0 + 9.0 * (1.0 - swell(step * ALL / 256, 14));
                 notes.add(step as f32 * BEAT / 4.0, 0.30, 0.5, |t| (1..8).step_by(2).map(|k| (TAU * pitch * k as f32 * t).sin() / k as f32 * (-t * (7.0 + bright * k as f32)).exp()).sum::<f32>() * (t * 500.0).min(1.0) * 0.075);
             }
-            // Echoes three sixteenths later, on the other side every time.
-            for turn in 0..5usize {
-                let (late, gain) = ((turn as f32 * 0.75 * BEAT * RATE as f32) as usize, 0.55f32.powi(turn as i32));
-                for side in 0..2 {
-                    let gain = gain * if turn == 0 { 1.0 } else if turn % 2 == side { 1.3 } else { 0.5 };
-                    for i in 0..ALL {
-                        m.0[side][(i + late) % ALL] += notes.0[side][i] * gain;
+            m.echo(&notes, 0.75 * BEAT, 0.55); // three sixteenths
+            m.noise(10, (130.0, 300.0), 0.7, 0.4, 0.05);
+            m.room(0.86, 0.5);
+        }
+        // A koto by the lake, in the old Japanese scale.
+        "Sakura" => {
+            m.noise(17, (240.0, 620.0), 0.7, 0.25, 0.07);
+            m.noise(19, (1500.0, 2300.0), 0.8, 0.5, 0.010);
+            let scale = [50, 57, 58, 62, 63, 67, 69, 70, 74];
+            let tune = [(0.0, 4), (0.5, 6), (1.0, 7), (2.0, 6), (3.5, 4), (4.0, 3), (6.0, 1), (6.5, 3), (7.0, 4), (8.5, 3)];
+            for turn in 0..4usize {
+                for (k, (beat, note)) in tune.into_iter().enumerate() {
+                    let note = scale[(note + [0, 1, 0, 2][turn]).min(8)];
+                    m.pluck(turn as f32 * 10.0 + beat + 0.02 * some(turn * 10 + k, 1), hertz(note), 0.9, 0.35 + 0.3 * some(k, 2), 0.07 + 0.03 * some(turn * 10 + k, 3));
+                }
+                m.pluck(turn as f32 * 10.0, hertz(38), 1.6, 0.5, 0.08);
+                m.pluck(turn as f32 * 10.0 + 6.0, hertz([45, 43, 45, 46][turn]), 1.6, 0.5, 0.06);
+            }
+            m.room(0.88, 0.75);
+        }
+        // Waves that roll in, in time with the picture.
+        "Paradis" => {
+            for (side, channel) in m.0.iter_mut().enumerate() {
+                let (mut body, mut foam) = (Filter::default(), Filter::default());
+                for i in ALL - RATE..2 * ALL {
+                    let turn = (i % (ALL / 5)) as f32 / (ALL / 5) as f32 + side as f32 * 0.02;
+                    let wave = (0.5 + 0.5 * (TAU * (turn - 0.42)).cos()).powi(3);
+                    let back = (0.5 + 0.5 * (TAU * (turn - 0.66)).cos()).powi(4);
+                    let other = swell(i % ALL, 31 + side);
+                    let hiss = chance(i % ALL, 81 + side) * 2.0 - 1.0;
+                    let sample = body.pass(hiss, 180.0 + 520.0 * wave, 0.6).1 * (0.10 + 0.62 * wave * (0.6 + 0.4 * other)) + foam.pass(hiss, 2300.0 + 900.0 * other, 0.6).1 * (0.010 + 0.10 * back + 0.05 * wave);
+                    if i >= ALL {
+                        channel[i % ALL] += sample;
                     }
                 }
             }
-            m.noise(10, (130.0, 300.0), 0.7, 0.4, 0.05);
+            m.room(0.78, 0.25);
+        }
+        // Stone that melts: a deep roar, slow bubbles and sparks.
+        "Lava" => {
+            m.noise(21, (55.0, 150.0), 0.8, 0.45, 0.75);
+            m.noise(23, (260.0, 560.0), 0.8, 0.15, 0.13);
+            for i in 0..70 {
+                let (pitch, loud) = (75.0 + 130.0 * some(i, 1), 0.05 + 0.16 * some(i, 2) * some(i, 2));
+                m.add(anywhere(i), 0.30, some(i, 3), |t| (TAU * pitch * t * (1.0 + 2.2 * t)).sin() * (t * 60.0).min(1.0) * (-t * 13.0).exp() * loud);
+            }
+            m.crackle(420, 300, 0.55);
+            m.room(0.86, 0.5);
+        }
+        // Inside by the fire while the wind goes around the house, and a music box far away.
+        "Snöstuga" => {
+            m.noise(25, (170.0, 420.0), 1.6, 0.1, 0.16);
+            m.noise(27, (90.0, 190.0), 0.7, 0.7, 0.16);
+            m.crackle(900, 400, 0.50);
+            for (k, note) in [76, 79, 83, 81, 79, 76, 74, 71, 72, 76, 79, 78, 76, 74, 71, 76].into_iter().enumerate() {
+                m.bell(2.5 * k as f32 + 0.625 * (k % 2) as f32, hertz(note), 0.9, 0.6, 0.016);
+            }
+            m.room(0.80, 0.35);
+        }
+        // Liquid and electronic.
+        "Krom" => {
+            for (i, chord) in [[41, 56, 60, 63, 67], [37, 56, 60, 65, 68], [44, 55, 60, 63, 67], [39, 55, 58, 62, 67]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.pad(i as f32 * 10.0, 13.0, hertz(note), 0.15 + 0.17 * k as f32, if k == 0 { 0.040 } else { 0.030 });
+                }
+            }
+            let mut drops = Mix::new();
+            for i in 0..30 {
+                let step = (some(i, 1) * 127.99).floor();
+                let pitch = hertz([72, 75, 79, 80, 84, 87][(some(i, 2) * 5.99) as usize]);
+                drops.add(step * 0.3125, 0.25, 0.5, |t| (TAU * pitch * (t + 0.004 * (1.0 - (-t * 60.0).exp()))).sin() * (t * 500.0).min(1.0) * (-t * 22.0).exp() * (0.05 + 0.07 * some(i, 3)));
+            }
+            m.echo(&drops, 0.46875, 0.6);
+            m.room(0.91, 0.8);
+        }
+        // Slow chords on an electric piano.
+        "Pastell" => {
+            for (bar, chord) in [[48, 60, 64, 67, 71], [45, 60, 64, 67, 72], [41, 57, 60, 64, 69], [43, 57, 59, 62, 65]].into_iter().cycle().take(8).enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    for (later, soft) in [(0.0, 1.0), (2.5, 0.55)] {
+                        let pitch = hertz(note);
+                        m.add(bar as f32 * 5.0 + later + 0.035 * k as f32, 4.5, 0.3 + 0.1 * k as f32, |t| {
+                            let tine = (TAU * pitch * t + 1.1 * (-t * 3.5).exp() * (TAU * pitch * t).sin()).sin() + 0.10 * (TAU * pitch * 7.0 * t).sin() * (-t * 14.0).exp();
+                            tine * (1.0 + 0.14 * (TAU * 4.6 * t).sin()) * (t * 260.0).min(1.0) * (-t * 0.95).exp() * 0.055 * soft
+                        });
+                    }
+                }
+                let high = chord[2 + bar % 3] + 12;
+                m.bell(bar as f32 * 5.0 + 1.25 + 0.625 * (bar % 3) as f32, hertz(high), 0.8, 0.65, 0.030);
+            }
+            m.room(0.84, 0.5);
+        }
+        // Machines in the dark.
+        "Kod" => {
+            for (i, note) in [33, 40, 45, 57].into_iter().enumerate() {
+                m.drone(hertz(note), i + 7, 0.4, [0.010, 0.016, 0.026, 0.020][i]);
+            }
+            m.noise(29, (500.0, 1100.0), 2.5, 0.3, 0.10);
+            for step in 0..128usize {
+                let pitch = hertz([57, 57, 69, 57, 60, 57, 64, 57][step % 8] - if step / 32 == 2 { 4 } else { 0 });
+                let open = 2.0 + 10.0 * (1.0 - swell(step * ALL / 128, 33));
+                m.add(step as f32 * 0.3125, 0.28, 0.5, |t| (1..8).map(|k| (TAU * pitch * k as f32 * t).sin() / k as f32 * (-t * (6.0 + open * k as f32)).exp()).sum::<f32>() * (t * 400.0).min(1.0) * 0.060);
+            }
+            let mut signals = Mix::new();
+            for i in 0..26 {
+                let start = (some(i, 1) * 127.99).floor() * 0.3125;
+                for k in 0..2 + (some(i, 2) * 5.0) as usize {
+                    let pitch = 1100.0 + 1700.0 * some(i * 8 + k, 3);
+                    signals.add(start + 0.06 * k as f32, 0.035, some(i, 4), |t| (TAU * pitch * t).sin() * (t * 700.0).min(1.0) * 0.050);
+                }
+            }
+            m.echo(&signals, 0.234375, 0.5);
             m.room(0.86, 0.5);
         }
         // Rain on the window, drops on the sill and thunder far away.
