@@ -13,6 +13,7 @@ mod net;
 mod note;
 mod settings;
 mod shell;
+mod sound;
 mod sys;
 mod tray;
 mod trust;
@@ -201,6 +202,8 @@ struct Glimt {
     guarded: bool,
     /// A game or film covers the screen.
     full_screen: bool,
+    /// The program that was in front a moment ago.
+    in_use: String,
     /// Where the pointer rests on the island over a window, and since when. Without a time it is busy with what is behind.
     resting: Option<(POINT, Option<Instant>)>,
     /// The pointer has rested there long enough for the island to come back.
@@ -306,11 +309,11 @@ fn main() -> Result<()> {
         shell::guard(process);
         return Ok(());
     }
-    if let [_, flag, process, scene] = &arguments[..]
+    if let [_, flag, process, scene, sound] = &arguments[..]
         && flag == "--wallpaper"
-        && let (Ok(process), Ok(scene)) = (process.parse(), scene.parse())
+        && let (Ok(process), Ok(scene), Ok(sound)) = (process.parse(), scene.parse(), sound.parse())
     {
-        return wallpaper::run(process, scene);
+        return wallpaper::run(process, scene, sound);
     }
     if let [_, flag, folder, scene] = &arguments[..]
         && flag == "--lock-picture"
@@ -440,6 +443,7 @@ fn main() -> Result<()> {
             cleaned: Default::default(),
             guarded: shell::start_guard().is_ok(),
             full_screen: false,
+            in_use: String::new(),
             resting: None,
             called: false,
             start_key: false,
@@ -1318,6 +1322,11 @@ impl Glimt {
                 self.stale(Kind::Trail);
             }
         }
+        if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
+            self.app.state.use_program(&sys::display_name(&program), sys::seconds());
+            self.in_use = program;
+            self.unsaved = true;
+        }
         self.app.look_up_programs();
 
         let load = (self.cpu.read().round(), sys::ram().round());
@@ -1392,7 +1401,7 @@ impl Glimt {
         match wanted {
             None => self.stop_wallpaper(),
             // After a failure it waits a while before the next attempt.
-            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene).ok(),
+            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, self.app.state.sound).ok(),
             Some(_) => {}
         }
         if self.full_screen {
@@ -1607,9 +1616,10 @@ impl Glimt {
             let tell = || _ = unsafe { PostMessageW(Some(HWND(window as _)), PROGRAMS_DONE, WPARAM(0), LPARAM(0)) };
             if let Ok(mut found) = shell::all_programs() {
                 found.sort_by_cached_key(|p| p.0.to_lowercase());
+                let usage = shell::usage();
                 let mut list = programs.lock().unwrap();
                 let mut icons: HashMap<String, _> = list.drain(..).map(|p| (p.target, p.icon)).collect();
-                *list = found.into_iter().map(|(name, target)| Program { icon: icons.remove(&target).flatten(), name, target }).collect();
+                *list = found.into_iter().map(|(name, target)| Program { icon: icons.remove(&target).flatten(), used: usage.get(&target.trim_start_matches(r"shell:AppsFolder\").to_lowercase()).copied().unwrap_or_default(), name, target }).collect();
                 let missing: Vec<(usize, String)> = list.iter().enumerate().filter(|(_, p)| with_icons && p.icon.is_none()).map(|(i, p)| (i, p.target.clone())).collect();
                 drop(list);
                 tell();
@@ -1908,6 +1918,13 @@ impl Glimt {
                 self.paint_bar();
             }
             Setting::FullDock => state.full_dock ^= true,
+            Setting::Sound => {
+                state.sound ^= true;
+                let sound = state.sound as usize;
+                if let Some(window) = wallpaper::running().0 {
+                    _ = unsafe { PostMessageW(Some(window), wallpaper::SOUND, WPARAM(sound), LPARAM(0)) };
+                }
+            }
             Setting::Play(play) => {
                 state.play = play;
                 self.load_icons();
@@ -2455,12 +2472,22 @@ impl Glimt {
                     (after, _) => after,
                 };
             }
+            Action::Sort(sort) => {
+                self.app.state.sort = sort;
+                self.app.search.scroll = 0;
+                self.unsaved = true;
+                self.search();
+            }
             Action::Result(i) => {
                 let (target, name) = (self.app.search.results[i].target.clone(), self.app.search.results[i].name.clone());
                 // A pinned program that is open comes forward instead of starting again.
                 let open = self.app.items.iter().find(|item| item.launch == target).and_then(|item| item.windows.first().copied());
                 if open.is_none() && (target.contains(r":\") || target.starts_with("shell:")) {
-                    self.start_splash(Kind::Search, action, &target, name);
+                    self.start_splash(Kind::Search, action, &target, name.clone());
+                }
+                if !self.app.state.paused && !self.app.state.used.contains_key(&name.to_lowercase()) && target.starts_with("shell:") {
+                    self.app.state.use_program(target.trim_start_matches(r"shell:AppsFolder\"), sys::seconds()); // some have another name in front than in Start
+                    self.unsaved = true;
                 }
                 self.close(Kind::Search);
                 self.draw();

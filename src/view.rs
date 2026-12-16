@@ -83,6 +83,7 @@ pub enum Action {
     Notices,
     Installed,
     Result(usize),
+    Sort(usize),
     Mixer,
     Quick,
     Mute(usize),
@@ -168,6 +169,7 @@ pub enum Setting {
     Shape(usize),
     Look(usize),
     FullDock,
+    Sound,
     Play(usize),
     Deep,
     Language(usize),
@@ -228,6 +230,8 @@ pub struct Program {
     pub name: String,
     pub target: String,
     pub icon: Option<Picture>,
+    /// From Windows: when it last started and how many times it has been in front.
+    pub used: (u64, u32),
 }
 
 pub struct Found {
@@ -402,7 +406,7 @@ const NOTICES: usize = 6;
 const MENU: f32 = 236.0;
 const LINE: f32 = 36.0;
 const ASK: f32 = 440.0;
-const SETTINGS: (f32, f32) = (800.0, 600.0);
+const SETTINGS: (f32, f32) = (800.0, 652.0);
 /// Columns of small icons, and room for each.
 const TRAY: usize = 5;
 const SMALL: f32 = 46.0;
@@ -566,7 +570,8 @@ impl App {
         if query.is_empty() {
             search.results = self.items.iter().filter(|i| i.pinned).take(2 * COLUMNS).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
-            search.results.extend(programs.iter().map(found));
+            let order = self.state.sorted(&programs.iter().map(|p| (p.name.as_str(), p.target.trim_start_matches(r"shell:AppsFolder\"), p.used)).collect::<Vec<_>>());
+            search.results.extend(order.into_iter().map(|i| found(&programs[i])));
             return;
         }
         let mut ranked: Vec<_> = programs.iter().enumerate().filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
@@ -983,6 +988,16 @@ impl App {
             title(t("Fästa"), pins_top);
         }
         title(t("Alla program"), all_top);
+        for (i, name) in [t("Namn"), t("Senaste"), t("Mest använda")].into_iter().enumerate() {
+            const WIDE: f32 = 88.0;
+            let place = rect(r.right - (3 - i) as f32 * WIDE, all_top - 27.0, WIDE - 4.0, 22.0);
+            let chosen = self.state.sort == i;
+            if chosen || self.pointed(Kind::Search, &place) {
+                g.fill(place, 11.0, if chosen { tone(g.light, 1.0) } else { white(0.10) });
+            }
+            g.text(name, place, 11.5, 600, Align::Center, if chosen { INK } else { white(0.75) });
+            hits.push((place, Action::Sort(i)));
+        }
         let wide = (field.right - field.left) / COLUMNS as f32;
         for (i, found) in search.results.iter().enumerate() {
             let (top, place) = if i < search.pins {
@@ -1262,6 +1277,8 @@ impl App {
                     hits.push((card, Action::Set(Setting::Wallpaper(i + 1))));
                 }
                 top.set(top.get() + SCENES.len().div_ceil(3) as f32 * (high + gap) + gap);
+                let area = row(t("Ljud till bakgrunden"), t("Hörs när skrivbordet är i fokus, tar inget minne annars"));
+                self.switch(g, &mut hits, area, state.sound, Setting::Sound);
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
                 self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
@@ -1908,7 +1925,7 @@ mod tests {
             app.state.trail.record(20261216, m, programs[m / 55 % 4]);
         }
         app.look_up_programs();
-        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok() };
+        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok(), used: (0, 0) };
         let programs = [program("Paint", r"C:\Windows\System32\mspaint.exe"), program("Registereditorn", r"C:\Windows\regedit.exe"), program("Kontrollpanelen", r"C:\Windows\System32\control.exe")];
         app.search.query = "p".into();
         app.find(&g, &programs);
@@ -1970,7 +1987,7 @@ mod tests {
         let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
         app.state.pins = Some(files.map(|f| format!(r"C:\Windows\{f}")).into());
         app.load_pins(&g, 1.0);
-        let programs: Vec<Program> = (0..20).map(|i| Program { name: format!("Program {i}"), target: String::new(), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok() }).collect();
+        let programs: Vec<Program> = (0..20).map(|i| Program { name: format!("Program {i}"), target: String::new(), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), used: (0, 0) }).collect();
         app.find(&g, &programs);
         assert_eq!((app.search.pins, app.search.results.len()), (8, 28));
         app.choose(1, 0);

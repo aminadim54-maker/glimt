@@ -1,5 +1,6 @@
 //! Taking over from the Windows taskbar: open windows, installed programs, status, window theme and the guard that restores it all.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -13,12 +14,13 @@ use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_Ta
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 use crate::logic::Rgb;
 use crate::sys;
@@ -186,6 +188,34 @@ fn owned(text: PWSTR) -> String {
 }
 
 // ---------- programs to search ----------
+
+/// When Windows last saw each program start and how many times it has been in front, by its address in the Start menu.
+pub fn usage() -> HashMap<String, (u64, u32)> {
+    const PROGRAMS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count");
+    let mut found = HashMap::new();
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PROGRAMS, None, KEY_READ, &mut key).is_err() {
+            return found;
+        }
+        for i in 0.. {
+            let (mut name, mut data) = ([0u16; 1024], [0u8; 128]);
+            let (mut length, mut size) = (name.len() as u32, data.len() as u32);
+            let result = RegEnumValueW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut length, None, None, Some(data.as_mut_ptr()), Some(&mut size));
+            if result != ERROR_SUCCESS && result != ERROR_MORE_DATA {
+                break;
+            }
+            if result == ERROR_SUCCESS && size >= 68 {
+                // Windows writes the names with every letter moved thirteen steps.
+                let name: String = String::from_utf16_lossy(&name[..length as usize]).chars().map(|c| if c.is_ascii_alphabetic() { let first = if c.is_ascii_uppercase() { b'A' } else { b'a' }; ((c as u8 - first + 13) % 26 + first) as char } else { c }).collect();
+                let (times, time) = (u32::from_le_bytes(data[8..12].try_into().unwrap()), u64::from_le_bytes(data[60..68].try_into().unwrap()));
+                found.insert(name.to_lowercase(), (time / 10_000_000, times));
+            }
+        }
+        _ = RegCloseKey(key);
+    }
+    found
+}
 
 /// Name and address of everything in the Start menu, Store apps included.
 pub fn all_programs() -> Result<Vec<(String, String)>> {

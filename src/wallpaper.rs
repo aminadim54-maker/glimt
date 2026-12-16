@@ -2,6 +2,7 @@
 //! Glimt ends that process during games, which gives back all of its memory, and whenever another wallpaper program is running.
 
 use std::ffi::c_void;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::Fxc::*;
@@ -20,7 +21,7 @@ use windows::core::{BOOL, Interface, PCSTR, Result, s, w};
 
 use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
-use crate::sys;
+use crate::{sound, sys};
 
 pub const SCENES: [&str; 9] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn"];
 /// Small pictures of them for the settings.
@@ -284,8 +285,11 @@ pub fn capture(window: HWND, width: i32, height: i32) -> Option<Picture> {
 
 // ---------- the process ----------
 
-pub fn start(scene: usize) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string()]).spawn()
+/// Turns the sound of the window on and off.
+pub const SOUND: u32 = WM_APP;
+
+pub fn start(scene: usize, sound: bool) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string(), &sound.to_string()]).spawn()
 }
 
 fn is_desktop(window: HWND) -> bool {
@@ -300,6 +304,13 @@ fn covered() -> bool {
     front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
 }
 
+/// The user is at the desktop or in one of Glimt's own windows, such as the settings where the sound is turned on.
+fn in_focus(glimt: u32) -> bool {
+    let (front, mut process) = (unsafe { GetForegroundWindow() }, 0);
+    unsafe { GetWindowThreadProcessId(front, Some(&mut process)) };
+    process == glimt || is_desktop(front)
+}
+
 /// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.
 pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
     if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
@@ -307,13 +318,16 @@ pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
 // shortcut: the main screen only, start one for each screen when somebody asks for it
-pub fn run(glimt: u32, scene: usize) -> Result<()> {
+pub fn run(glimt: u32, scene: usize, sound: bool) -> Result<()> {
     unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if message == SOUND {
+            sound::ON.store(wparam.0 != 0, Relaxed);
+        }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
     unsafe {
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let glimt = OpenProcess(PROCESS_SYNCHRONIZE, false, glimt)?;
+        let (process, glimt) = (glimt, OpenProcess(PROCESS_SYNCHRONIZE, false, glimt)?);
         let (parent, above) = place()?;
         let size = screen();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -331,6 +345,8 @@ pub fn run(glimt: u32, scene: usize) -> Result<()> {
         MapWindowPoints(None, Some(parent), &mut corner);
         SetWindowPos(window, above, corner[0].x, corner[0].y, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW | if above.is_none() { SWP_NOZORDER } else { Default::default() })?;
 
+        sound::ON.store(sound, Relaxed);
+        sound::start(scene);
         let began = Instant::now();
         let mut message = MSG::default();
         let (mut frame, mut hidden, mut busy) = (0u32, false, false);
@@ -338,6 +354,7 @@ pub fn run(glimt: u32, scene: usize) -> Result<()> {
         while IsWindow(Some(window)).as_bool() && screen() == size {
             if frame.is_multiple_of(15) || hidden {
                 hidden = covered();
+                sound::FOCUS.store(!hidden && in_focus(process), Relaxed);
             }
             if !hidden || frame == 0 {
                 let now = sys::now();

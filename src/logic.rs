@@ -268,6 +268,12 @@ pub struct State {
     pub look: usize,
     /// What an icon does when the pointer comes to it: grow, bounce, swing, rise like in macOS, or nothing.
     pub play: usize,
+    /// Order of all the programs in Start: 0 by name, 1 the latest first, 2 the most used first.
+    pub sort: usize,
+    /// When each program was last in front, in seconds since 1601 as Windows counts, and how many times. By name, or by its address in Start.
+    pub used: BTreeMap<String, (u64, u32)>,
+    /// The live wallpaper can be heard while the desktop is in focus.
+    pub sound: bool,
     /// Icons with thickness and light.
     pub deep: bool,
     /// Place in `lang::LANGUAGES`.
@@ -296,7 +302,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -325,6 +331,14 @@ impl State {
                 "full_dock" => state.full_dock = true,
                 "language" => state.language = crate::lang::LANGUAGES.iter().position(|l| l.0 == rest).unwrap_or(0),
                 "look" => state.look = crate::look::LOOKS.iter().position(|l| l.name == rest).unwrap_or(0),
+                "sound" => state.sound = true,
+                "sort" => state.sort = rest.parse().unwrap_or(0).min(2),
+                "used" => {
+                    let mut words = rest.splitn(3, ' ');
+                    if let (Some(Ok(time)), Some(Ok(times)), Some(name)) = (words.next().map(str::parse), words.next().map(str::parse), words.next()) {
+                        state.used.insert(name.into(), (time, times));
+                    }
+                }
                 "play" => state.play = rest.parse().unwrap_or(0).min(4),
                 "deep" => state.deep = true,
                 "square" => state.square = true,
@@ -363,6 +377,31 @@ impl State {
         state
     }
 
+    /// A program came to the front, or was started from Start.
+    pub fn use_program(&mut self, name: &str, time: u64) {
+        const MOST: usize = 300;
+        let used = self.used.entry(name.to_lowercase()).or_default();
+        *used = (time, used.1.saturating_add(1));
+        if self.used.len() > MOST && let Some(oldest) = self.used.iter().min_by_key(|u| u.1.0).map(|u| u.0.clone()) {
+            self.used.remove(&oldest);
+        }
+    }
+
+    /// Puts programs in the chosen order. `programs` are in order by name already: name, address and what Windows knows about them.
+    pub fn sorted(&self, programs: &[(&str, &str, (u64, u32))]) -> Vec<usize> {
+        let used = |i: usize| {
+            let (name, address, (time, times)) = programs[i];
+            [name, address].into_iter().filter_map(|key| self.used.get(&key.to_lowercase())).fold((time, times), |sum, own| (sum.0.max(own.0), sum.1.saturating_add(own.1)))
+        };
+        let mut order: Vec<usize> = (0..programs.len()).collect();
+        match self.sort {
+            1 => order.sort_by_cached_key(|&i| std::cmp::Reverse(used(i).0)),
+            2 => order.sort_by_cached_key(|&i| std::cmp::Reverse(used(i).1)),
+            _ => {}
+        }
+        order
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for (name, (x, y)) in &self.positions {
@@ -371,7 +410,7 @@ impl State {
         for name in &self.hidden {
             text += &format!("hidden {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -390,6 +429,10 @@ impl State {
         }
         for (program, icon) in &self.icons {
             text += &format!("icon {program}|{icon}\n");
+        }
+        text += &format!("sort {}\n", self.sort);
+        for (name, (time, times)) in &self.used {
+            text += &format!("used {time} {times} {name}\n");
         }
         for pin in self.pins.iter().flatten() {
             text += &format!("pin {pin}\n");
@@ -487,19 +530,37 @@ mod tests {
         state.hidden.insert("Fokus".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
         (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 2, true, true, true, true, true, true, true, true, true);
-        (state.place, state.square, state.language, state.look, state.play, state.deep) = (2, true, 2, 13, 3, true);
+        (state.place, state.square, state.language, state.look, state.play, state.sound, state.deep) = (2, true, 2, 13, 3, true, true);
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
+        state.sort = 2;
+        state.use_program("Google Chrome", 77);
         let text = state.to_text();
         assert_eq!(State::parse(&text).to_text(), text);
+        assert_eq!(State::parse(&text).used["google chrome"], (77, 1));
         assert_eq!(State::parse(&text).before, state.before);
 
         let damaged = State::parse("colour 99\nglass -1\ndock\nplace 3\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
         assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 1, 0, 0));
         assert_eq!(damaged.trail.minutes.len(), 1440);
+    }
+
+    #[test]
+    fn programs_by_name_latest_and_most_used() {
+        let mut state = State::new();
+        let programs = [("Anteckningar", "a", (0, 0)), ("Discord", "d", (50, 9)), ("Paint", "p", (0, 0)), ("Steam", "s", (90, 2))];
+        assert_eq!(state.sorted(&programs), [0, 1, 2, 3]);
+        state.use_program("PAINT", 70); // seen in front
+        state.use_program("p", 80); // started from Start
+        state.sort = 1;
+        assert_eq!(state.sorted(&programs), [3, 2, 1, 0]);
+        state.sort = 2;
+        assert_eq!(state.sorted(&programs), [1, 2, 3, 0], "the same number stays in order by name");
+        (0..400).for_each(|i| state.use_program(&format!("program {i}"), 100 + i));
+        assert!(state.used.len() == 300 && state.used.contains_key("program 399"), "the oldest are forgotten");
     }
 
     #[test]

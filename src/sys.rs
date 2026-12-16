@@ -113,6 +113,11 @@ pub fn launch(path: &str) {
     }
 }
 
+/// Since 1601, as Windows counts.
+pub fn seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() + 11_644_473_600)
+}
+
 /// "Google Chrome" rather than "chrome.exe" when the file says so.
 pub fn display_name(path: &str) -> String {
     let described = unsafe {
