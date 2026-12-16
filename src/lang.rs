@@ -50,6 +50,18 @@ fn words() -> &'static HashMap<&'static str, [&'static str; 3]> {
     })
 }
 
+/// Texts that were drawn without being translated.
+#[cfg(test)]
+pub static SWEDISH_SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+#[cfg(test)]
+pub fn look_for_swedish(text: &str) {
+    // A word that some other language shares says nothing.
+    if CHOSEN.load(Ordering::Relaxed) == 0 && words().contains_key(text) && !words().values().any(|line| line[0] == text) {
+        SWEDISH_SHOWN.lock().unwrap().push(text.into());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +85,19 @@ mod tests {
                 }
             }
         }
+        // Everything that is sent to be translated, also without those letters.
+        for source in sources.map(|s| s.split("#[cfg(test)]\nmod tests").next().unwrap()) {
+            for call in ["t(\"", "fill(\""] {
+                for (at, _) in source.match_indices(call).filter(|(at, _)| !source[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_')) {
+                    let text = source[at + call.len()..].split('"').next().unwrap().replace("\\n", "\n");
+                    if !text.contains('\\') && !words().contains_key(text.as_str()) {
+                        missing.push(text);
+                    }
+                }
+            }
+        }
+        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
+        missing.extend(tables.filter(|text| !words().contains_key(text) && !["Ö", "Fråga", "Öppnar", "Glimt", "Windows", "Meny"].contains(text)).map(String::from));
         assert!(missing.is_empty(), "{missing:#?}");
     }
 

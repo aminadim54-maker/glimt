@@ -256,8 +256,22 @@ pub struct State {
     /// 0 to 2, with the usual look in the middle.
     pub glass: usize,
     pub dock: usize,
-    /// Where the dock is: 0 in the middle at the bottom, 1 at the left end there, 2 along the whole left side.
+    /// Where the dock is, see `edge` and `along`. The numbers are in the order in which the places were added.
     pub place: usize,
+    /// The dock has no glass or sheet of its own.
+    pub no_sheet: bool,
+    /// No tiles behind the icons.
+    pub no_tiles: bool,
+    /// Nothing behind the icon under the pointer.
+    pub no_hover: bool,
+    /// Parts on the desktop that cannot be moved, by name.
+    pub locked: BTreeSet<String>,
+    /// Of the wallpaper, 0 to 10.
+    pub volume: usize,
+    /// The wallpaper does not answer the pointer with sounds.
+    pub no_effects: bool,
+    /// The desktop belongs to Windows: its menu, its selection, and no touching of the wallpaper.
+    pub plain_desktop: bool,
     pub still: bool,
     pub no_field: bool,
     /// The dock stays in full screen too, as a bar from edge to edge.
@@ -314,7 +328,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -338,7 +352,14 @@ impl State {
                 "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "still" => state.still = true,
-                "place" => state.place = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
+                "place" => state.place = rest.parse().ok().filter(|n| *n < PLACES.len()).unwrap_or(0),
+                "no_sheet" => state.no_sheet = true,
+                "no_tiles" => state.no_tiles = true,
+                "no_hover" => state.no_hover = true,
+                "locked" => _ = state.locked.insert(rest.into()),
+                "volume" => state.volume = rest.parse().unwrap_or(6).min(10),
+                "no_effects" => state.no_effects = true,
+                "plain_desktop" => state.plain_desktop = true,
                 "no_field" => state.no_field = true,
                 "full_dock" => state.full_dock = true,
                 "language" => state.language = crate::lang::LANGUAGES.iter().position(|l| l.0 == rest).unwrap_or(0),
@@ -395,6 +416,16 @@ impl State {
         state
     }
 
+    /// The side of the screen that the dock is at: 0 at the bottom, 1 at the top, 2 to the left, 3 to the right.
+    pub fn edge(&self) -> usize {
+        PLACES[self.place].0
+    }
+
+    /// Where along the bottom or the top: 0 to the left, 1 in the middle, 2 to the right. A dock at the side fills it.
+    pub fn along(&self) -> usize {
+        PLACES[self.place].1
+    }
+
     /// What a ready-made desktop changes: wallpaper, colour, glass, dock style and clock.
     pub fn outfit(&self) -> String {
         format!("{}|{}|{}|{}|{}", self.wallpaper, self.colour, self.glass, crate::look::LOOKS[self.look].name, self.clock)
@@ -433,7 +464,10 @@ impl State {
         for name in &self.hidden {
             text += &format!("hidden {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for name in &self.locked {
+            text += &format!("locked {name}\n");
+        }
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -444,7 +478,7 @@ impl State {
         if !self.mine.is_empty() {
             text += &format!("mine {}\n", self.mine);
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
@@ -489,6 +523,20 @@ pub fn tiles([left, top, right, bottom]: Area, n: usize, gap: i32) -> Vec<Area> 
         places.push(place);
     }
     places
+}
+
+/// Side of the screen and place along it, for each value of `State::place`.
+pub const PLACES: [(usize, usize); 8] = [(0, 1), (0, 0), (2, 1), (0, 2), (1, 1), (1, 0), (1, 2), (3, 1)];
+
+/// The value of `State::place` for a side of the screen.
+pub fn place_at(edge: usize, along: usize) -> usize {
+    PLACES.iter().position(|p| *p == (edge, along)).or_else(|| PLACES.iter().position(|p| p.0 == edge)).unwrap_or(0)
+}
+
+/// Where a dock ends up that is dropped at `x`, `y` on a screen of this size.
+pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
+    let edge = [high - y, y, x, wide - x].into_iter().enumerate().min_by_key(|(_, away)| *away).map_or(0, |(edge, _)| edge);
+    place_at(edge, (x * 3 / wide.max(1)).clamp(0, 2) as usize)
 }
 
 /// Ready-made desktops, written like `State::outfit`.
@@ -604,6 +652,7 @@ mod tests {
         state.pins = Some(vec![r"C:\a b.lnk".into()]);
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
         (state.sort, state.clock, state.mine) = (2, 4, "Hajen|0|1|Glimt|1".into());
+        (state.no_sheet, state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, true, 3, true, true, ["Klocka".into()].into());
         (state.dock_song, state.game_load, state.tiles, state.shelf) = (true, true, true, vec![r"C:\en fil.txt".into()]);
         state.use_program("Google Chrome", 77);
         let text = state.to_text();
@@ -611,10 +660,19 @@ mod tests {
         assert_eq!(State::parse(&text).used["google chrome"], (77, 1));
         assert_eq!(State::parse(&text).before, state.before);
 
-        let damaged = State::parse("colour 99\nglass -1\ndock\nplace 3\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
+        let damaged = State::parse("colour 99\nglass -1\ndock\nplace 8\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
         assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 1, 0, 0));
         assert_eq!(damaged.trail.minutes.len(), 1440);
+    }
+
+    #[test]
+    fn the_dock_goes_where_it_is_dropped() {
+        let screen = (2560, 1440);
+        let at = |x, y| PLACES[dropped_at((x, y), screen)];
+        assert_eq!([at(1280, 1400), at(200, 1430), at(2400, 1430), at(1280, 20), at(300, 5), at(2500, 3)], [(0, 1), (0, 0), (0, 2), (1, 1), (1, 0), (1, 2)]);
+        assert_eq!([at(10, 700).0, at(2550, 700).0], [2, 3]);
+        assert!((0..4).all(|edge| PLACES[place_at(edge, 2)].0 == edge));
     }
 
     #[test]

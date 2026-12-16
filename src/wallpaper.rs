@@ -285,10 +285,15 @@ pub fn capture(window: HWND, width: i32, height: i32) -> Option<Picture> {
 
 // ---------- the process ----------
 
-/// Turns the sound of the window on and off.
+/// Tells the window how it should sound, with what `loudness` says.
 pub const SOUND: u32 = WM_APP;
 
-pub fn start(scene: usize, sound: bool) -> std::io::Result<std::process::Child> {
+/// All that the user has chosen about the sound, in one number.
+pub fn loudness(state: &crate::logic::State) -> usize {
+    state.sound as usize | (!state.no_effects as usize) << 1 | state.volume << 2
+}
+
+pub fn start(scene: usize, sound: usize) -> std::io::Result<std::process::Child> {
     std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string(), &sound.to_string()]).spawn()
 }
 
@@ -318,10 +323,10 @@ pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
 // shortcut: the main screen only, start one for each screen when somebody asks for it
-pub fn run(glimt: u32, scene: usize, sound: bool) -> Result<()> {
+pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
     unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if message == SOUND {
-            sound::ON.store(wparam.0 != 0, Relaxed);
+            sound::set(wparam.0);
         }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
@@ -345,7 +350,7 @@ pub fn run(glimt: u32, scene: usize, sound: bool) -> Result<()> {
         MapWindowPoints(None, Some(parent), &mut corner);
         SetWindowPos(window, above, corner[0].x, corner[0].y, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW | if above.is_none() { SWP_NOZORDER } else { Default::default() })?;
 
-        sound::ON.store(sound, Relaxed);
+        sound::set(sound);
         sound::start(scene);
         let began = Instant::now();
         let mut message = MSG::default();

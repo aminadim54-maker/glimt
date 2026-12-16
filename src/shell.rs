@@ -386,6 +386,31 @@ pub fn show_taskbar(show: bool) {
 
 /// Only hides the list, like the taskbar. Right-clicking the desktop works as before.
 pub fn show_desktop_icons(show: bool) {
+    // Someone who has turned them off in Windows itself keeps it that way.
+    if let Some(list) = desktop_list() && unsafe { IsWindowVisible(list) }.as_bool() != show && !(show && crate::settings::hides_icons()) {
+        _ = unsafe { ShowWindowAsync(list, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+    }
+}
+
+/// Moves all icons on the desktop this far from the left and the top edge, so that the dock does not lie on them. (0, 0) is their own place.
+// shortcut: one screen only, because the list covers all of them at once; place each icon by itself if someone with two asks
+pub fn move_desktop_icons((left, top): (i32, i32)) {
+    unsafe {
+        let Some(list) = desktop_list() else { return };
+        let Ok(parent) = GetParent(list) else { return };
+        let (mut now, mut whole) = (RECT::default(), RECT::default());
+        if GetWindowRect(list, &mut now).is_err() || GetWindowRect(parent, &mut whole).is_err() {
+            return;
+        }
+        let (left, top) = if GetSystemMetrics(SM_CMONITORS) == 1 { (left, top) } else { (0, 0) };
+        if (now.left, now.top) != (whole.left + left, whole.top + top) {
+            _ = SetWindowPos(list, None, left, top, whole.right - whole.left - left, whole.bottom - whole.top - top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
+
+/// The list in Explorer that holds the icons of the desktop.
+pub fn desktop_list() -> Option<HWND> {
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
         unsafe {
             if let Ok(view) = FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), None) {
@@ -397,11 +422,8 @@ pub fn show_desktop_icons(show: bool) {
     let mut list = HWND::default();
     unsafe {
         _ = EnumWindows(Some(visit), LPARAM(&mut list as *mut _ as isize));
-        // Someone who has turned them off in Windows itself keeps it that way.
-        if !list.is_invalid() && IsWindowVisible(list).as_bool() != show && !(show && crate::settings::hides_icons()) {
-            _ = ShowWindowAsync(list, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
-        }
     }
+    (!list.is_invalid()).then_some(list)
 }
 
 /// Lets windows use `space`, also the strip of the hidden taskbar, or gives the strip back.
@@ -511,6 +533,7 @@ pub fn theme(window: HWND, frame: Option<Rgb>) {
 pub fn restore_windows() {
     show_taskbar(true);
     fill_screen(None);
+    move_desktop_icons((0, 0));
     show_desktop_icons(true);
     for (window, _) in app_windows() {
         theme(window, None);

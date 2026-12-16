@@ -1,7 +1,7 @@
 //! The sounds of the live wallpapers. They are calculated when they are needed, so there are no sound files.
 
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use windows::Win32::Media::Audio::*;
@@ -17,9 +17,20 @@ const ALL: usize = RATE * SECONDS;
 // ---------- playing ----------
 
 /// The user wants sound.
-pub static ON: AtomicBool = AtomicBool::new(false);
+static ON: AtomicBool = AtomicBool::new(false);
+/// Something is heard when the user touches the wallpaper.
+static EFFECTS: AtomicBool = AtomicBool::new(false);
+/// 0 to 10, the way it is felt rather than measured.
+static VOLUME: AtomicUsize = AtomicUsize::new(6);
 /// The desktop is what the user is at.
 pub static FOCUS: AtomicBool = AtomicBool::new(false);
+
+/// See `wallpaper::loudness`.
+pub fn set(chosen: usize) {
+    ON.store(chosen & 1 != 0, Relaxed);
+    EFFECTS.store(chosen & 2 != 0, Relaxed);
+    VOLUME.store((chosen >> 2).min(10), Relaxed);
+}
 
 fn wanted() -> bool {
     ON.load(Relaxed) && FOCUS.load(Relaxed)

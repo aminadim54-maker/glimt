@@ -448,6 +448,8 @@ impl Gfx {
     // ---------- text ----------
 
     pub fn text(&self, text: &str, r: Rect, size: f32, weight: i32, align: Align, color: Color) {
+        #[cfg(test)]
+        crate::lang::look_for_swedish(text);
         self.write_text(text, r, size, weight, align, color, false);
     }
 

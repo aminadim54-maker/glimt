@@ -52,7 +52,6 @@ Rensa alla	Clear all	Alle löschen	Borrar todo
 Avbryt	Cancel	Abbrechen	Cancelar
 Utseende	Look	Aussehen	Aspecto
 Bakgrund	Background	Hintergrund	Fondo
-Delar	Parts	Teile	Partes
 Avinstallera	Uninstall	Entfernen	Desinstalar
 Avsluta Glimt	Quit Glimt	Glimt beenden	Salir de Glimt
 Språk	Language	Sprache	Idioma
@@ -67,18 +66,9 @@ Liten	Small	Klein	Pequeño
 Normal	Normal	Normal	Normal
 Stor	Large	Groß	Grande
 Dockans plats	Dock position	Position des Docks	Posición del dock
-Nere i mitten	At the bottom, in the middle	Unten in der Mitte	Abajo en el centro
-Nere till vänster	At the bottom, on the left	Unten links	Abajo a la izquierda
-Längs hela vänstra sidan	Along the whole left side	Entlang der ganzen linken Seite	Por todo el lado izquierdo
 Mitten	Middle	Mitte	Centro
 Vänster	Left	Links	Izquierda
-Sidan	Side	Seite	Lateral
-Kommer fram när musen är vid vänsterkanten	Comes out when the mouse is at the left edge	Erscheint, wenn die Maus am linken Rand ist	Aparece con el ratón en el borde izquierdo
-Flyttar sig för fönster, vänsterkanten visar den	Moves aside for windows, the left edge brings it back	Weicht Fenstern aus, der linke Rand holt es zurück	Deja sitio a las ventanas, el borde lo muestra
 Fönster täcker den aldrig	Windows never cover it	Fenster verdecken es nie	Las ventanas nunca lo tapan
-Kommer fram när musen är längst ner	Comes out when the mouse is at the bottom	Erscheint, wenn die Maus ganz unten ist	Aparece con el ratón abajo del todo
-Flyttar sig för fönster, musen längst ner visar den	Moves aside for windows, the bottom edge brings it back	Weicht Fenstern aus, der untere Rand holt es zurück	Deja sitio a las ventanas, el borde lo muestra
-En hel list som fönster aldrig täcker	A full bar that windows never cover	Eine ganze Leiste, die Fenster nie verdecken	Una barra entera que las ventanas no tapan
 Visa dockan	Show the dock	Dock anzeigen	Mostrar el dock
 Göm	Hide	Verstecken	Ocultar
 Auto	Auto	Auto	Auto
@@ -94,7 +84,6 @@ Göm alla för en ren docka. Du når dem från Start	Hide them all for a clean d
 Ikoner på skrivbordet	Icons on the desktop	Symbole auf dem Desktop	Iconos en el escritorio
 Levande bakgrund	Live background	Lebendiger Hintergrund	Fondo animado
 Väntar, ett annat program är igång	Waiting, another program is running	Wartet, ein anderes Programm läuft	En espera, hay otro programa activo
-Rör musen eller klicka på skrivbordet, så svarar den	Move the mouse or click the desktop and it answers	Beweg die Maus oder klick, und er antwortet	Mueve el ratón o haz clic y responde
 Norrsken	Aurora	Nordlicht	Aurora
 Horisont	Horizon	Horizont	Horizonte
 Silke	Silk	Seide	Seda
@@ -369,3 +358,45 @@ Datorns belastning i ön	Computer load in the island	Auslastung in der Insel	Car
 Processor, grafik och minne medan något täcker skärmen	Processor, graphics and memory while something is in full screen	Prozessor, Grafik und Speicher im Vollbild	Procesador, gráficos y memoria en pantalla completa
 Ordna fönster automatiskt	Arrange windows automatically	Fenster automatisch anordnen	Ordenar ventanas automáticamente
 Fönster delar på skärmen när ett öppnas eller stängs	Windows share the screen when one opens or closes	Fenster teilen sich den Bildschirm beim Öffnen und Schließen	Las ventanas comparten la pantalla al abrir o cerrar una
+Höger	Right	Rechts	Derecha
+Nere	Bottom	Unten	Abajo
+Uppe	Top	Oben	Arriba
+Ikoner	Icons	Symbole	Iconos
+Avsluta	Quit	Beenden	Salir
+Färg och glas	Colour and glass	Farbe und Glas	Color y cristal
+Färgen som lyser genom hela Glimt	The colour that shines through all of Glimt	Die Farbe, die durch ganz Glimt leuchtet	El color que brilla en todo Glimt
+Levande bakgrunder som svarar när du rör dem	Live wallpapers that answer when you touch them	Lebendige Hintergründe, die auf dich reagieren	Fondos vivos que responden cuando los tocas
+Det som hörs från bakgrunden	What you hear from the wallpaper	Was man vom Hintergrund hört	Lo que se oye del fondo
+Plats och storlek	Place and size	Platz und Größe	Lugar y tamaño
+Var dockan ligger och vad som finns i den	Where the dock is and what is in it	Wo das Dock liegt und was darin ist	Dónde está el dock y qué contiene
+Hur dockan ser ut	How the dock looks	Wie das Dock aussieht	Cómo se ve el dock
+Hur ikonerna ser ut och rör sig	How the icons look and move	Wie Symbole aussehen und sich bewegen	Cómo se ven y se mueven los iconos
+På skärmen	On the screen	Auf dem Bildschirm	En la pantalla
+Det lilla fältet längst upp	The small pill at the top	Das kleine Feld ganz oben	La pequeña píldora de arriba
+Klocka och delar	Clock and widgets	Uhr und Widgets	Reloj y widgets
+Det som ligger på skrivbordet	What lies on the desktop	Was auf dem Desktop liegt	Lo que está en el escritorio
+Allmänt	General	Allgemein	General
+Språk och hur Glimt startar	Language and how Glimt starts	Sprache und wie Glimt startet	Idioma y cómo arranca Glimt
+Det Glimt ändrar i Windows	What Glimt changes in Windows	Was Glimt in Windows ändert	Lo que Glimt cambia en Windows
+Det som syns när datorn är låst	What shows while the computer is locked	Was bei gesperrtem Computer zu sehen ist	Lo que se ve con el equipo bloqueado
+Ta bort appar, eller Glimt	Remove apps, or Glimt	Apps oder Glimt entfernen	Quitar apps, o Glimt
+Du kan också dra dockan i en tom plats i den	You can also drag the dock by an empty spot in it	Du kannst das Dock auch an einer leeren Stelle ziehen	También puedes arrastrar el dock por un hueco vacío
+Läge längs kanten	Position along the edge	Lage an der Kante	Posición a lo largo del borde
+Dölj dockans bakgrund	Hide the background of the dock	Hintergrund des Docks ausblenden	Ocultar el fondo del dock
+Bara ikonerna syns	Only the icons show	Nur die Symbole sind zu sehen	Solo se ven los iconos
+Dölj rutorna bakom ikonerna	Hide the tiles behind the icons	Kacheln hinter den Symbolen ausblenden	Ocultar los recuadros tras los iconos
+Tar bort plattorna som vissa dockstilar har	Removes the tiles that some dock styles have	Entfernt die Kacheln mancher Dock-Stile	Quita los recuadros de algunos estilos
+Glimts mus på skrivbordet	Glimt's mouse on the desktop	Glimts Maus auf dem Desktop	El ratón de Glimt en el escritorio
+Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn	Left drag plays with the wallpaper, right drag selects, right click for the menu	Links ziehen spielt, rechts ziehen markiert, Rechtsklick für das Menü	Arrastra izquierdo para jugar, derecho para seleccionar, clic derecho: menú
+Volym	Volume	Lautstärke	Volumen
+Ljud när du rör bakgrunden	Sounds when you touch the wallpaper	Töne beim Berühren des Hintergrunds	Sonidos al tocar el fondo
+Klicka eller dra på skrivbordet, så svarar den	Click or drag on the desktop and it answers	Klick oder zieh auf dem Desktop, dann antwortet er	Haz clic o arrastra en el escritorio y responde
+Lås alla delars plats	Lock the place of every widget	Platz aller Widgets sperren	Bloquear el lugar de todos los widgets
+Högerklicka på en del för att bara låsa den	Right-click a widget to lock only that one	Rechtsklick auf ein Widget sperrt nur dieses	Clic derecho en un widget para bloquear solo ese
+Lås platsen	Lock its place	Platz sperren	Bloquear su lugar
+Lås upp platsen	Unlock its place	Platz entsperren	Desbloquear su lugar
+Aktivitetsfältet i Windows kommer tillbaka	The Windows taskbar comes back	Die Windows-Taskleiste kommt zurück	Vuelve la barra de tareas de Windows
+Låsskärm	Lock screen	Sperrbildschirm	Pantalla de bloqueo
+Kommer fram när musen är vid kanten	Comes out when the mouse is at the edge	Erscheint, wenn die Maus am Rand ist	Aparece con el ratón en el borde
+Flyttar sig för fönster, musen vid kanten visar den	Moves aside for windows, the mouse at the edge brings it back	Weicht Fenstern aus, Maus am Rand holt es zurück	Deja sitio a las ventanas, el borde lo muestra
+Pausat	Paused	Angehalten	En pausa

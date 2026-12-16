@@ -768,7 +768,12 @@ impl Glimt {
                 _ => 0.0,
             };
             let way = ((1.0 - t) * way * zoom) as i32;
-            let place = if kind == Kind::Dock && self.app.stands() { (at.0 - way, at.1) } else { (at.0, at.1 + way) };
+            let place = match self.app.state.edge() {
+                1 if kind == Kind::Dock => (at.0, at.1 - way),
+                2 if kind == Kind::Dock => (at.0 - way, at.1),
+                3 if kind == Kind::Dock => (at.0 + way, at.1),
+                _ => (at.0, at.1 + way),
+            };
             let grows = !settled && match kind {
                 Kind::Dock | Kind::Island => false,
                 Kind::Splash => !wanted,
@@ -832,6 +837,7 @@ impl Glimt {
             self.stale(Kind::Dock);
         }
         let mut gone = vec![];
+        let dock_was_up = self.surface(Kind::Dock).wanted;
         for surface in &mut self.surfaces {
             let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
             surface.stale |= show && !surface.wanted;
@@ -851,6 +857,9 @@ impl Glimt {
         }
         gone.into_iter().for_each(|kind| self.forget(kind));
         self.place_bar();
+        if self.app.state.edge() == 1 && self.surface(Kind::Dock).wanted != dock_was_up {
+            self.arrange(); // the island moves out of the way of the dock, or back
+        }
         if self.surfaces.iter().any(|s| s.shown && s.progress != Spring::resting(s.wanted as u8 as f32)) {
             self.start_moving();
         }
@@ -932,10 +941,13 @@ impl Glimt {
     fn dock_area(&mut self) -> RECT {
         let (zoom, (w, h)) = (self.zoom(Kind::Dock), self.pixels(Kind::Dock));
         let (at, side) = (self.surface(Kind::Dock).at, (view::SIDE * zoom) as i32);
-        if self.app.stands() {
-            return RECT { left: at.0, top: at.1, right: at.0 + (view::DOCK * zoom).ceil() as i32, bottom: at.1 + h };
+        let deep = (view::DOCK * zoom).ceil() as i32;
+        match self.app.state.edge() {
+            0 => RECT { left: at.0 + side, top: at.1 + (view::DOCK_TOP * zoom) as i32, right: at.0 + w - side, bottom: at.1 + h },
+            1 => RECT { left: at.0 + side, top: at.1, right: at.0 + w - side, bottom: at.1 + deep + (self.app.dock_top() * zoom) as i32 },
+            2 => RECT { left: at.0, top: at.1, right: at.0 + deep, bottom: at.1 + h },
+            _ => RECT { left: at.0 + w - deep, top: at.1, right: at.0 + w, bottom: at.1 + h },
         }
-        RECT { left: at.0 + side, top: at.1 + (view::DOCK_TOP * zoom) as i32, right: at.0 + w - side, bottom: at.1 + h }
     }
 
     /// Over a window the island only shows itself. It leaves when the pointer comes, because there may be tabs behind it.
@@ -1009,7 +1021,12 @@ impl Glimt {
                 _ = ShowWindowAsync(self.edge, if covered { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
             if covered {
-                let (x, y, w, h) = if self.app.stands() { (area.left, area.top, 2, area.bottom - area.top) } else { (area.left, self.screen.1 - 2, area.right - area.left, 2) };
+                let (x, y, w, h) = match self.app.state.edge() {
+                    0 => (area.left, self.screen.1 - 2, area.right - area.left, 2),
+                    1 => (area.left, 0, area.right - area.left, 2),
+                    2 => (area.left, area.top, 2, area.bottom - area.top),
+                    _ => (self.screen.0 - 2, area.top, 2, area.bottom - area.top),
+                };
                 _ = SetWindowPos(self.edge, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         }
@@ -1017,9 +1034,12 @@ impl Glimt {
 
     /// Decides whether the bar should be there, and where. A standing dock already fills its side.
     fn place_bar(&mut self) {
-        self.bar_wanted = !self.app.stands() && self.replaces_taskbar() && (if self.full_screen { self.app.state.full_dock } else { self.app.state.keep_dock }) && self.surface(Kind::Dock).visible;
+        let carried = self.drag.is_some_and(|d| d.0 == Kind::Dock);
+        self.bar_wanted = !self.app.stands() && !carried && self.replaces_taskbar() && (if self.full_screen { self.app.state.full_dock } else { self.app.state.keep_dock }) && self.surface(Kind::Dock).visible;
         if self.bar_wanted {
-            let place = RECT { left: 0, top: self.dock_area().top, right: self.screen.0, bottom: self.screen.1 };
+            let dock = self.dock_area();
+            let (top, bottom) = if self.app.state.edge() == 1 { (0, dock.bottom) } else { (dock.top, self.screen.1) };
+            let place = RECT { left: 0, top, right: self.screen.0, bottom };
             if self.bar_place.replace(place) != Some(place) {
                 self.reflection = None;
             }
@@ -1092,9 +1112,13 @@ impl Glimt {
         let (left, right) = (dock.at.0 as f32 + side, (dock.at.0 + self.pixels(Kind::Dock).0) as f32 - side);
         let t = 1.0 - (1.0 - self.spread.at.clamp(0.0, 1.0)).powi(2); // the last bit goes fastest, like something sucked in
         let between = |small: f32, large: f32| (small + (large - small) * t) / zoom;
-        // At its largest the edge lies outside the screen, except at the top.
-        let shape = draw::Rect { left: between(left, -2.0), top: 0.0, right: between(right, wide + 2.0), bottom: between(high - 2.0 * zoom, high + 2.0) };
+        // At its largest the edge lies outside the screen, except towards the windows.
+        let (top, bottom) = if self.app.state.edge() == 1 { (between(2.0 * zoom, -2.0), high / zoom) } else { (0.0, between(high - 2.0 * zoom, high + 2.0)) };
+        let shape = draw::Rect { left: between(left, -2.0), top, right: between(right, wide + 2.0), bottom };
         _ = self.g.show(self.bar, (0, place.top), (place.right, place.bottom - place.top), zoom, 1.0, |g| {
+            if self.app.state.no_sheet {
+                return;
+            }
             let look = &look::LOOKS[self.app.state.look];
             let radius = 14.0 * (1.0 - t);
             if self.app.state.look == 0 || look.parts == look::Parts::Whole && look.top.a.max(look.bottom.a) > 0.0 {
@@ -1110,9 +1134,10 @@ impl Glimt {
         if self.looking.swap(true, Ordering::AcqRel) {
             return;
         }
+        let next_to_it = if self.app.state.edge() == 1 { RECT { top: place.bottom, bottom: place.bottom + 40, ..place } } else { RECT { top: place.top - 40, bottom: place.top, ..place } };
         let (seen, looking, window) = (self.seen.clone(), self.looking.clone(), self.surfaces[0].window.0 as isize);
         std::thread::spawn(move || {
-            let mut now = sys::reflection(RECT { top: place.top - 40, bottom: place.top, ..place }, 320, 8);
+            let mut now = sys::reflection(next_to_it, 320, 8);
             now.iter_mut().for_each(|picture| draw::blur(picture, 4));
             *seen.lock().unwrap() = now;
             looking.store(false, Ordering::Release);
@@ -1295,6 +1320,10 @@ impl Glimt {
                 menu.push(("\u{E7A7}", t("Ta tillbaka ikonen").into(), Action::Icon(false)));
             }
             self.menu_program = item.launch.clone();
+        }
+        if Kind::WIDGETS.contains(&kind) {
+            let locked = self.app.state.locked.contains(kind.name());
+            menu.push(if locked { ("\u{E785}", t("Lås upp platsen").into(), Action::Set(Setting::Lock(kind))) } else { ("\u{E72E}", t("Lås platsen").into(), Action::Set(Setting::Lock(kind))) });
         }
         if kind == Kind::Trail {
             menu.push(("\u{E769}", if self.app.state.paused { t("Fortsätt spåra") } else { t("Pausa Ljusspåret") }.into(), Action::Set(Setting::PauseTrail)));
@@ -1482,7 +1511,7 @@ impl Glimt {
         match wanted {
             None => self.stop_wallpaper(),
             // After a failure it waits a while before the next attempt.
-            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, self.app.state.sound).ok(),
+            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state)).ok(),
             Some(_) => {}
         }
         if self.full_screen {
@@ -1552,11 +1581,12 @@ impl Glimt {
             shell::show_taskbar(!self.replaces_taskbar()); // Windows sometimes shows it again by itself
             let whole = RECT { left: 0, top: 0, right: self.screen.0, bottom: self.screen.1 };
             let space = if let Some(bar) = self.bar_place.filter(|_| self.app.state.keep_dock) {
-                Some(RECT { bottom: bar.top, ..whole })
+                Some(if self.app.state.edge() == 1 { RECT { top: bar.bottom, ..whole } } else { RECT { bottom: bar.top, ..whole } })
             } else if self.fills() {
                 Some(whole)
             } else if self.app.stands() && self.replaces_taskbar() && self.surface(Kind::Dock).visible {
-                Some(RECT { left: self.dock_area().right, ..whole })
+                let dock = self.dock_area();
+                Some(if self.app.state.edge() == 2 { RECT { left: dock.right, ..whole } } else { RECT { right: dock.left, ..whole } })
             } else {
                 None
             };
@@ -1566,6 +1596,14 @@ impl Glimt {
             }
             if self.app.state.no_desktop_icons {
                 shell::show_desktop_icons(false); // Explorer shows them again when it restarts
+            } else {
+                // A dock at the left or at the top would lie on the first icons.
+                let dock = self.dock_area();
+                shell::move_desktop_icons(match self.app.state.edge() {
+                    1 if self.fills() && !self.app.state.hide_dock => (0, dock.bottom),
+                    2 if self.fills() && !self.app.state.hide_dock => (dock.right, 0),
+                    _ => (0, 0),
+                });
             }
         }
         if self.full_screen && self.app.state.full_dock {
@@ -1746,8 +1784,8 @@ impl Glimt {
                         self.pin(&launch, true);
                         After::Nothing
                     }
-                    Unknown(why) => self.ask(fill("Fästa {}?", &name), format!("{} {}", t(why), t("Fäst bara program som du själv har valt och litar på.")), "Fäst ändå", Some(Question::Pin(launch))),
-                    Dangerous(why) => self.ask(fill("{} fästes inte", &name), why.into(), "", None),
+                    Unknown(why) => self.ask(fill("Fästa {}?", &name), format!("{} {}", t(why), t("Fäst bara program som du själv har valt och litar på.")), t("Fäst ändå"), Some(Question::Pin(launch))),
+                    Dangerous(why) => self.ask(fill("{} fästes inte", &name), t(why).into(), "", None),
                 };
             } else if let Dangerous(why) = verdict && self.app.items.iter().any(|i| i.pinned && i.launch == launch) {
                 self.blocked.insert(launch);
@@ -2057,6 +2095,36 @@ impl Glimt {
                 self.arrange();
                 self.draw();
             }
+            Setting::Edge(edge) => {
+                let place = logic::place_at(edge, state.along());
+                return self.set(Setting::Place(place));
+            }
+            Setting::Along(along) => {
+                let place = logic::place_at(state.edge(), along);
+                return self.set(Setting::Place(place));
+            }
+            Setting::Sheet => {
+                state.no_sheet ^= true;
+                self.all_stale();
+                self.paint_bar();
+            }
+            Setting::IconTiles => state.no_tiles ^= true,
+            Setting::Lock(kind) => self.lock(kind, !self.app.state.locked.contains(kind.name())),
+            Setting::LockAll => {
+                let lock = !Kind::WIDGETS.iter().all(|kind| state.locked.contains(kind.name()));
+                Kind::WIDGETS.into_iter().for_each(|kind| self.lock(kind, lock));
+            }
+            Setting::Volume(volume) => {
+                state.volume = volume;
+                self.tell_wallpaper();
+            }
+            Setting::Effects => {
+                state.no_effects ^= true;
+                self.tell_wallpaper();
+            }
+            Setting::Mouse => {
+                state.plain_desktop ^= true;
+            }
             Setting::Wallpaper(scene) => {
                 state.wallpaper = scene.checked_sub(1).map_or("", |i| wallpaper::SCENES[i]).into();
                 self.stop_wallpaper(); // the new one starts at once
@@ -2076,10 +2144,7 @@ impl Glimt {
             Setting::FullDock => state.full_dock ^= true,
             Setting::Sound => {
                 state.sound ^= true;
-                let sound = state.sound as usize;
-                if let Some(window) = wallpaper::running().0 {
-                    _ = unsafe { PostMessageW(Some(window), wallpaper::SOUND, WPARAM(sound), LPARAM(0)) };
-                }
+                self.tell_wallpaper();
             }
             Setting::Play(play) => {
                 state.play = play;
@@ -2119,7 +2184,7 @@ impl Glimt {
                 lang::choose(language);
                 self.all_stale();
             }
-            Setting::Shape(shape) => state.square = shape == 1,
+            Setting::Shape(shape) => (state.square, state.no_hover) = (shape == 1, shape == 2),
             Setting::GameIsland => state.no_game_island ^= true,
             Setting::News => state.no_news ^= true,
             Setting::Work => {
@@ -2196,6 +2261,28 @@ impl Glimt {
         self.arrange();
         self.draw();
         After::Nothing
+    }
+
+    /// Keeps a part where it is, or lets it be moved again.
+    fn lock(&mut self, kind: Kind, lock: bool) {
+        let name = kind.name().to_string();
+        if !lock {
+            self.app.state.locked.remove(&name);
+            return;
+        }
+        let surface = self.surface(kind);
+        if surface.visible {
+            let at = surface.at;
+            self.app.state.positions.insert(name.clone(), at);
+        }
+        self.app.state.locked.insert(name);
+    }
+
+    fn tell_wallpaper(&self) {
+        if let Some(window) = wallpaper::running().0 {
+            let state = &self.app.state;
+            _ = unsafe { PostMessageW(Some(window), wallpaper::SOUND, WPARAM(wallpaper::loudness(state)), LPARAM(0)) };
+        }
     }
 
     fn load_icons(&mut self) {
@@ -2312,45 +2399,70 @@ impl Glimt {
         let shadow = (view::SIDE * self.scale) as i32;
         let whole = area;
         let middle = |width: i32| (whole.left + whole.right - width) / 2;
-        let (replaces, place, zoom) = (self.replaces_taskbar(), self.app.state.place, self.zoom(Kind::Dock));
-        let stands = self.app.stands();
+        let (replaces, zoom) = (self.replaces_taskbar(), self.zoom(Kind::Dock));
+        let (stands, edge, along) = (self.app.stands(), self.app.state.edge(), self.app.state.along());
         // The hidden taskbar still keeps its strip of the screen free, and the dock stands there.
         let floor = if replaces { unsafe { GetSystemMetrics(SM_CYSCREEN) } } else { area.bottom };
-        let dock_top = floor - self.pixels(Kind::Dock).1;
-        let left = if replaces { 0 } else { area.left };
-        let dock_left = match place {
-            0 => middle(self.pixels(Kind::Dock).0),
-            1 => left - ((view::SIDE - 2.0) * zoom) as i32,
-            _ => left,
+        let (dock_wide, dock_high) = self.pixels(Kind::Dock);
+        let dock_top = match edge {
+            0 => floor - dock_high,
+            1 if replaces => 0,
+            2.. if replaces => floor - dock_high,
+            _ => area.top,
+        };
+        let (left, end) = if replaces { (0, self.screen.0) } else { (area.left, area.right) };
+        let beyond = ((view::SIDE - 2.0) * zoom) as i32;
+        let dock_left = match (edge, along) {
+            (2, _) => left,
+            (3, _) => end - dock_wide,
+            (_, 0) => left - beyond,
+            (_, 1) => middle(dock_wide),
+            _ => end - dock_wide + beyond,
         };
         // Glimt's own parts stay clear of the dock.
         let above_dock = if stands { floor + shadow - (10.0 * self.scale) as i32 } else { dock_top + (view::DOCK_TOP * zoom + 10.0 * self.scale) as i32 };
-        if stands {
-            area.left = area.left.max(dock_left + (view::DOCK * zoom).ceil() as i32);
-        } else if replaces {
-            area.bottom = area.bottom.min(dock_top + (view::DOCK_TOP * zoom) as i32);
+        let deep = (view::DOCK * zoom).ceil() as i32;
+        match edge {
+            0 if replaces => area.bottom = area.bottom.min(dock_top + (view::DOCK_TOP * zoom) as i32),
+            0 => {}
+            1 => area.top = area.top.max(dock_top + deep + (self.app.dock_top() * zoom) as i32),
+            2 => area.left = area.left.max(dock_left + deep),
+            _ => area.right = area.right.min(end - deep),
         }
-        // Where a panel starts that stands beside the dock, or above its left end.
-        let first = if stands { area.left } else { left } + (if stands { 14.0 } else { 2.0 } * self.scale) as i32 - shadow;
+        // Where a panel starts that stands beside the dock, or at its left end. The same at the other side.
+        let away = (if stands { 14.0 } else { 2.0 } * self.scale) as i32;
+        let first = if stands { area.left } else { left } + away - shadow;
+        let last = if stands { area.right } else { end } - away + shadow;
+        let below_dock = area.top + (2.0 * self.scale) as i32;
+        // At the top of the screen the dock goes first, and the island hangs below it.
+        let dock_up = self.surface(Kind::Dock).wanted;
+        let island = self.pixels(Kind::Island).0;
+        let side = (view::SIDE * zoom) as i32;
+        let meets = self.bar_wanted || dock_left + side < middle(island) + island && dock_left + dock_wide - side > middle(island);
+        let island_top = if edge == 1 && !(dock_up && meets) { whole.top } else { area.top };
         let layer = if replaces { HWND_TOPMOST } else { HWND_NOTOPMOST };
         _ = unsafe { SetWindowPos(self.surfaces[0].window, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         let (mut right, mut top) = (area.right, area.top);
         let mut taken = vec![];
-        for kind in Kind::ALL {
+        // What is locked has its place before the others, which then have to give way.
+        let mut order = Kind::ALL;
+        order.sort_by_key(|kind| Kind::WIDGETS.contains(kind) && !self.app.state.locked.contains(kind.name()));
+        for kind in order {
             let (w, h) = self.pixels(kind);
             if !self.surface(kind).visible || kind == Kind::Splash {
                 continue;
             }
-            let dock_right = dock_left + self.pixels(Kind::Dock).0;
+            let dock_right = dock_left + dock_wide;
             let saved = self.app.state.positions.get(kind.name()).copied();
             let at = match (kind, saved) {
-                (Kind::Dock, _) => (dock_left, if stands && !replaces { area.top } else { dock_top }),
-                (Kind::Island, _) => (middle(w), area.top),
-                (Kind::Search, _) if stands => (first, area.top),
-                (Kind::Search, _) => (if place == 1 { first } else { middle(w) }, (above_dock - h).max(area.top)),
-                (Kind::Mixer | Kind::Notices | Kind::Tray, _) if stands => (first, (above_dock - h).max(area.top)),
-                // Above their buttons, at the right end of the dock.
-                (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(area.right - w).max(first), (above_dock - h).max(area.top)),
+                (Kind::Dock, _) => (dock_left, dock_top),
+                (Kind::Island, _) => (middle(w), island_top),
+                (Kind::Search, _) if stands => (if edge == 2 { first } else { last - w }, area.top),
+                (Kind::Search, _) => ([first, middle(w), last - w][along], if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
+                (Kind::Mixer | Kind::Notices | Kind::Tray, _) if stands => (if edge == 2 { first } else { last - w }, (above_dock - h).max(area.top)),
+                // Beside their buttons, at the right end of the dock.
+                (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
+                (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
                 (Kind::Menu, _) => {
                     let ((x, y), top) = (self.menu_at, (view::TOP * self.scale) as i32);
@@ -2424,7 +2536,12 @@ impl Glimt {
             let mut at = POINT::default();
             _ = unsafe { GetCursorPos(&mut at) };
             let surface = self.surface(dragged);
-            (surface.at, surface.stale) = ((at.x - dx, at.y - dy), true);
+            surface.at = (at.x - dx, at.y - dy);
+            // The larger ones only get new glass when they are let go.
+            if matches!(dragged, Kind::Settings | Kind::Dock) { surface.moved = true } else { surface.stale = true }
+            if dragged == Kind::Dock {
+                self.place_bar();
+            }
             self.draw();
             return After::Nothing;
         }
@@ -2436,7 +2553,15 @@ impl Glimt {
             let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
             _ = unsafe { TrackMouseEvent(&mut track) };
         }
-        self.point_at(Some((kind, x as f32 / self.zoom(kind), y as f32 / self.zoom(kind))));
+        let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
+        self.point_at(Some((kind, at.0, at.1)));
+        if kind == Kind::Settings
+            && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0
+            && let Some((_, Action::Set(Setting::Volume(volume)))) = self.hit(kind, at.0, at.1)
+            && volume != self.app.state.volume
+        {
+            return self.set(Setting::Volume(volume)); // pulled along
+        }
         After::Nothing
     }
 
@@ -2499,7 +2624,7 @@ impl Glimt {
             }
             return self.act(action);
         }
-        if Kind::WIDGETS.contains(&kind) {
+        if Kind::WIDGETS.contains(&kind) && !self.app.state.locked.contains(kind.name()) || matches!(kind, Kind::Settings | Kind::Dock) && !self.full_screen {
             self.drag = Some((kind, x, y));
             unsafe { SetCapture(window) };
         }
@@ -2510,8 +2635,17 @@ impl Glimt {
         if self.sliding.take().is_some() {
             _ = unsafe { ReleaseCapture() };
         }
-        if let Some((kind, ..)) = self.drag.take() {
+        if let Some((kind, dx, dy)) = self.drag.take() {
             _ = unsafe { ReleaseCapture() };
+            if kind == Kind::Dock {
+                let (pointer, at) = (pointer_now(), self.surface(Kind::Dock).at);
+                self.arrange();
+                let home = self.surface(Kind::Dock).at;
+                let carried = (at.0 - home.0).abs().max((at.1 - home.1).abs()) > (30.0 * self.scale) as i32;
+                let place = if carried { logic::dropped_at((pointer.x, pointer.y), self.screen) } else { self.app.state.place };
+                return self.set(Setting::Place(place));
+            }
+            _ = (dx, dy);
             let at = self.surface(kind).at;
             self.app.state.positions.insert(kind.name().into(), at);
             self.arrange(); // moves it aside if it was dropped on another part
@@ -2913,7 +3047,10 @@ impl Glimt {
 
         // Icons swell like a wave around the pointer.
         let stands = self.app.stands();
-        let pointer = self.app.pointer.filter(|p| p.0 == Kind::Dock && if stands { p.1 <= view::DOCK } else { p.2 >= view::DOCK_TOP }).map(|p| if stands { p.2 } else { p.1 });
+        let pointer = self.app.pointer.filter(|p| p.0 == Kind::Dock && {
+            let inside = if stands { p.1 - self.app.dock_left() } else { p.2 - self.app.dock_top() };
+            (0.0..=view::DOCK).contains(&inside)
+        }).map(|p| if stands { p.2 } else { p.1 });
         let middles: Vec<f32> = self.surface(Kind::Dock).hits.iter().filter(|h| matches!(h.1, Action::Item(_))).map(|h| if stands { h.0.top + h.0.bottom } else { h.0.left + h.0.right } / 2.0).collect();
         let mut lifted = false;
         for (item, middle) in self.app.items.iter_mut().zip(&middles) {

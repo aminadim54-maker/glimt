@@ -130,6 +130,20 @@ pub const LOOKS: [Look; 41] = [
 ];
 
 impl Look {
+    /// The same style without its sheet or without what is behind the icons.
+    pub fn without(mut self, sheet: bool, tiles: bool) -> Look {
+        if tiles {
+            (self.tile, self.tile_edge, self.front, self.front_edge, self.start) = (NONE, NONE, NONE, NONE, NONE);
+        }
+        if sheet {
+            (self.top, self.bottom, self.edge) = (NONE, NONE, NONE);
+            if self.ink == DARK {
+                self.ink = WHITE; // it was made for a light sheet
+            }
+        }
+        self
+    }
+
     pub fn ink(&self, alpha: f32) -> Color {
         let [r, g, b] = self.ink;
         Color { r, g, b, a: alpha }
@@ -170,8 +184,8 @@ impl Look {
         frame(g, r, radius, edge, if front { 2.0 } else { 1.0 } * size);
     }
 
-    /// Shows that a program is open. `stands` turns it for a dock along the side.
-    pub fn mark(&self, g: &Gfx, r: Rect, stands: bool, front: bool, size: f32, light: Color) {
+    /// Shows that a program is open, towards the side of the screen that the dock is at, see `State::edge`.
+    pub fn mark(&self, g: &Gfx, r: Rect, edge: usize, front: bool, size: f32, light: Color) {
         let (wide, high) = match self.mark {
             Mark::Dot => (4.0, 4.0),
             Mark::Line => (if front { 16.0 } else { 6.0 }, 3.0),
@@ -180,11 +194,11 @@ impl Look {
         let (wide, high) = (wide * size, high * size);
         let color = if self.mark_color.a == 0.0 { light } else { self.mark_color };
         let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        let place = match (stands, self.mark == Mark::Above) {
-            (true, false) => rect(r.left, y - wide / 2.0, high, wide),
-            (true, true) => rect(r.right - high, y - wide / 2.0, high, wide),
-            (false, false) => rect(x - wide / 2.0, r.bottom - high, wide, high),
-            (false, true) => rect(x - wide / 2.0, r.top, wide, high),
+        let place = match if self.mark == Mark::Above { edge ^ 1 } else { edge } {
+            0 => rect(x - wide / 2.0, r.bottom - high, wide, high),
+            1 => rect(x - wide / 2.0, r.top, wide, high),
+            2 => rect(r.left, y - wide / 2.0, high, wide),
+            _ => rect(r.right - high, y - wide / 2.0, high, wide),
         };
         g.fill(place, high / 2.0, if front { color } else { Color { a: color.a * 0.7, ..color } });
     }
@@ -208,7 +222,7 @@ impl Look {
             let (x, y) = ((tile.left + tile.right) / 2.0, (tile.top + tile.bottom) / 2.0);
             g.fill(rect(x - 4.0, y - 4.5, 8.0, 8.0), 2.0, color);
             if i == 1 {
-                self.mark(g, tile, false, true, 0.5, white(0.9));
+                self.mark(g, tile, 0, true, 0.5, white(0.9));
             }
         }
         for i in 0..2 {
