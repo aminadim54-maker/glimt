@@ -5,12 +5,21 @@ cbuffer Now : register(b0) {
     float time;  // seconds
     float hour;  // 0 to 24, the scenes follow the real day
     float3 light;
-    float unused;
+    float passed;   // seconds since the picture before
     float2 pointer; // in the same measure as p: heights of the screen, upwards
     float2 spot;    // where the desktop was clicked last
     float since;    // seconds since that click
     float alive;    // 1 when somebody can touch it, 0 for a still picture
+    float2 before;  // the pointer in the picture before
+    float2 blob;    // the water that has gathered under the pointer, and falls when it is let go
+    float mass;     // 0 to 1, how much of it
+    float held;     // 1 while the button is down
 };
+
+/// What the pointer has done lately: how far things have been pulled (xy), and where it was, as a broad (z) and a thin (w) line.
+Texture2D<float4> stirred : register(t0);
+SamplerState smooth_ : register(s0);
+static float4 flow = 0;
 
 static const float PI = 3.14159265;
 
@@ -54,6 +63,44 @@ float ring(float2 p) {
     return sin(away * 70) * exp(-away * away * 160) * exp(-since * 1.5) * alive;
 }
 
+/// Small sparks where the pointer has been pulled.
+float3 dust(float2 p, float3 tint) {
+    float3 sum = 0;
+    for (int k = 0; k < 2; k++) {
+        float2 q = p * (k ? 120 : 62) + float2(k * 5.3, -time * (k ? 2.2 : 1.1)), cell = floor(q);
+        float seed = hash(cell), twinkle = pow(0.5 + 0.5 * sin(time * (3 + 5 * seed) + seed * 50), 3);
+        float2 at = frac(q) - 0.5 - (float2(hash(cell + 3), hash(cell + 8)) - 0.5) * 0.6;
+        sum += tint * smoothstep(0.55, 1.0, seed + flow.z * 0.45) * twinkle * exp(-dot(at, at) * 60);
+    }
+    return sum * saturate(flow.z * 1.6) * 1.8 + tint * flow.w * 0.10;
+}
+
+// ---------- the trail of the pointer, drawn small and kept from picture to picture ----------
+
+float4 stir(float4 at : SV_Position) : SV_Target {
+    float2 small;
+    stirred.GetDimensions(small.x, small.y);
+    float wide = size.x / size.y;
+    float2 uv = at.xy / small, p = float2(uv.x * wide, 1 - uv.y);
+    float2 pull = stirred.SampleLevel(smooth_, uv, 0).xy;
+    // What has been pulled carries itself a little further.
+    float2 from = uv - float2(pull.x / wide, -pull.y) * passed * 2.2;
+    float4 now = stirred.SampleLevel(smooth_, from, 0) * exp(-passed * float4(1.7, 1.7, 0.55, 0.40));
+    float2 way = pointer - before, to = p - before;
+    float2 off = to - way * saturate(dot(to, way) / max(dot(way, way), 1e-8));
+    float d = dot(off, off), far = length(way);
+    float broad = exp(-d / 0.0034) * held;
+    now.xy += way * broad * 0.62;
+    now.xy *= min(1, 0.14 / max(length(now.xy), 1e-5));
+    now.z = saturate(now.z + broad * (passed * 1.4 + far * 7));
+    now.w = saturate(now.w + exp(-d / 0.00022) * held * (passed * 3 + far * 60));
+#if SCENE == 8
+    float2 fall = p - blob; // the drop leaves a wet line behind it
+    now.w = max(now.w, exp(-dot(fall, fall) / 0.00012) * mass * 0.9);
+#endif
+    return now;
+}
+
 // ---------- Norrsken ----------
 
 float3 nightSky(float2 p) {
@@ -68,6 +115,7 @@ float3 nightSky(float2 p) {
         float body = above > 0 ? exp(-above / reach) : exp(above / 0.016);
         float present = smoothstep(0.34, 0.80, noise(float2(p.x * 1.45 - time * 0.02 + k * 4.7, time * 0.028)));
         present = saturate(present + 0.55 * alive * exp(-pow((p.x - pointer.x) * 5, 2))); // the light gathers above the pointer
+        present = saturate(present + flow.z * 0.8);
         float3 tint = lerp(float3(0.10, 0.95, 0.52), float3(0.50, 0.22, 0.95), smoothstep(0.02, 0.26, above));
         color += body * rays * present * tint * (0.86 - 0.20 * k);
         color += exp(-abs(above) * 5) * present * float3(0.01, 0.07, 0.05);
@@ -673,8 +721,19 @@ float2 water(float2 p, float wide) {
         float2 e = float2(off + (hash(float2(bead, 3)) - 0.5) * big * 0.5, p.y - (bead + 0.5) / 44);
         tall = max(tall, sqrt(saturate(1 - dot(e, e) / max(sized * sized, 1e-8))) * sized);
     }
+    // The pointer wipes the glass, and leaves small drops along the line where it was pulled.
     float2 to = p - pointer;
-    dry = max(dry, alive * smoothstep(0.105, 0.055, length(to) + 0.018 * noise(p * 34))); // the pointer wipes the glass
+    dry = max(dry, alive * (1 - held) * smoothstep(0.075, 0.035, length(to) + 0.018 * noise(p * 34)));
+    dry = max(dry, smoothstep(0.10, 0.45, flow.w + 0.12 * noise(p * 60)));
+    float2 grid = p * 88, cell = floor(grid), at = frac(grid) - 0.5 - (float2(hash(cell + 2), hash(cell + 6)) - 0.5) * 0.5;
+    float round_ = (0.16 + 0.26 * hash(cell + 9)) * smoothstep(0.20, 0.75, flow.w) * step(0.35, hash(cell));
+    tall = max(tall, sqrt(saturate(1 - dot(at, at) / max(round_ * round_, 1e-5))) * round_ / 88);
+    // The water that the pointer gathers. It hangs under it, and runs down when it is let go.
+    float big = 0.030 * sqrt(mass) * (1 + 0.04 * sin(time * 9));
+    float2 d = p - blob + float2(0.004 * sin(p.y * 60 + time * 4), 0);
+    d.y *= d.y > 0 ? lerp(0.95, 0.55, 1 - held) : 1.0;
+    float body = sqrt(saturate(1 - dot(d, d) / max(big * big, 1e-7))) * big * 0.8;
+    tall = max(tall, body * step(0.02, mass));
     return float2(tall, dry);
 }
 
@@ -964,13 +1023,13 @@ float3 lava(float2 p, float wide) {
     float2 q = ground + bend * 0.75;
     float2 c = crust(q), fine = crust(q * 2.9 + 5);
     float open = smoothstep(0.40, 0.72, clouds(ground * 0.75 + float2(3, time * 0.008), 3) * 1.15); // where the stone has melted
-    float flow = clouds(q * 2.6 + float2(time * 0.05, -time * 0.03), 5);
+    float melt = clouds(q * 2.6 + float2(time * 0.05, -time * 0.03), 5);
     float pulse = 0.82 + 0.18 * sin(time * 0.6 + c.y * 40);
     float glow = exp(-c.x * lerp(17, 5.0, open)) * pulse;
     glow = max(glow, exp(-fine.x * 24) * 0.50 * smoothstep(0.40, 0.0, c.x) * (0.4 + open));
-    glow *= 0.62 + 0.95 * flow;
+    glow *= 0.62 + 0.95 * melt;
     float2 to = p - pointer;
-    glow += alive * 0.45 * exp(-dot(to, to) * 60) * (0.4 + flow); // it melts under the pointer
+    glow += (alive * 0.45 * exp(-dot(to, to) * 60) + flow.z * 0.55) * (0.4 + melt); // it melts under the pointer
     glow += max(ring(p), 0) * 0.5;
 
     const float e = 0.012;
@@ -1190,7 +1249,7 @@ float3 code(float2 p, float wide) {
     float3 color = float3(0.002, 0.012, 0.007) + float3(0.0, 0.040, 0.022) * exp(-pow((p.x - wide / 2) * 1.2, 2));
     float2 lean = alive * (pointer - float2(wide / 2, 0.5));
     float2 to = p - pointer;
-    float near = alive * exp(-dot(to, to) * 26), wave = length(p - spot) - since * 0.6;
+    float near = max(alive * exp(-dot(to, to) * 26), flow.z * 0.9), wave = length(p - spot) - since * 0.6;
     float hit = alive * exp(-wave * wave * 500) * exp(-since * 1.3);
     for (int k = 0; k < 4; k++) {
         float tall = 0.0150 + 0.0085 * k;
@@ -1233,6 +1292,8 @@ float3 code(float2 p, float wide) {
 float4 picture(float4 at : SV_Position) : SV_Target {
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
+    flow = stirred.SampleLevel(smooth_, at.xy / size, 0) * alive;
+    p -= flow.xy; // everything is pulled along
 #if SCENE == 0
     float3 color = aurora(p);
 #elif SCENE == 1
@@ -1265,6 +1326,19 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     float3 color = pastel(p, wide);
 #elif SCENE == 15
     float3 color = code(p, wide);
+#endif
+#if SCENE == 0 || SCENE == 12
+    color += dust(p, float3(0.45, 1.00, 0.85));
+#elif SCENE == 1 || SCENE == 9 || SCENE == 10
+    color += dust(p, float3(1.20, 0.85, 0.60));
+#elif SCENE == 3
+    color += dust(p, float3(0.55, 0.95, 1.05));
+#elif SCENE == 4
+    color += dust(p, float3(1.10, 1.05, 0.30));
+#elif SCENE == 5 || SCENE == 6
+    color += dust(p, float3(1.10, 0.85, 0.65));
+#elif SCENE == 7
+    color += dust(p, float3(1.20, 0.35, 1.10));
 #endif
     float2 edge = at.xy / size - 0.5;
     color = color * (1 - 0.38 * dot(edge, edge));

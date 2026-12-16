@@ -2,9 +2,12 @@
 
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::Duration;
 
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::PSTR;
 
 use crate::wallpaper::SCENES;
@@ -32,6 +35,19 @@ pub fn set(chosen: usize) {
     VOLUME.store((chosen >> 2).min(10), Relaxed);
 }
 
+/// A click on the wallpaper that has not been heard yet, from 0 at the left to 1 at the right.
+static TOUCH: Mutex<Option<f32>> = Mutex::new(None);
+/// How fast the wallpaper is being pulled, in heights of the screen per second, and where.
+static PULL: Mutex<(f32, f32)> = Mutex::new((0.0, 0.5));
+
+pub fn touched(side: f32) {
+    *TOUCH.lock().unwrap() = Some(side.clamp(0.0, 1.0));
+}
+
+pub fn pulled(speed: f32, side: f32) {
+    *PULL.lock().unwrap() = (speed, side.clamp(0.0, 1.0));
+}
+
 fn wanted() -> bool {
     ON.load(Relaxed) && FOCUS.load(Relaxed)
 }
@@ -41,7 +57,7 @@ pub fn start(scene: usize) {
     std::thread::spawn(move || {
         let mut at = 0;
         loop {
-            if wanted() && !stream(&make(scene), &mut at) {
+            if wanted() && !stream(&make(scene), &answers(scene), &mut at) {
                 std::thread::sleep(Duration::from_secs(5)); // no loudspeaker right now
             }
             std::thread::sleep(Duration::from_millis(300));
@@ -49,48 +65,136 @@ pub fn start(scene: usize) {
     });
 }
 
+/// Plays what the pointer does on top of the sound of the scene.
+struct Play<'a> {
+    answers: &'a Answers,
+    /// Which of the short sounds, how far it has come, and how loud it is in each ear.
+    voices: Vec<(&'a [[f32; 2]], usize, [f32; 2])>,
+    filters: [Filter; 2],
+    rub: f32,
+    /// Samples until the next grain while something is pulled.
+    wait: f32,
+    count: usize,
+}
+
+impl<'a> Play<'a> {
+    fn new(answers: &'a Answers) -> Self {
+        Play { answers, voices: vec![], filters: Default::default(), rub: 0.0, wait: 0.0, count: 0 }
+    }
+
+    fn begin(&mut self, sounds: &'a [Vec<[f32; 2]>], side: f32, gain: f32) {
+        self.count += 1;
+        if self.voices.len() > 14 {
+            self.voices.remove(0);
+        }
+        let which = (chance(self.count, 71) * sounds.len() as f32) as usize % sounds.len();
+        self.voices.push((&sounds[which], 0, [1.0 - 0.6 * side, 0.4 + 0.6 * side].map(|s| s * gain)));
+    }
+
+    /// Adds to `part`. `click` and `pull` are what the user has done since the last time.
+    fn add(&mut self, part: &mut [[f32; 2]], click: Option<f32>, (speed, side): (f32, f32)) {
+        let answers = self.answers;
+        if let Some(side) = click {
+            self.begin(&answers.hits, side, 0.9);
+        }
+        if speed > 0.05 {
+            self.wait -= part.len() as f32;
+            if self.wait <= 0.0 {
+                self.begin(&answers.grains, side, 0.25 + 0.30 * (speed / 1.5).min(1.0));
+                let each = answers.many * (0.35 + speed).min(1.6);
+                self.wait = RATE as f32 / each * (0.6 + 0.8 * chance(self.count, 73));
+            }
+        } else {
+            self.wait = 0.0;
+        }
+        let (low, high, loud) = answers.rub;
+        let goal = (speed / 1.6).min(1.0);
+        for (i, sample) in part.iter_mut().enumerate() {
+            self.rub += (goal - self.rub) * 0.00025;
+            if self.rub > 0.001 {
+                for ear in 0..2 {
+                    let hiss = chance(i + self.count * 977, 60 + ear) * 2.0 - 1.0;
+                    sample[ear] += self.filters[ear].pass(hiss, low + (high - low) * self.rub, 0.9).1 * loud * self.rub * [1.0 - 0.6 * side, 0.4 + 0.6 * side][ear];
+                }
+            }
+        }
+        self.count += 1; // also the seed of the noise
+        self.voices.retain_mut(|(wave, at, gain)| {
+            let left = &wave[*at..];
+            for (sample, add) in part.iter_mut().zip(left) {
+                *sample = [sample[0] + add[0] * gain[0], sample[1] + add[1] * gain[1]];
+            }
+            *at += part.len();
+            *at < wave.len()
+        });
+    }
+}
+
 /// Fades in, plays until it is not wanted, fades out and lets go of the loudspeaker. False if there was none.
-fn stream(wave: &[[i16; 2]], at: &mut usize) -> bool {
-    const PART: usize = RATE / 10;
+fn stream(wave: &[[i16; 2]], answers: &Answers, at: &mut usize) -> bool {
+    // Short parts, so that an answer is heard at once.
+    const PART: usize = RATE / 50;
+    const PARTS: usize = 5;
     const HEADER: u32 = size_of::<WAVEHDR>() as u32;
     let format = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 2, nSamplesPerSec: RATE as u32, nAvgBytesPerSec: RATE as u32 * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
     let mut out = HWAVEOUT::default();
-    if unsafe { waveOutOpen(Some(&mut out), WAVE_MAPPER, &format, None, None, CALLBACK_NULL) } != 0 {
+    let Ok(played) = (unsafe { CreateEventW(None, false, false, None) }) else { return false };
+    if unsafe { waveOutOpen(Some(&mut out), WAVE_MAPPER, &format, Some(played.0 as usize), None, CALLBACK_EVENT) } != 0 {
+        _ = unsafe { CloseHandle(played) };
         return false;
     }
-    let mut parts = vec![[[0i16; 2]; PART]; 4];
+    let mut parts = vec![[[0i16; 2]; PART]; PARTS];
     let mut headers: Vec<WAVEHDR> = parts.iter_mut().map(|part| WAVEHDR { lpData: PSTR(part.as_mut_ptr().cast()), dwBufferLength: PART as u32 * 4, ..Default::default() }).collect();
     let mut fine = headers.iter_mut().all(|header| unsafe { waveOutPrepareHeader(out, header, HEADER) } == 0);
-    let (mut volume, mut next, mut used) = (0.0f32, 0, 0);
-    while fine && (wanted() || volume > 0.0) {
-        let mut patience = 100;
+    let (mut fade, mut loud, mut next, mut used) = (0.0f32, loudness(), 0, 0);
+    let mut play = Play::new(answers);
+    *TOUCH.lock().unwrap() = None; // not one from long ago
+    while fine && (wanted() || fade > 0.0) {
+        let mut patience = 25;
         // The driver writes the flag while this thread waits.
         while used >= headers.len() && unsafe { (&raw const headers[next].dwFlags).read_volatile() } & WHDR_DONE == 0 && patience > 0 {
             patience -= 1;
-            std::thread::sleep(Duration::from_millis(25));
+            unsafe { WaitForSingleObject(played, 100) };
         }
         if patience == 0 {
             fine = false; // unplugged
             break;
         }
+        let mut mix: Vec<[f32; 2]> = (0..PART).map(|i| wave[(*at + i) % wave.len()].map(|s| s as f32 / 32_000.0)).collect();
+        *at = (*at + PART) % wave.len();
+        let click = TOUCH.lock().unwrap().take();
+        if EFFECTS.load(Relaxed) {
+            play.add(&mut mix, click, *PULL.lock().unwrap());
+        }
         let step = if wanted() { 1.0 } else { -1.0 } / (1.2 * RATE as f32);
-        for sample in &mut parts[next] {
-            volume = (volume + step).clamp(0.0, 1.0);
-            *sample = wave[*at].map(|s| (s as f32 * volume * volume) as i16);
-            *at = (*at + 1) % wave.len();
+        for (sample, mixed) in parts[next].iter_mut().zip(mix) {
+            fade = (fade + step).clamp(0.0, 1.0);
+            loud += (loudness() - loud) * 0.001;
+            *sample = mixed.map(|s| (soft(s * loud) * fade * fade * 32_000.0) as i16);
         }
         fine = unsafe { waveOutWrite(out, &mut headers[next], HEADER) } == 0;
         (next, used) = ((next + 1) % headers.len(), used + 1);
     }
     if fine {
-        std::thread::sleep(Duration::from_millis(450)); // the last parts of the fade
+        std::thread::sleep(Duration::from_millis(120)); // the last parts of the fade
     }
     unsafe {
         waveOutReset(out);
         headers.iter_mut().for_each(|header| _ = waveOutUnprepareHeader(out, header, HEADER));
         waveOutClose(out);
+        _ = CloseHandle(played);
     }
     fine
+}
+
+/// 60 percent is what the scenes are made for, and 100 is a good deal louder.
+fn loudness() -> f32 {
+    (VOLUME.load(Relaxed) as f32 / 6.0).powf(1.7)
+}
+
+/// Leaves quiet sounds alone and rounds hard tops, so that nothing cracks at a high volume.
+fn soft(s: f32) -> f32 {
+    if s.abs() < 0.5 { s } else { s.signum() * (0.5 + 0.5 * ((s.abs() - 0.5) / 0.5).tanh()) }
 }
 
 // ---------- building blocks ----------
@@ -187,6 +291,47 @@ impl Mix {
         });
     }
 
+    /// Open air, rain and surf: everything between two pitches at once, not a whistle at one of them.
+    fn wide(&mut self, seed: usize, (low, high): (f32, f32), calm: f32, gain: f32) {
+        for (side, channel) in self.0.iter_mut().enumerate() {
+            let (mut top, mut rest, mut slope) = (Filter::default(), Filter::default(), 0.0);
+            for i in ALL - RATE..2 * ALL {
+                let at = i % ALL;
+                let now = swell(at, seed) * 0.7 + swell(at, seed + 5 + side) * 0.3;
+                let hiss = chance(at, seed * 2 + side + 500) * 2.0 - 1.0;
+                slope += (hiss - slope) * 0.22; // less of the highest, as in nature
+                let sample = top.pass(hiss * 0.45 + slope, high * (0.65 + 0.35 * now), 0.6).0;
+                let sample = sample - rest.pass(sample, low, 0.6).0;
+                if i >= ALL {
+                    channel[at] += sample * gain * (calm + (1.0 - calm) * now * now);
+                }
+            }
+        }
+    }
+
+    /// People who sing "ah" far away.
+    fn choir(&mut self, at: f32, long: f32, hertz: f32, side: f32, gain: f32) {
+        let many = (2800.0 / hertz).clamp(2.0, 14.0) as usize;
+        let vowel = |h: f32| (-((h - 640.0) / 260.0).powi(2)).exp() + 0.55 * (-((h - 1080.0) / 240.0).powi(2)).exp() + 0.16 * (-((h - 2500.0) / 400.0).powi(2)).exp() + 0.10;
+        let parts: Vec<(f32, f32)> = (1..=many).map(|k| (k as f32, vowel(hertz * k as f32) / (k as f32).sqrt())).collect();
+        for (who, tune) in [0.9965f32, 1.0, 1.0042].into_iter().enumerate() {
+            self.add(at, long, (side + 0.22 * (who as f32 - 1.0)).clamp(0.0, 1.0), |t| {
+                let shape = (t / (long * 0.35)).min(1.0).min((long - t) / (long * 0.40));
+                let turn = TAU * hertz * tune * (t + 0.00055 * (TAU * (4.3 + 0.4 * who as f32) * t).sin() / (hertz / 220.0));
+                parts.iter().map(|(k, loud)| (turn * k).sin() * loud).sum::<f32>() * shape * shape * (3.0 - 2.0 * shape) * gain * 0.4
+            });
+        }
+    }
+
+    /// A church organ.
+    fn organ(&mut self, at: f32, long: f32, hertz: f32, side: f32, gain: f32) {
+        self.add(at, long, side, |t| {
+            let shape = (t / 0.5).min(1.0).min((long - t) / 1.6);
+            let pipes = [(0.5, 0.35), (1.0, 1.0), (2.0, 0.55), (3.0, 0.16), (4.0, 0.26), (6.0, 0.07), (8.0, 0.06)];
+            pipes.into_iter().map(|(times, loud)| (TAU * hertz * times * t + 0.5 * times * (TAU * 0.31 * t).sin()).sin() * loud).sum::<f32>() * shape * shape * gain
+        });
+    }
+
     /// Something that is struck and rings, such as a bell or a glass.
     fn bell(&mut self, at: f32, hertz: f32, rings: f32, side: f32, gain: f32) {
         self.add(at, rings * 5.0, side, |t| {
@@ -259,6 +404,195 @@ impl Mix {
     }
 }
 
+/// What is heard when the user touches a scene.
+struct Answers {
+    /// For a click.
+    hits: Vec<Vec<[f32; 2]>>,
+    /// Small ones while something is pulled, and how many in a second.
+    grains: Vec<Vec<[f32; 2]>>,
+    many: f32,
+    /// What rubs underneath: lowest and highest pitch, and how loud.
+    rub: (f32, f32, f32),
+}
+
+fn answers(scene: usize) -> Answers {
+    const HITS: usize = 4;
+    const GRAINS: usize = 6;
+    let mut m = Mix::new();
+    let some = |i: usize, what: usize| chance(i, 2000 + what);
+    // Every sound has some seconds of its own in the circle, and is cut out afterwards.
+    let hits: Vec<(f32, usize)> = (0..HITS).map(|k| (k as f32 * 6.0, k)).collect();
+    let grains: Vec<(f32, usize)> = (0..GRAINS).map(|k| (24.0 + k as f32 * 2.5, k)).collect();
+    let pentatonic = |k: usize| [0, 2, 4, 7, 9, 12, 14, 16][k % 8];
+    let bubble = |m: &mut Mix, at: f32, pitch: f32, side: f32, gain: f32| m.add(at, 0.18, side, |t| (TAU * pitch * t * (1.0 + 3.0 * t)).sin() * (t * 260.0).min(1.0) * (-t * 26.0).exp() * gain);
+    // Something that falls into water.
+    let splash = |m: &mut Mix, at: f32, pitch: f32, seed: usize, gain: f32| {
+        let mut filter = Filter::default();
+        m.add(at, 0.9, 0.5, |t| filter.pass(chance((t * RATE as f32) as usize, seed) * 2.0 - 1.0, pitch * (1.0 + 2.0 * (-t * 7.0).exp()), 0.7).1 * (t * 120.0).min(1.0) * (-t * 6.5).exp() * gain);
+    };
+    let thunder = |m: &mut Mix, at: f32, seed: usize, gain: f32| {
+        let (mut body, mut crack) = (Filter::default(), Filter::default());
+        m.add(at, 5.0, 0.5, |t| {
+            let hiss = chance((t * RATE as f32) as usize, seed) * 2.0 - 1.0;
+            let roll = 0.35 + 0.65 * (0.5 + 0.5 * (t * 6.3 + seed as f32).sin() * (t * 2.7).cos());
+            body.pass(hiss, 70.0 + 190.0 * (-t * 1.1).exp(), 0.7).0 * (t * 9.0).min(1.0) * (-t * 0.75).exp() * roll * 4.5 * gain + crack.pass(hiss, 1900.0, 0.6).1 * (t * 300.0).min(1.0) * (-t * 13.0).exp() * 0.55 * gain
+        });
+    };
+    let (room, many, rub) = match SCENES[scene] {
+        "Norrsken" => {
+            hits.iter().for_each(|&(at, k)| (0..4).for_each(|n| m.bell(at + 0.07 * n as f32, hertz(74 + pentatonic(k + n * 2)), 1.1, 0.2 + 0.2 * n as f32, 0.10)));
+            grains.iter().for_each(|&(at, k)| m.bell(at, hertz(86 + pentatonic(k)), 0.5, 0.5, 0.08));
+            ((0.92, 1.3), 7.0, (900.0, 3600.0, 0.10))
+        }
+        "Horisont" | "Dimskog" => {
+            hits.iter().for_each(|&(at, k)| (0..3).for_each(|n| m.bell(at + 0.11 * n as f32, hertz(69 + pentatonic(k * 2 + n)), 1.3, 0.3 + 0.2 * n as f32, 0.12)));
+            grains.iter().for_each(|&(at, k)| m.bell(at, hertz(81 + pentatonic(k)), 0.45, 0.5, 0.06));
+            ((0.88, 0.8), 4.0, (250.0, 1500.0, 0.50))
+        }
+        "Silke" => {
+            hits.iter().for_each(|&(at, k)| [50, 57, 62, 66].into_iter().enumerate().for_each(|(n, note)| m.pluck(at + 0.05 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.8, 0.3 + 0.13 * n as f32, 0.09)));
+            grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
+            ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
+        }
+        "Hajen" | "Manet" => {
+            let deep = SCENES[scene] == "Manet";
+            for &(at, k) in &hits {
+                (0..14).for_each(|n| bubble(&mut m, at + 0.9 * some(n + k * 20, 1).powi(2), 420.0 + 1300.0 * some(n + k * 20, 2), some(n + k * 20, 3), 0.20));
+                if deep {
+                    (0..4).for_each(|n| m.pluck(at + 0.10 * n as f32, hertz(62 + pentatonic(k + n * 2)), 0.7, 0.25 + 0.16 * n as f32, 0.07));
+                }
+            }
+            grains.iter().for_each(|&(at, k)| (0..3).for_each(|n| bubble(&mut m, at + 0.05 * n as f32, 600.0 + 1500.0 * some(k * 5 + n, 4), some(k * 5 + n, 5), 0.16)));
+            ((0.88, 0.9), 11.0, (160.0, 700.0, 0.85))
+        }
+        "Eldflugor" | "Sommaräng" => {
+            hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
+            grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
+            ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
+        }
+        "Rymden" => {
+            // A shooting star.
+            for &(at, k) in &hits {
+                let (top, mut filter) = (2600.0 + 500.0 * k as f32, Filter::default());
+                m.add(at, 1.6, 0.5, |t| ((TAU * top * (t - 0.22 * t * t)).sin() * 0.05 + filter.pass(chance((t * RATE as f32) as usize, 90 + k) * 2.0 - 1.0, 3800.0 * (-t * 1.3).exp() + 300.0, 2.2).1 * 0.30) * (t * 30.0).min(1.0) * (-t * 2.6).exp());
+            }
+            grains.iter().for_each(|&(at, k)| m.bell(at, hertz(88 + pentatonic(k)), 0.6, 0.5, 0.05));
+            ((0.94, 1.5), 6.0, (200.0, 1500.0, 0.28))
+        }
+        "Svart hål" => {
+            // Space itself that gives way.
+            for &(at, k) in &hits {
+                m.add(at, 3.4, 0.5, |t| (TAU * (34.0 + 4.0 * k as f32) * t + 20.0 * (1.0 - (-t * 5.0).exp())).sin() * (t * 90.0).min(1.0) * (-t * 1.3).exp() * 0.60);
+                m.add(at, 2.4, 0.5, |t| (1..6).map(|n| (TAU * 110.0 * n as f32 * (t + 0.03 * (-t * 4.0).exp())).sin() / n as f32).sum::<f32>() * (t * 20.0).min(1.0) * (-t * 2.4).exp() * 0.07);
+            }
+            grains.iter().for_each(|&(at, k)| m.organ(at, 1.8, hertz(69 + [0, 3, 7, 10, 12, 15][k]), 0.5, 0.035));
+            ((0.94, 1.4), 2.6, (50.0, 380.0, 1.10))
+        }
+        "Neonstad" | "Retrosol" => {
+            for &(at, k) in &hits {
+                [57, 60, 64, 69].into_iter().for_each(|note| {
+                    let pitch = hertz(note + [0, -4, 3, -2][k]);
+                    m.add(at, 1.4, 0.5, |t| (1..9).map(|n| (TAU * pitch * n as f32 * t).sin() / n as f32 * (-t * (2.0 + 1.5 * n as f32)).exp()).sum::<f32>() * (t * 400.0).min(1.0) * 0.08);
+                });
+            }
+            for &(at, k) in &grains {
+                let pitch = hertz(81 + [0, 3, 7, 10, 12, 15][k]);
+                m.add(at, 0.4, 0.5, |t| (1..7).step_by(2).map(|n| (TAU * pitch * n as f32 * t).sin() / n as f32).sum::<f32>() * (t * 500.0).min(1.0) * (-t * 12.0).exp() * 0.08);
+            }
+            ((0.88, 0.9), 9.6, (300.0, 4200.0, 0.16))
+        }
+        "Sakura" => {
+            let scale = [62, 63, 67, 69, 70, 74, 75, 79];
+            hits.iter().for_each(|&(at, k)| [0, 2, 4].into_iter().enumerate().for_each(|(n, step)| m.pluck(at + 0.09 * n as f32, hertz(scale[(k + step) % 8]), 0.9, 0.35 + 0.15 * n as f32, 0.13)));
+            grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(scale[k] + 12), 0.4, 0.5, 0.08));
+            ((0.88, 0.8), 6.0, (500.0, 1900.0, 0.22))
+        }
+        "Paradis" => {
+            hits.iter().for_each(|&(at, k)| {
+                splash(&mut m, at, 900.0 + 250.0 * k as f32, 110 + k, 0.65);
+                (0..6).for_each(|n| bubble(&mut m, at + 0.12 + 0.5 * some(n + k * 9, 6), 500.0 + 900.0 * some(n + k * 9, 7), some(n, 8), 0.10));
+            });
+            grains.iter().for_each(|&(at, k)| splash(&mut m, at, 1500.0 + 300.0 * k as f32, 130 + k, 0.20));
+            ((0.80, 0.4), 5.0, (350.0, 1900.0, 0.80))
+        }
+        "Lava" => {
+            for &(at, k) in &hits {
+                m.add(at, 0.8, 0.5, |t| (TAU * (58.0 + 9.0 * k as f32) * t * (1.0 + 1.1 * t)).sin() * (t * 70.0).min(1.0) * (-t * 5.0).exp() * 0.75);
+                let mut filter = Filter::default();
+                m.add(at, 1.2, 0.5, |t| filter.pass(chance((t * RATE as f32) as usize, 150 + k) * 2.0 - 1.0, 500.0, 0.6).1 * (t * 50.0).min(1.0) * (-t * 4.0).exp() * 0.45);
+            }
+            grains.iter().for_each(|&(at, k)| (0..4).for_each(|n| {
+                let mut filter = Filter::default();
+                m.add(at + 0.16 * some(k * 7 + n, 9), 0.03, some(k * 7 + n, 10), |t| filter.pass(chance((t * RATE as f32) as usize, k * 7 + n) * 2.0 - 1.0, 900.0 + 2500.0 * some(k * 7 + n, 11), 1.4).1 * (-t * 230.0).exp() * 0.9);
+            }));
+            ((0.84, 0.5), 9.0, (70.0, 420.0, 1.20))
+        }
+        "Snöstuga" => {
+            // Sleigh bells, and steps in the snow.
+            hits.iter().for_each(|&(at, k)| (0..7).for_each(|n| m.bell(at + 0.055 * n as f32 + 0.02 * some(n + k * 9, 12), 2600.0 + 1500.0 * some(n + k * 9, 13), 0.12, some(n, 14), 0.06)));
+            grains.iter().for_each(|&(at, k)| {
+                let mut filter = Filter::default();
+                m.add(at, 0.16, 0.5, |t| filter.pass(chance((t * 5200.0) as usize, 170 + k) * 2.0 - 1.0, 1500.0 + 160.0 * k as f32, 0.9).1 * (t / 0.16 * TAU / 2.0).sin() * 0.55);
+            });
+            ((0.80, 0.45), 6.0, (900.0, 2400.0, 0.12))
+        }
+        "Krom" => {
+            let drop = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 0.6, 0.5, |t| (TAU * pitch * (t + 0.012 * (1.0 - (-t * 30.0).exp()))).sin() * (t * 300.0).min(1.0) * (-t * 9.0).exp() * gain);
+            hits.iter().for_each(|&(at, k)| (0..3).for_each(|n| drop(&mut m, at + 0.13 * n as f32, hertz([68, 72, 75, 79, 80, 84][k + n % 3]), 0.28 / (n + 1) as f32)));
+            grains.iter().for_each(|&(at, k)| drop(&mut m, at, hertz([80, 84, 87, 91, 92, 96][k]), 0.11));
+            ((0.92, 1.1), 7.0, (200.0, 1300.0, 0.25))
+        }
+        "Pastell" => {
+            let key = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 2.6, 0.5, |t| ((TAU * pitch * t + 1.2 * (-t * 4.0).exp() * (TAU * pitch * t).sin()).sin() + 0.12 * (TAU * pitch * 7.0 * t).sin() * (-t * 14.0).exp()) * (t * 300.0).min(1.0) * (-t * 1.7).exp() * gain);
+            hits.iter().for_each(|&(at, k)| [60, 64, 67, 71].into_iter().enumerate().for_each(|(n, note)| key(&mut m, at + 0.03 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.11)));
+            grains.iter().for_each(|&(at, k)| key(&mut m, at, hertz(79 + pentatonic(k)), 0.07));
+            ((0.86, 0.7), 5.0, (400.0, 1500.0, 0.14))
+        }
+        "Kod" => {
+            let beep = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 0.06, 0.5, |t| ((TAU * pitch * t).sin() + 0.3 * (TAU * pitch * 3.0 * t).sin()) * (t * 900.0).min(1.0) * gain);
+            hits.iter().for_each(|&(at, k)| (0..7).for_each(|n| beep(&mut m, at + 0.065 * n as f32, 700.0 + 1700.0 * some(n + k * 11, 15), 0.14)));
+            grains.iter().for_each(|&(at, k)| beep(&mut m, at, 900.0 + 1900.0 * some(k, 16), 0.11));
+            ((0.84, 0.5), 14.0, (1200.0, 3800.0, 0.10))
+        }
+        "Fyren" => {
+            // Thunder over the sea, and spray.
+            hits.iter().for_each(|&(at, k)| thunder(&mut m, at, 190 + k, 0.60));
+            grains.iter().for_each(|&(at, k)| splash(&mut m, at, 1100.0 + 260.0 * k as f32, 200 + k, 0.24));
+            ((0.86, 0.5), 5.0, (200.0, 1200.0, 0.95))
+        }
+        "Bläck" => {
+            // A single drop in a deep bowl.
+            let drop = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 0.5, 0.5, |t| (TAU * pitch * t * (1.0 + 1.6 * t)).sin() * (t * 500.0).min(1.0) * (-t * 13.0).exp() * gain);
+            hits.iter().for_each(|&(at, k)| {
+                drop(&mut m, at, [420.0, 505.0, 565.0, 630.0][k], 0.40);
+                drop(&mut m, at + 0.14, [840.0, 1010.0, 1130.0, 1260.0][k], 0.14);
+            });
+            grains.iter().for_each(|&(at, k)| drop(&mut m, at, 620.0 + 190.0 * k as f32, 0.11));
+            ((0.94, 1.5), 4.0, (120.0, 640.0, 0.70))
+        }
+        // Lightning where you click, and wet fingers on the window.
+        _ => {
+            hits.iter().for_each(|&(at, k)| thunder(&mut m, at, 210 + k, 0.65));
+            for &(at, k) in &grains {
+                (0..3).for_each(|n| {
+                    let pitch = 900.0 + 1500.0 * some(k * 5 + n, 17);
+                    m.add(at + 0.07 * some(k * 5 + n, 18), 0.07, some(k * 5 + n, 19), |t| (TAU * pitch * t * (1.0 + 2.5 * t)).sin() * (t * 900.0).min(1.0) * (-t * 70.0).exp() * 0.22);
+                });
+            }
+            ((0.78, 0.4), 13.0, (700.0, 2100.0, 0.42))
+        }
+    };
+    m.room(room.0, room.1);
+    // Cut out, with an end that fades, and made about equally loud.
+    let cut = |&(at, _): &(f32, usize), long: f32, top: f32| {
+        let (first, many) = ((at * RATE as f32) as usize, (long * RATE as f32) as usize);
+        let wave: Vec<[f32; 2]> = (0..many).map(|i| [0, 1].map(|side| m.0[side][first + i] * (4.0 * (1.0 - i as f32 / many as f32)).min(1.0))).collect();
+        let peak = wave.iter().flatten().fold(0.0f32, |top, s| top.max(s.abs())).max(1e-6);
+        wave.into_iter().map(|s| s.map(|s| s * top / peak)).collect::<Vec<_>>()
+    };
+    Answers { hits: hits.iter().map(|h| cut(h, 5.0, 0.42)).collect(), grains: grains.iter().map(|g| cut(g, 1.6, 0.20)).collect(), many, rub }
+}
+
 // ---------- the scenes ----------
 
 fn make(scene: usize) -> Vec<[i16; 2]> {
@@ -273,13 +607,20 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.drone(hertz(note), i + 2, 0.15, [0.016, 0.026, 0.036, 0.034, 0.028, 0.018][i]);
             }
             for (i, note) in [81, 86, 88, 93].into_iter().enumerate() {
-                m.drone(hertz(note), i + 11, 0.0, 0.009);
+                m.drone(hertz(note), i + 11, 0.0, 0.006);
+            }
+            m.wide(41, (500.0, 5200.0), 0.25, 0.030);
+            for (i, chord) in [[62, 66, 69], [59, 66, 71], [61, 64, 69], [62, 67, 71]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.choir(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.3 * k as f32, 0.030);
+                }
             }
             m.room(0.91, 0.9);
         }
         // A breeze, and wind chimes when it is stronger.
         "Horisont" => {
-            m.noise(3, (220.0, 750.0), 0.7, 0.25, 0.35);
+            m.noise(3, (220.0, 750.0), 0.7, 0.25, 0.20);
+            m.wide(43, (180.0, 4200.0), 0.20, 0.16);
             for i in 0..44 {
                 let at = anywhere(i);
                 if swell((at * RATE as f32) as usize, 3) > 0.42 {
@@ -347,7 +688,12 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
             for (i, note) in [33, 40, 45, 52, 59].into_iter().enumerate() {
                 m.drone(hertz(note), i + 3, 0.25, [0.030, 0.042, 0.046, 0.034, 0.022][i]);
             }
-            m.noise(6, (300.0, 1500.0), 3.0, 0.0, 0.10);
+            m.noise(6, (300.0, 1500.0), 3.0, 0.0, 0.06);
+            for (i, chord) in [[57, 64, 71], [53, 60, 69], [55, 62, 71], [52, 59, 67]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.choir(i as f32 * 10.0, 15.0, hertz(note), 0.15 + 0.35 * k as f32, 0.034);
+                }
+            }
             for i in 0..14 {
                 m.bell((i as f32 + some(i, 1)) * SECONDS as f32 / 14.0, hertz([76, 81, 83, 88, 93][(some(i, 2) * 4.99) as usize]), 1.6, some(i, 3), 0.02 + 0.03 * some(i, 4));
             }
@@ -356,7 +702,17 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
         // A dark hum, and the disk that rushes past.
         "Svart hål" => {
             for (i, note) in [26, 33, 38, 39, 50].into_iter().enumerate() {
-                m.drone(hertz(note), i + 5, 0.35, [0.05, 0.06, 0.07, 0.016, 0.05][i]);
+                m.drone(hertz(note), i + 5, 0.35, [0.03, 0.035, 0.04, 0.008, 0.02][i]);
+            }
+            // An organ in the distance that climbs as slowly as time passes there.
+            for (i, chord) in [[45, 52, 57, 60, 64], [41, 53, 57, 60, 65], [48, 52, 55, 60, 67], [43, 50, 55, 59, 62]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.organ(i as f32 * 10.0 + 0.04 * k as f32, 11.5, hertz(note), 0.2 + 0.15 * k as f32, if k == 0 { 0.030 } else { 0.017 });
+                }
+                for step in 0..8 {
+                    let note = chord[[2, 3, 4, 3, 2, 4, 3, 4][step]] + 12;
+                    m.organ(i as f32 * 10.0 + step as f32 * 1.25, 2.6, hertz(note), 0.35 + 0.3 * (step % 2) as f32, 0.013);
+                }
             }
             m.noise(8, (60.0, 130.0), 0.8, 0.4, 0.45);
             for (side, channel) in m.0.iter_mut().enumerate() {
@@ -430,7 +786,19 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                     }
                 }
             }
-            m.room(0.78, 0.25);
+            m.wide(47, (2500.0, 7500.0), 0.2, 0.020);
+            // Gulls far out.
+            for i in 0..7 {
+                let (at, side, pitch) = (anywhere(i), some(i, 2), 1150.0 + 350.0 * some(i, 3));
+                for k in 0..2 + i % 3 {
+                    let mut phase = 0.0;
+                    m.add(at + 0.42 * k as f32, 0.34, side, |t| {
+                        phase += TAU * pitch * (1.0 + 0.35 * (t / 0.34 * TAU / 2.0).sin() - 0.25 * t) / RATE as f32;
+                        (phase.sin() + 0.5 * (2.0 * phase).sin() + 0.25 * (3.0 * phase).sin()) * (t / 0.34 * TAU / 2.0).sin().powi(2) * 0.012
+                    });
+                }
+            }
+            m.room(0.82, 0.35);
         }
         // Stone that melts: a deep roar, slow bubbles and sparks.
         "Lava" => {
@@ -510,10 +878,10 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
         }
         // Rain on the window, drops on the sill and thunder far away.
         _ => {
-            m.noise(11, (700.0, 1000.0), 0.5, 0.7, 0.18);
-            m.noise(13, (3200.0, 4000.0), 0.5, 0.6, 0.028);
-            m.noise(15, (180.0, 260.0), 0.7, 0.6, 0.26);
-            for i in 0..1500 {
+            m.wide(11, (350.0, 9000.0), 0.70, 0.15);
+            m.wide(13, (90.0, 900.0), 0.60, 0.16);
+            m.noise(15, (180.0, 260.0), 0.7, 0.6, 0.10);
+            for i in 0..2600 {
                 let (loud, deep) = (some(i, 1).powi(4), some(i, 2) < 0.25);
                 let pitch = if deep { 320.0 + 420.0 * some(i, 3) } else { 1300.0 + 2600.0 * some(i, 3) };
                 let fade = if deep { 55.0 } else { 170.0 };
@@ -536,6 +904,32 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every scene answers a click at once, sounds different while it is pulled, and is quiet again afterwards.
+    #[test]
+    fn every_scene_answers() {
+        std::thread::scope(|s| (0..SCENES.len()).for_each(|scene| _ = s.spawn(move || {
+            let (name, answers) = (SCENES[scene], answers(scene));
+            let mut play = Play::new(&answers);
+            let mut loudest = |parts: usize, click: Option<f32>, pull: (f32, f32)| {
+                let mut top = 0.0f32;
+                for i in 0..parts {
+                    let mut part = [[0.0; 2]; RATE / 50];
+                    play.add(&mut part, click.filter(|_| i == 0), pull);
+                    top = part.iter().flatten().fold(top, |top, s| top.max(s.abs()));
+                }
+                top
+            };
+            assert_eq!(loudest(5, None, (0.0, 0.5)), 0.0);
+            let (click, _) = (loudest(8, Some(0.5), (0.0, 0.5)), loudest(400, None, (0.0, 0.5)));
+            assert!((0.02..0.9).contains(&click), "{name} answers a click: {click}");
+            let pull = loudest(50, None, (1.2, 0.2));
+            assert!((0.02..1.0).contains(&pull), "{name} answers when it is pulled: {pull}");
+            loudest(400, None, (0.0, 0.5));
+            assert!(loudest(5, None, (0.0, 0.5)) < 0.001, "{name} falls silent");
+        })));
+        assert!(soft(0.3) == 0.3 && soft(5.0) <= 1.0 && soft(-5.0) >= -1.0);
+    }
 
     /// Writes glimt-ljud-*.wav, to listen to.
     #[test]

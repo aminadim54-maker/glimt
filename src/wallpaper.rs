@@ -1,8 +1,9 @@
 //! Moving wallpapers behind the desktop icons, drawn by the graphics card in a process of their own.
 //! Glimt ends that process during games, which gives back all of its memory, and whenever another wallpaper program is running.
 
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::Fxc::*;
@@ -38,9 +39,8 @@ struct Now {
     time: f32,
     hour: f32,
     light: Rgb,
-    unused: f32,
+    passed: f32,
     touch: Touch,
-    unused_too: [f32; 2],
 }
 
 /// What the user does to the picture. Places are in heights of the screen, counted upwards.
@@ -51,12 +51,23 @@ pub struct Touch {
     spot: [f32; 2],
     since: f32,
     alive: f32,
+    before: [f32; 2],
+    /// Water that gathers under the pointer in the rain, and how much.
+    blob: [f32; 2],
+    mass: f32,
+    held: f32,
 }
+
+/// The button is down on the empty desktop. Glimt says so, because it takes care of those clicks itself.
+static HELD: AtomicBool = AtomicBool::new(false);
+/// Such a click that has not been drawn yet.
+static CLICKED: AtomicBool = AtomicBool::new(false);
 
 impl Touch {
     /// Follows the pointer softly and notices clicks on the desktop itself.
     fn follow(&mut self, size: (i32, i32), time: f32) -> bool {
         let mut at = POINT::default();
+        let held = HELD.load(Relaxed);
         let (_, clicked, front) = unsafe { (GetCursorPos(&mut at), GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0, GetForegroundWindow()) };
         let goal = [at.x as f32 / size.1 as f32, 1.0 - at.y as f32 / size.1 as f32];
         if self.alive == 0.0 {
@@ -64,12 +75,28 @@ impl Touch {
         }
         let part = 1.0 - (-time * 9.0).exp();
         let way = [goal[0] - self.pointer[0], goal[1] - self.pointer[1]];
+        self.before = self.pointer;
         self.pointer = [self.pointer[0] + way[0] * part, self.pointer[1] + way[1] * part];
         self.since += time;
-        if clicked && self.since > 0.3 && is_desktop(front) {
+        if CLICKED.swap(false, Relaxed) || clicked && self.since > 0.3 && is_desktop(front) {
             (self.spot, self.since) = (goal, 0.0);
+            sound::touched(goal[0] * size.1 as f32 / size.0 as f32);
         }
-        way[0].abs() + way[1].abs() > 0.002 || self.since < 3.0
+        self.hold(held, time);
+        let speed = (way[0].hypot(way[1]) * part / time.max(0.001)).min(4.0);
+        sound::pulled(if held { speed } else { 0.0 }, self.pointer[0] * size.1 as f32 / size.0 as f32);
+        way[0].abs() + way[1].abs() > 0.002 || self.since < 3.0 || held || self.mass > 0.0
+    }
+
+    /// Water gathers as long as the button is down. Let go, it runs down the glass and gets smaller on the way.
+    fn hold(&mut self, held: bool, time: f32) {
+        self.held = held as u8 as f32;
+        if held {
+            (self.blob, self.mass) = (self.pointer, (self.mass + time * 0.7).clamp(0.25, 1.0));
+        } else if self.mass > 0.0 {
+            self.blob[1] -= time * (0.10 + 0.55 * self.mass);
+            self.mass = if self.blob[1] < -0.1 { 0.0 } else { (self.mass - time * 0.22).max(0.0) };
+        }
     }
 }
 
@@ -77,7 +104,18 @@ pub struct Painter {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     now: ID3D11Buffer,
+    picture: ID3D11PixelShader,
+    stir: ID3D11PixelShader,
+    /// The trail of the pointer, now and in the picture before.
+    trail: [(ID3D11RenderTargetView, ID3D11ShaderResourceView); 2],
+    /// Which of them is the newest, and how many seconds nothing has been pulled.
+    turn: Cell<(usize, f32)>,
 }
+
+/// The trail is soft, so it can be small.
+const TRAIL: (u32, u32) = (480, 270);
+/// After this many seconds nothing is left of it.
+const CALM: f32 = 9.0;
 
 impl Painter {
     pub fn new(scene: usize) -> Result<Self> {
@@ -90,22 +128,61 @@ impl Painter {
             device.CreatePixelShader(&compile(scene, s!("picture"), s!("ps_4_0"))?, None, Some(&mut picture))?;
             let about = D3D11_BUFFER_DESC { ByteWidth: size_of::<Now>() as u32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             device.CreateBuffer(&about, None, Some(&mut now))?;
+            let mut stir = None;
+            device.CreatePixelShader(&compile(scene, s!("stir"), s!("ps_4_0"))?, None, Some(&mut stir))?;
+            let small = D3D11_TEXTURE2D_DESC { Width: TRAIL.0, Height: TRAIL.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R16G16B16A16_FLOAT, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, ..Default::default() };
+            let layer = || -> Result<_> {
+                let (mut texture, mut onto, mut from) = (None, None, None);
+                device.CreateTexture2D(&small, None, Some(&mut texture))?;
+                let texture: ID3D11Texture2D = texture.unwrap();
+                device.CreateRenderTargetView(&texture, None, Some(&mut onto))?;
+                device.CreateShaderResourceView(&texture, None, Some(&mut from))?;
+                let onto: ID3D11RenderTargetView = onto.unwrap();
+                context.ClearRenderTargetView(&onto, &[0.0; 4]);
+                Ok((onto, from.unwrap()))
+            };
+            let trail = [layer()?, layer()?];
+            let mut soft = None;
+            let about = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: D3D11_TEXTURE_ADDRESS_CLAMP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, MaxLOD: f32::MAX, ..Default::default() };
+            device.CreateSamplerState(&about, Some(&mut soft))?;
+            context.PSSetSamplers(0, Some(&[soft]));
             context.VSSetShader(corners.as_ref(), None);
-            context.PSSetShader(picture.as_ref(), None);
             context.PSSetConstantBuffers(0, Some(&[now.clone()]));
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            Ok(Painter { device, context, now: now.unwrap() })
+            Ok(Painter { device, context, now: now.unwrap(), picture: picture.unwrap(), stir: stir.unwrap(), trail, turn: Cell::new((0, CALM)) })
         }
     }
 
-    pub fn paint(&self, onto: &ID3D11Texture2D, size: (u32, u32), time: f32, hour: f32, touch: Touch) -> Result<()> {
+    /// `passed` is the time in seconds since the picture before.
+    pub fn paint(&self, onto: &ID3D11Texture2D, size: (u32, u32), time: f32, hour: f32, (touch, passed): (Touch, f32)) -> Result<()> {
         unsafe {
             let mut view = None;
             self.device.CreateRenderTargetView(onto, None, Some(&mut view))?;
-            let now = Now { size: [size.0 as f32, size.1 as f32], time, hour, light: light_color(hour), unused: 0.0, touch, unused_too: [0.0; 2] };
+            let now = Now { size: [size.0 as f32, size.1 as f32], time, hour, light: light_color(hour), passed, touch };
             self.context.UpdateSubresource(&self.now, 0, None, &now as *const _ as *const c_void, 0, 0);
-            self.context.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            let area = |size: (u32, u32)| self.context.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            let (newest, calm) = self.turn.get();
+            let calm = if touch.held > 0.0 || touch.mass > 0.0 { 0.0 } else { calm + passed };
+            let trail = if calm < CALM {
+                let next = 1 - newest;
+                area(TRAIL);
+                self.context.PSSetShaderResources(0, Some(&[None])); // never read and written at once
+                self.context.OMSetRenderTargets(Some(&[Some(self.trail[next].0.clone())]), None);
+                self.context.PSSetShaderResources(0, Some(&[Some(self.trail[newest].1.clone())]));
+                self.context.PSSetShader(&self.stir, None);
+                self.context.Draw(3, 0);
+                self.turn.set((next, calm));
+                Some(next)
+            } else {
+                if self.turn.replace((newest, CALM)).1 < CALM {
+                    self.trail.iter().for_each(|t| self.context.ClearRenderTargetView(&t.0, &[0.0; 4]));
+                }
+                None
+            };
+            area(size);
             self.context.OMSetRenderTargets(Some(&[view]), None);
+            self.context.PSSetShaderResources(0, Some(&[trail.map(|i| self.trail[i].1.clone())]));
+            self.context.PSSetShader(&self.picture, None);
             self.context.Draw(3, 0);
             Ok(())
         }
@@ -138,6 +215,11 @@ impl Painter {
     }
 
     fn touched(&self, size: (u32, u32), time: f32, hour: f32, touch: Touch) -> Result<Vec<u8>> {
+        self.pulled(size, time, hour, &[touch])
+    }
+
+    /// The picture after all of these, one every thirtieth of a second.
+    fn pulled(&self, size: (u32, u32), time: f32, hour: f32, touches: &[Touch]) -> Result<Vec<u8>> {
         let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
         let readable = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
         let (mut canvas, mut copy) = (None, None);
@@ -145,7 +227,9 @@ impl Painter {
             self.device.CreateTexture2D(&about, None, Some(&mut canvas))?;
             self.device.CreateTexture2D(&readable, None, Some(&mut copy))?;
             let (canvas, copy) = (canvas.unwrap(), copy.unwrap());
-            self.paint(&canvas, size, time, hour, touch)?;
+            for touch in touches {
+                self.paint(&canvas, size, time, hour, (*touch, 1.0 / 30.0))?;
+            }
             self.context.CopyResource(&copy, &canvas);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
@@ -287,6 +371,8 @@ pub fn capture(window: HWND, width: i32, height: i32) -> Option<Picture> {
 
 /// Tells the window how it should sound, with what `loudness` says.
 pub const SOUND: u32 = WM_APP;
+/// The button goes down (1) or up (0) on the empty desktop.
+pub const HOLD: u32 = WM_APP + 1;
 
 /// All that the user has chosen about the sound, in one number.
 pub fn loudness(state: &crate::logic::State) -> usize {
@@ -328,6 +414,10 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
         if message == SOUND {
             sound::set(wparam.0);
         }
+        if message == HOLD {
+            HELD.store(wparam.0 != 0, Relaxed);
+            CLICKED.fetch_or(wparam.0 != 0, Relaxed);
+        }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
     unsafe {
@@ -364,9 +454,10 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
             if !hidden || frame == 0 {
                 let now = sys::now();
                 let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
-                busy = touch.follow(size, last.elapsed().as_secs_f32().min(0.1));
+                let passed = last.elapsed().as_secs_f32().min(0.1);
+                busy = touch.follow(size, passed);
                 last = Instant::now();
-                painter.paint(&chain.GetBuffer(0)?, pixels, began.elapsed().as_secs_f32() % 36000.0, hour, touch)?;
+                painter.paint(&chain.GetBuffer(0)?, pixels, began.elapsed().as_secs_f32() % 36000.0, hour, (touch, passed))?;
                 chain.Present(0, DXGI_PRESENT(0)).ok()?;
             }
             frame = frame.wrapping_add(1);
@@ -406,16 +497,36 @@ mod tests {
         let images = Gfx::new().unwrap().images;
         let size = (1600, 900);
         for (file, scene, touch) in [
-            ("hajen-vinkar", 3, Touch { pointer: [1.08, 0.50], spot: [0.4, 0.4], since: 9.0, alive: 1.0 }),
-            ("hajen-hoppar", 3, Touch { pointer: [0.6, 0.6], spot: [0.6, 0.6], since: 0.25, alive: 1.0 }),
-            ("eldflugor-pekare", 4, Touch { pointer: [0.9, 0.35], spot: [0.0, 0.0], since: 9.0, alive: 1.0 }),
+            ("hajen-vinkar", 3, Touch { pointer: [1.08, 0.50], spot: [0.4, 0.4], since: 9.0, alive: 1.0, ..Default::default() }),
+            ("hajen-hoppar", 3, Touch { pointer: [0.6, 0.6], spot: [0.6, 0.6], since: 0.25, alive: 1.0, ..Default::default() }),
+            ("eldflugor-pekare", 4, Touch { pointer: [0.9, 0.35], spot: [0.0, 0.0], since: 9.0, alive: 1.0, ..Default::default() }),
         ] {
             let picture = painters[scene].touched(size, 60.0, 13.0, touch).unwrap();
             assert!(picture != painters[scene].still(size, 60.0, 13.0).unwrap(), "{file} answers the pointer");
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();
         }
+        // Pulling leaves its mark in every scene, and nothing of it is left after a while.
+        for (scene, painter) in painters.iter().enumerate() {
+            let mut touch = Touch { pointer: [0.45, 0.62], since: 9.0, alive: 1.0, ..Default::default() };
+            let mut path: Vec<Touch> = (0..40).map(|i| {
+                let t = i as f32 / 39.0;
+                (touch.before, touch.pointer) = (touch.pointer, [0.45 + 0.85 * t, 0.62 + 0.16 * (t * 6.3).sin()]);
+                touch.hold(true, 1.0 / 30.0);
+                touch
+            }).collect();
+            let without = Touch { held: 0.0, mass: 0.0, ..touch };
+            let small = (480, 270);
+            let rest = painter.touched(small, 60.0, 18.0, without).unwrap();
+            let still = painter.touched(size, 60.0, 18.0, without).unwrap();
+            let picture = painter.pulled(size, 60.0, 18.0, &path).unwrap();
+            save_png(&images, &format!("glimt-drag-{scene}.png"), size.0, size.1, &picture).unwrap();
+            let changed = picture.chunks(4).zip(still.chunks(4)).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 12)).count();
+            assert!(changed > 12_000, "{} is not pulled along: {changed}", SCENES[scene]);
+            path = vec![without; 30 * 10];
+            assert!(painter.pulled(small, 60.0, 18.0, &path).unwrap() == rest, "{} comes to rest", SCENES[scene]);
+        }
         // Bubbles after a click far away from the shark: the upper left part of the picture.
-        let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive }).unwrap();
+        let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive, ..Default::default() }).unwrap();
         let changed = click(1.0).chunks(4).zip(click(0.0).chunks(4)).enumerate().filter(|(i, (a, b))| i % 1600 < 500 && *i < 1600 * 450 && a != b).count();
         assert!(changed > 200, "bubbles: {changed}");
         for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0), ("svart-hal", 6, 22.0), ("neonstad", 7, 22.0), ("regn", 8, 22.0), ("sakura", 9, 18.0), ("paradis", 10, 18.0), ("lava", 11, 18.0), ("snostuga", 12, 18.0), ("krom", 13, 18.0), ("pastell", 14, 18.0), ("kod", 15, 18.0)] {
