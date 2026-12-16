@@ -868,7 +868,7 @@ impl App {
             let round = !rise && (!own || !self.state.square);
             let largest = if rise { RISEN } else if self.state.play == 4 { ICON } else if round { 29.0 } else { LIFTED };
             let wide = ICON + (largest - ICON) * lift.clamp(0.0, 1.0);
-            let away = if round { (ICON - wide) / 2.0 } else { 2.0 * lift } + 26.0 * (lift - 1.0).max(0.0) + if self.state.play == 1 { 11.0 * play.abs() } else { 0.0 };
+            let away = if round { (ICON - wide) / 2.0 } else if self.state.play == 4 { 0.0 } else { 2.0 * lift } + 26.0 * (lift - 1.0).max(0.0) + if self.state.play == 1 { 11.0 * play.abs() } else { 0.0 };
             let still = lift == 0.0 && play == 0.0;
             let place = match (stands, still) {
                 (true, true) => rect(area.right - 4.0 - ICON, (middle - ICON / 2.0).round(), ICON, ICON),

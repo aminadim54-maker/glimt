@@ -313,7 +313,7 @@ fn in_focus(glimt: u32) -> bool {
 
 /// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.
 pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
-    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
+    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
 }
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.

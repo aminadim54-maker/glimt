@@ -232,7 +232,7 @@ impl Mix {
     /// Short dry cracks, as from a fire.
     fn crackle(&mut self, many: usize, seed: usize, gain: f32) {
         for i in 0..many {
-            let (at, pitch, loud) = (chance(i, seed) * SECONDS as f32, 700.0 + 2600.0 * chance(i, seed + 1), chance(i, seed + 2).powi(5));
+            let (at, pitch, loud) = (chance(i, seed) * SECONDS as f32, 700.0 + 2600.0 * chance(i, seed + 1), chance(i, seed + 2).powi(5).min(0.5));
             let mut filter = Filter::default();
             self.add(at, 0.03, 0.2 + 0.6 * chance(i, seed + 3), |t| filter.pass(chance((t * RATE as f32) as usize, seed + i) * 2.0 - 1.0, pitch, 1.4).1 * (-t * 260.0).exp() * gain * (0.10 + loud));
         }

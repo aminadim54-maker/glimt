@@ -1485,7 +1485,12 @@ impl Glimt {
         }
         if self.full_screen && self.app.state.full_dock {
             let dock = self.surface(Kind::Dock).window; // the program in full screen may have put itself on top
-            _ = unsafe { SetWindowPos(dock, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+            unsafe {
+                _ = SetWindowPos(dock, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                if self.app.on_bar {
+                    _ = SetWindowPos(self.bar, Some(dock), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                }
+            }
         }
         if !self.full_screen || self.own_front || self.app.state.full_dock {
             let windows = shell::app_windows();
