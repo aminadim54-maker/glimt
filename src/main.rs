@@ -2243,7 +2243,8 @@ impl Glimt {
                 return self.confirm_removal(apps);
             }
             Action::OtherPrograms => return After::Launch("ms-settings:appsfeatures".into()),
-            Action::ShowParts if self.full_screen => {} // the other parts stay away from a game
+            // Over a game or a maximised window the other parts would take the keyboard from it.
+            Action::ShowParts if self.full_screen || self.free => return self.act(Action::Player),
             Action::ShowParts => return After::ShowParts,
             Action::Peek => {
                 let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target);
