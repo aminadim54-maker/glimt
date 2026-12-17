@@ -243,6 +243,8 @@ pub enum Setting {
     Panels(usize),
     Corners(usize),
     StyleAll,
+    /// The colour and the dock follow the live wallpaper.
+    MatchStyle,
     /// Empties the search field of the settings.
     Find,
     /// Opens or closes the speed, light and colour of the live wallpaper.
@@ -2003,6 +2005,10 @@ impl App {
                 }
                 let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
+                if self.gallery == 0 {
+                    let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
+                    self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
+                }
                 let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
                 self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
                 let (gap, high) = (6.0, 54.0);
@@ -3941,7 +3947,7 @@ mod tests {
         assert_eq!(State::from_worn(&worn).1.and_then(App::still_named), Some(3), "a saved desktop remembers its still");
         for (tab, last, file) in [(page::WALLPAPER, Setting::Wallpaper(SCENES.len()), "glimt-installningar-levande-sist.png"), (page::LOOK, Setting::Look(LOOKS.len() - 1), "glimt-installningar-stil-sist.png")] {
             (app.tab, app.gallery, app.still_now, app.row) = (tab, 0, None, 0);
-            assert_eq!(app.scroll_page(99), tab == page::LOOK, "every live wallpaper fits at once");
+            assert!(app.scroll_page(99), "more than fit at once");
             assert!(draw(&app, &g, Kind::Settings, file).contains(&Action::Set(last)));
         }
         app.row = 0;

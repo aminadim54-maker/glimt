@@ -48,6 +48,36 @@ pub fn beside_dock(menu: [i32; 4], dock: [i32; 4], edge: usize) -> (i32, i32) {
     }
 }
 
+/// The mean of a picture and its most colourful light, from its BGRA pixels.
+pub fn picture_colours(pixels: &[u8]) -> (Rgb, Rgb) {
+    let (mut mean, mut accent, mut weight) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+    let count = (pixels.len() / 4).max(1) as f32;
+    for p in pixels.chunks(4) {
+        let c = [p[2] as f32 / 255.0, p[1] as f32 / 255.0, p[0] as f32 / 255.0];
+        let (most, least) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        let w = (most - least).powi(2) * most + 1e-5;
+        for i in 0..3 {
+            mean[i] += c[i] / count;
+            accent[i] += c[i] * w;
+        }
+        weight += w;
+    }
+    (mean, accent.map(|a| a / weight))
+}
+
+/// How far apart two colours are in their kind, whatever their light.
+pub fn colour_distance(a: Rgb, b: Rgb) -> f32 {
+    let bright = |c: Rgb| c.map(|v| v / c[0].max(c[1]).max(c[2]).max(0.02));
+    let (a, b) = (bright(a), bright(b));
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum()
+}
+
+/// The chosen colour, from 1, that comes nearest to `accent`.
+pub fn nearest_colour(accent: Rgb) -> usize {
+    let away = |i: usize| colour(i).map_or(f32::MAX, |c| colour_distance(c, accent));
+    (1..=COLOURS.len() + MORE.len()).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(1)
+}
+
 /// How warm the screens are at this hour, from 0 to 1: night light off, in the evening or always, and its strength.
 /// The evening comes in over an hour from half past seven, and leaves over an hour from half past six.
 pub fn night_warmth(night: usize, strength: usize, hour: f32) -> f32 {
@@ -390,6 +420,8 @@ pub struct State {
     pub corners: usize,
     /// Start, the settings and the other panels wear the style of the dock.
     pub style_all: bool,
+    /// The colour and the dock follow the live wallpaper when it changes.
+    pub match_style: bool,
     /// The large clock on the desktop: 0 for none, otherwise its style.
     pub clock: usize,
     /// The song shows in the dock while there is one.
@@ -452,7 +484,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, panels: 1, corners: 1, style_all: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, panels: 1, corners: 1, style_all: false, match_style: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -506,6 +538,7 @@ impl State {
                 "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "style_all" => state.style_all = true,
+                "match_style" => state.match_style = true,
                 "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
                 "preset" if state.presets.len() < PRESETS => state.presets.extend(rest.split_once('\t').map(|(name, worn)| (name.into(), worn.into()))),
@@ -652,7 +685,7 @@ impl State {
         for name in &self.locked {
             text += &format!("locked {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (self.style_all, "style_all"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (self.style_all, "style_all"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -834,6 +867,15 @@ mod tests {
         let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
         assert_eq!((changed.night, changed.night_strength), (1, 2));
+        assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
+        // A pink picture with a little grey gets a pink colour, a blue one a blue colour.
+        for (bgra, wanted) in [([180u8, 90, 235, 255], 0), ([235, 120, 40, 255], 2)] {
+            let pixels: Vec<u8> = (0..100).flat_map(|i| if i % 4 == 0 { [90, 90, 90, 255] } else { bgra }).collect();
+            let (_, accent) = picture_colours(&pixels);
+            let chosen = colour(nearest_colour(accent)).unwrap();
+            let strongest = (0..3).max_by(|a, b| chosen[*a].total_cmp(&chosen[*b])).unwrap();
+            assert_eq!(strongest, wanted, "{bgra:?} gave {chosen:?}");
+        }
         assert_eq!([12.0, 20.0, 23.0, 3.0, 7.0, 7.5].map(|hour| night_warmth(1, 2, hour)), [0.0, 0.45, 0.9, 0.9, 0.45, 0.0]);
         assert!(night_warmth(0, 2, 23.0) == 0.0 && night_warmth(2, 0, 12.0) == 0.4);
         assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));

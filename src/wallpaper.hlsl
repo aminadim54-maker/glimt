@@ -2820,6 +2820,53 @@ float3 shadow_(float2 p, float wide) {
     return color;
 }
 
+// ---------- Veck ----------
+
+/// Sheets of dark cloth lying over each other, each with a thin light on its edge.
+float3 folds(float2 p, float wide) {
+    float3 color = float3(0.016, 0.015, 0.034);
+    for (int i = 0; i < 4; i++) {
+        float k = i / 3.0, slow = time * 0.035 + i * 1.3, seed = hash(float2(i, 3));
+        // The edge goes from the top to the bottom in a long S, each its own, and breathes slowly.
+        float y = p.y + 0.04 * sin(slow);
+        float edge = wide * (0.05 + 0.30 * i) - 0.75 + (0.9 + 0.5 * seed) * y + (0.20 + 0.18 * seed) * sin(y * (2.2 + 1.6 * seed) + i * 1.9 + 0.25 * sin(slow * 0.7));
+        float d = p.x - edge;
+        color *= 1 - 0.55 * exp(min(d, 0) * 9) * step(d, 0); // the sheet casts a shadow on the one under it
+        float3 tint = lerp(float3(0.075, 0.066, 0.16), float3(0.17, 0.15, 0.36), k);
+        float light = smoothstep(-0.3, 1.3, y * 0.7 + p.x / wide * 0.6); // from the upper right
+        float3 sheet = tint * (0.18 + 0.82 * exp(-d * 3.2)) * (0.35 + 0.85 * light) + float3(0.10, 0.10, 0.22) * exp(-d * 18) * 0.5;
+        color = lerp(color, sheet, smoothstep(-0.0012, 0.0012, d));
+        color += float3(0.40, 0.40, 0.95) * (exp(-abs(d) * 1100) * 0.75 + exp(-abs(d) * 160) * 0.06) * (0.55 + 0.45 * y);
+    }
+    // The cloth shines where a hand has stroked it.
+    return color * (1 + saturate(flow.z) * 1.4) + float3(0.10, 0.10, 0.26) * saturate(flow.z) * 0.5;
+}
+
+// ---------- Dalen ----------
+
+/// Soft mountains on both sides of a valley, with a warm haze deep in it.
+float3 valley(float2 p, float wide) {
+    float2 sun = float2(wide * 0.64, 0.30);
+    float3 color = lerp(float3(0.60, 0.46, 0.95), float3(0.34, 0.26, 0.78), smoothstep(0.3, 1.0, p.y));
+    float2 glow = (p - sun) * float2(0.7, 1.5);
+    color += float3(1.10, 0.36, 0.42) * exp(-length(glow) * 2.6) * 0.95;
+    for (int i = 0; i < 8; i++) {
+        float k = i / 7.0, x = p.x - wide * (0.52 + 0.04 * sin(i * 2.1));
+        float lean = x < 0 ? 1.15 : 0.85; // the left side is steeper
+        float top = 0.50 - 0.46 * k + (0.25 + 0.60 * k) * pow(abs(x) * lean, 1.2)
+            + (0.06 + 0.12 * k) * (clouds(float2(x * (1.6 + 2.2 * k) + i * 7.3 + time * 0.003 * (1 + k), i * 3.1), 4) - 0.5);
+        float below = top - p.y;
+        float3 far_ = lerp(float3(0.85, 0.42, 0.80), float3(0.72, 0.38, 0.88), saturate(p.x / wide));
+        float3 near = float3(0.11, 0.035, 0.30);
+        float3 rock = lerp(far_, near, pow(k, 0.8));
+        rock += float3(0.95, 0.30, 0.45) * exp(-length(glow) * 3.0) * (1 - k) * 0.9; // the haze lights the far ones
+        rock *= 0.55 + 0.45 * exp(-max(below, 0) * (2 + 5 * k)); // lighter along the ridge
+        color = lerp(color, rock, smoothstep(-0.0015, 0.0015, below));
+    }
+    // A hand through the valley stirs up a warm haze.
+    return color + float3(0.55, 0.22, 0.40) * saturate(flow.z) * 0.6;
+}
+
 // ---------- still pictures: `time` says which one of the family ----------
 
 float3 hex(uint c) {
@@ -2905,12 +2952,24 @@ float3 limb(float2 p, float wide, int n) {
         color += tint * (exp(-off * 34) * 1.25 + exp(-off * 8.5) * 0.30) * spread + tint * exp(-off * 60) * 0.10;
         color += hot * exp(-off * 260) * spread * 2.6;
     } else {
-        float2 map = float2(turn * 7, off * 13);
-        float ground = clouds(map * 1.3 + n * 5, 6);
+        // Places on the ball, so that the land is squeezed towards its edge as on a real planet.
+        float lift = sqrt(max(big * big - r * r, 0)) / big;
+        float2 map = float2(atan2(d.x / big, lift), asin(clamp(d.y / big, -1, 1))) * 9 + n * 5;
+        float ground = clouds(map * 0.6, 6);
         color = float3(0.0012, 0.0016, 0.0035) + tint * exp(off * 17) * spread * 0.42 * (0.45 + 1.1 * ground);
         color += hot * exp(off * 190) * spread * 1.6;
-        float cities = smoothstep(0.66, 0.90, noise(map * 24)) * smoothstep(0.50, 0.66, noise(map * 3.6 + 8));
-        color += float3(1.1, 0.66, 0.28) * cities * 0.40 * smoothstep(0.0, -0.06, off);
+        // Lights of towns: many small points where people live, along coasts and rivers, with a soft glow over the big ones.
+        float land = smoothstep(0.46, 0.54, clouds(map * 0.32 + 11, 5));
+        float people = land * smoothstep(0.36, 0.74, clouds(map * 1.3 + 3, 4));
+        float lights = 0;
+        for (int o = 0; o < 2; o++) {
+            float2 g = map * (14 + 16 * o), cell = floor(g);
+            float h = hash(cell + o * 17), size_ = 0.25 + 0.5 * hash(cell + 5);
+            float2 f = frac(g) - 0.2 - 0.6 * float2(hash(cell + 7), hash(cell + 13));
+            lights += step(1 - people * (0.9 - 0.3 * o), h) * exp(-dot(f, f) / (size_ * size_ * 0.02)) * (0.6 + 0.8 * hash(cell + 23)) * (1 - 0.45 * o);
+        }
+        float near = smoothstep(-0.005, -0.10, off) * (0.35 + 0.65 * lift);
+        color += float3(1.15, 0.68, 0.28) * (lights * 0.75 + people * people * 0.14) * near;
     }
     float2 star = d - float2(sin(at), cos(at)) * big;
     color += hot * (0.0022 / (dot(star, star) + 0.0016) + 0.0020 / (abs(star.y) + 0.006) * exp(-abs(star.x) * 2.6) * 0.35) * 0.9;
@@ -3139,22 +3198,26 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 35
     float3 color = shadow_(p, wide);
 #elif SCENE == 36
-    float3 color = stillRibbons(p, wide, (int)time);
+    float3 color = folds(p, wide);
 #elif SCENE == 37
-    float3 color = mountains(p, wide, (int)time);
+    float3 color = valley(p, wide);
 #elif SCENE == 38
-    float3 color = dunes(p, wide, (int)time);
+    float3 color = stillRibbons(p, wide, (int)time);
 #elif SCENE == 39
-    float3 color = limb(p, wide, (int)time);
+    float3 color = mountains(p, wide, (int)time);
 #elif SCENE == 40
-    float3 color = fluted(p, wide, (int)time);
+    float3 color = dunes(p, wide, (int)time);
 #elif SCENE == 41
-    float3 color = heights(p, wide, (int)time);
+    float3 color = limb(p, wide, (int)time);
 #elif SCENE == 42
-    float3 color = cubes(p, wide, (int)time);
+    float3 color = fluted(p, wide, (int)time);
 #elif SCENE == 43
-    float3 color = paper(p, wide, (int)time);
+    float3 color = heights(p, wide, (int)time);
 #elif SCENE == 44
+    float3 color = cubes(p, wide, (int)time);
+#elif SCENE == 45
+    float3 color = paper(p, wide, (int)time);
+#elif SCENE == 46
     float3 color = balls(p, wide, (int)time);
 #endif
 #if SCENE == 0 || SCENE == 12

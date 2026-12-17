@@ -429,6 +429,8 @@ fn main() -> Result<()> {
             return Ok(());
         }
         OleInitialize(None)?;
+        // The dock answers before other programs even when the computer is busy, as the taskbar of Windows does.
+        _ = windows::Win32::System::Threading::SetPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), windows::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
 
         let folder = data_folder();
         if let Err(error) = std::fs::create_dir_all(&folder) {
@@ -1346,10 +1348,10 @@ impl Glimt {
             }
             let look = &look::LOOKS[self.app.state.look];
             let radius = 14.0 * (1.0 - t);
-            if self.app.state.look == 0 || look.parts == look::Parts::Whole && look.top.a.max(look.bottom.a) > 0.0 {
-                g.mirror(shape, radius, rect(0.0, 0.0, wide / zoom, high / zoom), shown);
-            }
-            if self.app.state.look == 0 { g.bar(shape, radius) } else { look.bar(g, shape) }
+            // A style of loose tiles or of clear glass has nothing to spread, so the bar has Glimt's, or it would not be seen at all.
+            let own = self.app.state.look == 0 || look.parts != look::Parts::Whole || look.top.a.max(look.bottom.a) == 0.0;
+            g.mirror(shape, radius, rect(0.0, 0.0, wide / zoom, high / zoom), shown);
+            if own { g.bar(shape, radius) } else { look.bar(g, shape) }
         });
     }
 
@@ -2794,6 +2796,29 @@ impl Glimt {
     }
 
     /// Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
+    /// A colour, glass and dock style that suit a live wallpaper: its own colour, dark glass on a dark one,
+    /// and one of the three styles nearest to it, so that it is never the same but always fits.
+    fn suiting(&self, scene: usize) -> (usize, usize, usize) {
+        let Ok(picture) = self.g.picture_from_bytes(wallpaper::PICTURES[scene], 48, 27) else { return (0, 1, 0) };
+        let (mean, accent) = logic::picture_colours(&picture.pixels);
+        let light = mean.iter().sum::<f32>() / 3.0;
+        let sheet = |l: &look::Look| if l.top.a.max(l.bottom.a) < 0.1 { [0.1, 0.1, 0.12] } else { [(l.top.r + l.bottom.r) / 2.0, (l.top.g + l.bottom.g) / 2.0, (l.top.b + l.bottom.b) / 2.0] };
+        let mut near: Vec<(f32, usize)> = look::LOOKS.iter().enumerate().map(|(i, l)| {
+            let s = sheet(l);
+            let dark = (s.iter().sum::<f32>() / 3.0 - light).abs();
+            (logic::colour_distance(s, accent).min(logic::colour_distance(s, mean)) + dark * 2.0, i)
+        }).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (logic::nearest_colour(accent), if light < 0.22 { 2 } else { 1 }, near[any(3.min(near.len()))].1)
+    }
+
+    fn wear_suiting(&mut self, scene: usize) {
+        let (colour, glass, look) = self.suiting(scene);
+        for setting in [Setting::Colour(colour), Setting::Glass(glass), Setting::Look(look)] {
+            self.set(setting);
+        }
+    }
+
     fn dress(&mut self, wanted: &str) {
         let (Some(wanted), Some(now)) = (logic::pieces(wanted), logic::pieces(&self.app.state.outfit())) else { return };
         for (i, setting) in [Setting::Wallpaper, Setting::Colour, Setting::Glass, Setting::Look, Setting::Clock].into_iter().enumerate() {
@@ -2867,8 +2892,8 @@ impl Glimt {
             Setting::Surprise => {
                 self.keep_mine();
                 let scene = any(wallpaper::SCENES.len());
-                let look = look::LOOKS[any(look::LOOKS.len())].name;
-                self.dress(&format!("{}|{}|{}|{look}|{}", wallpaper::SCENES[scene], any(logic::COLOURS.len() + 1), any(3), 1 + any(logic::CLOCKS)));
+                let (colour, glass, look) = self.suiting(scene);
+                self.dress(&format!("{}|{colour}|{glass}|{}|{}", wallpaper::SCENES[scene], look::LOOKS[look].name, 1 + any(logic::CLOCKS)));
             }
             Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
             Setting::Picture(i) => return self.picture_files.get(i - 1).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Use(file))),
@@ -2938,6 +2963,12 @@ impl Glimt {
             }
             Setting::Corners(corners) => state.corners = corners,
             Setting::StyleAll => state.style_all ^= true,
+            Setting::MatchStyle => {
+                state.match_style ^= true;
+                if let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper).filter(|_| self.app.state.match_style) {
+                    self.wear_suiting(scene);
+                }
+            }
             Setting::Bin => {
                 state.no_bin ^= true;
                 self.stale(Kind::Dock);
@@ -2979,6 +3010,9 @@ impl Glimt {
                     self.leave_wallpaper(); // the new one starts at once
                 }
                 self.update_wallpaper();
+                if scene > 0 && self.app.state.match_style {
+                    self.wear_suiting(scene - 1);
+                }
                 // The lock screen of Windows shows the same scene, once it has been asked to and the user has stopped looking through them.
                 self.lock_at = (scene > 0 && self.app.lock_back).then(|| Instant::now() + Duration::from_secs(3));
             }
@@ -4258,6 +4292,10 @@ mod tests {
             g.draw();
         }
         assert!(g.app.finding.is_empty() && g.app.tab == view::page::GENERAL && g.app.seen_rows.borrow().len() > 40);
+        g.set(Setting::MatchStyle);
+        g.set(Setting::Wallpaper(8));
+        assert!(g.app.state.colour > 0, "the colour follows the wallpaper");
+        g.set(Setting::MatchStyle);
         g.set(Setting::Wallpaper(3));
         g.set(Setting::Tab(view::page::WALLPAPER));
         g.set(Setting::Gallery(0));

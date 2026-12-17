@@ -444,12 +444,12 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(86 + pentatonic(k)), 0.5, 0.5, 0.08));
             ((0.92, 1.3), 7.0, (900.0, 3600.0, 0.10))
         }
-        "Horisont" | "Dimskog" => {
+        "Horisont" | "Dimskog" | "Dalen" => {
             hits.iter().for_each(|&(at, k)| (0..3).for_each(|n| m.bell(at + 0.11 * n as f32, hertz(69 + pentatonic(k * 2 + n)), 1.3, 0.3 + 0.2 * n as f32, 0.12)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(81 + pentatonic(k)), 0.45, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (250.0, 1500.0, 0.50))
         }
-        "Silke" | "Band" => {
+        "Silke" | "Band" | "Veck" => {
             hits.iter().for_each(|&(at, k)| [50, 57, 62, 66].into_iter().enumerate().for_each(|(n, note)| m.pluck(at + 0.05 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.8, 0.3 + 0.13 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
@@ -1049,6 +1049,31 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.bell(anywhere(i + 200), hertz([76, 78, 83, 85, 88, 90][(some(i, 3) * 5.99) as usize]), 1.0, some(i, 4), 0.045);
             }
             m.room(0.90, 0.9);
+        }
+        // Slow chords that fold into each other, deep and soft.
+        "Veck" => {
+            for (i, chord) in [[36, 55, 60, 63, 67], [32, 51, 56, 60, 63], [39, 55, 58, 63, 67], [34, 53, 58, 62, 65]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.pad(i as f32 * 10.0, 16.0, hertz(note), 0.15 + 0.17 * k as f32, if k == 0 { 0.040 } else { 0.045 });
+                }
+            }
+            m.drone(hertz(24), 71, 0.5, 0.025);
+            m.room(0.92, 0.9);
+        }
+        // Wind through a valley in the evening, and a bird far off.
+        "Dalen" => {
+            m.wide(81, (250.0, 2200.0), 0.35, 0.18);
+            m.noise(82, (90.0, 400.0), 0.6, 0.4, 0.16);
+            for (i, chord) in [[41, 60, 65, 69], [38, 57, 62, 69], [43, 59, 62, 67], [41, 60, 64, 67]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.2 * k as f32, 0.028));
+            }
+            for i in 0..9 {
+                let at = anywhere(i + 400);
+                for n in 0..3 {
+                    m.bell(at + n as f32 * 0.18, hertz([84, 86, 88][n]), 0.4, some(i, 5), 0.025);
+                }
+            }
+            m.room(0.88, 0.7);
         }
         // Rain on asphalt, and a car that passes in the wet.
         "Regnväg" => {
