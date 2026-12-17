@@ -2153,8 +2153,12 @@ float3 roadside(float2 p, float2 far, float wide, float wet) {
         float off = (p.x - far.x) * side;
         if (off < 0.004) continue;
         float z = 0.60 / off, tall = 0.62 * off + 0.010;
-        float edge = far.y + tall * (0.80 + 0.60 * (clouds(float2(log(off) * 5.0 + side * 9, 2), 4) - 0.45) + 0.16 * noise(float2(off * 60, p.y * 60)));
-        color = lerp(color, lerp(float3(0.10, 0.060, 0.065), float3(0.006, 0.010, 0.014), saturate(off * 3.2)), smoothstep(0.006, -0.006, p.y - edge));
+        // Spruces: a point for each tree, the trees as wide as they are near.
+        float u = log(off) * 8 + side * 3.1, seed = hash(float2(floor(u), side));
+        float tip = 1 - abs(frac(u) * 2 - 1), twig = 1 - abs(frac(u * 3 + 0.5) * 2 - 1);
+        float edge = far.y + tall * (0.58 + 0.30 * (clouds(float2(log(off) * 5.0 + side * 9, 2), 4) - 0.45) + (0.12 + 0.10 * seed) * tip + 0.03 * twig
+            + 0.025 * (noise(float2(u * 20, p.y / tall * 40)) - 0.5));
+        color = lerp(color, lerp(float3(0.10, 0.060, 0.065), float3(0.006, 0.010, 0.014), saturate(off * 3.2)), smoothstep(0.0025, -0.0025, p.y - edge));
     }
     float drive = time * 0.22;
     for (int i = 0; i < 16; i++) {
@@ -2215,6 +2219,8 @@ float3 rainroad(float2 p, float wide) {
         float2 in_ = frac(q) - float2(0.5 + 0.6 * (seed - 0.5), 0.5);
         color += step(0.80, seed) * smoothstep(0.10, 0.0, abs(in_.x)) * smoothstep(0.5, 0.1, abs(in_.y)) * float3(0.55, 0.60, 0.75) * (0.11 - 0.025 * r);
     }
+    // Mist lies where the trees meet the ground, so there is no line there.
+    color = lerp(color, float3(0.16, 0.085, 0.075) * (0.35 + 0.65 * exp(-abs(p.x - far.x) * 1.4)), exp(-abs(p.y - far.y) * 22) * 0.55);
     return color + max(ring(p), 0) * float3(0.5, 0.35, 0.25) * 0.5;
 }
 
