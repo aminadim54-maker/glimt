@@ -52,44 +52,31 @@ Rensa alla	Clear all	Alle löschen	Borrar todo
 Avbryt	Cancel	Abbrechen	Cancelar
 Utseende	Look	Aussehen	Aspecto
 Bakgrund	Background	Hintergrund	Fondo
-Avinstallera	Uninstall	Entfernen	Desinstalar
 Avsluta Glimt	Quit Glimt	Glimt beenden	Salir de Glimt
 Språk	Language	Sprache	Idioma
 Färg	Colour	Farbe	Color
-Följ dagens ljus eller välj en egen	Follow the light of the day or pick your own	Dem Tageslicht folgen oder selbst wählen	Sigue la luz del día o elige el tuyo
 Glas	Glass	Glas	Cristal
 Klart	Clear	Klar	Claro
 Normalt	Normal	Normal	Normal
 Mörkt	Dark	Dunkel	Oscuro
-Dockans storlek	Dock size	Größe des Docks	Tamaño del dock
 Liten	Small	Klein	Pequeño
 Normal	Normal	Normal	Normal
 Stor	Large	Groß	Grande
-Dockans plats	Dock position	Position des Docks	Posición del dock
 Mitten	Middle	Mitte	Centro
 Vänster	Left	Links	Izquierda
-Fönster täcker den aldrig	Windows never cover it	Fenster verdecken es nie	Las ventanas nunca lo tapan
-Visa dockan	Show the dock	Dock anzeigen	Mostrar el dock
-Göm	Hide	Verstecken	Ocultar
-Auto	Auto	Auto	Auto
 Alltid	Always	Immer	Siempre
 Animationer	Animations	Animationen	Animaciones
 Mjuka rörelser när appar och paneler öppnas	Smooth movement when apps and panels open	Sanfte Bewegung beim Öffnen	Movimiento suave al abrir apps y paneles
-Sökfält i dockan	Search field in the dock	Suchfeld im Dock	Búsqueda en el dock
-Bakom ikonen du pekar på	Behind the icon you point at	Hinter dem Symbol unter der Maus	Detrás del icono señalado
 Cirkel	Circle	Kreis	Círculo
 Fyrkant	Square	Quadrat	Cuadrado
 Välj appar	Choose apps	Apps auswählen	Elegir apps
 Klicka för att dölja eller visa	Click to hide or show	Klicken zum Aus- oder Einblenden	Haz clic para ocultar o mostrar
-Appar i dockan	Apps in the dock	Apps im Dock	Apps en el dock
-Göm alla för en ren docka. Du når dem från Start	Hide them all for a clean dock. Start still has them	Alle verstecken. Du findest sie in Start	Ocúltalas todas. Siguen en Inicio
 Ikoner på skrivbordet	Icons on the desktop	Symbole auf dem Desktop	Iconos en el escritorio
 Levande bakgrund	Live background	Lebendiger Hintergrund	Fondo animado
 Väntar, ett annat program är igång	Waiting, another program is running	Wartet, ein anderes Programm läuft	En espera, hay otro programa activo
 Norrsken	Aurora	Nordlicht	Aurora
 Horisont	Horizon	Horizont	Horizonte
 Silke	Silk	Seide	Seda
-Hajen	The shark	Der Hai	El tiburón
 Eldflugor	Fireflies	Glühwürmchen	Luciérnagas
 Rymden	Space	Weltall	Espacio
 Svart hål	Black hole	Schwarzes Loch	Agujero negro
@@ -317,7 +304,6 @@ Kunde inte ta bort {}	Could not remove {}	{} ließ sich nicht entfernen	No se pu
 nu	now	jetzt	ahora
 Enhet	Device	Gerät	Dispositivo
 Klicka på ljuset för att hoppa tillbaka	Click the light to jump back	Klick auf das Licht, um zurückzuspringen	Haz clic en la luz para volver atrás
-Dockstil	Dock style	Dock-Stil	Estilo del dock
 När du pekar på en ikon	When you point at an icon	Wenn du auf ein Symbol zeigst	Al señalar un icono
 Växer	Grow	Wächst	Crece
 Studsar	Bounce	Hüpft	Rebota
@@ -325,12 +311,8 @@ Gungar	Swing	Schaukelt	Oscila
 Inget	Nothing	Nichts	Nada
 3D-ikoner	3D icons	3D-Symbole	Iconos 3D
 Tjockare ikoner med ljus och skugga	Thicker icons with light and shade	Dickere Symbole mit Licht und Schatten	Iconos con grosor, luz y sombra
-Dockan i helskärm	Dock in full screen	Dock im Vollbild	Dock a pantalla completa
-Från kant till kant, även över spel och film	From edge to edge, also over games and films	Von Rand zu Rand, auch über Spielen und Filmen	De borde a borde, también sobre juegos y vídeos
 Ljud till bakgrunden	Background sound	Ton zum Hintergrund	Sonido del fondo
 Hörs när skrivbordet är i fokus, tar inget minne annars	Plays while the desktop is in focus, uses no memory otherwise	Nur wenn der Desktop im Fokus ist, sonst ohne Speicher	Suena con el escritorio activo; si no, no usa memoria
-Namn	Name	Name	Nombre
-Senaste	Recent	Zuletzt	Recientes
 Mest använda	Most used	Meistgenutzt	Más usadas
 Klocka	Clock	Uhr	Reloj
 Klocka på skrivbordet	Clock on the desktop	Uhr auf dem Desktop	Reloj en el escritorio
@@ -353,8 +335,6 @@ Hylla	Shelf	Ablage	Estante
 Släpp filerna här	Drop the files here	Dateien hier ablegen	Suelta los archivos aquí
 Töm	Clear	Leeren	Vaciar
 Dra alla	Drag all	Alle ziehen	Arrastrar todo
-Musik i dockan	Music in the dock	Musik im Dock	Música en el dock
-Låten med omslagets färg när något spelas, inte i dockan på sidan	The song in the colour of its cover while it plays, not in the side dock	Das Lied in der Farbe des Covers, nicht im seitlichen Dock	La canción con el color de su portada, no en el dock lateral
 Datorns belastning i ön	Computer load in the island	Auslastung in der Insel	Carga del equipo en la isla
 Processor, grafik och minne medan något täcker skärmen	Processor, graphics and memory while something is in full screen	Prozessor, Grafik und Speicher im Vollbild	Procesador, gráficos y memoria en pantalla completa
 Ordna fönster automatiskt	Arrange windows automatically	Fenster automatisch anordnen	Ordenar ventanas automáticamente
@@ -362,31 +342,13 @@ Fönster delar på skärmen när ett öppnas eller stängs	Windows share the scr
 Höger	Right	Rechts	Derecha
 Nere	Bottom	Unten	Abajo
 Uppe	Top	Oben	Arriba
-Ikoner	Icons	Symbole	Iconos
 Avsluta	Quit	Beenden	Salir
-Färg och glas	Colour and glass	Farbe und Glas	Color y cristal
-Färgen som lyser genom hela Glimt	The colour that shines through all of Glimt	Die Farbe, die durch ganz Glimt leuchtet	El color que brilla en todo Glimt
 Levande som svarar när du rör dem, eller dina egna bilder	Live ones that answer your touch, or your own pictures	Lebendige, die auf Berührung reagieren, oder eigene Bilder	En vivo que responden al tacto, o tus propias imágenes
-Det som hörs från bakgrunden	What you hear from the wallpaper	Was man vom Hintergrund hört	Lo que se oye del fondo
-Plats och storlek	Place and size	Platz und Größe	Lugar y tamaño
-Var dockan ligger och vad som finns i den	Where the dock is and what is in it	Wo das Dock liegt und was darin ist	Dónde está el dock y qué contiene
-Hur dockan ser ut	How the dock looks	Wie das Dock aussieht	Cómo se ve el dock
-Hur ikonerna ser ut och rör sig	How the icons look and move	Wie Symbole aussehen und sich bewegen	Cómo se ven y se mueven los iconos
 På skärmen	On the screen	Auf dem Bildschirm	En la pantalla
-Det lilla fältet längst upp	The small pill at the top	Das kleine Feld ganz oben	La pequeña píldora de arriba
 Klocka och delar	Clock and widgets	Uhr und Widgets	Reloj y widgets
-Det som ligger på skrivbordet	What lies on the desktop	Was auf dem Desktop liegt	Lo que está en el escritorio
 Allmänt	General	Allgemein	General
-Språk och hur Glimt startar	Language and how Glimt starts	Sprache und wie Glimt startet	Idioma y cómo arranca Glimt
-Det Glimt ändrar i Windows	What Glimt changes in Windows	Was Glimt in Windows ändert	Lo que Glimt cambia en Windows
-Det som syns när datorn är låst	What shows while the computer is locked	Was bei gesperrtem Computer zu sehen ist	Lo que se ve con el equipo bloqueado
-Ta bort appar, eller Glimt	Remove apps, or Glimt	Apps oder Glimt entfernen	Quitar apps, o Glimt
 Du kan också dra dockan i en tom plats i den	You can also drag the dock by an empty spot in it	Du kannst das Dock auch an einer leeren Stelle ziehen	También puedes arrastrar el dock por un hueco vacío
 Läge längs kanten	Position along the edge	Lage an der Kante	Posición a lo largo del borde
-Dölj dockans bakgrund	Hide the background of the dock	Hintergrund des Docks ausblenden	Ocultar el fondo del dock
-Bara ikonerna syns	Only the icons show	Nur die Symbole sind zu sehen	Solo se ven los iconos
-Dölj rutorna bakom ikonerna	Hide the tiles behind the icons	Kacheln hinter den Symbolen ausblenden	Ocultar los recuadros tras los iconos
-Tar bort plattorna som vissa dockstilar har	Removes the tiles that some dock styles have	Entfernt die Kacheln mancher Dock-Stile	Quita los recuadros de algunos estilos
 Glimts mus på skrivbordet	Glimt's mouse on the desktop	Glimts Maus auf dem Desktop	El ratón de Glimt en el escritorio
 Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn	Left drag plays with the wallpaper, right drag selects, right click for the menu	Links ziehen spielt, rechts ziehen markiert, Rechtsklick für das Menü	Arrastra izquierdo para jugar, derecho para seleccionar, clic derecho: menú
 Volym	Volume	Lautstärke	Volumen
@@ -397,13 +359,8 @@ Högerklicka på en del för att bara låsa den	Right-click a widget to lock onl
 Lås platsen	Lock its place	Platz sperren	Bloquear su lugar
 Lås upp platsen	Unlock its place	Platz entsperren	Desbloquear su lugar
 Aktivitetsfältet i Windows kommer tillbaka	The Windows taskbar comes back	Die Windows-Taskleiste kommt zurück	Vuelve la barra de tareas de Windows
-Låsskärm	Lock screen	Sperrbildschirm	Pantalla de bloqueo
-Kommer fram när musen är vid kanten	Comes out when the mouse is at the edge	Erscheint, wenn die Maus am Rand ist	Aparece con el ratón en el borde
-Flyttar sig för fönster, musen vid kanten visar den	Moves aside for windows, the mouse at the edge brings it back	Weicht Fenstern aus, Maus am Rand holt es zurück	Deja sitio a las ventanas, el borde lo muestra
 Pausat	Paused	Angehalten	En pausa
-Manet	Jellyfish	Quallen	Medusas
 Planeten	The planet	Der Planet	El planeta
-Fyren	Lighthouse	Leuchtturm	El faro
 Sommaräng	Summer meadow	Sommerwiese	Pradera de verano
 Bläck	Ink	Tinte	Tinta
 Dimskog	Misty forest	Nebelwald	Bosque de niebla
@@ -418,7 +375,6 @@ Dölj skrivbordets ikoner	Hide desktop icons	Desktopsymbole ausblenden	Ocultar i
 Bildskärmens inställningar	Display settings	Anzeigeeinstellungen	Configuración de pantalla
 Fler val från Windows…	More from Windows…	Mehr von Windows…	Más opciones de Windows…
 Levande	Live	Live	En vivo
-Egna	Yours	Eigene	Tuyos
 Egna bilder	Your pictures	Eigene Bilder	Tus imágenes
 Bilder	Pictures	Bilder	Imágenes
 Lägg till…	Add…	Hinzufügen…	Añadir…
@@ -428,10 +384,8 @@ Dina bilder hamnar här	Your pictures end up here	Deine Bilder erscheinen hier	T
 Windows kunde inte använda {} av bilderna	Windows could not use {} of the pictures	Windows konnte {} der Bilder nicht verwenden	Windows no pudo usar {} de las imágenes
 Arbetar…	Working…	Arbeitet…	Trabajando…
 Blomma	Flower	Blume	Flor
-Färdiga	Ready	Fertige	Listos
 Spara det jag har nu	Save what I have now	Jetzigen speichern	Guardar el actual
 Mitt skrivbord	My desktop	Mein Desktop	Mi escritorio
-Hela utseendet med ett klick	The whole look with one click	Das ganze Aussehen mit einem Klick	Todo el aspecto con un clic
 Ta bort {}?	Remove {}?	{} entfernen?	¿Quitar {}?
 Ditt sparade skrivbord försvinner. Det du har framme nu ändras inte.	Your saved desktop disappears. What you see now stays the same.	Dein gespeicherter Desktop verschwindet. Was du jetzt siehst, bleibt.	Tu escritorio guardado desaparece. Lo que ves ahora no cambia.
 Bakgrund, färg, docka, klocka och widgetar sparas tillsammans, och ett klick tar fram dem igen.	Background, colour, dock, clock and widgets are saved together, and one click brings them back.	Hintergrund, Farbe, Dock, Uhr und Widgets werden zusammen gespeichert, und ein Klick holt sie zurück.	Fondo, color, dock, reloj y widgets se guardan juntos, y un clic los trae de vuelta.
@@ -458,8 +412,6 @@ Världsklocka	World clock	Weltuhr	Reloj mundial
 Året	The year	Das Jahr	El año
 Fotoram	Photo frame	Bilderrahmen	Marco de fotos
 Widgetar	Widgets	Widgets	Widgets
-Den stora klockan på skrivbordet	The large clock on the desktop	Die große Uhr auf dem Desktop	El reloj grande del escritorio
-Levande som svarar när du rör dem, stilla, eller dina egna	Live ones that answer your touch, stills, or your own	Lebendige, die reagieren, stille oder deine eigenen	Animados que responden, fijos o los tuyos
 Stilla	Still	Still	Fijos
 Stilla bakgrund	Still wallpaper	Stiller Hintergrund	Fondo fijo
 Målas i din skärms storlek. Drar ingen ström	Painted in the size of your screen. Uses no power	In der Größe deines Bildschirms gemalt. Braucht keinen Strom	Pintado al tamaño de tu pantalla. No gasta energía
@@ -524,8 +476,6 @@ Inget än idag	Nothing yet today	Heute noch nichts	Nada todavía hoy
 Mäter…	Measuring…	Misst…	Midiendo…
 CPU   RAM	CPU   RAM	CPU   RAM	CPU   RAM
 Papperskorg	Recycle bin	Papierkorb	Papelera
-Papperskorg i dockan	Recycle bin in the dock	Papierkorb im Dock	Papelera en el dock
-Högerklicka för att tömma den	Right-click to empty it	Rechtsklick leert ihn	Clic derecho para vaciarla
 Töm papperskorgen	Empty the recycle bin	Papierkorb leeren	Vaciar la papelera
 Öppna papperskorgen	Open the recycle bin	Papierkorb öffnen	Abrir la papelera
 Timer {} min	Timer {} min	Timer {} Min.	Temporizador {} min
@@ -537,42 +487,25 @@ Fem minuter, sedan säger jag till	Five minutes, then I will tell you	Fünf Minu
 Pausen är slut	The break is over	Die Pause ist vorbei	Se acabó el descanso
 Dags att köra igen	Time to go again	Weiter geht's	Hora de seguir
 Timer	Timer	Timer	Temporizador
-Alla	All	Alle	Todas
 Internet	Internet	Internet	Internet
-Kreativt	Creative	Kreativ	Creativas
-Kontor	Office	Büro	Oficina
-Verktyg	Tools	Werkzeuge	Herramientas
 Övrigt	Other	Sonstiges	Otras
-Media	Media	Medien	Multimedia
-Avancerat	Advanced	Erweitert	Avanzado
-Fler färger, storlek, hörn och fart	More colours, size, corners and speed	Mehr Farben, Größe, Ecken und Tempo	Más colores, tamaño, esquinas y velocidad
 Pulserar	Pulse	Pulsieren	Latido
 Skakar	Shake	Wackeln	Temblor
 Snurrar	Spin	Drehen	Giro
 Gelé	Jelly	Wackelpudding	Gelatina
 Klicka för att se alla och prova dem	Click to see them all and try them	Klicke, um alle zu sehen und auszuprobieren	Haz clic para verlas todas y probarlas
-Fler färger, och dockans stil på allt	More colours, and the dock's style on everything	Mehr Farben und der Stil des Docks überall	Más colores y el estilo del dock en todo
-Storlek och hörn	Size and corners	Größe und Ecken	Tamaño y esquinas
-Start, inställningarna och panelerna	Start, the settings and the panels	Start, die Einstellungen und die Panels	Inicio, la configuración y los paneles
-Rörelse	Motion	Bewegung	Movimiento
-Hur fort allt rör sig	How fast everything moves	Wie schnell sich alles bewegt	Qué tan rápido se mueve todo
 Fler färger	More colours	Mehr Farben	Más colores
-Dockans stil på allt	The dock's style everywhere	Stil des Docks überall	Estilo del dock en todo
-Start, inställningarna och panelerna ser ut som dockan	Start, the settings and the panels look like the dock	Start, Einstellungen und Panels sehen aus wie das Dock	Inicio, la configuración y los paneles se ven como el dock
 Panelernas storlek	Panel size	Größe der Panels	Tamaño de los paneles
 Start, inställningarna och de andra panelerna	Start, the settings and the other panels	Start, die Einstellungen und die anderen Panels	Inicio, la configuración y los demás paneles
 Mindre	Smaller	Kleiner	Más pequeño
 Större	Larger	Größer	Más grande
 Hörn	Corners	Ecken	Esquinas
 Raka	Sharp	Eckig	Rectas
-Mjuka	Soft	Weich	Suaves
-Runda	Round	Rund	Redondas
 Animationernas fart	Animation speed	Animationstempo	Velocidad de las animaciones
 Dockan, panelerna och allt annat som rör sig	The dock, the panels and everything else that moves	Das Dock, die Panels und alles andere, was sich bewegt	El dock, los paneles y todo lo demás que se mueve
 Snabb	Quick	Schnell	Rápida
 Högerklicka på en app för att lägga den i dockan	Right-click an app to put it in the dock	Rechtsklick auf eine App legt sie ins Dock	Clic derecho en una app para ponerla en el dock
 Lägg {} i dockan	Put {} in the dock	{} ins Dock legen	Poner {} en el dock
-Färger	Colours	Farben	Colores
 Bara Glimts notiser	Only Glimt's notifications	Nur Glimts Benachrichtigungen	Solo las notificaciones de Glimt
 Slå på Stör ej i Windows, så visas notiserna bara här i ön	Turn on Do not disturb in Windows, and the notifications show only here in the island	Schalte Nicht stören in Windows ein, dann erscheinen die Benachrichtigungen nur hier auf der Insel	Activa No molestar en Windows y las notificaciones solo aparecen aquí en la isla
 Stör ej…	Do not disturb…	Nicht stören…	No molestar…
@@ -623,7 +556,121 @@ Studs	Bounce	Federn	Rebote
 Våg	Wave	Welle	Onda
 Svävar	Float	Heben	Flotar
 När du klickar i dockan	When you click in the dock	Beim Klick ins Dock	Al hacer clic en el dock
-Docka från kant till kant	Dock from edge to edge	Dock von Rand zu Rand	Dock de borde a borde
-Apparna till vänster eller i mitten, sök och knapparna till höger	Apps at the left or in the middle, search and buttons at the right	Apps links oder in der Mitte, Suche und Tasten rechts	Apps a la izquierda o en el centro, búsqueda y botones a la derecha
 Tangentbord	Keyboard	Tastatur	Teclado
 Lägg till fler språk i Windows	Add more languages in Windows	Weitere Sprachen in Windows hinzufügen	Añade más idiomas en Windows
+Som Windows	Like Windows	Wie Windows	Como Windows
+Enkelt	Minimal	Schlicht	Minimalista
+Rutor	Tiles	Kacheln	Mosaicos
+Djup	With depth	Mit Tiefe	Con profundidad
+Djärvt	Bold	Auffällig	Llamativo
+Form och plats	Layout	Form und Platz	Forma y lugar
+Hörn och rörelse	Corners and motion	Ecken und Bewegung	Esquinas y movimiento
+Form	Shape	Form	Forma
+Svävande	Floating dock	Schwebend	Flotante
+Bara så bred som den behöver	Only as wide as it needs to be	Nur so breit wie nötig	Solo tan ancho como necesita
+Aktivitetsfält	Taskbar	Taskleiste	Barra de tareas
+Hela kanten, apparna till vänster	Full width, apps on the left	Ganze Breite, Apps links	Todo el ancho, apps a la izquierda
+Aktivitetsfält, mitten	Taskbar, centred	Taskleiste, mittig	Barra, centrada
+Hela kanten, apparna i mitten	Full width, apps in the middle	Ganze Breite, Apps in der Mitte	Todo el ancho, apps en el centro
+När en app är öppen	When an app is open	Wenn eine App offen ist	Cuando hay una aplicación abierta
+Syns alltid	Always visible	Immer sichtbar	Siempre visible
+Som aktivitetsfältet i Windows	Like the taskbar of Windows	Wie die Taskleiste von Windows	Como la barra de Windows
+Viker undan	Makes room	Macht Platz	Hace sitio
+Göms när en app behöver platsen	Hides when an app needs the space	Weicht, wenn eine App Platz braucht	Se oculta si una app necesita el sitio
+Gömd	Hidden	Versteckt	Oculto
+Peka vid kanten så kommer den	Point at the edge to show it	Zeige auf den Rand, dann kommt es	Apunta al borde para verlo
+Sida av skärmen	Side of the screen	Seite des Bildschirms	Lado de la pantalla
+Storlek	Size	Größe	Tamaño
+Syns också i helskärm	Also show in full screen	Auch im Vollbild zeigen	Ver también en pantalla completa
+Även över spel och film	Over games and films too	Auch über Spielen und Filmen	También sobre juegos y películas
+Visa i dockan	Show in the dock	Im Dock zeigen	Mostrar en el dock
+Sökfält, musik, papperskorg och appar	Search, music, recycle bin and apps	Suche, Musik, Papierkorb und Apps	Búsqueda, música, papelera y aplicaciones
+Appar	Apps	Apps	Apps
+Bakom ikonerna	Behind the icons	Hinter den Symbolen	Detrás de los iconos
+Stilens	Style	Stil	Estilo
+Det som hör till dockstilen	What belongs to the dock style	Was zum Stil des Docks gehört	Lo propio del estilo del dock
+En cirkel där du pekar	A circle where you point	Ein Kreis, wo du hinzeigst	Un círculo donde apuntas
+En fyrkant där du pekar	A square where you point	Ein Quadrat, wo du hinzeigst	Un cuadrado donde apuntas
+Ingenting alls	Nothing at all	Gar nichts	Nada en absoluto
+Raka hörn är helt räta i alla paneler, menyer och widgetar	Sharp is true right angles in every panel, menu and widget	Eckig heißt rechte Winkel in allen Fenstern, Menüs und Widgets	Rectas son ángulos rectos en paneles, menús y widgets
+Samma stil överallt	Same style everywhere	Überall derselbe Stil	El mismo estilo en todo
+Start, inställningarna, menyer och widgetar ser ut som dockan	Start, the settings, menus and widgets look like the dock	Start, Einstellungen, Menüs und Widgets sehen aus wie das Dock	Inicio, ajustes, menús y widgets se ven como el dock
+Vit eller stilens egen först, dagens ljus sist	White or the style's own first, the light of the day last	Zuerst Weiß oder die des Stils, zuletzt das Tageslicht	Primero blanco o el del estilo, al final la luz del día
+Rundare	Rounder	Runder	Más redondas
+Hem	Home	Start	Inicio
+Börja här	Start here	Hier anfangen	Empieza aquí
+Form, stil och ikoner	Shape, style and icons	Form, Stil und Symbole	Forma, estilo e iconos
+Stil	Style	Stil	Estilo
+Ikoner	Icons	Symbole	Iconos
+Färger och hörn	Colours and corners	Farben und Ecken	Colores y esquinas
+Färger	Colours	Farben	Colores
+Mina skrivbord	My desktops	Meine Desktops	Mis escritorios
+Bilder och ljud	Pictures and sound	Bilder und Ton	Imágenes y sonido
+Ön, klocka och widgetar	Island, clock, widgets	Insel, Uhr, Widgets	Isla, reloj y widgets
+Språk, start och Windows	Language and Windows	Sprache und Windows	Idioma y Windows
+Ångra	Undo	Rückgängig	Deshacer
+Återställ sidan	Reset this page	Seite zurücksetzen	Restablecer página
+Dockans form	Dock shape	Form des Docks	Forma del dock
+Mer om dockan	More for the dock	Mehr zum Dock	Más del dock
+Dockans stil	Dock style	Stil des Docks	Estilo del dock
+Alla {} stilar	All {} styles	Alle {} Stile	Los {} estilos
+Alla bakgrunder	All backgrounds	Alle Hintergründe	Todos los fondos
+Dockan är gömd tills du pekar vid kanten	The dock hides until you point at the edge	Das Dock ist versteckt, bis du auf den Rand zeigst	El dock se oculta hasta que apuntas al borde
+Dockan göms när en app behöver platsen	The dock hides when an app needs the space	Das Dock weicht, wenn eine App Platz braucht	El dock se oculta si una app necesita el sitio
+Dockan syns alltid, som i Windows	The dock always shows, like in Windows	Das Dock ist immer da, wie in Windows	El dock siempre se ve, como en Windows
+Byt allt på en gång	Change everything at once	Alles auf einmal ändern	Cambiar todo a la vez
+Bakgrund, färg och dockstil som passar ihop	Background, colour and dock style that fit	Hintergrund, Farbe und Stil, die passen	Fondo, color y estilo que combinan
+Välj…	Choose…	Wählen…	Elegir…
+Rutorna bakom ikonerna är dolda, så hela stilen syns inte	The tiles behind the icons are hidden, so you miss a part of this style	Die Kacheln hinter den Symbolen sind aus, der Stil ist nicht ganz zu sehen	Los mosaicos tras los iconos están ocultos y falta parte del estilo
+Visa dem	Show them	Zeigen	Mostrarlos
+Din egen färg ersätter den som hör till stilen	Your own colour replaces the one that belongs to this style	Deine Farbe ersetzt die des Stils	Tu color sustituye al propio del estilo
+Använd stilens	Use the style's	Die des Stils	Usar el del estilo
+Start och inställningarna har ett annat utseende än dockan	Start and the settings look different from the dock	Start und Einstellungen sehen anders aus als das Dock	Inicio y los ajustes no se parecen al dock
+Gör lika	Make them match	Angleichen	Igualarlos
+Var den svävande dockan ligger	Where the floating dock lies	Wo das schwebende Dock liegt	Dónde está el dock flotante
+Hur stor dockan och dess ikoner är	How large the dock and its icons are	Wie groß Dock und Symbole sind	Lo grandes que son el dock y sus iconos
+Används på knappar, markeringar och ljus	Used for buttons, marks and light	Für Knöpfe, Markierungen und Licht	Para botones, marcas y luz
+Hur mycket du ser igenom panelerna	How much you can see through the panels	Wie durchsichtig die Fenster sind	Cuánto se ve a través de los paneles
+Hur dockan svarar	How the dock answers	Wie das Dock antwortet	Cómo responde el dock
+Papperskorgen och allt annat som ligger där	The recycle bin and everything else that is there	Der Papierkorb und alles andere dort	La papelera y todo lo demás que hay ahí
+Meddelanden från appar visas en stund där uppe	Messages from apps show up there for a moment	Nachrichten von Apps erscheinen dort kurz	Los avisos de las apps aparecen ahí un momento
+Bara för bakgrundens ljud	Only for the sound of the background	Nur für den Ton des Hintergrunds	Solo para el sonido del fondo
+Hur ljus bakgrunden är	How bright the background is	Wie hell der Hintergrund ist	Lo claro que es el fondo
+Rör sig och svarar när du drar i den	Moves, and answers when you pull it	Bewegt sich und antwortet, wenn du ziehst	Se mueve y responde cuando tiras de él
+Bläddra	Browse	Stöbern	Explorar
+Beteende	Behaviour	Verhalten	Comportamiento
+Alla	All	Alle	Todos
+Natur	Nature	Natur	Naturaleza
+Stad och neon	City and neon	Stadt und Neon	Ciudad y neón
+Abstrakt	Abstract	Abstrakt	Abstracto
+Motiv	Objects	Motive	Motivos
+Pixlar	Pixels	Pixel	Píxeles
+Bergskedjor	Mountain ranges	Bergketten	Cordilleras
+Dyner	Dunes	Dünen	Dunas
+Planetens kant	Edge of a planet	Rand eines Planeten	Borde de un planeta
+Räfflat glas	Fluted glass	Riffelglas	Vidrio acanalado
+Höjdkurvor	Contour lines	Höhenlinien	Curvas de nivel
+Kuber	Cubes	Würfel	Cubos
+Papperslager	Layers of paper	Papierschichten	Capas de papel
+Kulor	Spheres	Kugeln	Esferas
+Mjuka färger	Soft colours	Sanfte Farben	Colores suaves
+Bergssjö	Mountain lake	Bergsee	Lago de montaña
+Ovan molnen	Above the clouds	Über den Wolken	Sobre las nubes
+Draperier	Drapes	Draperien	Cortinajes
+Kronblad	Petals	Blütenblätter	Pétalos
+Strålar	Rays	Strahlen	Rayos
+Mjuka kullar	Soft hills	Sanfte Hügel	Colinas suaves
+Glasvågor	Glass waves	Glaswellen	Olas de vidrio
+Färgvågor	Waves of colour	Farbwellen	Olas de color
+Pixelsjö	Pixel lake	Pixelsee	Lago de píxeles
+Pixelstad	Pixel city	Pixelstadt	Ciudad de píxeles
+Pixelhav	Pixel sea	Pixelmeer	Mar de píxeles
+Pixelrymd	Pixel space	Pixelweltall	Espacio de píxeles
+Pixelvinter	Pixel winter	Pixelwinter	Invierno de píxeles
+Pixelfall	Pixel waterfall	Pixelwasserfall	Cascada de píxeles
+Din egen bild	Your own picture	Dein eigenes Bild	Tu propia imagen
+En stilla bild i din skärms storlek. Drar ingen ström	A still picture in the size of your screen. Uses no power	Ein stilles Bild in der Größe deines Bildschirms. Braucht keinen Strom	Una imagen fija del tamaño de tu pantalla. No gasta energía
+Välj en av bakgrunderna här nedanför	Choose one of the wallpapers below	Wähle einen der Hintergründe unten	Elige uno de los fondos de abajo
+Sluta visa	Turn off	Ausschalten	Desactivar
+Klicka för att använda den	Click to use it	Klicke, um ihn zu benutzen	Haz clic para usarlo
+Klicka för att använda den. Finns i {} färger	Click to use it. Comes in {} colours	Klicke, um ihn zu benutzen. Gibt es in {} Farben	Haz clic para usarlo. Disponible en {} colores

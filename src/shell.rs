@@ -14,7 +14,6 @@ use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_Ta
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -424,34 +423,6 @@ fn owned(text: PWSTR) -> String {
 
 // ---------- programs to search ----------
 
-/// When Windows last saw each program start and how many times it has been in front, by its address in the Start menu.
-pub fn usage() -> HashMap<String, (u64, u32)> {
-    const PROGRAMS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count");
-    let mut found = HashMap::new();
-    unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PROGRAMS, None, KEY_READ, &mut key).is_err() {
-            return found;
-        }
-        for i in 0.. {
-            let (mut name, mut data) = ([0u16; 1024], [0u8; 128]);
-            let (mut length, mut size) = (name.len() as u32, data.len() as u32);
-            let result = RegEnumValueW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut length, None, None, Some(data.as_mut_ptr()), Some(&mut size));
-            if result != ERROR_SUCCESS && result != ERROR_MORE_DATA {
-                break;
-            }
-            if result == ERROR_SUCCESS && size >= 68 {
-                // Windows writes the names with every letter moved thirteen steps.
-                let name: String = String::from_utf16_lossy(&name[..length as usize]).chars().map(|c| if c.is_ascii_alphabetic() { let first = if c.is_ascii_uppercase() { b'A' } else { b'a' }; ((c as u8 - first + 13) % 26 + first) as char } else { c }).collect();
-                let (times, time) = (u32::from_le_bytes(data[8..12].try_into().unwrap()), u64::from_le_bytes(data[60..68].try_into().unwrap()));
-                found.insert(name.to_lowercase(), (time / 10_000_000, times));
-            }
-        }
-        _ = RegCloseKey(key);
-    }
-    found
-}
-
 /// Name and address of everything in the Start menu, Store apps included.
 pub fn all_programs() -> Result<Vec<(String, String)>> {
     unsafe {
@@ -725,6 +696,11 @@ fn on_main_screen(window: HWND) -> bool {
     unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
 }
 
+/// Whether a window fills the main screen as far as it may.
+pub fn is_maximised(window: HWND) -> bool {
+    unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && IsZoomed(window).as_bool() && on_main_screen(window) }
+}
+
 /// Whether the visible part of a window reaches into an area of the screen.
 pub fn reaches(window: HWND, area: &RECT) -> bool {
     let mut r = RECT::default();
@@ -976,23 +952,6 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let now = processes(true);
         assert!(tree.iter().all(|p| !now.iter().any(|q| q.0 .0 == p.0 && q.2 == all.iter().find(|a| a.0 .0 == p.0).unwrap().2)), "all of it ended");
-    }
-
-    /// The groups that the programs on this computer get in Start.
-    #[test]
-    #[ignore]
-    fn real_programs_get_groups() {
-        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let mut all: Vec<(usize, String)> = all_programs().unwrap().into_iter().map(|(name, target)| (crate::logic::group_of(&name, &target), name)).collect();
-        all.sort();
-        for group in 1..crate::logic::GROUPS.len() {
-            let names: Vec<&str> = all.iter().filter(|p| p.0 == group).map(|p| p.1.as_str()).collect();
-            println!("{} ({}): {}", crate::logic::GROUPS[group], names.len(), names.join(", "));
-        }
-        let store: Vec<String> = all_programs().unwrap().into_iter().map(|p| p.1).filter(|t| t.starts_with("shell:")).collect();
-        for target in store.iter().filter(|t| t.matches('\\').count() > 1) {
-            println!("{target}: {:?}", crate::trust::check(target));
-        }
     }
 
     /// Opens Notepad for a moment, to see that Explorer started it.

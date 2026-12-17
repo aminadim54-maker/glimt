@@ -24,16 +24,69 @@ use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
 use crate::{sound, sys};
 
-pub const SCENES: [&str; 46] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Manet", "Planeten", "Fyren", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor"];
+pub const SCENES: [&str; 48] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall"];
+/// Desktops saved with a wallpaper that Glimt no longer has get the first one instead.
+pub fn still_here(name: &str) -> &str {
+    if matches!(name, "Hajen" | "Manet" | "Fyren") { SCENES[0] } else { name }
+}
+
 /// How many pictures each family of stills has. Their shaders come after the scenes. Only add at the end, because saved desktops know them by number.
-pub const STILLS: [usize; 12] = [6, 8, 4, 6, 5, 5, 4, 5, 5, 8, 6, 6];
+/// Cloth, petals, light, hills, glass and waves were added last, and are shown first.
+pub const STILLS: [usize; 19] = [6, 8, 4, 6, 5, 5, 4, 5, 5, 8, 6, 6, 5, 5, 5, 4, 5, 5, 8];
+const NEWEST: usize = 12;
+/// What each family is called.
+pub const FAMILIES: [&str; STILLS.len()] = ["Band", "Bergskedjor", "Dyner", "Planetens kant", "Räfflat glas", "Höjdkurvor", "Kuber", "Papperslager", "Kulor", "Mjuka färger", "Bergssjö", "Ovan molnen", "Draperier", "Kronblad", "Strålar", "Mjuka kullar", "Glasvågor", "Färgvågor", "Pixelsjö"];
+/// The kinds of wallpapers to choose between in the settings. The first one is for all of them.
+pub const KINDS: [&str; 7] = ["Alla", "Natur", "Stad och neon", "Rymden", "Abstrakt", "Motiv", "Pixlar"];
+
+/// One wallpaper in the settings: a scene, or a family of stills with all its colours.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Motif {
+    Live(usize),
+    Still(usize),
+}
+
+impl Motif {
+    pub fn name(self) -> &'static str {
+        match self {
+            Motif::Live(scene) => SCENES[scene],
+            Motif::Still(family) => FAMILIES[family],
+        }
+    }
+
+    /// Its place in `KINDS`.
+    pub fn kind(self) -> usize {
+        match self {
+            Motif::Live(scene) => match SCENES[scene] {
+                "Neonstad" | "Regn" | "Regnväg" | "Stad från ovan" | "Solnedgång" => 2,
+                "Rymden" | "Svart hål" | "Planeten" | "Rymdfönster" => 3,
+                "Silke" | "Krom" | "Pastell" | "Bläck" | "Band" | "Flytande guld" | "Splittrad ring" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" => 4,
+                "Kod" | "Ögat" | "Blomman" | "Glastangenter" | "Svärdet" | "Skuggan" => 5,
+                name if name.starts_with("Pixel") => 6,
+                _ => 1,
+            },
+            Motif::Still(1 | 2 | 10 | 11) => 1,
+            Motif::Still(3) => 3,
+            Motif::Still(18) => 6,
+            Motif::Still(_) => 4,
+        }
+    }
+}
+
+/// Every wallpaper of one kind, or all of them, with those that belong together beside each other.
+pub fn motifs(kind: usize) -> Vec<Motif> {
+    let mut all: Vec<Motif> = (0..SCENES.len()).map(Motif::Live).chain((0..STILLS.len()).map(Motif::Still)).filter(|motif| kind == 0 || motif.kind() == kind).collect();
+    all.sort_by_key(|motif| motif.kind());
+    all
+}
+
 /// All of them side by side, `SHEET` in a row, in the order of `stills`.
 pub const STILL_SHEET: &[u8] = include_bytes!("../bilder/stilla.jpg");
 pub const SHEET: usize = 8;
 /// The size of `STILL_SHEET`, half of what `tests::look` draws.
-pub const SHEET_SIZE: (u32, u32) = (1920, 1215);
+pub const SHEET_SIZE: (u32, u32) = (1920, 1890);
 /// Small pictures of them for the settings.
-pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/manet.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/fyren.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg"), include_bytes!("../bilder/veck.jpg"), include_bytes!("../bilder/dalen.jpg"), include_bytes!("../bilder/pappersvagor.jpg"), include_bytes!("../bilder/pixeltradgard.jpg"), include_bytes!("../bilder/djungel.jpg"), include_bytes!("../bilder/impasto.jpg"), include_bytes!("../bilder/hostdal.jpg"), include_bytes!("../bilder/solnedgang.jpg"), include_bytes!("../bilder/toppar.jpg"), include_bytes!("../bilder/glaskulor.jpg")];
+pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg"), include_bytes!("../bilder/veck.jpg"), include_bytes!("../bilder/dalen.jpg"), include_bytes!("../bilder/pappersvagor.jpg"), include_bytes!("../bilder/pixeltradgard.jpg"), include_bytes!("../bilder/djungel.jpg"), include_bytes!("../bilder/impasto.jpg"), include_bytes!("../bilder/hostdal.jpg"), include_bytes!("../bilder/solnedgang.jpg"), include_bytes!("../bilder/toppar.jpg"), include_bytes!("../bilder/glaskulor.jpg"), include_bytes!("../bilder/pixelstad.jpg"), include_bytes!("../bilder/pixelhav.jpg"), include_bytes!("../bilder/pixelrymd.jpg"), include_bytes!("../bilder/pixelvinter.jpg"), include_bytes!("../bilder/pixelfall.jpg")];
 const FRAME: Duration = Duration::from_millis(33);
 /// While the pointer moves over the desktop.
 const QUICK: Duration = Duration::from_millis(16);
@@ -283,7 +336,8 @@ pub fn save_picture(scene: usize, file: &str) -> Result<()> {
 
 /// Family and number of every still, mixed so that neighbours differ.
 pub fn stills() -> Vec<(usize, usize)> {
-    (0..8).flat_map(|n| STILLS.iter().enumerate().filter(move |(_, many)| n < **many).map(move |(family, _)| (family, n))).collect()
+    let of = |families: std::ops::Range<usize>| (0..8).flat_map(move |n| families.clone().filter(move |family| n < STILLS[*family]).map(move |family| (family, n)));
+    of(NEWEST..STILLS.len()).chain(of(0..NEWEST)).collect()
 }
 
 /// Writes a still that fills the main screen.
@@ -442,9 +496,9 @@ fn in_focus(glimt: u32) -> bool {
     process == glimt || is_desktop(front)
 }
 
-/// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.
+/// Two thirds is enough for soft pictures and more than halves the graphics memory. Others have outlines.
 pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
-    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Fyren" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman" | "Glastangenter" | "Stad från ovan" | "Bladverk" | "Rymdfönster" | "Röd skog" | "Drömträdet" | "Band" | "Splittrad ring" | "Svärdet") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
+    if matches!(SCENES[scene], "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman" | "Glastangenter" | "Stad från ovan" | "Bladverk" | "Rymdfönster" | "Röd skog" | "Drömträdet" | "Band" | "Splittrad ring" | "Svärdet" | "Pixelträdgård" | "Pixelstad" | "Pixelhav" | "Pixelrymd" | "Pixelvinter" | "Pixelfall") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
 }
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
@@ -605,6 +659,37 @@ mod tests {
         }
     }
 
+    /// How long the graphics card needs for a picture of every live wallpaper on a large screen.
+    #[test]
+    #[ignore = "only for looking at"]
+    fn how_heavy() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        for scene in 0..SCENES.len() {
+            let painter = Painter::new(scene).unwrap();
+            let size = sharpness((2560, 1440), scene);
+            let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+            let small = D3D11_TEXTURE2D_DESC { Width: 1, Height: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
+            let (mut onto, mut dot) = (None, None);
+            unsafe {
+                painter.device.CreateTexture2D(&about, None, Some(&mut onto)).unwrap();
+                painter.device.CreateTexture2D(&small, None, Some(&mut dot)).unwrap();
+            }
+            let (onto, dot): (ID3D11Texture2D, ID3D11Texture2D) = (onto.unwrap(), dot.unwrap());
+            // One dot is fetched at the end, so that every picture has to be ready.
+            let draw = |many: usize| unsafe {
+                (0..many).for_each(|i| painter.paint(&onto, size, 60.0 + i as f32, 18.0, (Touch { alive: 1.0, ..Default::default() }, 0.03), [1.0, 0.0, 0.0, 0.0]).unwrap());
+                painter.context.CopySubresourceRegion(&dot, 0, 0, 0, 0, &onto, 0, Some(&D3D11_BOX { right: 1, bottom: 1, back: 1, ..Default::default() }));
+                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                painter.context.Map(&dot, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+                painter.context.Unmap(&dot, 0);
+            };
+            draw(5);
+            let began = Instant::now();
+            draw(40);
+            println!("{:>6.2} ms {scene} {}", began.elapsed().as_secs_f32() * 25.0, SCENES[scene]);
+        }
+    }
+
     /// Darker is darker, and a turn of the colours changes them but not the light much.
     #[test]
     fn the_user_turns_the_colours_and_the_light() {
@@ -693,9 +778,7 @@ mod tests {
         let images = Gfx::new().unwrap().images;
         let size = (1600, 900);
         for (file, scene, touch) in [
-            ("hajen-vinkar", 3, Touch { pointer: [1.08, 0.50], spot: [0.4, 0.4], since: 9.0, alive: 1.0, ..Default::default() }),
-            ("hajen-hoppar", 3, Touch { pointer: [0.6, 0.6], spot: [0.6, 0.6], since: 0.25, alive: 1.0, ..Default::default() }),
-            ("eldflugor-pekare", 4, Touch { pointer: [0.9, 0.35], spot: [0.0, 0.0], since: 9.0, alive: 1.0, ..Default::default() }),
+            ("eldflugor-pekare", 3, Touch { pointer: [0.9, 0.35], spot: [0.0, 0.0], since: 9.0, alive: 1.0, ..Default::default() }),
         ] {
             let picture = painters[scene].touched(size, 60.0, 13.0, touch).unwrap();
             assert!(picture != painters[scene].still(size, 60.0, 13.0).unwrap(), "{file} answers the pointer");
@@ -721,11 +804,7 @@ mod tests {
             path = vec![without; 30 * 10];
             assert!(painter.pulled(small, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap() == rest, "{} comes to rest", SCENES[scene]);
         }
-        // Bubbles after a click far away from the shark: the upper left part of the picture.
-        let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive, ..Default::default() }).unwrap();
-        let changed = click(1.0).chunks(4).zip(click(0.0).chunks(4)).enumerate().filter(|(i, (a, b))| i % 1600 < 500 && *i < 1600 * 450 && a != b).count();
-        assert!(changed > 200, "bubbles: {changed}");
-        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0), ("svart-hal", 6, 22.0), ("neonstad", 7, 22.0), ("regn", 8, 22.0), ("sakura", 9, 18.0), ("paradis", 10, 18.0), ("lava", 11, 18.0), ("snostuga", 12, 18.0), ("krom", 13, 18.0), ("pastell", 14, 18.0), ("kod", 15, 18.0), ("manet", 16, 18.0), ("planeten", 17, 18.0), ("fyren", 18, 18.0), ("sommarang", 19, 18.0), ("black", 20, 18.0), ("dimskog", 21, 18.0), ("ogat", 22, 18.0), ("blomman", 23, 18.0), ("glastangenter", 24, 18.0), ("regnvag", 25, 18.0), ("stad-fran-ovan", 26, 18.0), ("bladverk", 27, 18.0), ("rymdfonster", 28, 18.0), ("rod-skog", 29, 18.0), ("dromtradet", 30, 18.0), ("band", 31, 18.0), ("flytande-guld", 32, 18.0), ("splittrad-ring", 33, 18.0), ("svardet", 34, 18.0), ("skuggan", 35, 18.0)] {
+        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("eldflugor", 3, 21.0), ("rymden", 4, 22.0), ("svart-hal", 5, 22.0), ("neonstad", 6, 22.0), ("regn", 7, 22.0), ("sakura", 8, 18.0), ("paradis", 9, 18.0), ("lava", 10, 18.0), ("snostuga", 11, 18.0), ("krom", 12, 18.0), ("pastell", 13, 18.0), ("kod", 14, 18.0), ("planeten", 15, 18.0), ("sommarang", 16, 18.0), ("black", 17, 18.0), ("dimskog", 18, 18.0), ("ogat", 19, 18.0), ("blomman", 20, 18.0), ("glastangenter", 21, 18.0), ("regnvag", 22, 18.0), ("stad-fran-ovan", 23, 18.0), ("bladverk", 24, 18.0), ("rymdfonster", 25, 18.0), ("rod-skog", 26, 18.0), ("dromtradet", 27, 18.0), ("band", 28, 18.0), ("flytande-guld", 29, 18.0), ("splittrad-ring", 30, 18.0), ("svardet", 31, 18.0), ("skuggan", 32, 18.0), ("dalen", 34, 18.0), ("pixeltradgard", 36, 18.0), ("djungel", 37, 18.0), ("hostdal", 39, 18.0), ("solnedgang", 40, 18.0), ("toppar", 41, 18.0), ("pixelstad", 43, 18.0), ("pixelhav", 44, 18.0), ("pixelrymd", 45, 18.0), ("pixelvinter", 46, 18.0), ("pixelfall", 47, 18.0)] {
             let shot = |time: f32| painters[scene].still(size, time, hour).unwrap();
             let picture = shot(60.0);
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();

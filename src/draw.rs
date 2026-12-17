@@ -34,6 +34,23 @@ pub const fn white(a: f32) -> Color {
     Color { r: 1.0, g: 1.0, b: 1.0, a }
 }
 
+/// White that stays white in every theme, for words on a picture.
+pub const fn bright(a: f32) -> Color {
+    Color { r: 0.999, g: 0.999, b: 0.999, a }
+}
+
+/// Words on something in the colour of the desktop.
+pub const INK: Color = Color { r: 0.05, g: 0.06, b: 0.09, a: 1.0 };
+
+/// What the colours of a part become in the style that it wears. Everything is written as if it lay on dark glass: white words,
+/// `Gfx::light` for what is chosen, and `INK` on top of that.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Theme {
+    pub ink: Rgb,
+    pub accent: Rgb,
+    pub on_accent: Rgb,
+}
+
 pub fn tone([r, g, b]: Rgb, a: f32) -> Color {
     Color { r, g, b, a }
 }
@@ -90,6 +107,11 @@ pub struct Gfx {
     pub tint: f32,
     /// Words and symbols get a soft shadow, because nothing lies between them and the wallpaper.
     pub floating: Cell<bool>,
+    /// How round the corners are: 1 as they are written, 0 for right angles. Circles stay round.
+    pub corners: Cell<f32>,
+    pub theme: Cell<Option<Theme>>,
+    /// Words are written like in an old terminal.
+    pub typed: Cell<bool>,
 }
 
 impl Gfx {
@@ -126,6 +148,9 @@ impl Gfx {
                 side: 0.0,
                 tint: 1.0,
                 floating: Cell::new(false),
+                corners: Cell::new(1.0),
+                theme: Cell::new(None),
+                typed: Cell::new(false),
             })
         }
     }
@@ -303,18 +328,101 @@ impl Gfx {
 
     // ---------- shapes ----------
 
+    fn themed(&self, color: Color) -> Color {
+        let Some(theme) = self.theme.get() else { return color };
+        let is = |other: Rgb| [color.r, color.g, color.b] == other;
+        if is([1.0; 3]) {
+            tone(theme.ink, color.a)
+        } else if is(self.light) {
+            tone(theme.accent, color.a)
+        } else if is([INK.r, INK.g, INK.b]) {
+            tone(theme.on_accent, color.a)
+        } else {
+            color
+        }
+    }
+
+    /// Draws something with colours and corners of its own in the middle of a part that has others.
+    pub fn plain(&self, theme: Option<Theme>, corners: f32, paint: impl FnOnce()) {
+        let before = (self.theme.replace(theme), self.corners.replace(corners));
+        paint();
+        (self.theme.set(before.0), self.corners.set(before.1));
+    }
+
     fn solid(&self, color: Color) -> Result<ID2D1SolidColorBrush> {
-        unsafe { self.target.CreateSolidColorBrush(&color, None) }
+        unsafe { self.target.CreateSolidColorBrush(&self.themed(color), None) }
     }
 
     fn stops(&self, from: Color, to: Color) -> Result<ID2D1GradientStopCollection> {
-        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: self.themed(from) }, D2D1_GRADIENT_STOP { position: 1.0, color: self.themed(to) }];
         unsafe { self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
+    }
+
+    /// The shape of everything with corners, as round as `corners` says. Only what is a circle stays as it is.
+    fn round(&self, rect: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
+        let (wide, high) = (rect.right - rect.left, rect.bottom - rect.top);
+        let circle = (wide - high).abs() < 0.6 && radius >= wide / 2.0 - 0.6;
+        let radius = if circle { radius } else { (radius * self.corners.get()).clamp(0.0, wide.min(high).max(0.0) / 2.0) };
+        D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }
     }
 
     pub fn fill(&self, r: Rect, radius: f32, color: Color) {
         if let Ok(brush) = self.solid(color) {
-            unsafe { self.target.FillRoundedRectangle(&round(r, radius), &brush) }
+            unsafe { self.target.FillRoundedRectangle(&self.round(r, radius), &brush) }
+        }
+    }
+
+    /// A shape with straight sides between these points.
+    fn path(&self, points: &[(f32, f32)]) -> Result<ID2D1PathGeometry> {
+        let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
+        unsafe {
+            let path = self.factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLines(&points[1..]);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            Ok(path)
+        }
+    }
+
+    /// Fills such a shape with a colour that changes from its top to its bottom. With `frost` the blurred wallpaper lies under it.
+    pub fn shape(&self, points: &[(f32, f32)], top: Color, bottom: Color, frost: bool) {
+        let (first, last) = points.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+        _ = (|| unsafe {
+            let path = self.path(points)?;
+            if frost && let Some(brush) = self.frost_brush() {
+                self.target.FillGeometry(&path, &brush, None);
+            }
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: 0.0, y: first }, endPoint: Vector2 { x: 0.0, y: last } };
+            self.target.FillGeometry(&path, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    pub fn shape_line(&self, points: &[(f32, f32)], color: Color, width: f32) {
+        _ = (|| unsafe {
+            self.target.DrawGeometry(&self.path(points)?, &self.solid(color)?, width, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    /// The picture upside down, as it would show in a shiny shelf under it.
+    pub fn upside_down(&self, bitmap: &ID2D1Bitmap, r: Rect, opacity: f32) {
+        unsafe {
+            let size = bitmap.GetSize();
+            let place = Matrix3x2::scale((r.right - r.left) / size.width, (r.top - r.bottom) / size.height) * Matrix3x2::translation(r.left, r.bottom);
+            if let Ok(brush) = self.picture_brush(bitmap, place, opacity) {
+                self.target.FillRectangle(&r, &brush);
+            }
+        }
+    }
+
+    /// Four panes in these colours, from the upper left one: the logo of an older Windows, or one in the ink of the dock.
+    pub fn flag(&self, r: Rect, colours: [Color; 4]) {
+        let pane = (r.right - r.left - 2.0) / 2.0;
+        for (i, color) in colours.into_iter().enumerate() {
+            self.fill(rect(r.left + (i % 2) as f32 * (pane + 2.0), r.top + (i / 2) as f32 * (pane + 2.0), pane, pane), 1.0, color);
         }
     }
 
@@ -324,13 +432,13 @@ impl Gfx {
         let colours = self.stops(Color { r: 0.42, g: 0.86, b: 1.0, a: 1.0 }, Color { r: 0.0, g: 0.47, b: 0.83, a: 1.0 });
         let Ok(brush) = colours.and_then(|colours| unsafe { self.target.CreateLinearGradientBrush(&ends, None, &colours) }) else { return };
         for (x, y) in [(r.left, r.top), (r.left + pane + 1.0, r.top), (r.left, r.top + pane + 1.0), (r.left + pane + 1.0, r.top + pane + 1.0)] {
-            unsafe { self.target.FillRoundedRectangle(&round(rect(x, y, pane, pane), 1.0), &brush) };
+            unsafe { self.target.FillRoundedRectangle(&self.round(rect(x, y, pane, pane), 1.0), &brush) };
         }
     }
 
     pub fn outline(&self, r: Rect, radius: f32, color: Color, width: f32) {
         if let Ok(brush) = self.solid(color) {
-            unsafe { self.target.DrawRoundedRectangle(&round(r, radius), &brush, width, None) }
+            unsafe { self.target.DrawRoundedRectangle(&self.round(r, radius), &brush, width, None) }
         }
     }
 
@@ -347,20 +455,23 @@ impl Gfx {
 
     /// The blurred wallpaper, as if this place were a window to it.
     pub fn frost(&self, r: Rect, radius: f32) {
-        if let Some(wallpaper) = &self.wallpaper {
-            let size = unsafe { wallpaper.GetSize() };
-            let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0, -self.origin.1);
-            if let Ok(brush) = self.picture_brush(wallpaper, place, 1.0) {
-                unsafe { self.target.FillRoundedRectangle(&round(r, radius.min((r.bottom - r.top) / 2.0)), &brush) };
-            }
+        if let Some(brush) = self.frost_brush() {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r, radius.min((r.bottom - r.top) / 2.0)), &brush) };
         }
+    }
+
+    fn frost_brush(&self) -> Option<ID2D1BitmapBrush> {
+        let wallpaper = self.wallpaper.as_ref()?;
+        let size = unsafe { wallpaper.GetSize() };
+        let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0, -self.origin.1);
+        self.picture_brush(wallpaper, place, 1.0).ok()
     }
 
     /// A colour that changes from top to bottom. With `gloss` the upper half is brighter, with a sharp limit.
     pub fn sheen(&self, r: Rect, radius: f32, top: Color, bottom: Color, gloss: bool) {
         let radius = radius.min((r.bottom - r.top) / 2.0);
         _ = (|| unsafe {
-            let shape = round(r, radius);
+            let shape = self.round(r, radius);
             let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: r.left, y: r.top }, endPoint: Vector2 { x: r.left, y: r.bottom } };
             self.target.FillRoundedRectangle(&shape, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?);
             if gloss {
@@ -380,6 +491,16 @@ impl Gfx {
         })();
     }
 
+    /// The same light, but only inside a shape with these corners.
+    pub fn glow_in(&self, r: Rect, round: f32, (x, y): (f32, f32), radius: f32, color: Color) {
+        let ends = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2 { x, y }, gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 }, radiusX: radius, radiusY: radius };
+        _ = (|| unsafe {
+            let brush = self.target.CreateRadialGradientBrush(&ends, None, &self.stops(color, Color { a: 0.0, ..color })?)?;
+            self.target.FillRoundedRectangle(&self.round(r, round), &brush);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
     /// Turns what `paint` draws around a point.
     pub fn tilted(&self, degrees: f32, x: f32, y: f32, paint: impl FnOnce()) {
         let turn = Matrix3x2::rotation_around(degrees, Vector2 { x, y }) * self.base();
@@ -388,19 +509,6 @@ impl Gfx {
         self.reset_transform();
     }
 
-    /// A window to a blurred picture of `whole`.
-    pub fn mirror(&self, shape: Rect, radius: f32, whole: Rect, above: &Picture) {
-        let place = Matrix3x2::scale((whole.right - whole.left) / above.width as f32, (whole.bottom - whole.top) / above.height as f32);
-        if let Ok(brush) = self.bitmap(above).and_then(|above| self.picture_brush(&above, place, 1.0)) {
-            unsafe { self.target.FillRoundedRectangle(&round(shape, radius), &brush) };
-        }
-    }
-
-    /// Glimt's own bar, on top of that picture.
-    pub fn bar(&self, shape: Rect, radius: f32) {
-        self.fill(shape, radius, Color { r: 0.06, g: 0.07, b: 0.09, a: (0.62 * self.tint).clamp(0.54, 0.80) }); // the symbols have to show on a white page too
-        self.outline(rect(shape.left + 0.5, shape.top + 0.5, shape.right - shape.left - 1.0, shape.bottom - shape.top - 1.0), (radius - 0.5).max(0.0), tone(self.light, 0.26), 1.0);
-    }
 
     /// Glass from edge to edge, for a window that Windows itself gives its shape and shadow.
     pub fn sheet(&self, r: Rect) {
@@ -409,7 +517,7 @@ impl Gfx {
     }
 
     fn try_glass(&self, r: Rect, radius: f32) -> Result<()> {
-        let (shape, middle) = (round(r, radius), (r.left + r.right) / 2.0);
+        let (shape, middle) = (self.round(r, radius), (r.left + r.right) / 2.0);
         let half = (r.right - r.left) / 2.0;
         unsafe {
             self.frost(r, radius);
@@ -435,7 +543,7 @@ impl Gfx {
                 &self.stops(tone(self.light, 0.42), white(0.07))?,
             )?;
             let inner = rect(r.left + 0.5, r.top + 0.5, r.right - r.left - 1.0, r.bottom - r.top - 1.0);
-            self.target.DrawRoundedRectangle(&round(inner, radius - 0.5), &edge, 1.0, None);
+            self.target.DrawRoundedRectangle(&self.round(inner, radius - 0.5), &edge, 1.0, None);
         }
         Ok(())
     }
@@ -450,7 +558,7 @@ impl Gfx {
             let size = bitmap.GetSize();
             let place = Matrix3x2::scale((r.right - r.left) / size.width, (r.bottom - r.top) / size.height) * Matrix3x2::translation(r.left, r.top);
             if let Ok(brush) = self.picture_brush(bitmap, place, opacity) {
-                self.target.FillRoundedRectangle(&round(r, radius), &brush);
+                self.target.FillRoundedRectangle(&self.round(r, radius), &brush);
             }
         }
     }
@@ -487,6 +595,26 @@ impl Gfx {
             self.target.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             paint();
             self.target.PopAxisAlignedClip();
+        }
+    }
+
+    /// The same with corners as round as those of `fill`.
+    pub fn clipped_round(&self, r: Rect, radius: f32, paint: impl FnOnce()) {
+        let shape = self.round(r, radius);
+        let Ok(mask) = (unsafe { self.factory.CreateRoundedRectangleGeometry(&shape) }) else { return };
+        let mut layer = D2D1_LAYER_PARAMETERS {
+            contentBounds: r,
+            geometricMask: std::mem::ManuallyDrop::new(mask.cast().ok()),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            ..Default::default()
+        };
+        unsafe {
+            self.target.PushLayer(&layer, None);
+            paint();
+            self.target.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
         }
     }
 
@@ -555,13 +683,15 @@ impl Gfx {
     }
 
     fn font(&self, size: f32, weight: i32, align: Align, symbol: bool) -> Result<IDWriteTextFormat> {
-        let key = ((size * 10.0) as u32, weight, align as u8, symbol);
+        let typed = self.typed.get() && !symbol;
+        let key = ((size * 10.0) as u32, weight + typed as i32, align as u8, symbol);
         if let Some(font) = self.fonts.borrow().get(&key) {
             return Ok(font.clone());
         }
         // Every size has a cut that was drawn for it.
         let family = match (symbol, self.modern) {
             (true, _) => if self.symbols { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") },
+            _ if typed => w!("Consolas"),
             (_, false) => w!("Segoe UI"),
             _ if size < 11.5 => w!("Segoe UI Variable Small"),
             _ if size < 20.0 => w!("Segoe UI Variable Text"),
@@ -590,9 +720,6 @@ fn blend(opacity: f32) -> BLENDFUNCTION {
     BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (opacity * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }
 }
 
-fn round(rect: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
-    D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }
-}
 
 /// Three box blurs in each direction look like a Gaussian blur.
 pub fn blur(picture: &mut Picture, radius: usize) {
