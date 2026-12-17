@@ -417,6 +417,8 @@ pub struct State {
     pub opening: usize,
     /// What a click in the dock does, see `view::TAP_NAMES`.
     pub tap: usize,
+    /// A lying dock from one end of the screen to the other: 0 no, 1 with the apps at the left, 2 with them in the middle.
+    pub wide: usize,
     /// Night light: off, in the evening or always, and how strong, see `night_warmth`.
     pub night: usize,
     pub night_strength: usize,
@@ -490,7 +492,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, tap: 0, panels: 1, corners: 1, style_all: false, match_style: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: false, match_style: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -541,6 +543,7 @@ impl State {
                 "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "opening" => state.opening = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
+                "wide" => state.wide = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "night" => state.night = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "night_strength" => state.night_strength = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
@@ -708,7 +711,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("tap", self.tap), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("tap", self.tap), ("wide", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -873,9 +876,9 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, tap: 4, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
-        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.tap), (1, 2, 2, 4));
+        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.tap, changed.wide), (1, 2, 2, 4, 2));
         assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
         // A pink picture with a little grey gets a pink colour, a blue one a blue colour.
         for (bgra, wanted) in [([180u8, 90, 235, 255], 0), ([235, 120, 40, 255], 2)] {

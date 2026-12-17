@@ -44,6 +44,8 @@ static OWED: AtomicU8 = AtomicU8::new(0);
 static START: Mutex<POINT> = Mutex::new(POINT { x: 0, y: 0 });
 /// A move that Glimt has not looked at yet.
 static MOVED: AtomicBool = AtomicBool::new(false);
+/// When the button that is held went down.
+static PRESSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Marks the clicks that Glimt itself sends.
 const OWN: usize = 0x676C_696D;
@@ -189,6 +191,10 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 fn answer(message: u32, at: POINT) -> bool {
     match message {
         WM_MOUSEMOVE => {
+            // A right button let go where Glimt could not hear it, such as behind a question of Windows, must not mark or click much later.
+            if HELD.load(Relaxed) == RIGHT && PRESSED.lock().unwrap().is_some_and(|at| at.elapsed() > Duration::from_secs(2)) {
+                let_go();
+            }
             if matches!(HELD.load(Relaxed), RIGHT | MARKING) {
                 let from = start();
                 if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 && HELD.swap(MARKING, Relaxed) == RIGHT {
@@ -219,6 +225,7 @@ fn answer(message: u32, at: POINT) -> bool {
                 _ = jobs.send(Job::Clear);
             }
             *START.lock().unwrap() = at;
+            *PRESSED.lock().unwrap() = Some(Instant::now());
             MOVED.store(false, Relaxed);
             OWED.fetch_or(button, Relaxed);
             HELD.store(button, Relaxed);

@@ -147,6 +147,14 @@ fn path_of(window: HWND) -> Option<String> {
     if id == 0 || id == unsafe { GetCurrentProcessId() } { None } else { path_of_process(id) }
 }
 
+/// Start, search, the quick settings and the notices of Windows itself.
+pub fn is_shell_panel(window: HWND) -> bool {
+    path_of(window).is_some_and(|path| {
+        let name = path.rsplit('\\').next().unwrap_or_default().to_ascii_lowercase();
+        matches!(name.as_str(), "shellhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe")
+    })
+}
+
 pub fn path_of_process(id: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;

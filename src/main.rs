@@ -144,6 +144,8 @@ struct Glimt {
     warm: f32,
     /// The dock that is held has been moved further than a click, so it is being carried.
     dock_carried: bool,
+    /// An app in the dock that is held: its place in the list, where it was pressed, and whether it has been pulled.
+    holding: Option<(usize, (i32, i32), bool)>,
     /// A desktop is being put on, so its own colour and dock style win over those that suit the wallpaper.
     dressing: bool,
     /// Read by the thread that orders the frames.
@@ -586,6 +588,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             rearrange: true,
             warm: 0.0,
             dock_carried: false,
+            holding: None,
             dressing: false,
             moving,
             pacer: pacer.thread().clone(),
@@ -694,6 +697,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             // Windows never tells when something else has taken the pointer in the middle of a drag.
             if wparam.0 & 1 == 0 && (g.drag.is_some() || g.sliding.is_some()) {
                 _ = g.released();
+            }
+            if wparam.0 & 1 == 0 && g.holding.take().is_some() {
+                g.app.carried = None; // lost, so nothing is started
+                _ = unsafe { ReleaseCapture() };
             }
             let after = g.pointer_moved(window, point);
             g.update_dance(); // the friend wakes up
@@ -839,6 +846,14 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     };
+    // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
+    if after.is_none() && matches!(message, BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE) {
+        let window = window.0 as isize;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), message, wparam, lparam) };
+        });
+    }
     run(after);
     LRESULT(0)
 }
@@ -2054,14 +2069,17 @@ impl Glimt {
         if shell::is_passing(front) && !(front.is_invalid() && !sys::fills_screen(self.last_front)) {
             return;
         }
-        self.own_front = self.kind_of(front).is_some();
-        // A game is still there while Start is open on top of it.
+        // A game is still there while Start is open on top of it, Glimt's or that of Windows, and the dock comes as the taskbar would.
+        let panel = sys::is_shell_panel(front);
+        self.own_front = self.kind_of(front).is_some() || panel;
         self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
-        if !self.own_front {
+        if !self.own_front || panel {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
             if (self.full_screen || self.app.pointer.is_none()) && self.popup_since.elapsed() > Duration::from_millis(700) {
                 Kind::ALL.into_iter().filter(|k| k.is_popup()).for_each(|kind| self.close(kind));
             }
+        }
+        if !self.own_front {
             self.last_front = front;
             // Games are left alone completely.
             self.follow(if self.full_screen || !self.fills() { HWND::default() } else { front });
@@ -3017,6 +3035,14 @@ impl Glimt {
             Setting::Pace(pace) => state.pace = pace,
             Setting::Opening(opening) => state.opening = opening,
             Setting::Tap(tap) => state.tap = tap,
+            Setting::Wide(wide) => {
+                state.wide = wide;
+                self.drop_bar(); // it grows out of the dock in its new size
+                self.place_everything();
+                self.windows_changed();
+                self.arrange();
+                self.draw();
+            }
             Setting::Night(night) => state.night = night,
             Setting::NightStrength(strength) => state.night_strength = strength,
             Setting::Panels(size) => {
@@ -3416,6 +3442,7 @@ impl Glimt {
         let (left, end) = if replaces { (0, self.screen.0) } else { (area.left, area.right) };
         let beyond = ((view::SIDE - 2.0) * zoom) as i32;
         let dock_left = match (edge, along) {
+            _ if self.app.wide() => middle(dock_wide),
             (2, _) => left,
             (3, _) => end - dock_wide,
             (_, 0) => left - beyond,
@@ -3539,6 +3566,27 @@ impl Glimt {
             return self.reach();
         }
         let Some(kind) = self.kind_of(window) else { return After::Nothing };
+        if let Some((mut item, from, pulled)) = self.holding {
+            if !pulled && (x - from.0).abs().max((y - from.1).abs()) < (8.0 * self.scale) as i32 {
+                return After::Nothing; // still a click
+            }
+            // The app under the pointer, where the dock was drawn last, gives up its place.
+            let (stands, count) = (self.app.stands(), self.app.items.len());
+            let along = if stands { y } else { x } as f32 / self.zoom(Kind::Dock);
+            let under = self.surface(Kind::Dock).hits.iter().find_map(|(area, action)| match action {
+                Action::Item(j) if (if stands { area.top..area.bottom } else { area.left..area.right }).contains(&along) => Some(*j),
+                _ => None,
+            });
+            if let Some(to) = under.filter(|to| *to != item && item < count && *to < count) {
+                let moved = self.app.items.remove(item);
+                self.app.items.insert(to, moved);
+                item = to;
+            }
+            (self.holding, self.app.carried) = (Some((item, from, true)), Some(item));
+            self.stale(Kind::Dock);
+            self.draw();
+            return After::Nothing;
+        }
         if let Some((dragged, dx, dy)) = self.drag {
             let at = pointer_now();
             // A click on the dock beside its icons is no move, so the bar stays.
@@ -3631,6 +3679,7 @@ impl Glimt {
             return After::Nothing; // on its way out
         }
         let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
+        (self.holding, self.app.carried) = (None, None); // a new press, so an old hold is over
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
             if action == Action::Seek && let Some((_, length)) = self.app.song.as_ref().and_then(|s| s.position()) {
@@ -3648,6 +3697,12 @@ impl Glimt {
                 self.stale(Kind::Dock);
                 self.start_moving();
             }
+            // An app starts when it is let go, so that it can be pulled to another place first.
+            if kind == Kind::Dock && let Action::Item(i) = action {
+                self.holding = Some((i, (x, y), false));
+                unsafe { SetCapture(window) };
+                return After::Nothing;
+            }
             return self.act(action);
         }
         if Kind::WIDGETS.contains(&kind) && !self.app.state.locked.contains(kind.name()) || matches!(kind, Kind::Settings | Kind::Dock) && !self.full_screen {
@@ -3660,6 +3715,22 @@ impl Glimt {
     fn released(&mut self) -> After {
         if self.sliding.take().is_some() {
             _ = unsafe { ReleaseCapture() };
+        }
+        if let Some((item, _, pulled)) = self.holding.take() {
+            _ = unsafe { ReleaseCapture() };
+            self.app.carried = None;
+            if !pulled {
+                return self.act(Action::Item(item));
+            }
+            // The pinned ones keep their new order, also after a restart.
+            if self.app.items.iter().any(|i| i.pinned) {
+                self.app.state.pins = Some(self.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect());
+                self.unsaved = true;
+                self.save();
+            }
+            self.stale(Kind::Dock);
+            self.draw();
+            return After::Nothing;
         }
         if let Some((kind, dx, dy)) = self.drag.take() {
             _ = unsafe { ReleaseCapture() };
@@ -4519,6 +4590,24 @@ mod tests {
         g.windows_changed();
         assert!(!g.full_screen, "game mode is stuck after the game");
         g.place_everything();
+        // An app pulled onto the next one takes its place, also after a restart. Let go at once, it is a click.
+        let pins = [r"C:\Windows\explorer.exe", r"C:\Windows\regedit.exe", r"C:\Windows\notepad.exe"].map(String::from);
+        g.app.state.pins = Some(pins.to_vec());
+        let zoom = g.zoom(Kind::Dock);
+        g.app.load_pins(&g.g, zoom);
+        g.stale(Kind::Dock);
+        g.draw();
+        let dock = g.surface(Kind::Dock);
+        let middles: Vec<(i32, i32)> = dock.hits.iter().filter(|h| matches!(h.1, Action::Item(_))).map(|h| (((h.0.left + h.0.right) / 2.0 * zoom) as i32, ((h.0.top + h.0.bottom) / 2.0 * zoom) as i32)).collect();
+        let window = dock.window;
+        assert!(middles.len() >= 3, "{middles:?}");
+        g.pressed(window, middles[0]);
+        g.pointer_moved(window, (middles[1].0 + 4, middles[1].1));
+        assert!(matches!(g.released(), After::Nothing));
+        assert_eq!(g.app.state.pins.as_deref(), Some(&[pins[1].clone(), pins[0].clone(), pins[2].clone()][..]));
+        g.pressed(window, middles[2]);
+        g.pointer_moved(window, (middles[2].0 + 2, middles[2].1));
+        assert!(!matches!(g.released(), After::Nothing), "a click starts the app");
         g.draw();
         saved_desktops(&mut g);
         everything_once(&mut g);

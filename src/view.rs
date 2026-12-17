@@ -241,6 +241,7 @@ pub enum Setting {
     /// Only the icon, the icon and its name, or a tile, while a program starts.
     Opening(usize),
     Tap(usize),
+    Wide(usize),
     Night(usize),
     NightStrength(usize),
     Panels(usize),
@@ -500,6 +501,8 @@ pub struct App {
     pub ask: Option<Ask>,
     pub splash: Option<Splash>,
     pub tap: Option<Tap>,
+    /// The app in the dock that is being pulled to another place.
+    pub carried: Option<usize>,
     pub tab: usize,
     pub tweaks: [bool; TWEAKS.len()],
     pub lock_note: &'static str,
@@ -831,6 +834,7 @@ impl App {
             ask: None,
             splash: None,
             tap: None,
+            carried: None,
             tab: 0,
             tweaks: Default::default(),
             lock_note: "",
@@ -1135,6 +1139,7 @@ impl App {
         let card = |height: f32| (CARD + 2.0 * SIDE, TOP + height + SIDE);
         match kind {
             Kind::Dock if self.stands() => (DOCK + NAME, self.room),
+            Kind::Dock if self.wide() => (self.room + 2.0 * SIDE, DOCK_TOP + DOCK + 2.0),
             Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + DOCK + 2.0),
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.pin_area() + 26.0 + CHIPS + GRID_ROWS as f32 * TILE + 52.0 + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
@@ -1303,6 +1308,11 @@ impl App {
         if self.state.dock_song && self.song.is_some() && !self.stands() { SONG + 76.0 } else { 0.0 }
     }
 
+    /// A lying dock from one end of the screen to the other, see `State::wide`.
+    pub fn wide(&self) -> bool {
+        self.state.wide > 0 && !self.stands()
+    }
+
     /// The dock stands along the left or right side of the screen.
     pub fn stands(&self) -> bool {
         self.state.edge() >= 2
@@ -1336,10 +1346,11 @@ impl App {
             3 => rect(dock_left, -20.0, DOCK + 20.0, height + 40.0),
             _ => rect(SIDE, dock_top, width - 2.0 * SIDE, DOCK),
         };
-        // Windows only gives Glimt clicks where something has been painted.
-        let (look, own) = (&self.look(), self.state.look == 0);
+        // Windows only gives Glimt clicks where something has been painted. From end to end of the screen it has no corners.
+        let wide = self.wide();
+        let (look, own) = (&if wide { Look { radius: 0.0, ..self.look() } } else { self.look() }, self.state.look == 0);
         let ink = |alpha: f32| look.ink(alpha);
-        if self.on_bar || !own || self.state.no_sheet { g.fill(whole, 0.0, white(0.006)) } else { g.glass(whole, 14.0) }
+        if self.on_bar || !own || self.state.no_sheet { g.fill(whole, 0.0, white(0.006)) } else { g.glass(whole, if wide { 0.0 } else { 14.0 }) }
         if look.parts == Parts::Whole && !self.on_bar && !own {
             look.back(g, whole);
         } else if look.parts == Parts::Two {
@@ -1418,8 +1429,7 @@ impl App {
         let start = button(&mut x, 38.0, Action::Search, Some("Start"));
         g.windows_logo(rect((start.left + start.right) / 2.0 - 10.0, (start.top + start.bottom) / 2.0 - 10.0, 20.0, 20.0));
         x += 4.0;
-        if !self.state.no_field {
-            let field = button(&mut x, self.field(), Action::Search, stands.then_some(t("Sök")));
+        let paint_field = |field: Rect| {
             if stands {
                 g.symbol("\u{E721}", field, 15.0, ink(0.9));
             } else {
@@ -1439,8 +1449,18 @@ impl App {
                 let query = Some(self.search.query.as_str()).filter(|q| self.searching && !q.is_empty());
                 g.text(query.unwrap_or(t("Sök")), rect(field.left + 33.0, field.top, FIELD - 46.0, 36.0), 12.5, 400, Align::Left, ink(if query.is_some() { 1.0 } else { 0.7 }));
             }
+        };
+        // In a wide dock the search field is at the right end, with the buttons.
+        if !self.state.no_field && !wide {
+            let field = button(&mut x, self.field(), Action::Search, stands.then_some(t("Sök")));
+            paint_field(field);
         }
         x += 8.0;
+        let right = width - SIDE - 6.0 - if self.state.no_field { 0.0 } else { FIELD + 8.0 } - self.song_room() - self.tray_button() - self.status_width() - 34.0 - self.bin_button();
+        if wide && self.state.wide == 2 {
+            let apps = self.shown_items().len() as f32 * STEP;
+            x = x.max(((width - apps) / 2.0).min(right - 12.0 - apps));
+        }
 
         for i in self.shown_items() {
             let item = &self.items[i];
@@ -1483,6 +1503,9 @@ impl App {
                 let (w, h) = ((place.right - place.left) * squash, (place.bottom - place.top) * squash);
                 rect((place.left + place.right - w) / 2.0 + dx, (place.top + place.bottom - h) / 2.0 + dy, w, h)
             };
+            if self.carried == Some(i) {
+                g.fill(rect(area.left + 1.0, area.top + 1.0, area.right - area.left - 2.0, area.bottom - area.top - 2.0), 10.0, ink(0.18)); // held
+            }
             let paint = || match if still { &item.icon } else { &item.big } {
                 Some(icon) => g.icon(icon, place),
                 None => g.symbol("\u{E7C3}", place, 18.0, look.on_tile(0.9)),
@@ -1504,6 +1527,14 @@ impl App {
         x += 12.0;
         if stands {
             x = x.max(height - 6.0 - 34.0 - self.status_width() - self.tray_button() - self.bin_button()); // at the far end, like the taskbar has it
+        }
+        if wide {
+            x = x.max(right);
+            if !self.state.no_field {
+                let field = button(&mut x, FIELD, Action::Search, None);
+                paint_field(field);
+                x += 8.0;
+            }
         }
 
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
@@ -2351,6 +2382,8 @@ impl App {
                             self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
                             let area = row(t("Hörn"), "");
                             self.choice(g, &mut hits, area, &[t("Raka"), t("Mjuka"), t("Runda")], state.corners, Setting::Corners);
+                            let area = row(t("Docka från kant till kant"), t("Apparna till vänster eller i mitten, sök och knapparna till höger"));
+                            self.choice(g, &mut hits, area, &[t("Av"), t("Vänster"), t("Mitten")], state.wide, Setting::Wide);
                         }
                         _ => {
                             let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
@@ -4180,6 +4213,17 @@ mod tests {
             assert_eq!(draw(&app, &g, Kind::Dock, &format!("glimt-klick-{tap}.png")).len(), hits.len());
         }
         (app.state.tap, app.tap) = (0, None);
+        // From edge to edge: as wide as the screen, the apps at the left or in the middle, search at the right.
+        for (wide, file) in [(1, "glimt-bred-vanster.png"), (2, "glimt-bred-mitten.png")] {
+            app.state.wide = wide;
+            assert_eq!(app.size(Kind::Dock).0, app.room + 2.0 * SIDE);
+            assert_eq!(draw(&app, &g, Kind::Dock, file).len(), hits.len(), "the same buttons in {file}");
+            let mut found = vec![];
+            g.canvas(app.size(Kind::Dock).0 as i32, h as i32, 1.0, |g| found = app.paint(g, Kind::Dock), |_, _| Ok(())).unwrap();
+            let search = found.iter().filter(|h| h.1 == Action::Search).map(|h| h.0.left).fold(0.0, f32::max);
+            assert!(found.iter().all(|h| !matches!(h.1, Action::Item(_)) || h.0.right < search), "search is right of the apps");
+        }
+        app.state.wide = 0;
         app.state.no_sheet = true;
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-docka-utan-bakgrund.png").len(), hits.len());
         (app.state.no_sheet, app.state.dock_song, app.pointer) = (false, true, None);

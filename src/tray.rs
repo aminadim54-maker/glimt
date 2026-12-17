@@ -117,6 +117,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             }
             WM_TIMER if !host.is_null() => {
                 stay_first(window);
+                // In the place of the real one, which moves with the screen and may not have been there when Glimt started.
+                let (mut real, mut mine) = (RECT::default(), RECT::default());
+                if let Some(taskbar) = shell::taskbar()
+                    && GetWindowRect(taskbar, &mut real).is_ok()
+                    && GetWindowRect(window, &mut mine).is_ok()
+                    && real != mine
+                {
+                    _ = SetWindowPos(window, None, real.left, real.top, real.right - real.left, real.bottom - real.top, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
                 let host = &*host;
                 let mut icons = host.icons.lock().unwrap();
                 let before = icons.len();
