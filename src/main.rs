@@ -298,6 +298,8 @@ enum After {
     ChoosePictures(HWND),
     /// True to remove Glimt as well.
     Quit(bool),
+    /// Windows asks in a window of its own, so not while Glimt is in the middle of a message.
+    EmptyBin(HWND),
 }
 
 thread_local! {
@@ -793,6 +795,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
 fn run(after: Option<After>) {
     match after {
         Some(After::Launch(path)) => sys::launch(&path),
+        Some(After::EmptyBin(owner)) => {
+            shell::empty_bin(owner);
+            _ = unsafe { PostMessageW(Some(owner), BIN_DONE, WPARAM(shell::bin_full() as usize), LPARAM(0)) };
+        }
         Some(After::JumpTo(path)) => {
             if !sys::bring_to_front(&path) {
                 sys::launch(&path);
@@ -1771,7 +1777,8 @@ impl Glimt {
         if now.wSecond.is_multiple_of(3) {
             self.measure_hogs();
         }
-        if now.wSecond.is_multiple_of(5) && !self.app.state.no_bin && !cfg!(test) && !self.binning.swap(true, Ordering::AcqRel) {
+        // Asking takes a tenth of a second of the processor, so only twice a minute.
+        if (now.wSecond.is_multiple_of(30) || before.wYear == 0) && !self.app.state.no_bin && !cfg!(test) && !self.binning.swap(true, Ordering::AcqRel) {
             let window = self.surfaces[0].window.0 as isize;
             std::thread::spawn(move || _ = unsafe { PostMessageW(Some(HWND(window as _)), BIN_DONE, WPARAM(shell::bin_full() as usize), LPARAM(0)) });
         }
@@ -3603,10 +3610,7 @@ impl Glimt {
             }
             Action::Bin => return After::Launch("shell:RecycleBinFolder".into()),
             Action::EmptyBin => {
-                shell::empty_bin(self.surfaces[0].window);
-                self.app.bin_full = false; // the next look says if Windows did not empty it
-                self.stale(Kind::Dock);
-                self.draw();
+                return After::EmptyBin(self.surfaces[0].window); // the next look at the bin shows what came of it
             }
             Action::Mute(i) => {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };

@@ -258,7 +258,7 @@ fn windowed_ids() -> std::collections::HashSet<u32> {
     unsafe extern "system" fn look(window: HWND, data: LPARAM) -> BOOL {
         let found = unsafe { &mut *(data.0 as *mut std::collections::HashSet<u32>) };
         let mut r = RECT::default();
-        if unsafe { IsWindowVisible(window) }.as_bool() && unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.right - r.left > 40 && r.bottom - r.top > 40 {
+        if unsafe { IsWindowVisible(window) }.as_bool() && (unsafe { IsIconic(window) }.as_bool() || unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.right - r.left > 40 && r.bottom - r.top > 40) {
             let mut id = 0;
             unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
             found.insert(id);
@@ -370,9 +370,10 @@ fn shows_window(id: u32) -> bool {
         let (id, found) = unsafe { &mut *(data.0 as *mut (u32, bool)) };
         let mut owner = 0;
         unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
-        if owner == *id && unsafe { IsWindowVisible(window) }.as_bool() && !unsafe { IsIconic(window) }.as_bool() {
+        // A minimised game still has a window, and must not be ended with its launcher.
+        if owner == *id && unsafe { IsWindowVisible(window) }.as_bool() {
             let mut r = RECT::default();
-            *found |= unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.right - r.left > 40 && r.bottom - r.top > 40;
+            *found |= unsafe { IsIconic(window) }.as_bool() || unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.right - r.left > 40 && r.bottom - r.top > 40;
         }
         (!*found).into()
     }
@@ -881,6 +882,8 @@ mod tests {
         println!("bin full {} took {:?}", bin_full(), started.elapsed());
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         println!("sound {:?}", sound_part::<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>().map(|m| unsafe { m.GetPeakValue() }));
+        println!("volume {:?}", sound_part::<IAudioEndpointVolume>().map(|v| unsafe { v.GetMasterVolumeLevelScalar() }));
+        println!("claude windowed {:?}", found.iter().find(|h| h.name.eq_ignore_ascii_case("claude")).map(|h| h.windowed));
         // A cmd that started a ping: the whole tree ends, and nothing else.
         let mut cmd = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_secs(1));
