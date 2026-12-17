@@ -144,6 +144,8 @@ struct Glimt {
     warm: f32,
     /// The dock that is held has been moved further than a click, so it is being carried.
     dock_carried: bool,
+    /// A desktop is being put on, so its own colour and dock style win over those that suit the wallpaper.
+    dressing: bool,
     /// Read by the thread that orders the frames.
     moving: Arc<AtomicBool>,
     pacer: std::thread::Thread,
@@ -566,6 +568,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             rearrange: true,
             warm: 0.0,
             dock_carried: false,
+            dressing: false,
             moving,
             pacer: pacer.thread().clone(),
             last_frame: Instant::now(),
@@ -2750,11 +2753,12 @@ impl Glimt {
     }
 
     fn pictures_done(&mut self, failed: usize, shown: bool) -> After {
+        let dressed = std::mem::take(&mut self.dressing);
         // The picture takes the place of the live wallpaper.
         if shown {
             self.app.state.wallpaper.clear();
             self.update_wallpaper();
-            if self.app.state.match_style {
+            if self.app.state.match_style && !dressed {
                 self.wear_suiting(self.g.picture_from_file(&sys::wallpaper_path(), 48, 27).ok()); // a still, or one of the user's own
             }
             self.unsaved = true;
@@ -2802,8 +2806,8 @@ impl Glimt {
     /// Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
     /// A colour, glass and dock style that suit a live wallpaper: its own colour, dark glass on a dark one,
     /// and one of the three styles nearest to it, so that it is never the same but always fits.
-    fn suiting(&self, picture: Option<Picture>) -> (usize, usize, usize) {
-        let Some(picture) = picture else { return (0, 1, 0) };
+    fn suiting(&self, picture: Option<Picture>) -> Option<(usize, usize, usize)> {
+        let picture = picture?;
         let (mean, accent) = logic::picture_colours(&picture.pixels);
         let light = mean.iter().sum::<f32>() / 3.0;
         let sheet = |l: &look::Look| if l.top.a.max(l.bottom.a) < 0.1 { [0.1, 0.1, 0.12] } else { [(l.top.r + l.bottom.r) / 2.0, (l.top.g + l.bottom.g) / 2.0, (l.top.b + l.bottom.b) / 2.0] };
@@ -2813,7 +2817,7 @@ impl Glimt {
             (logic::colour_distance(s, accent).min(logic::colour_distance(s, mean)) + dark * 2.0, i)
         }).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        (logic::nearest_colour(accent), if light < 0.22 { 2 } else { 1 }, near[any(3.min(near.len()))].1)
+        Some((logic::nearest_colour(accent), if light < 0.22 { 2 } else { 1 }, near[any(3.min(near.len()))].1))
     }
 
     fn scene_picture(&self, scene: usize) -> Option<Picture> {
@@ -2821,7 +2825,7 @@ impl Glimt {
     }
 
     fn wear_suiting(&mut self, picture: Option<Picture>) {
-        let (colour, glass, look) = self.suiting(picture);
+        let Some((colour, glass, look)) = self.suiting(picture) else { return };
         for setting in [Setting::Colour(colour), Setting::Glass(glass), Setting::Look(look)] {
             self.set(setting);
         }
@@ -2829,11 +2833,13 @@ impl Glimt {
 
     fn dress(&mut self, wanted: &str) {
         let (Some(wanted), Some(now)) = (logic::pieces(wanted), logic::pieces(&self.app.state.outfit())) else { return };
+        self.dressing = true;
         for (i, setting) in [Setting::Wallpaper, Setting::Colour, Setting::Glass, Setting::Look, Setting::Clock].into_iter().enumerate() {
             if wanted[i] != now[i] {
                 self.set(setting(wanted[i]));
             }
         }
+        self.dressing = false;
     }
 
     /// The same for everything that is saved with a desktop.
@@ -2860,6 +2866,8 @@ impl Glimt {
                 step(wanted.hidden.contains(kind.name()) != now.hidden.contains(kind.name()), Setting::Part(kind));
             }
         }
+        // The picture comes later, and then it must not change the look of the desktop.
+        let waits = steps.iter().any(|s| matches!(s, Setting::Picture(_) | Setting::StillPicture(_)));
         for setting in steps {
             self.set(setting);
         }
@@ -2868,6 +2876,7 @@ impl Glimt {
             outfit = format!("{}{outfit}", self.app.state.wallpaper);
         }
         self.dress(&outfit);
+        self.dressing = waits;
         for kind in Kind::WIDGETS {
             match wanted.positions.get(kind.name()) {
                 Some(at) => _ = self.app.state.positions.insert(kind.name().into(), *at),
@@ -2897,7 +2906,7 @@ impl Glimt {
             Setting::Surprise => {
                 self.keep_mine();
                 let scene = any(wallpaper::SCENES.len());
-                let (colour, glass, look) = self.suiting(self.scene_picture(scene));
+                let (colour, glass, look) = self.suiting(self.scene_picture(scene)).unwrap_or((0, 1, 0));
                 self.dress(&format!("{}|{colour}|{glass}|{}|{}", wallpaper::SCENES[scene], look::LOOKS[look].name, 1 + any(logic::CLOCKS)));
             }
             Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
@@ -3020,7 +3029,7 @@ impl Glimt {
                     self.leave_wallpaper(); // the new one starts at once
                 }
                 self.update_wallpaper();
-                if scene > 0 && self.app.state.match_style {
+                if scene > 0 && self.app.state.match_style && !self.dressing {
                     self.wear_suiting(self.scene_picture(scene - 1));
                 }
                 // The lock screen of Windows shows the same scene, once it has been asked to and the user has stopped looking through them.
@@ -4323,6 +4332,9 @@ mod tests {
         g.set(Setting::MatchStyle);
         g.set(Setting::Wallpaper(8));
         assert!(g.app.state.colour > 0, "the colour follows the wallpaper");
+        // A ready desktop keeps its own colour and dock style all the same.
+        g.set(Setting::Ready(1));
+        assert_eq!(g.app.state.outfit(), logic::READY[1].1);
         g.set(Setting::MatchStyle);
         g.set(Setting::Wallpaper(3));
         g.set(Setting::Tab(view::page::WALLPAPER));

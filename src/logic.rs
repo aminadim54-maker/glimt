@@ -624,7 +624,8 @@ impl State {
 
     /// The whole look of the desktop on one line, with tabs between what would be lines of their own. `picture` is the user's own wallpaper.
     pub fn worn(&self, picture: Option<&str>) -> String {
-        const KEYS: [&str; 18] = ["wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "full_dock", "square", "deep", "no_sheet", "no_tiles", "no_hover", "keep_dock", "hide_dock", "dock_song"];
+        // When the dock shows, and whether its tiles and sheet do, are the user's and not part of a look.
+        const KEYS: [&str; 13] = ["wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "square", "deep", "no_hover", "dock_song"];
         let part = |name: &str| Kind::WIDGETS.iter().chain(&[Kind::Island]).any(|kind| kind.name() == name);
         let text = self.to_text();
         let look = text.lines().filter(|line| match line.split_once(' ').unwrap_or((line, "")) {
