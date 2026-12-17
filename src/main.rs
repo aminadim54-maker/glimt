@@ -129,6 +129,8 @@ struct Glimt {
     folder: PathBuf,
     note_time: Option<SystemTime>,
     unsaved: bool,
+    /// When the lock screen of Windows gets the scene of the wallpaper.
+    lock_at: Option<Instant>,
     /// The desktop changed: load the wallpaper and place everything again.
     rearrange: bool,
     /// Read by the thread that orders the frames.
@@ -494,6 +496,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             folder,
             note_time: None,
             unsaved: false,
+            lock_at: None,
             rearrange: true,
             moving,
             pacer: pacer.thread().clone(),
@@ -1508,6 +1511,9 @@ impl Glimt {
     fn second(&mut self) -> After {
         let before = std::mem::replace(&mut self.app.now, sys::now());
         let now = self.app.now;
+        if self.lock_at.take_if(|at| *at <= Instant::now()).is_some() && let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper) {
+            self.change_lock_picture(&scene.to_string());
+        }
         // Tried again until it works, because a Glimt that is just closing can still have it.
         if !self.start_key && unsafe { RegisterHotKey(Some(self.surfaces[0].window), START, MOD_WIN | MOD_NOREPEAT, shell::START.0 as u32) }.is_ok() {
             self.start_key = true;
@@ -1690,10 +1696,6 @@ impl Glimt {
         let Some(process) = self.wallpaper.take() else { return };
         // The new one closes it when it lies on top, but if it never comes this one is ended anyway.
         self.leaving.push((process, Instant::now() + Duration::from_secs(8)));
-        // Somebody who goes through them quickly does not need all of them.
-        if self.leaving.len() > 2 {
-            end(self.leaving.remove(1).0);
-        }
     }
 
     fn stop_wallpaper(&mut self) {
@@ -2438,10 +2440,8 @@ impl Glimt {
                     self.leave_wallpaper(); // the new one starts at once
                 }
                 self.update_wallpaper();
-                // The lock screen of Windows shows the same scene, once it has been asked to.
-                if let Some(scene) = scene.checked_sub(1).filter(|_| self.app.lock_back) {
-                    self.change_lock_picture(&scene.to_string());
-                }
+                // The lock screen of Windows shows the same scene, once it has been asked to and the user has stopped looking through them.
+                self.lock_at = (scene > 0 && self.app.lock_back).then(|| Instant::now() + Duration::from_secs(3));
             }
             Setting::Still => state.still ^= true,
             Setting::Field => state.no_field ^= true,
@@ -2590,7 +2590,10 @@ impl Glimt {
                 let text = t("Aktivitetsfältet, temat, låsskärmen och inställningarna du ändrat i Windows blir som förut.\n\nDina val och anteckningen på skrivbordet hamnar i papperskorgen. Till sist visas Glimt.exe i Utforskaren, så att du kan slänga den.");
                 return self.ask(t("Ta bort Glimt?").into(), text.into(), t("Ta bort"), Some(Question::RemoveGlimt));
             }
-            Setting::LockPicture(false) => self.change_lock_picture("back"),
+            Setting::LockPicture(false) => {
+                self.lock_at = None;
+                self.change_lock_picture("back");
+            }
         }
         self.unsaved = true;
         self.save();
@@ -3531,7 +3534,7 @@ mod tests {
         g.app.state.positions.insert(Kind::Clock.name().into(), (700, 90));
         let saved = g.app.worn();
         set(g, &[Setting::SavePreset]);
-        "Te kl 8".chars().for_each(|c| _ = g.typed(settings, c as u32));
+        "T\te \nkl\r 8".chars().for_each(|c| _ = g.typed(settings, c as u32));
         g.key(settings, VK_RETURN);
         assert_eq!(g.app.state.presets, [("Te kl 8".to_string(), saved.clone())]);
         assert!(g.app.naming.is_none());

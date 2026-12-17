@@ -402,6 +402,7 @@ pub struct App {
     /// The saved desktop whose name is being written, and whether the first letter replaces all of it.
     pub naming: Option<(usize, bool)>,
     /// What the switch for live wallpapers turns on again.
+    // shortcut: forgotten when Glimt ends, save it in the state when somebody misses it
     pub last_scene: usize,
     pub picture_row: usize,
     pub picture_note: String,
