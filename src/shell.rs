@@ -843,7 +843,8 @@ pub fn warm_screens(warmth: f32) -> f32 {
 
 /// Red stays, green and most of all blue go down.
 fn night_ramp(warmth: f32) -> [[u16; 256]; 3] {
-    let keep = [1.0, 1.0 - 0.3 * warmth, 1.0 - 0.65 * warmth];
+    // Blue stays above half, because Windows refuses a curve that goes further from plain.
+    let keep = [1.0, 1.0 - 0.3 * warmth, 1.0 - 0.55 * warmth];
     keep.map(|keep| std::array::from_fn(|i| (i as f32 * 257.0 * keep) as u16))
 }
 

@@ -2,6 +2,7 @@
 //! Nothing leaves the computer.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
@@ -19,22 +20,29 @@ const UNICODE_TEXT: u32 = 13;
 
 /// What the last snip said: its words, or `None` when nothing was read.
 pub static FOUND: Mutex<Option<Option<String>>> = Mutex::new(None);
+/// A snip is being waited for, so a second click starts no second wait.
+static WAITING: AtomicBool = AtomicBool::new(false);
 
 /// Waits a minute at most for a picture on the clipboard, reads it, puts its words there instead and posts `message`.
-/// Call it just before the snipping tool is started.
+/// Nothing is said when no picture came, as when the snip was given up. Call it just before the snipping tool is started.
 pub fn start(window: HWND, message: u32) {
+    if WAITING.swap(true, Relaxed) {
+        return;
+    }
     let window = window.0 as isize;
     let before = unsafe { GetClipboardSequenceNumber() };
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let began = Instant::now();
         let mut words = None;
+        let mut came = false;
         while began.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(150));
             if unsafe { GetClipboardSequenceNumber() } == before {
                 continue;
             }
             if unsafe { IsClipboardFormatAvailable(DIB) }.is_ok() {
+                came = true;
                 words = clipboard_picture().and_then(|(wide, high, pixels)| read(wide, high, &pixels).ok()).filter(|w| !w.trim().is_empty());
                 if let Some(text) = &words {
                     _ = set_clipboard_text(text);
@@ -42,8 +50,11 @@ pub fn start(window: HWND, message: u32) {
                 break;
             }
         }
-        *FOUND.lock().unwrap() = Some(words);
-        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+        WAITING.store(false, Relaxed);
+        if came {
+            *FOUND.lock().unwrap() = Some(words);
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+        }
     });
 }
 

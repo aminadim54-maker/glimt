@@ -614,12 +614,15 @@ mod tests {
         let row = size.0 as usize * 4;
         let flip = |pixels: Vec<u8>| pixels.chunks(row).flat_map(|r| r.chunks(4).rev().flatten().copied().collect::<Vec<_>>()).collect::<Vec<u8>>();
         let touched = painter.pulled(size, 60.0, 18.0, &[touch], [1.0, 0.0, 0.0, 0.0]).unwrap();
-        let mirrored = flip(painter.pulled(size, 60.0, 18.0, &[touch.mirrored(size.0 as f32 / size.1 as f32)], [1.0, 0.0, 1.0, 0.0]).unwrap());
-        let off = touched.iter().zip(&mirrored).filter(|(a, b)| a.abs_diff(**b) > 24).count();
-        let mut sheet = touched.clone();
-        sheet.extend(&mirrored);
-        save_png(&Gfx::new().unwrap().images, "glimt-bakgrund-spegel.png", size.0, size.1 * 2, &sheet).unwrap();
-        assert!(touched != plain && off < touched.len() / 50, "{off} pixels differ"); // stars and grain land a pixel apart
+        let mirror = |touch: Touch| painter.pulled(size, 60.0, 18.0, &[touch], [1.0, 0.0, 1.0, 0.0]).unwrap();
+        let off = touched.iter().zip(&flip(mirror(touch))).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+        // And the ripple is where the mouse is on the screen, not where it would be in the turned picture.
+        let wide = size.0 as f32 / size.1 as f32;
+        let (still, rippled) = (mirror(Touch { alive: 1.0, ..Default::default() }.mirrored(wide)), mirror(touch.mirrored(wide)));
+        let columns: Vec<usize> = still.iter().zip(&rippled).enumerate().filter(|(_, (a, b))| a.abs_diff(**b) > 3).map(|(i, _)| i % row / 4).collect();
+        let middle = columns.iter().sum::<usize>() / columns.len().max(1);
+        assert!(!columns.is_empty() && middle.abs_diff(72) < 25, "the ripple is around column {middle}");
+        assert!(touched != plain && off < touched.len() / 1000, "{off} pixels differ");
         assert!(sum(&dark) < sum(&plain) * 8 / 10, "darker");
         assert!(plain != turned && sum(&turned).abs_diff(sum(&plain)) < sum(&plain) / 4, "other colours, about as light");
         let mut both = plain.clone();

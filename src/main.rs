@@ -482,6 +482,9 @@ fn main() -> Result<()> {
         with(|g| {
             g.save();
             g.untile();
+            if g.warm > 0.0 {
+                shell::warm_screens(0.0); // also when Glimt is removed and its folder with what it chose
+            }
         });
         shell::restore_windows();
         if message.wParam.0 == 1 {
@@ -2467,11 +2470,10 @@ impl Glimt {
         let notice = match found {
             Some(Some(words)) => {
                 let mut notice = settings::Notice::own("Glimt", t("Texten är kopierad").into());
-                notice.text = words.chars().take(160).collect();
+                notice.text = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
                 notice
             }
-            Some(None) => settings::Notice::own("Glimt", t("Ingen text hittades i bilden").into()),
-            None => return After::Nothing,
+            _ => settings::Notice::own("Glimt", t("Ingen text hittades i bilden").into()),
         };
         self.peek(Some(notice));
         After::Nothing

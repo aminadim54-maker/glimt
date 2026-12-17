@@ -1787,11 +1787,15 @@ impl App {
 
         let left = r.left + SIDEBAR;
         // Write anywhere in the settings to search them.
-        let field = rect(r.right - 290.0, r.top - 6.0, 250.0, 30.0);
+        // On the backgrounds page its choice of kind is there, so the field is only a button until something is written.
+        let small = self.tab == page::WALLPAPER && self.finding.is_empty();
+        let field = if small { rect(r.right - 76.0, r.top - 6.0, 30.0, 30.0) } else { rect(r.right - 290.0, r.top - 6.0, 250.0, 30.0) };
         g.fill(field, 15.0, white(if self.pointed(Kind::Settings, &field) { 0.11 } else { 0.07 }));
-        g.symbol(if self.finding.is_empty() { "\u{E721}" } else { "\u{E711}" }, rect(field.left + 6.0, field.top, 24.0, 30.0), 11.0, white(0.75));
+        g.symbol(if self.finding.is_empty() { "\u{E721}" } else { "\u{E711}" }, rect(field.left + 3.0, field.top, 24.0, 30.0), 11.0, white(0.75));
         let empty = self.finding.is_empty();
-        g.text(if empty { t("Skriv för att söka i inställningarna") } else { &self.finding }, rect(field.left + 32.0, field.top, field.right - field.left - 40.0, 30.0), 12.0, 400, Align::Left, white(if empty { 0.5 } else { 0.97 }));
+        if !small {
+            g.text(if empty { t("Skriv för att söka i inställningarna") } else { &self.finding }, rect(field.left + 32.0, field.top, field.right - field.left - 40.0, 30.0), 12.0, 400, Align::Left, white(if empty { 0.5 } else { 0.97 }));
+        }
         hits.push((field, Action::Set(Setting::Find)));
         if !empty {
             g.text(t("Sökresultat"), rect(left, r.top - 4.0, 300.0, 28.0), 20.0, 600, Align::Left, white(1.0));
@@ -1939,9 +1943,9 @@ impl App {
                 let area = row(t("Glas"), "");
                 self.choice(g, &mut hits, area, &[t("Klart"), t("Normalt"), t("Mörkt")], state.glass, Setting::Glass);
                 let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
-                self.choice(g, &mut hits, area, &[t("Av"), t("På kvällen"), t("Alltid")], state.night, Setting::Night);
+                self.choice(g, &mut hits, area, &[t("Av"), t("Kväll"), t("Alltid")], state.night, Setting::Night);
                 if state.night != 0 {
-                    let area = row(t("Styrka"), t("Kvällen kommer halv åtta och går halv sju, under en timme"));
+                    let area = row(t("Styrka"), t("Kvällen är 19.30 till 06.30"));
                     self.choice(g, &mut hits, area, &[t("Svag"), t("Mellan"), t("Stark")], state.night_strength, Setting::NightStrength);
                 }
                 let area = row(t("Animationer"), t("Mjuka rörelser när appar och paneler öppnas"));
@@ -1954,7 +1958,7 @@ impl App {
             page::WALLPAPER => {
                 const ROW_OF: usize = PICTURES_WIDE;
                 let scene = SCENES.iter().position(|name| *name == state.wallpaper);
-                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[&format!("{} {}", t("Levande"), SCENES.len()), &format!("{} {}", t("Stilla"), self.stills.len()), t("Egna")], self.gallery, Setting::Gallery);
+                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 84.0, bottom: r.top + 38.0 }, &[&format!("{} {}", t("Levande"), SCENES.len()), &format!("{} {}", t("Stilla"), self.stills.len()), t("Egna")], self.gallery, Setting::Gallery);
                 if self.gallery == 1 {
                     let note = if self.picture_note.is_empty() { t("Målas i din skärms storlek. Drar ingen ström") } else { &self.picture_note };
                     let area = row(t("Stilla bakgrund"), note);
@@ -3872,6 +3876,15 @@ mod tests {
             assert!(hits.contains(&Action::Close(Kind::Settings)) && hits.len() > 15, "{name}");
         }
         app.state.away.clear();
+        // The rows that only show when something is chosen.
+        (app.tab, app.state.night, app.adjusting, app.state.wallpaper) = (page::COLOUR, 1, true, crate::wallpaper::SCENES[3].into());
+        draw(&app, &g, Kind::Settings, "glimt-installningar-nattljus.png");
+        app.tab = page::WALLPAPER;
+        app.state.scene_looks.insert(app.state.wallpaper.clone(), [2, 0, 4, 1]);
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-justera.png");
+        assert!(hits.contains(&Action::Set(Setting::SceneLook(2, 5))) && hits.contains(&Action::Set(Setting::SceneLook(3, 0))));
+        (app.state.night, app.adjusting, app.state.wallpaper) = (0, false, String::new());
+        app.state.scene_looks.clear();
         // Every page has been drawn, so every row can be found.
         app.finding = "recycle bin".into(); // the pictures are drawn in English
         let found = app.found_settings();
