@@ -68,15 +68,15 @@ pub struct Touch {
 /// The speed, light and colour that the user has chosen for this wallpaper, see `look_of`.
 static LOOK_NOW: AtomicUsize = AtomicUsize::new(LOOK_PLAIN);
 const LOOK_PLAIN: usize = 1 + 3;
-/// Normal speed and light, colours as they are, not mirrored.
-pub const PLAIN_LOOK: [usize; 4] = [1, 1, 0, 0];
+/// Normal speed and light, colours as they are, not mirrored, not in letters.
+pub const PLAIN_LOOK: [usize; 5] = [1, 1, 0, 0, 0];
 const SPEEDS: [f32; 3] = [0.5, 1.0, 2.0];
 const LIGHTS: [f32; 3] = [0.7, 1.0, 1.25];
 
 /// What the user has chosen for the live wallpaper that is on, in one number.
 pub fn look_of(state: &crate::logic::State) -> usize {
-    let [speed, light, hue, mirror] = state.scene_looks.get(&state.wallpaper).copied().unwrap_or(PLAIN_LOOK);
-    speed + 3 * light + 9 * hue + 54 * mirror
+    let [speed, light, hue, mirror, letters] = state.scene_looks.get(&state.wallpaper).copied().unwrap_or(PLAIN_LOOK);
+    speed + 3 * light + 9 * hue + 54 * mirror + 108 * letters
 }
 
 /// The button is down on the empty desktop. Glimt says so, because it takes care of those clicks itself.
@@ -519,7 +519,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
                 let look = LOOK_NOW.load(Relaxed);
                 clock = (clock + passed * SPEEDS[look % 3]) % 36000.0;
                 let mirror = look / 54 % 2;
-                let look = [LIGHTS[look / 3 % 3], (look / 9 % 6) as f32 * std::f32::consts::TAU / 6.0, mirror as f32, 0.0];
+                let look = [LIGHTS[look / 3 % 3], (look / 9 % 6) as f32 * std::f32::consts::TAU / 6.0, mirror as f32, (look / 108 % 2) as f32];
                 let touch = if mirror == 1 { touch.mirrored(size.0 as f32 / size.1 as f32) } else { touch };
                 painter.paint(&chain.GetBuffer(0)?, pixels, clock, hour, (touch, passed), look)?;
                 chain.Present(0, DXGI_PRESENT(0)).ok()?;
@@ -623,6 +623,11 @@ mod tests {
         let middle = columns.iter().sum::<usize>() / columns.len().max(1);
         assert!(!columns.is_empty() && middle.abs_diff(72) < 25, "the ripple is around column {middle}");
         assert!(touched != plain && off < touched.len() / 1000, "{off} pixels differ");
+        // In letters most of it is dark between the signs, and the signs carry the light.
+        let letters = painter.pulled(size, 60.0, 18.0, &[Touch::default()], [1.0, 0.0, 0.0, 1.0]).unwrap();
+        let blackish = |pixels: &[u8]| pixels.chunks(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 <= 30).count();
+        assert!(blackish(&letters) > blackish(&plain) + letters.len() / 4 / 3, "{} {}", blackish(&letters), blackish(&plain));
+        save_png(&Gfx::new().unwrap().images, "glimt-bakgrund-ascii.png", size.0, size.1, &letters).unwrap();
         assert!(sum(&dark) < sum(&plain) * 8 / 10, "darker");
         assert!(plain != turned && sum(&turned).abs_diff(sum(&plain)) < sum(&plain) / 4, "other colours, about as light");
         let mut both = plain.clone();

@@ -1974,13 +1974,15 @@ impl App {
                         self.button(g, Kind::Settings, &mut hits, rect(area.right - 170.0, area.top + 10.0, 112.0, 32.0), t("Justera…"), self.adjusting, Some(Action::Set(Setting::Adjust)));
                     }
                     if self.adjusting && let Some(scene) = scene {
-                        let [speed, light, hue, mirror] = state.scene_looks.get(SCENES[scene]).copied().unwrap_or(crate::wallpaper::PLAIN_LOOK);
+                        let [speed, light, hue, mirror, letters] = state.scene_looks.get(SCENES[scene]).copied().unwrap_or(crate::wallpaper::PLAIN_LOOK);
                         let area = row(t("Fart"), t("Bara för den här bakgrunden"));
                         self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], speed, |i| Setting::SceneLook(0, i));
                         let area = row(t("Ljus"), "");
                         self.choice(g, &mut hits, area, &[t("Mörkare"), t("Normal"), t("Ljusare")], light, |i| Setting::SceneLook(1, i));
                         let area = row(t("Spegelvänd"), t("Höger blir vänster"));
                         self.switch(g, &mut hits, area, mirror == 1, Setting::SceneLook(3, 1 - mirror));
+                        let area = row(t("ASCII-konst"), t("Bakgrunden ritad med tecken"));
+                        self.switch(g, &mut hits, area, letters == 1, Setting::SceneLook(4, 1 - letters));
                         let area = row(t("Färgton"), t("Alla färger vrids ett steg runt färgcirkeln"));
                         for i in 0..6 {
                             let dot = rect(area.right - 34.0 * (6 - i) as f32 + 6.0, area.top + 12.0, 28.0, 28.0);
@@ -3880,9 +3882,9 @@ mod tests {
         (app.tab, app.state.night, app.adjusting, app.state.wallpaper) = (page::COLOUR, 1, true, crate::wallpaper::SCENES[3].into());
         draw(&app, &g, Kind::Settings, "glimt-installningar-nattljus.png");
         app.tab = page::WALLPAPER;
-        app.state.scene_looks.insert(app.state.wallpaper.clone(), [2, 0, 4, 1]);
+        app.state.scene_looks.insert(app.state.wallpaper.clone(), [2, 0, 4, 1, 1]);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-justera.png");
-        assert!(hits.contains(&Action::Set(Setting::SceneLook(2, 5))) && hits.contains(&Action::Set(Setting::SceneLook(3, 0))));
+        assert!(hits.contains(&Action::Set(Setting::SceneLook(2, 5))) && hits.contains(&Action::Set(Setting::SceneLook(3, 0))) && hits.contains(&Action::Set(Setting::SceneLook(4, 0))));
         (app.state.night, app.adjusting, app.state.wallpaper) = (0, false, String::new());
         app.state.scene_looks.clear();
         // Every page has been drawn, so every row can be found.

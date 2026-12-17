@@ -3064,7 +3064,7 @@ impl Glimt {
             Setting::SceneLook(part, value) => {
                 let name = state.wallpaper.clone();
                 let look = state.scene_looks.entry(name.clone()).or_insert(wallpaper::PLAIN_LOOK);
-                look[part.min(3)] = value;
+                look[part.min(4)] = value;
                 if *look == wallpaper::PLAIN_LOOK {
                     state.scene_looks.remove(&name);
                 }
@@ -4262,7 +4262,7 @@ mod tests {
         g.set(Setting::Tab(view::page::WALLPAPER));
         g.set(Setting::Gallery(0));
         g.set(Setting::Adjust);
-        for (part, value) in [(0, 2), (1, 0), (2, 5), (3, 1), (0, 1), (1, 1), (2, 0), (3, 0)] {
+        for (part, value) in [(0, 2), (1, 0), (2, 5), (3, 1), (4, 1), (0, 1), (1, 1), (2, 0), (3, 0), (4, 0)] {
             g.set(Setting::SceneLook(part, value));
             g.draw();
         }

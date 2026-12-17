@@ -14,7 +14,7 @@ cbuffer Now : register(b0) {
     float2 blob;    // the water that has gathered under the pointer, and falls when it is let go
     float mass;     // 0 to 1, how much of it
     float held;     // 1 while the button is down
-    float4 look;    // how light it is, how far the colours are turned in radians, and 1 for right to left
+    float4 look;    // how light it is, how far the colours are turned in radians, 1 for right to left, and 1 when drawn in letters
 };
 
 /// What the pointer has done lately: how far things have been pulled (xy), and where it was, as a broad (z) and a thin (w) line.
@@ -3045,8 +3045,17 @@ float3 balls(float2 p, float wide, int n) {
     return color;
 }
 
+/// Ten signs from dark to light, each five dots wide and six high, one bit for each dot from the top left.
+static const uint SIGNS[10] = { 0, 134217728, 4194432, 458752, 14694400, 139432064, 22511061, 368389098, 416354675, 500889134 };
+
 float4 picture(float4 at : SV_Position) : SV_Target {
     at.x = lerp(at.x, size.x - at.x, look.z);
+    // In letters the whole picture is worked out once for each sign, in the middle of it, and the sign drawn over it.
+    float dot_ = max(1, round(2 * size.y / 1080));
+    float2 place = float2(at.x / dot_ % 6, at.y / dot_ % 8);
+    if (look.w > 0.5) {
+        at.xy = (floor(at.xy / (dot_ * float2(6, 8))) + 0.5) * dot_ * float2(6, 8);
+    }
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
     flow = stirred.SampleLevel(smooth_, at.xy / size, 0) * alive;
@@ -3169,5 +3178,11 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     float3 grey = float3(0.57735, 0.57735, 0.57735);
     color = color * cos(look.y) + cross(grey, color) * sin(look.y) + grey * dot(grey, color) * (1 - cos(look.y));
     color = saturate(color * look.x);
+    if (look.w > 0.5) {
+        uint sign_ = SIGNS[min(9, (uint)(pow(dot(color, float3(0.3, 0.59, 0.11)), 0.7) * 10))];
+        uint2 spot_ = uint2(place) - uint2(0, 1);
+        bool lit = place.x < 5 && place.y >= 1 && place.y < 7 && (sign_ >> (spot_.y * 5 + spot_.x) & 1);
+        color = lit ? saturate(color * 1.5 + 0.08) : color * 0.07;
+    }
     return float4(color + (hash(at.xy + frac(time)) - 0.5) / 160, 1); // a trace of grain hides the steps between dark shades
 }

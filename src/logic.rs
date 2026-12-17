@@ -422,8 +422,8 @@ pub struct State {
     pub countdown: (u16, u16),
     /// Size of each widget that is not normal, as a place in `view::WIDGET_SIZES`.
     pub sizes: BTreeMap<String, usize>,
-    /// For a live wallpaper by its name: its speed, its light, the turn of its colours and if it is mirrored, see `wallpaper::look_of`.
-    pub scene_looks: BTreeMap<String, [usize; 4]>,
+    /// For a live wallpaper by its name: its speed, its light, the turn of its colours, if it is mirrored and if it is drawn in letters, see `wallpaper::look_of`.
+    pub scene_looks: BTreeMap<String, [usize; 5]>,
     /// Place in `lang::LANGUAGES`.
     pub language: usize,
     pub no_game_island: bool,
@@ -523,10 +523,10 @@ impl State {
                     }
                 }
                 "scene_look" => {
-                    let mut words = rest.splitn(5, ' ');
+                    let mut words = rest.splitn(6, ' ');
                     let mut number = |most: usize| words.next()?.parse::<usize>().ok().filter(|n| *n <= most);
-                    if let (Some(speed), Some(light), Some(hue), Some(mirror)) = (number(2), number(2), number(5), number(1)) && let Some(name) = words.next() {
-                        state.scene_looks.insert(name.into(), [speed, light, hue, mirror]);
+                    if let (Some(speed), Some(light), Some(hue), Some(mirror), Some(letters)) = (number(2), number(2), number(5), number(1), number(1)) && let Some(name) = words.next() {
+                        state.scene_looks.insert(name.into(), [speed, light, hue, mirror, letters]);
                     }
                 }
                 "size" => {
@@ -674,8 +674,8 @@ impl State {
         for (name, size) in &self.sizes {
             text += &format!("size {size} {name}\n");
         }
-        for (name, [speed, light, hue, mirror]) in &self.scene_looks {
-            text += &format!("scene_look {speed} {light} {hue} {mirror} {name}\n");
+        for (name, [speed, light, hue, mirror, letters]) in &self.scene_looks {
+            text += &format!("scene_look {speed} {light} {hue} {mirror} {letters} {name}\n");
         }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
         text += &format!("language {}\n", crate::lang::LANGUAGES[self.language].0);
@@ -831,8 +831,8 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1])]), pace: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
-        assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1]));
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
         assert_eq!((changed.night, changed.night_strength), (1, 2));
         assert_eq!([12.0, 20.0, 23.0, 3.0, 7.0, 7.5].map(|hour| night_warmth(1, 2, hour)), [0.0, 0.45, 0.9, 0.9, 0.45, 0.0]);
         assert!(night_warmth(0, 2, 23.0) == 0.0 && night_warmth(2, 0, 12.0) == 0.4);
