@@ -3776,7 +3776,22 @@ impl Glimt {
                     self.close(Kind::Mixer); // the other one takes its place
                 }
                 self.app.quick = quick;
+                if quick {
+                    (self.app.layouts, self.app.layout) = (sys::keyboard_layouts(), sys::keyboard_layout(self.last_front));
+                }
                 return self.toggle(Kind::Mixer);
+            }
+            Action::Keyboard(false) => return After::Launch("ms-settings:regionlanguage".into()),
+            Action::Keyboard(true) => {
+                let layouts = &self.app.layouts;
+                let at = layouts.iter().position(|l| l.0 == self.app.layout).unwrap_or(0);
+                if let Some(next) = layouts.get((at + 1) % layouts.len().max(1)).map(|l| l.0) {
+                    // The program that was written in before the panel opened, or Glimt itself.
+                    sys::switch_keyboard(if self.last_front.is_invalid() { self.surfaces[0].window } else { self.last_front }, next);
+                    self.app.layout = next;
+                    self.stale(Kind::Mixer);
+                    self.draw();
+                }
             }
             Action::Notices => return self.toggle(Kind::Notices),
             Action::Tray => return self.toggle(Kind::Tray),

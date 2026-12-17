@@ -16,7 +16,7 @@ use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::draw::Picture;
 
@@ -153,6 +153,54 @@ pub fn is_shell_panel(window: HWND) -> bool {
         let name = path.rsplit('\\').next().unwrap_or_default().to_ascii_lowercase();
         matches!(name.as_str(), "shellhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe")
     })
+}
+
+/// The keyboard languages added in Windows: the layout, its name in its own language with the keys it has, and a short code such as SV.
+pub fn keyboard_layouts() -> Vec<(isize, String, String)> {
+    use windows::Win32::Globalization::*;
+    // What Windows knows of a language, such as its name in its own words.
+    let read = |id: u32, kind: u32| -> Option<String> {
+        let mut locale = [0u16; 85];
+        (unsafe { LCIDToLocaleName(id, Some(&mut locale), 0) } > 0).then_some(())?;
+        let mut text = [0u16; 128];
+        let length = unsafe { GetLocaleInfoEx(PCWSTR(locale.as_ptr()), kind, Some(&mut text)) } as usize;
+        let text = String::from_utf16_lossy(&text[..length.max(1) - 1]);
+        let mut letters = text.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect())
+    };
+    let mut list = [HKL::default(); 16];
+    let count = unsafe { GetKeyboardLayoutList(Some(&mut list)) }.clamp(0, 16) as usize;
+    let found: Vec<(isize, String, String, String)> = list[..count].iter().filter_map(|layout| {
+        let (language, keys) = (layout.0 as usize as u32 & 0xFFFF, layout.0 as usize as u32 >> 16 & 0xFFFF);
+        let mut name = read(language, LOCALE_SNATIVEDISPLAYNAME)?;
+        // The keys can be of another language than the words, such as English on a Swedish keyboard.
+        // shortcut: special layouts (F000 and up) such as Dvorak are not named, look them up in the registry if someone has one.
+        if keys != language && keys & 0xF000 != 0xF000 && let Some(keys) = read(keys, LOCALE_SNATIVELANGUAGENAME) {
+            name = format!("{name} · {keys}");
+        }
+        Some((layout.0 as isize, name, read(language, LOCALE_SISO639LANGNAME)?.to_uppercase(), read(language, LOCALE_SISO3166CTRYNAME).unwrap_or_default()))
+    }).collect();
+    // Two of the same language are told apart by their country, such as EN-US and EN-GB.
+    found.iter().map(|(layout, name, code, country)| {
+        let twins = found.iter().filter(|other| &other.2 == code).count() > 1 && !country.is_empty();
+        (*layout, name.clone(), if twins { format!("{code}-{country}") } else { code.clone() })
+    }).collect()
+}
+
+/// The keyboard language that the window's program writes in.
+pub fn keyboard_layout(window: HWND) -> isize {
+    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(window, None)).0 as isize }
+}
+
+/// Lets the window's program, and Glimt, write in another keyboard language, as the language button of the taskbar does.
+pub fn switch_keyboard(window: HWND, layout: isize) {
+    if cfg!(test) {
+        return; // a test must never change how the user writes
+    }
+    unsafe {
+        _ = PostMessageW(Some(window), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(layout));
+        _ = ActivateKeyboardLayout(HKL(layout as _), KLF_SETFORPROCESS);
+    }
 }
 
 pub fn path_of_process(id: u32) -> Option<String> {
@@ -373,6 +421,15 @@ fn zones_found(city: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_languages_have_names() {
+        let layouts = keyboard_layouts();
+        assert!(!layouts.is_empty() && layouts.iter().all(|(_, name, code)| !name.is_empty() && code.len() >= 2), "{layouts:?}");
+        let codes: std::collections::BTreeSet<_> = layouts.iter().map(|l| &l.2).collect();
+        assert_eq!(codes.len(), layouts.len(), "every language can be told apart: {layouts:?}");
+        println!("{layouts:?}");
+    }
 
     #[test]
     fn the_clocks_of_the_world_are_not_the_same() {

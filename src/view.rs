@@ -130,6 +130,8 @@ pub enum Action {
     Level(usize),
     Wifi,
     Bluetooth,
+    /// The next keyboard language, or with false the language settings of Windows.
+    Keyboard(bool),
     /// None goes back to the sound.
     Page(Option<Page>),
     Device(usize),
@@ -490,6 +492,9 @@ pub struct App {
     pub mixer: Vec<Channel>,
     /// Radios and notifications. None until Windows has answered.
     pub outside: Option<Report>,
+    /// The keyboard languages of Windows, see `sys::keyboard_layouts`, and the one in use.
+    pub layouts: Vec<(isize, String, String)>,
+    pub layout: isize,
     pub page: Option<Page>,
     pub nearby: Nearby,
     /// The device or network that Windows is working with. Empty for none.
@@ -826,6 +831,8 @@ impl App {
             clean: Clean::default(),
             mixer: vec![],
             outside: None,
+            layouts: vec![],
+            layout: 0,
             page: None,
             nearby: Default::default(),
             connecting: String::new(),
@@ -1145,7 +1152,7 @@ impl App {
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
-            Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 112.0 + SIDE),
+            Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 112.0 + if self.layouts.is_empty() { 0.0 } else { 58.0 } + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
@@ -1570,7 +1577,8 @@ impl App {
             g.symbol(["\u{E70E}", "\u{E70D}", "\u{E76C}", "\u{E76B}"][edge], small, 12.0, ink(0.9));
         }
         let quick = button(&mut x, 34.0, Action::Quick, Some(t("Snabbval")));
-        g.symbol(if self.status.online { "\u{E774}" } else { "\u{E783}" }, quick, 15.0, ink(0.9));
+        // Sliders, not a globe: Windows shows a globe when there is no internet.
+        g.symbol(if self.status.online { "\u{E9E9}" } else { "\u{E783}" }, quick, 15.0, ink(0.9));
         let speaker = button(&mut x, 34.0, Action::Mixer, Some(t("Ljud")));
         let sound = match self.status.volume {
             None | Some(0) => "\u{E74F}",
@@ -2613,6 +2621,23 @@ impl App {
                 }
                 g.symbol("\u{E76C}", arrow, 12.0, color(0.9));
                 hits.extend([(Rect { right: arrow.left, ..tile }, action), (arrow, Action::Page(Some(page)))]);
+            }
+            // The keyboard language, which the taskbar of Windows has a button of its own for.
+            if let Some(now) = self.layouts.iter().find(|l| l.0 == self.layout).or(self.layouts.first()) {
+                let (tile, more) = (rect(r.left, r.top + 90.0, r.right - r.left, 48.0), self.layouts.len() > 1);
+                g.fill(tile, 13.0, white(if self.pointed(Kind::Mixer, &tile) { 0.16 } else { 0.08 }));
+                g.symbol("\u{E765}", rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, white(1.0));
+                g.text(t("Tangentbord"), rect(tile.left + 44.0, tile.top + 7.0, tile.right - tile.left - 150.0, 18.0), 13.0, 600, Align::Left, white(1.0));
+                g.text(if more { &now.1 } else { t("Lägg till fler språk i Windows") }, rect(tile.left + 44.0, tile.top + 24.0, tile.right - tile.left - 150.0, 16.0), 11.5, 400, Align::Left, white(0.75));
+                let arrow = rect(tile.right - 38.0, tile.top + 8.0, 32.0, 32.0);
+                if self.pointed(Kind::Mixer, &arrow) {
+                    g.fill(arrow, 9.0, white(0.14));
+                }
+                g.symbol("\u{E76C}", arrow, 12.0, white(0.9));
+                let code = rect(arrow.left - 58.0, tile.top + 12.0, 52.0, 24.0);
+                g.fill(code, 7.0, tone(g.light, 1.0));
+                g.text(&now.2, code, 11.5, 700, Align::Center, INK);
+                hits.extend([(Rect { right: arrow.left, ..tile }, Action::Keyboard(more)), (arrow, Action::Keyboard(false))]);
             }
         }
         self.close_button(g, Kind::Mixer, &mut hits, r);
@@ -4147,8 +4172,13 @@ mod tests {
         app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.6, muted: false }]);
         assert!(draw(&app, &g, Kind::Mixer, "glimt-ljud-ensamt.png").contains(&Action::Close(Kind::Mixer)), "the sound panel can always be closed");
         app.quick = true;
+        (app.layouts, app.layout) = (vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into()), (2, "English (United States) · Svenska".into(), "EN-US".into())], 2);
         let hits = draw(&app, &g, Kind::Mixer, "glimt-snabbval.png");
         assert!(hits.len() >= 3 && hits.contains(&Action::Close(Kind::Mixer)), "the radios are in a panel of their own");
+        assert!(hits.contains(&Action::Keyboard(true)) && hits.contains(&Action::Keyboard(false)), "the keyboard language can be changed");
+        app.layouts.truncate(1);
+        assert!(!draw(&app, &g, Kind::Mixer, "glimt-snabbval-ett-sprak.png").contains(&Action::Keyboard(true)), "with one language the tile leads to the settings");
+        app.layouts.clear();
         app.quick = false;
         app.nearby = crate::net::made_up();
         let page = |app: &mut App, page, file| {
