@@ -408,8 +408,8 @@ pub struct State {
     pub countdown: (u16, u16),
     /// Size of each widget that is not normal, as a place in `view::WIDGET_SIZES`.
     pub sizes: BTreeMap<String, usize>,
-    /// For a live wallpaper by its name: its speed, its light and the turn of its colours, see `wallpaper::look_of`.
-    pub scene_looks: BTreeMap<String, [usize; 3]>,
+    /// For a live wallpaper by its name: its speed, its light, the turn of its colours and if it is mirrored, see `wallpaper::look_of`.
+    pub scene_looks: BTreeMap<String, [usize; 4]>,
     /// Place in `lang::LANGUAGES`.
     pub language: usize,
     pub no_game_island: bool,
@@ -507,10 +507,10 @@ impl State {
                     }
                 }
                 "scene_look" => {
-                    let mut words = rest.splitn(4, ' ');
+                    let mut words = rest.splitn(5, ' ');
                     let mut number = |most: usize| words.next()?.parse::<usize>().ok().filter(|n| *n <= most);
-                    if let (Some(speed), Some(light), Some(hue)) = (number(2), number(2), number(5)) && let Some(name) = words.next() {
-                        state.scene_looks.insert(name.into(), [speed, light, hue]);
+                    if let (Some(speed), Some(light), Some(hue), Some(mirror)) = (number(2), number(2), number(5), number(1)) && let Some(name) = words.next() {
+                        state.scene_looks.insert(name.into(), [speed, light, hue, mirror]);
                     }
                 }
                 "size" => {
@@ -658,8 +658,8 @@ impl State {
         for (name, size) in &self.sizes {
             text += &format!("size {size} {name}\n");
         }
-        for (name, [speed, light, hue]) in &self.scene_looks {
-            text += &format!("scene_look {speed} {light} {hue} {name}\n");
+        for (name, [speed, light, hue, mirror]) in &self.scene_looks {
+            text += &format!("scene_look {speed} {light} {hue} {mirror} {name}\n");
         }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
         text += &format!("language {}\n", crate::lang::LANGUAGES[self.language].0);
@@ -815,8 +815,8 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5])]), pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
-        assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5]));
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1])]), pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1]));
         assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
         // A menu opened from the dock at the bottom: its last row reached under the dock.

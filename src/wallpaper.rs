@@ -68,13 +68,15 @@ pub struct Touch {
 /// The speed, light and colour that the user has chosen for this wallpaper, see `look_of`.
 static LOOK_NOW: AtomicUsize = AtomicUsize::new(LOOK_PLAIN);
 const LOOK_PLAIN: usize = 1 + 3;
+/// Normal speed and light, colours as they are, not mirrored.
+pub const PLAIN_LOOK: [usize; 4] = [1, 1, 0, 0];
 const SPEEDS: [f32; 3] = [0.5, 1.0, 2.0];
 const LIGHTS: [f32; 3] = [0.7, 1.0, 1.25];
 
 /// What the user has chosen for the live wallpaper that is on, in one number.
 pub fn look_of(state: &crate::logic::State) -> usize {
-    let [speed, light, hue] = state.scene_looks.get(&state.wallpaper).copied().unwrap_or([1, 1, 0]);
-    speed + 3 * light + 9 * hue
+    let [speed, light, hue, mirror] = state.scene_looks.get(&state.wallpaper).copied().unwrap_or(PLAIN_LOOK);
+    speed + 3 * light + 9 * hue + 54 * mirror
 }
 
 /// The button is down on the empty desktop. Glimt says so, because it takes care of those clicks itself.
@@ -84,6 +86,12 @@ static CLICKED: AtomicBool = AtomicBool::new(false);
 
 impl Touch {
     /// Follows the pointer softly and notices clicks on the desktop itself.
+    /// The same, in a picture that is turned right to left. `wide` is the width in heights.
+    fn mirrored(self, wide: f32) -> Touch {
+        let flip = |[x, y]: [f32; 2]| [wide - x, y];
+        Touch { pointer: flip(self.pointer), spot: flip(self.spot), before: flip(self.before), blob: flip(self.blob), ..self }
+    }
+
     fn follow(&mut self, size: (i32, i32), time: f32) -> bool {
         let mut at = POINT::default();
         let held = HELD.load(Relaxed);
@@ -510,7 +518,9 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
                 last = Instant::now();
                 let look = LOOK_NOW.load(Relaxed);
                 clock = (clock + passed * SPEEDS[look % 3]) % 36000.0;
-                let look = [LIGHTS[look / 3 % 3], (look / 9 % 6) as f32 * std::f32::consts::TAU / 6.0, 0.0, 0.0];
+                let mirror = look / 54 % 2;
+                let look = [LIGHTS[look / 3 % 3], (look / 9 % 6) as f32 * std::f32::consts::TAU / 6.0, mirror as f32, 0.0];
+                let touch = if mirror == 1 { touch.mirrored(size.0 as f32 / size.1 as f32) } else { touch };
                 painter.paint(&chain.GetBuffer(0)?, pixels, clock, hour, (touch, passed), look)?;
                 chain.Present(0, DXGI_PRESENT(0)).ok()?;
             }
@@ -599,6 +609,17 @@ mod tests {
         let draw = |light: f32, turn: usize| painter.pulled(size, 60.0, 18.0, &[Touch::default()], [light, turn as f32 * std::f32::consts::TAU / 6.0, 0.0, 0.0]).unwrap();
         let sum = |pixels: &[u8]| pixels.chunks(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
         let (plain, dark, turned) = (draw(1.0, 0), draw(LIGHTS[0], 0), draw(1.0, 2));
+        // A mirrored picture is the plain one turned around, also where it is touched.
+        let touch = Touch { pointer: [0.4, 0.5], spot: [0.4, 0.5], since: 0.3, alive: 1.0, ..Default::default() };
+        let row = size.0 as usize * 4;
+        let flip = |pixels: Vec<u8>| pixels.chunks(row).flat_map(|r| r.chunks(4).rev().flatten().copied().collect::<Vec<_>>()).collect::<Vec<u8>>();
+        let touched = painter.pulled(size, 60.0, 18.0, &[touch], [1.0, 0.0, 0.0, 0.0]).unwrap();
+        let mirrored = flip(painter.pulled(size, 60.0, 18.0, &[touch.mirrored(size.0 as f32 / size.1 as f32)], [1.0, 0.0, 1.0, 0.0]).unwrap());
+        let off = touched.iter().zip(&mirrored).filter(|(a, b)| a.abs_diff(**b) > 24).count();
+        let mut sheet = touched.clone();
+        sheet.extend(&mirrored);
+        save_png(&Gfx::new().unwrap().images, "glimt-bakgrund-spegel.png", size.0, size.1 * 2, &sheet).unwrap();
+        assert!(touched != plain && off < touched.len() / 50, "{off} pixels differ"); // stars and grain land a pixel apart
         assert!(sum(&dark) < sum(&plain) * 8 / 10, "darker");
         assert!(plain != turned && sum(&turned).abs_diff(sum(&plain)) < sum(&plain) / 4, "other colours, about as light");
         let mut both = plain.clone();

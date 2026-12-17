@@ -1122,7 +1122,10 @@ impl Glimt {
                 (self.app.page, self.app.joining) = (None, None);
             }
             Kind::Ask => (self.question, self.pinning) = (None, None),
-            Kind::Settings => self.app.naming = None,
+            Kind::Settings => {
+                self.app.naming = None;
+                self.app.finding.clear();
+            }
             Kind::Menu => {
                 self.app.menu.clear();
                 self.stale(Kind::Dock);
@@ -2319,6 +2322,9 @@ impl Glimt {
     /// Writing in the settings searches them. All pages are drawn once where nobody sees them, so that each knows its rows.
     fn find_typed(&mut self, code: u32) -> After {
         let was_empty = self.app.finding.is_empty();
+        if was_empty && code == ' ' as u32 {
+            return After::Nothing;
+        }
         let finding = &mut self.app.finding;
         match code {
             8 => _ = finding.pop(),
@@ -2329,11 +2335,13 @@ impl Glimt {
         if was_empty && !self.app.finding.is_empty() {
             let (tab, finding) = (self.app.tab, std::mem::take(&mut self.app.finding));
             let (w, h) = self.app.size(Kind::Settings);
-            for page in 0..=view::page::ADVANCED {
-                self.app.tab = page;
+            let section = self.app.section;
+            // The advanced page shows the rows of one part at a time.
+            for (page, part) in (0..=view::page::ADVANCED).map(|p| (p, None)).chain((0..3).map(|s| (view::page::ADVANCED, Some(s)))) {
+                (self.app.tab, self.app.section) = (page, part);
                 _ = self.g.canvas(w as i32, h as i32, 1.0, |g| _ = self.app.paint(g, Kind::Settings), |_, _| Ok(()));
             }
-            (self.app.tab, self.app.finding) = (tab, finding);
+            (self.app.tab, self.app.finding, self.app.section) = (tab, finding, section);
         }
         self.app.row = 0;
         self.stale(Kind::Settings);
@@ -3014,9 +3022,9 @@ impl Glimt {
             Setting::Find => self.app.finding.clear(),
             Setting::SceneLook(part, value) => {
                 let name = state.wallpaper.clone();
-                let look = state.scene_looks.entry(name.clone()).or_insert([1, 1, 0]);
-                look[part.min(2)] = value;
-                if *look == [1, 1, 0] {
+                let look = state.scene_looks.entry(name.clone()).or_insert(wallpaper::PLAIN_LOOK);
+                look[part.min(3)] = value;
+                if *look == wallpaper::PLAIN_LOOK {
                     state.scene_looks.remove(&name);
                 }
                 self.tell_wallpaper();
@@ -4179,7 +4187,7 @@ mod tests {
             g.draw();
         }
         g.set(Setting::Tab(view::page::GENERAL));
-        for code in "dock".chars().map(|c| c as u32).chain([8, 8, 8, 8, 'x' as u32, 127]) {
+        for code in " dock".chars().map(|c| c as u32).chain([8, 8, 8, 8, 'x' as u32, 127]) {
             g.find_typed(code);
             g.draw();
         }
@@ -4188,7 +4196,7 @@ mod tests {
         g.set(Setting::Tab(view::page::WALLPAPER));
         g.set(Setting::Gallery(0));
         g.set(Setting::Adjust);
-        for (part, value) in [(0, 2), (1, 0), (2, 5), (0, 1), (1, 1), (2, 0)] {
+        for (part, value) in [(0, 2), (1, 0), (2, 5), (3, 1), (0, 1), (1, 1), (2, 0), (3, 0)] {
             g.set(Setting::SceneLook(part, value));
             g.draw();
         }

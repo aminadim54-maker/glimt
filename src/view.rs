@@ -1960,11 +1960,13 @@ impl App {
                         self.button(g, Kind::Settings, &mut hits, rect(area.right - 170.0, area.top + 10.0, 112.0, 32.0), t("Justera…"), self.adjusting, Some(Action::Set(Setting::Adjust)));
                     }
                     if self.adjusting && let Some(scene) = scene {
-                        let [speed, light, hue] = state.scene_looks.get(SCENES[scene]).copied().unwrap_or([1, 1, 0]);
+                        let [speed, light, hue, mirror] = state.scene_looks.get(SCENES[scene]).copied().unwrap_or(crate::wallpaper::PLAIN_LOOK);
                         let area = row(t("Fart"), t("Bara för den här bakgrunden"));
                         self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], speed, |i| Setting::SceneLook(0, i));
                         let area = row(t("Ljus"), "");
                         self.choice(g, &mut hits, area, &[t("Mörkare"), t("Normal"), t("Ljusare")], light, |i| Setting::SceneLook(1, i));
+                        let area = row(t("Spegelvänd"), t("Höger blir vänster"));
+                        self.switch(g, &mut hits, area, mirror == 1, Setting::SceneLook(3, 1 - mirror));
                         let area = row(t("Färgton"), t("Alla färger vrids ett steg runt färgcirkeln"));
                         for i in 0..6 {
                             let dot = rect(area.right - 34.0 * (6 - i) as f32 + 6.0, area.top + 12.0, 28.0, 28.0);
@@ -2296,6 +2298,9 @@ impl App {
     /// Pages and rows whose name or words have what is written in the search field: page, name, and where it is.
     pub fn found_settings(&self) -> Vec<(usize, String, String)> {
         let query = self.finding.trim().to_lowercase();
+        if query.is_empty() {
+            return vec![];
+        }
         let has = |text: &str| text.to_lowercase().contains(&query);
         let pages = PAGES.iter().flat_map(|(_, p)| p.iter());
         let page_name = |page: usize| pages.clone().find(|p| p.0 == page).map_or("", |p| t(p.2));

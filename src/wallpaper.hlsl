@@ -14,7 +14,7 @@ cbuffer Now : register(b0) {
     float2 blob;    // the water that has gathered under the pointer, and falls when it is let go
     float mass;     // 0 to 1, how much of it
     float held;     // 1 while the button is down
-    float4 look;    // how light it is, and how far the colours are turned, in radians
+    float4 look;    // how light it is, how far the colours are turned in radians, and 1 for right to left
 };
 
 /// What the pointer has done lately: how far things have been pulled (xy), and where it was, as a broad (z) and a thin (w) line.
@@ -3046,6 +3046,7 @@ float3 balls(float2 p, float wide, int n) {
 }
 
 float4 picture(float4 at : SV_Position) : SV_Target {
+    at.x = lerp(at.x, size.x - at.x, look.z);
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
     flow = stirred.SampleLevel(smooth_, at.xy / size, 0) * alive;
