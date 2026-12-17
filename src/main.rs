@@ -258,6 +258,8 @@ struct Glimt {
     in_use: String,
     /// Minutes since the wallpaper changed by itself.
     same_for: u16,
+    /// Since when the live wallpaper has not answered.
+    hung_since: Option<Instant>,
     /// The picture in the frame on the desktop.
     photo: Option<PathBuf>,
     /// Where the pointer rests on the island over a window, and since when. Without a time it is busy with what is behind.
@@ -339,6 +341,17 @@ fn slow(line: u32, took: Duration) {
 fn end(mut process: std::process::Child) {
     _ = process.kill();
     _ = process.wait();
+}
+
+/// The window that has the keyboard. In a test the test decides, so that it never depends on what the user has in front.
+#[cfg(not(test))]
+fn front_window() -> HWND {
+    unsafe { GetForegroundWindow() }
+}
+
+#[cfg(test)]
+fn front_window() -> HWND {
+    tests::FRONT.get()
 }
 
 fn pointer_now() -> POINT {
@@ -646,6 +659,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             full_screen: false,
             in_use: String::new(),
             same_for: 0,
+            hung_since: None,
             photo: None,
             resting: None,
             called: false,
@@ -1731,6 +1745,10 @@ impl Glimt {
         }
         let before = std::mem::replace(&mut self.app.now, sys::now());
         let now = self.app.now;
+        // A guard that was ended on its own is started again, else nothing would put the taskbar back after Glimt.
+        if self.guarded && now.wSecond.is_multiple_of(10) && now.wSecond != before.wSecond && !shell::guarded() {
+            _ = shell::start_guard("--guard", std::process::id());
+        }
         // Windows puts the plain curve back after a game, sleep or a change of screens, so it is given again each minute.
         let warmth = logic::night_warmth(self.app.state.night, self.app.state.night_strength, now.wHour as f32 + now.wMinute as f32 / 60.0);
         // Not over a game, which may have a curve of its own; it gets the warm one again when it leaves.
@@ -1742,7 +1760,7 @@ impl Glimt {
             self.change_lock_picture(&scene.to_string());
         }
         // Tried again until it works, because a Glimt that is just closing can still have it.
-        if !self.start_key && unsafe { RegisterHotKey(Some(self.surfaces[0].window), START, MOD_WIN | MOD_NOREPEAT, shell::START.0 as u32) }.is_ok() {
+        if !cfg!(test) && !self.start_key && unsafe { RegisterHotKey(Some(self.surfaces[0].window), START, MOD_WIN | MOD_NOREPEAT, shell::START.0 as u32) }.is_ok() {
             self.start_key = true;
             shell::watch_windows_key();
         }
@@ -1928,19 +1946,20 @@ impl Glimt {
             return;
         }
         let (own, other) = wallpaper::running();
-        // One that has stopped answering holds up the desktop, which waits for it, so it is started again.
-        if let (Some(window), Some(process)) = (own, &self.wallpaper)
-            && unsafe { IsHungAppWindow(window) }.as_bool()
-        {
-            let mut owner = 0;
-            unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
-            if owner == process.id() {
-                self.wallpaper.take().into_iter().for_each(end);
+        let hung = match (own, &self.wallpaper) {
+            (Some(window), Some(process)) if unsafe { IsHungAppWindow(window) }.as_bool() => {
+                let mut owner = 0;
+                unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+                owner == process.id()
             }
-        }
-        // A guard that was ended on its own is started again, else nothing would put the taskbar back after Glimt.
-        if self.guarded && self.app.now.wSecond.is_multiple_of(10) && !shell::guarded() {
-            _ = shell::start_guard("--guard", std::process::id());
+            _ => false,
+        };
+        // One that has stopped answering holds up the desktop, which waits for it. If it does not come back, it is started again.
+        if !hung {
+            self.hung_since = None;
+        } else if self.hung_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(10) {
+            self.hung_since = None;
+            self.wallpaper.take().into_iter().for_each(end);
         }
         let scene = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
         // Another wallpaper program always wins, and a game gets all of the memory back.
@@ -2029,9 +2048,11 @@ impl Glimt {
 
     /// Runs every second and at once when the user switches window.
     fn windows_changed(&mut self) {
-        let front = unsafe { GetForegroundWindow() };
-        if shell::is_passing(front) {
-            return; // the right one comes in a moment, and until then nothing should flash up over a game
+        let front = front_window();
+        // The right one comes in a moment, and until then nothing should flash up over a game.
+        // Only nothing in front after a game that has ended is the desktop: Windows does not always pick a window then.
+        if shell::is_passing(front) && !(front.is_invalid() && !sys::fills_screen(self.last_front)) {
+            return;
         }
         self.own_front = self.kind_of(front).is_some();
         // A game is still there while Start is open on top of it.
@@ -4218,6 +4239,7 @@ mod tests {
 
     thread_local! {
         pub static POINTER: Cell<Option<POINT>> = const { Cell::new(None) };
+        pub static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     }
 
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
@@ -4465,6 +4487,23 @@ mod tests {
         // Glimt takes the place of the taskbar as for a user, which tests may: they never touch the real one, see `shell::fill_screen`.
         let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
         g.guarded = true;
+        // Stand-ins for a game over the whole screen and an ordinary window, for what has the keyboard.
+        let (game, small) = unsafe {
+            let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let make = |style, at: (i32, i32, i32, i32)| CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("Monkey"), style | WS_VISIBLE, at.0, at.1, at.2, at.3, None, None, None, None).unwrap();
+            (make(WS_POPUP, (0, 0, screen.0, screen.1)), make(WS_OVERLAPPEDWINDOW, (100, 100, 500, 400)))
+        };
+        assert!(sys::fills_screen(game) && !sys::fills_screen(small));
+        // With nothing in front the game stays while it is there, and the desktop comes back when it has ended.
+        let ended = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
+        FRONT.set(ended);
+        g.windows_changed();
+        FRONT.set(HWND::default());
+        g.windows_changed();
+        assert!(g.full_screen);
+        _ = unsafe { DestroyWindow(ended) };
+        g.windows_changed();
+        assert!(!g.full_screen, "game mode is stuck after the game");
         g.place_everything();
         g.draw();
         saved_desktops(&mut g);
@@ -4539,6 +4578,11 @@ mod tests {
                         g.toggle(Kind::Search)
                     }
                     9 => {
+                        // A game, an ordinary window, nothing, or one of Glimt's own.
+                        let own = g.surfaces[dice(g.surfaces.len())].window;
+                        let front = dice(4);
+                        latest.push(format!("    front {front}"));
+                        FRONT.set([HWND::default(), game, small, own][front]);
                         g.windows_changed();
                         After::Nothing
                     }
@@ -4621,6 +4665,6 @@ mod tests {
         }
         println!("{} different buttons: {pressed:?}", pressed.len());
         println!("{} in the dock, {} sounds, {} results", g.app.items.len(), g.app.mixer.len(), g.app.search.results.len());
-        g.surfaces.iter().for_each(|s| _ = unsafe { DestroyWindow(s.window) });
+        g.surfaces.iter().map(|s| s.window).chain([game, small]).for_each(|window| _ = unsafe { DestroyWindow(window) });
     }
 }
