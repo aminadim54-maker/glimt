@@ -14,9 +14,10 @@ use windows::Win32::Media::KernelStreaming::*;
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Variant::VT_CLSID;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result, w};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Device {
@@ -251,9 +252,20 @@ fn text(letters: &[u16]) -> String {
     String::from_utf16_lossy(letters.split(|c| *c == 0).next().unwrap_or_default())
 }
 
+/// Windows counts the networks nearby as a place. If that is turned off, only asking for them brings up a notice from Windows over everything.
+fn place_is_secret() -> bool {
+    // For the whole computer, for this user, and for this user's ordinary programs.
+    let place = w!(r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location");
+    let programs = w!(r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged");
+    [(HKEY_LOCAL_MACHINE, place), (HKEY_CURRENT_USER, place), (HKEY_CURRENT_USER, programs)].into_iter().any(|(whose, key)| {
+        let (mut letters, mut size) = ([0u16; 16], 32);
+        unsafe { RegGetValueW(whose, key, w!("Value"), RRF_RT_REG_SZ, None, Some(letters.as_mut_ptr() as *mut c_void), Some(&mut size)) }.is_ok() && text(&letters) == "Deny"
+    })
+}
+
 /// Asks the adapter to listen. That takes a few seconds, so what it hears shows at a later look.
 fn scan() {
-    if let Some(wlan) = Wlan::open() {
+    if let Some(wlan) = Wlan::open().filter(|_| !place_is_secret()) {
         unsafe { WlanScan(wlan.0, &wlan.1, None, None, None) };
     }
 }
@@ -261,6 +273,9 @@ fn scan() {
 /// The strongest first. An error when Windows keeps them secret.
 fn networks() -> std::result::Result<Vec<Network>, ()> {
     let Some(wlan) = Wlan::open() else { return Ok(vec![]) };
+    if place_is_secret() {
+        return Err(());
+    }
     let mut list = std::ptr::null_mut();
     match WIN32_ERROR(unsafe { WlanGetAvailableNetworkList(wlan.0, &wlan.1, 0, None, &mut list) }) {
         ERROR_SUCCESS => {}
@@ -397,6 +412,13 @@ mod tests {
                 println!("understands: {:?}", order(&sound.1, KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_BASICSUPPORT));
             }
         }
+    }
+
+    /// Where Windows says no, the networks count as hidden and nobody asks for them.
+    #[test]
+    fn a_secret_place_is_left_alone() {
+        println!("place is secret: {}", place_is_secret());
+        assert!(!place_is_secret() || Wlan::open().is_none() || networks().is_err());
     }
 
     /// Only looks, so it is safe to run anywhere. Prints how many, never the names.
