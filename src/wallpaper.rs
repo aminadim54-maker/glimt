@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
@@ -263,7 +264,10 @@ pub fn stills() -> Vec<(usize, usize)> {
 
 /// Writes a still that fills the main screen.
 pub fn save_still(family: usize, number: usize, file: &str) -> Result<()> {
-    _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    unsafe {
+        _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
     let (width, height) = screen();
     let size = (width as u32, height as u32);
     let pixels = Painter::new(SCENES.len() + family)?.still(size, number as f32, 12.0)?;
@@ -531,7 +535,6 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
     /// GLIMT_LOOK=24,25 draws those scenes, and the sheet with the stills if it is empty.
     #[test]
@@ -562,6 +565,18 @@ mod tests {
             }
             save_png(&images, "glimt-look-sheet.png", across, down, &sheet).unwrap();
         }
+    }
+
+    /// In a thread where nothing has been prepared, as in a process of its own.
+    #[test]
+    fn a_still_is_written() {
+        let file = std::env::temp_dir().join(format!("glimt-still-{}.png", std::process::id()));
+        std::thread::spawn({
+            let file = file.to_string_lossy().into_owned();
+            move || save_still(4, 2, &file).unwrap()
+        }).join().unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() > 100_000);
+        _ = std::fs::remove_file(file);
     }
 
     /// Wide and tall screens, every time of the day, and a computer that has been on for weeks.
