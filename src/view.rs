@@ -401,6 +401,8 @@ pub struct App {
     pub own_ready: bool,
     /// The saved desktop whose name is being written, and whether the first letter replaces all of it.
     pub naming: Option<(usize, bool)>,
+    /// What the switch for live wallpapers turns on again.
+    pub last_scene: usize,
     pub picture_row: usize,
     pub picture_note: String,
     /// Another wallpaper program is running.
@@ -609,6 +611,7 @@ impl App {
             own_pictures: false,
             own_ready: false,
             naming: None,
+            last_scene: 1,
             picture_row: 0,
             picture_note: String::new(),
             other_wallpaper: false,
@@ -1545,7 +1548,7 @@ impl App {
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - 120.0, area.top + 10.0, 120.0, 32.0), t("Lägg till…"), true, Some(Action::Set(Setting::AddPictures)));
                 } else {
                     let area = row(t("Levande bakgrund"), if self.other_wallpaper { t("Väntar, ett annat program är igång") } else { "" });
-                    self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { 1 }));
+                    self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { self.last_scene }));
                 }
                 let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
@@ -2536,6 +2539,7 @@ mod tests {
         for (file, scene, clock, look, colour, song) in [
             ("black-hole", "Svart hål", 1, "Matter", 4, false), ("planet", "Planeten", 2, "", 5, true), ("sakura", "Sakura", 3, "", 4, false), ("jellyfish", "Manet", 1, "Matter", 2, false),
             ("lighthouse", "Fyren", 4, "", 1, true), ("neon", "Neonstad", 2, "Matter", 4, true), ("forest", "Dimskog", 3, "", 1, false), ("meadow", "Sommaräng", 4, "", 5, false),
+            ("eye", "Ögat", 1, "Matter", 2, false), ("flower", "Blomman", 5, "", 4, true),
         ] {
             let number = SCENES.iter().position(|s| *s == scene).unwrap();
             let wall = crate::wallpaper::Painter::new(number).unwrap().still((SIZE.0 as u32, SIZE.1 as u32), 60.0, 18.0).unwrap();

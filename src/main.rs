@@ -2429,6 +2429,10 @@ impl Glimt {
                 self.update_wallpaper();
             }
             Setting::Wallpaper(scene) => {
+                if scene == 0 && let Some(last) = wallpaper::SCENES.iter().position(|name| *name == state.wallpaper) {
+                    self.app.last_scene = last + 1;
+                }
+                let state = &mut self.app.state;
                 state.wallpaper = scene.checked_sub(1).map_or("", |i| wallpaper::SCENES[i]).into();
                 if scene > 0 {
                     self.leave_wallpaper(); // the new one starts at once
@@ -3539,6 +3543,9 @@ mod tests {
         // The way back is the look that was not saved, also after a ready-made one and a change.
         set(g, &[Setting::Ready(2), Setting::Ready(logic::READY.len())]);
         assert_eq!(g.app.worn(), changed);
+        // The switch for live wallpapers brings back the same one.
+        set(g, &[Setting::Wallpaper(7), Setting::Wallpaper(0)]);
+        assert_eq!(g.app.last_scene, 7);
         // Every clock keeps the same middle.
         set(g, &[Setting::Clock(1)]);
         let middle = |g: &Glimt| g.app.state.positions[Kind::Clock.name()].0 + g.pixels(Kind::Clock).0 / 2;
