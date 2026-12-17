@@ -179,7 +179,18 @@ pub fn bring_to_front(path: &str) -> bool {
     window.is_some()
 }
 
+/// Started by Explorer rather than by Glimt, so that Windows counts the program as one of its own and not as a part of Glimt.
 pub fn launch(path: &str) {
+    let path = path.to_string();
+    std::thread::spawn(move || {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        if crate::shell::launch_by_explorer(&path).is_err() {
+            launch_here(&path);
+        }
+    });
+}
+
+fn launch_here(path: &str) {
     unsafe {
         let result = ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
         if result.0 as isize <= 32 && GetLastError() != ERROR_CANCELLED {

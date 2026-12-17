@@ -76,6 +76,7 @@ const PICTURES_DONE: u32 = WM_APP + 13;
 const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const REFLECTED: u32 = WM_APP + 9;
+const CAPTURED: u32 = WM_APP + 15;
 const NEARBY_DONE: u32 = WM_APP + 10;
 const TRAY_CHANGED: u32 = WM_APP + 11;
 const DESKTOP: u32 = WM_APP + 12;
@@ -182,6 +183,8 @@ struct Glimt {
     reflection: Option<Picture>,
     /// What was seen most recently, from a thread of its own.
     seen: Arc<Mutex<Option<Picture>>>,
+    /// The live wallpaper for the glass, blurred already, once a thread has taken it.
+    captured: Arc<Mutex<Option<Option<Picture>>>>,
     looking: Arc<AtomicBool>,
     bar_wanted: bool,
     /// 0 is as small as the dock, 1 is the whole width.
@@ -416,7 +419,7 @@ fn main() -> Result<()> {
 
         let mut glimt = build(state, folder)?;
         let main_window = glimt.surfaces[0].window;
-        glimt.load_programs(false);
+        glimt.load_programs(true); // in the background, so that Start has its icons when it first opens
         glimt.cpu.read(); // the first reading is the average since start-up, so it is thrown away
         glimt.set_light();
         glimt.second();
@@ -562,6 +565,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             bar_place: None,
             reflection: None,
             seen: Default::default(),
+            captured: Default::default(),
             looking: Default::default(),
             bar_wanted: false,
             spread: Spring::default(),
@@ -632,10 +636,23 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             if wparam.0 & 1 == 0 && (g.drag.is_some() || g.sliding.is_some()) {
                 _ = g.released();
             }
-            g.pointer_moved(window, point)
+            let after = g.pointer_moved(window, point);
+            g.update_dance(); // the friend wakes up
+            after
         }),
-        WM_MOUSELEAVE => with(|g| g.pointer_left()),
-        WM_LBUTTONDOWN => with(|g| g.pressed(window, point)),
+        WM_MOUSELEAVE => with(|g| {
+            let after = g.pointer_left();
+            g.update_dance();
+            after
+        }),
+        WM_LBUTTONDOWN => with(|g| {
+            if g.kind_of(window) == Some(Kind::Buddy) {
+                g.app.poked = Some(Instant::now());
+            }
+            let after = g.pressed(window, point);
+            g.update_dance();
+            after
+        }),
         WM_LBUTTONUP => with(|g| g.released()),
         WM_RBUTTONUP => with(|g| g.open_menu(window, point)),
         WM_MOUSEWHEEL => with(|g| g.wheel_turned((wparam.0 >> 16) as i16 as i32)),
@@ -683,6 +700,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         TRAY_CHANGED => with(|g| {
             g.read_tray();
             g.draw();
+            After::Nothing
+        }),
+        CAPTURED => with(|g| {
+            let taken = g.captured.lock().unwrap().take();
+            if let Some(picture) = taken {
+                g.g.set_blurred_wallpaper(picture);
+                g.all_stale();
+                g.draw();
+            }
             After::Nothing
         }),
         REFLECTED => with(|g| {
@@ -855,7 +881,13 @@ impl Glimt {
 
     /// Pixels per unit. The user can make the dock smaller or larger.
     fn zoom(&self, kind: Kind) -> f32 {
-        self.scale * if kind == Kind::Dock { view::DOCK_SIZES[self.app.state.dock] } else { 1.0 }
+        self.scale * if kind == Kind::Dock {
+            view::DOCK_SIZES[self.app.state.dock]
+        } else if Kind::WIDGETS.contains(&kind) {
+            view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2)]
+        } else {
+            1.0
+        }
     }
 
     fn pixels(&self, kind: Kind) -> (i32, i32) {
@@ -1457,6 +1489,8 @@ impl Glimt {
         if Kind::WIDGETS.contains(&kind) {
             let locked = self.app.state.locked.contains(kind.name());
             menu.push(if locked { ("\u{E785}", t("Lås upp platsen").into(), Action::Set(Setting::Lock(kind))) } else { ("\u{E72E}", t("Lås platsen").into(), Action::Set(Setting::Lock(kind))) });
+            let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2);
+            menu.push(("\u{E740}", fill("Storlek: {}", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind))));
         }
         if kind == Kind::Trail {
             menu.push(("\u{E769}", if self.app.state.paused { t("Fortsätt spåra") } else { t("Pausa Ljusspåret") }.into(), Action::Set(Setting::PauseTrail)));
@@ -1802,10 +1836,17 @@ impl Glimt {
         }
         if let Some(window) = behind && Instant::now() >= self.copy_at {
             self.copy_at = Instant::now() + Duration::from_secs(60);
+            // Away from the dock, because the wallpaper can take a while to draw itself for it.
             let (width, height) = self.g.small_screen();
-            self.g.set_wallpaper(wallpaper::capture(window, width as i32, height as i32));
-            self.all_stale();
-            self.draw();
+            let (captured, window, own) = (self.captured.clone(), window.0 as isize, self.surfaces[0].window.0 as isize);
+            std::thread::spawn(move || {
+                let picture = wallpaper::capture(HWND(window as _), width as i32, height as i32).map(|mut picture| {
+                    draw::blur(&mut picture, 6);
+                    picture
+                });
+                *captured.lock().unwrap() = Some(picture);
+                _ = unsafe { PostMessageW(Some(HWND(own as _)), CAPTURED, WPARAM(0), LPARAM(0)) };
+            });
         }
     }
 
@@ -2361,9 +2402,12 @@ impl Glimt {
     /// The dots only move while somebody works and the island is on screen.
     /// The friend dances only while it can be seen and someone works.
     fn update_dance(&mut self) {
-        let wanted = self.app.working().is_some_and(|w| w.1) && self.animated() && self.surface(Kind::Buddy).visible;
+        let awake = matches!(self.app.pointer, Some((Kind::Buddy, ..))) || self.app.poked.is_some_and(|at| at.elapsed().as_secs_f32() < view::POKE);
+        let wanted = (self.app.working().is_some_and(|w| w.1) || awake) && self.animated() && self.surface(Kind::Buddy).visible;
         if wanted != self.dancing {
             self.dancing = wanted;
+            self.stale(Kind::Buddy);
+            self.draw();
             let window = Some(self.surfaces[0].window);
             unsafe { if wanted { SetTimer(window, DANCE, view::DANCE_STEP, None); } else { _ = KillTimer(window, DANCE); } }
         }
@@ -2606,6 +2650,23 @@ impl Glimt {
                 self.tell_wallpaper();
             }
             Setting::Wheel => state.no_wheel ^= true,
+            Setting::Countdown(i) => {
+                let (month, day) = &mut state.countdown;
+                match i {
+                    0 => *month = (*month + 10) % 12 + 1,
+                    1 => *month = *month % 12 + 1,
+                    2 => *day = if *day > 1 { *day - 1 } else { logic::days_in_month(2024, *month) },
+                    _ => *day = *day % logic::days_in_month(2024, *month) + 1,
+                }
+                *day = (*day).min(logic::days_in_month(2024, *month));
+                self.stale(Kind::Countdown);
+            }
+            Setting::Size(kind) => {
+                let size = (state.sizes.get(kind.name()).copied().unwrap_or(1) + 1) % 3;
+                if size == 1 { state.sizes.remove(kind.name()) } else { state.sizes.insert(kind.name().into(), size) };
+                self.rearrange = true; // the window gets its new size at the next second
+                self.stale(kind);
+            }
             Setting::City(i) => state.cities[i % 4] = (state.cities[i % 4] + 1) % sys::CITIES.len(),
             Setting::Effects => {
                 state.no_effects ^= true;
@@ -3243,7 +3304,7 @@ impl Glimt {
                 let place = self.app.items.iter().position(|i| i.launch == self.menu_program);
                 return place.map_or(After::Nothing, |i| self.set(Setting::App(i)));
             }
-            Action::CloseProgram => self.app.items.iter().filter(|i| i.launch == self.menu_program).flat_map(|i| &i.windows).for_each(|w| shell::close(*w)),
+            Action::CloseProgram => shell::quit(self.app.items.iter().filter(|i| i.launch == self.menu_program).flat_map(|i| i.windows.iter().copied()).collect()),
             Action::Pin(true) => return self.check_and_pin(self.menu_program.clone()),
             Action::Pin(false) => self.pin(&self.menu_program.clone(), false),
             Action::Wifi | Action::Bluetooth => {
@@ -3364,8 +3425,16 @@ impl Glimt {
                 return open.map_or(After::Launch(target), After::Show);
             }
             Action::Often(i) => {
-                let Some(target) = self.app.often.get(i).map(|program| program.target.clone()) else { return After::Nothing };
-                let open = self.app.items.iter().find(|item| item.launch == target).and_then(|item| item.windows.first().copied());
+                let Some((target, name)) = self.app.often.get(i).map(|program| (program.target.clone(), program.name.clone())) else { return After::Nothing };
+                // The dock can know the same program by its shortcut, its file or its name; an open one comes forward instead of starting again.
+                let file = shell::shortcut_target(&target).unwrap_or_else(|| target.clone());
+                let open = self.app.items.iter().find(|item| item.launch == target || item.program.eq_ignore_ascii_case(&file) || item.name.eq_ignore_ascii_case(&name)).and_then(|item| item.windows.first().copied());
+                if open.is_none() {
+                    self.start_splash(Kind::Often, action, &target, name);
+                }
+                self.app.pointer = None; // the program comes over it, and Windows does not say that the pointer left
+                self.stale(Kind::Often);
+                self.draw();
                 return open.map_or(After::Launch(target), After::Show);
             }
             Action::Mute(i) => {
@@ -3819,6 +3888,11 @@ mod tests {
         assert!(g.app.status.volume.is_none(), "the wheel was switched off");
         g.set(Setting::Wheel);
         (0..40).for_each(|_| _ = g.set(Setting::City(1)));
+        (0..30).for_each(|i| _ = g.set(Setting::Countdown(i % 4)));
+        for kind in [Kind::Moon, Kind::Countdown, Kind::Buddy, Kind::Clock] {
+            (0..4).for_each(|_| _ = g.set(Setting::Size(kind)));
+        }
+        assert!(g.app.state.sizes.values().all(|s| *s == 2) && (1..=12).contains(&g.app.state.countdown.0));
         assert_eq!(g.app.state.cities, [0, 9, 2, 3]);
         assert!(logic::State::parse(&g.app.state.to_text()).cities == [0, 9, 2, 3] && !logic::State::parse(&g.app.state.to_text()).no_wheel);
         g.app.pointer = None;

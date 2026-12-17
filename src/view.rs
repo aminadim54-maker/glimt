@@ -36,6 +36,8 @@ pub enum Kind {
     Often,
     Frame,
     Buddy,
+    Countdown,
+    Moon,
     Search,
     Clean,
     Mixer,
@@ -48,7 +50,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 25] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 27] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
@@ -59,9 +61,9 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 14] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy];
+    pub const WIDGETS: [Kind; 16] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
-    pub const ASKED_FOR: [Kind; 8] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy];
+    pub const ASKED_FOR: [Kind; 10] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -81,6 +83,8 @@ impl Kind {
             Kind::Often => "Mest använda",
             Kind::Frame => "Fotoram",
             Kind::Buddy => "AI-kompis",
+            Kind::Countdown => "Nedräkning",
+            Kind::Moon => "Månen",
             Kind::Search => "Sök",
             Kind::Clean => "Rensa appar",
             Kind::Mixer => "Ljud",
@@ -206,6 +210,10 @@ pub enum Setting {
     Wheel,
     /// The next city at this place of the world clock.
     City(usize),
+    /// 0 and 1 move the month of the countdown back and forth, 2 and 3 its day.
+    Countdown(usize),
+    /// The next size of a widget.
+    Size(Kind),
     /// 0 for the earlier wallpaper, then the user's own pictures.
     Picture(usize),
     DropPicture(usize),
@@ -452,6 +460,8 @@ pub struct App {
     pub work_done: Option<(&'static str, Instant)>,
     /// Steps of the dance of `Kind::Buddy`, one every `DANCE_STEP`.
     pub dance: u32,
+    /// When the friend was clicked.
+    pub poked: Option<Instant>,
     /// Moves the dots.
     pub beat: usize,
     /// Claude and Codex.
@@ -496,6 +506,8 @@ pub struct App {
     pub disks: Vec<(char, f32, u64)>,
     /// The programs that have been in front the most.
     pub often: Vec<Found>,
+    /// Icons of Start made ready for the graphics card once, by what they open.
+    pub bitmaps: HashMap<String, ID2D1Bitmap>,
     pub photo: Option<ID2D1Bitmap>,
     /// The pointer, in the coordinates of the part it is over.
     pub pointer: Option<(Kind, f32, f32)>,
@@ -603,8 +615,13 @@ const SMALL: f32 = 46.0;
 /// Room beside a standing dock for the name of what the pointer is at.
 pub const NAME: f32 = 220.0;
 const SETTING: f32 = 52.0;
-const BUDDY: (f32, f32) = (260.0, 250.0);
+const BUDDY: (f32, f32) = (280.0, 220.0);
 pub const DANCE_STEP: u32 = 60;
+/// Small, normal and large.
+pub const WIDGET_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
+pub const SIZE_NAMES: [&str; 3] = ["Liten", "Normal", "Stor"];
+/// Seconds that a click wakes the friend.
+pub const POKE: f32 = 1.2;
 /// How many wallpapers there are beside and below each other in the settings.
 const PICTURES_WIDE: usize = 6;
 const PICTURE_ROWS: usize = 6;
@@ -680,6 +697,7 @@ impl App {
             used: HWND::default(),
             work: Work::default(),
             dance: 0,
+            poked: None,
             work_since: None,
             work_done: None,
             beat: 0,
@@ -709,6 +727,7 @@ impl App {
             loads: VecDeque::new(),
             disks: vec![],
             often: vec![],
+            bitmaps: HashMap::new(),
             photo: None,
             pointer: None,
             keyboard: None,
@@ -783,7 +802,15 @@ impl App {
 
     pub fn find(&mut self, g: &Gfx, programs: &[Program]) {
         let query = self.search.query.trim().to_string();
-        let found = |p: &Program| Found { name: p.name.clone(), target: p.target.clone(), icon: p.icon.as_ref().and_then(|i| g.bitmap(i).ok()), symbol: "\u{E7C3}" };
+        let cache = &mut self.bitmaps;
+        let mut found = |p: &Program| {
+            let icon = cache.get(&p.target).cloned().or_else(|| {
+                let bitmap = g.bitmap(p.icon.as_ref()?).ok()?;
+                cache.insert(p.target.clone(), bitmap.clone());
+                Some(bitmap)
+            });
+            Found { name: p.name.clone(), target: p.target.clone(), icon, symbol: "\u{E7C3}" }
+        };
         let search = &mut self.search;
         search.chosen = 0;
         if query.is_empty() {
@@ -960,6 +987,8 @@ impl App {
             Kind::Often => card(142.0),
             Kind::Frame => (FRAME.0 + 2.0 * SIDE, TOP + FRAME.1 + SIDE),
             Kind::Buddy => (BUDDY.0, BUDDY.1),
+            Kind::Countdown => card(150.0),
+            Kind::Moon => card(196.0),
         }
     }
 
@@ -1010,6 +1039,8 @@ impl App {
             Kind::Often => self.often(g),
             Kind::Frame => self.frame(g),
             Kind::Buddy => self.buddy(g),
+            Kind::Countdown => self.countdown(g),
+            Kind::Moon => self.moon(g),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
             Kind::Mixer => self.mixer_panel(g),
@@ -1859,13 +1890,13 @@ impl App {
                 }
             }
             page::PARTS => {
-                // Two beside each other. The clock has a page of its own.
-                let (start, wide) = (top.get(), (r.right - left - GAP) / 2.0);
+                // Three beside each other. The clock has a page of its own.
+                let (start, wide) = (top.get(), (r.right - left - 2.0 * GAP) / 3.0);
                 for (i, kind) in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).enumerate() {
-                    let plate = rect(left + (i % 2) as f32 * (wide + GAP), start + (i / 2) as f32 * (SETTING + GAP), wide, SETTING);
+                    let plate = rect(left + (i % 3) as f32 * (wide + GAP), start + (i / 3) as f32 * (SETTING + GAP), wide, SETTING);
                     g.fill(plate, 11.0, white(0.05));
                     let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
-                    g.text(t(kind.name()), rect(area.left, area.top, wide - 90.0, SETTING), 14.0, 500, Align::Left, white(0.97));
+                    g.text(t(kind.name()), rect(area.left, area.top, wide - 80.0, SETTING), 13.5, 500, Align::Left, white(0.97));
                     self.switch(g, &mut hits, area, on(kind), Setting::Part(kind));
                     top.set(plate.bottom + GAP);
                 }
@@ -1873,6 +1904,16 @@ impl App {
                 for (i, city) in state.cities.iter().enumerate() {
                     let place = rect(area.right - (4 - i) as f32 * 104.0, area.top + 10.0, 98.0, 32.0);
                     self.button(g, Kind::Settings, &mut hits, place, sys::CITIES[city % sys::CITIES.len()].0, false, Some(Action::Set(Setting::City(i))));
+                }
+                let area = row(t("Nedräkning till"), t("Högerklicka på en widget för att ändra storleken"));
+                let (month, day) = state.countdown;
+                let label = format!("{day} {}", capitalised(MONTHS[month as usize - 1]));
+                g.text(&label, rect(area.right - 300.0, area.top, 150.0, SETTING), 14.0, 600, Align::Center, white(0.95));
+                for (i, (x, symbol)) in [(area.right - 340.0, "\u{E76B}"), (area.right - 150.0, "\u{E76C}")].into_iter().enumerate() {
+                    self.button(g, Kind::Settings, &mut hits, rect(x, area.top + 10.0, 36.0, 32.0), symbol, false, Some(Action::Set(Setting::Countdown(i))));
+                }
+                for (i, (x, text)) in [(area.right - 100.0, "−"), (area.right - 56.0, "+")].into_iter().enumerate() {
+                    self.button(g, Kind::Settings, &mut hits, rect(x, area.top + 10.0, 40.0, 32.0), text, false, Some(Action::Set(Setting::Countdown(2 + i))));
                 }
                 let area = row(t("Pausa Ljusspåret"), t("Det visar vilka program du använt idag"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Rensa…"), false, Some(Action::Set(Setting::ClearTrail)));
@@ -2797,77 +2838,157 @@ impl App {
         vec![]
     }
 
-    /// A plush friend of Glimt's own that dances while an AI works and sleeps otherwise, with what it does above.
+    /// A pixel friend of Glimt's own. It acts out what an AI does, and sleeps when nobody works until the pointer wakes it.
     fn buddy(&self, g: &Gfx) -> Hits {
         use std::f32::consts::TAU;
+        enum Act { Sleep, Awake, Think, Type, Run, Look, Dance }
         let (wide, high) = BUDDY;
         g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
         let working = self.working();
         let busy = working.is_some_and(|w| w.1);
+        let time = self.dance as f32 * DANCE_STEP as f32 / 1000.0;
+        let poke = self.poked.map(|at| at.elapsed().as_secs_f32()).filter(|s| *s < POKE);
+        let awake = matches!(self.pointer, Some((Kind::Buddy, ..))) || poke.is_some();
+        let act = match (busy, self.work.doing) {
+            (false, _) if working.is_some() || awake => Act::Awake,
+            (false, _) => Act::Sleep,
+            (true, "{} skriver kod") => Act::Type,
+            (true, "{} kör kommandon") => Act::Run,
+            (true, "{} läser filer" | "{} letar i filer" | "{} söker på nätet") => Act::Look,
+            (true, "{} tar hjälp av fler" | "{} använder verktyg") => Act::Dance,
+            (true, _) => Act::Think,
+        };
+        let shade = |alpha: f32| Color { r: 0.03, g: 0.035, b: 0.06, a: alpha };
+        // The bubble, with the icon of the program itself when it is installed. Asleep it says nothing until it is woken.
+        let dots = &"..."[..(time * 2.5) as usize % 4];
         let say = match working {
-            Some((name, true)) => fill(t(if self.work.doing.is_empty() { crate::ai::THINKING } else { self.work.doing }), name),
+            Some((name, true)) => format!("{}{dots}", fill(t(if self.work.doing.is_empty() { crate::ai::THINKING } else { self.work.doing }), name)),
             Some((name, false)) => fill(t("{} är klar"), name),
             None => t("Ingen AI arbetar").to_string(),
         };
-        let shade = |alpha: f32| Color { r: 0.03, g: 0.035, b: 0.06, a: alpha };
-        // The bubble.
-        let bubble = rect(14.0, 6.0, wide - 28.0, 40.0);
-        g.fill(Rect { top: bubble.top + 3.0, bottom: bubble.bottom + 3.0, ..bubble }, 14.0, shade(0.18));
-        g.fill(bubble, 14.0, white(0.94));
-        g.tilted(45.0, wide / 2.0, bubble.bottom, || g.fill(rect(wide / 2.0 - 7.0, bubble.bottom - 7.0, 14.0, 14.0), 3.0, white(0.94)));
-        g.text(&say, bubble, 13.0, 600, Align::Center, shade(0.92));
-        // Each beat of the song is a bounce, and every other one leans the other way.
-        let beat = self.dance as f32 * DANCE_STEP as f32 / 1000.0 * 2.2;
-        let (bounce, lean, arms) = if busy { ((beat * TAU / 2.0).sin().abs() * 16.0, (beat * TAU / 4.0).sin() * 9.0, (beat * TAU / 2.0).sin()) } else { (0.0, 0.0, -1.0) };
-        let colour = match working {
-            Some(("Codex", _)) => Color { r: 0.36, g: 0.72, b: 0.66, a: 1.0 },
-            Some(_) => Color { r: 0.87, g: 0.52, b: 0.40, a: 1.0 },
-            None => Color { r: 0.62, g: 0.60, b: 0.72, a: 1.0 },
+        if !matches!(act, Act::Sleep) {
+            let bubble = rect(14.0, 6.0, wide - 28.0, 40.0);
+            g.fill(Rect { top: bubble.top + 3.0, bottom: bubble.bottom + 3.0, ..bubble }, 14.0, shade(0.18));
+            g.fill(bubble, 14.0, white(0.94));
+            g.tilted(45.0, wide / 2.0, bubble.bottom, || g.fill(rect(wide / 2.0 - 7.0, bubble.bottom - 7.0, 14.0, 14.0), 3.0, white(0.94)));
+            let icon = working.and_then(|(name, _)| self.work_icons[(name == "Codex") as usize].as_ref());
+            if let Some(icon) = icon {
+                g.picture(icon, rect(bubble.left + 10.0, bubble.top + 10.0, 20.0, 20.0), 4.0, 1.0);
+            }
+            g.text(&say, Rect { left: bubble.left + if icon.is_some() { 26.0 } else { 0.0 }, ..bubble }, 13.0, 600, Align::Center, shade(0.92));
+        }
+        // Pixels as in an old game: a crab for Claude, and for Codex a cloud with a prompt for a mouth.
+        const CRAB: [&str; 7] = ["..#######..", "..#e###e#..", "###########", ".#########.", "..#######..", "..#.#.#.#..", "..#.#.#.#.."];
+        const CLOUD: [&str; 10] = ["....###.###....", "..###########..", ".#############.", ".###e#####e###.", "###############", "####k##########", "#####k#mmm#####", "####k##########", "...##.....##...", "...##.....##..."];
+        let (sprite, colour): (&[&str], Color) = match working {
+            Some(("Codex", _)) => (&CLOUD, Color { r: 0.56, g: 0.58, b: 0.98, a: 1.0 }),
+            Some(_) => (&CRAB, Color { r: 215.0 / 255.0, g: 119.0 / 255.0, b: 87.0 / 255.0, a: 1.0 }),
+            None => (&CRAB, Color { r: 0.62, g: 0.60, b: 0.72, a: 1.0 }),
         };
-        let darker = Color { r: colour.r * 0.72, g: colour.g * 0.72, b: colour.b * 0.72, a: 1.0 };
-        let (x, floor) = (wide / 2.0, high - 18.0);
-        let round = |x: f32, y: f32, rx: f32, ry: f32, color: Color| g.fill(rect(x - rx, y - ry, 2.0 * rx, 2.0 * ry), rx.min(ry), color);
-        round(x, floor, 58.0 - bounce * 1.2, 9.0, shade(0.22)); // the shadow shrinks in the air
-        let y = floor - 78.0 - bounce;
-        g.tilted(lean, x, floor - bounce, || {
-            // Feet, arms, ears, then the body over them.
-            for side in [-1.0, 1.0] {
-                round(x + side * 30.0, y + 70.0, 17.0, 11.0, darker);
-                g.tilted(side * (40.0 + 50.0 * arms), x + side * 52.0, y + 14.0, || round(x + side * 60.0, y + 14.0, 19.0, 11.0, darker));
-                round(x + side * 34.0, y - 58.0, 15.0, 15.0, darker);
-                round(x + side * 34.0, y - 58.0, 8.0, 8.0, Color { r: 1.0, g: 0.80, b: 0.80, a: 0.8 });
-            }
-            g.fill(rect(x - 58.0, y - 66.0, 116.0, 142.0), 54.0, colour);
-            g.fill(rect(x - 38.0, y - 58.0, 50.0, 28.0), 14.0, white(0.22)); // the sheen of the fur
-            g.fill(rect(x - 30.0, y + 18.0, 60.0, 42.0), 21.0, white(0.25)); // the belly
-            // The face.
-            for side in [-1.0, 1.0] {
-                if busy || working.is_some() {
-                    round(x + side * 20.0, y - 14.0, 9.0, 11.0, shade(0.95));
-                    round(x + side * 20.0 - 3.0, y - 18.0, 3.2, 3.2, white(1.0));
-                } else {
-                    g.fill(rect(x + side * 20.0 - 9.0, y - 13.0, 18.0, 3.5), 1.75, shade(0.85));
+        // How each act moves: along the floor, up, the legs, the claws, the eyes and the lean.
+        let wave = |speed: f32| (time * TAU * speed).sin();
+        let hop = poke.map_or(0.0, |s| (s / POKE * std::f32::consts::PI).sin() * 34.0);
+        let (walk, bounce, legs, claws, glance, lean) = match act {
+            Act::Sleep => (0.0, 0.0, false, None, 0.0, 0.0),
+            Act::Awake => (0.0, hop, false, Some(wave(1.5) > 0.0), 0.0, 0.0),
+            Act::Think => (wave(0.12) * 46.0, 0.0, wave(1.0) > 0.0, None, 0.0, 0.0),
+            Act::Type => (0.0, wave(5.0).abs() * 2.0, false, Some(wave(4.0) > 0.0), 0.25, 0.0),
+            Act::Run => (wave(0.2) * 30.0, wave(1.2).abs() * 18.0, wave(2.4) > 0.0, None, 0.0, 0.0),
+            Act::Look => (wave(0.08) * 24.0, 0.0, false, None, wave(0.5), 0.0),
+            Act::Dance => (0.0, wave(1.1).abs() * 16.0, wave(2.2) > 0.0, Some(wave(1.1) > 0.0), 0.0, wave(0.55) * 9.0),
+        };
+        let (columns, rows) = (sprite[0].len() as f32, sprite.len() as f32);
+        let pixel = (130.0 / rows).min(14.0);
+        let (left, floor) = ((wide - columns * pixel) / 2.0 + walk, high - 16.0);
+        let top = floor - rows * pixel - bounce;
+        let middle = left + columns * pixel / 2.0;
+        g.fill(rect(middle - 60.0 + bounce, floor - 2.0, 120.0 - 2.0 * bounce, 10.0), 5.0, shade(0.25)); // the shadow shrinks in the air
+        let darker = Color { r: colour.r * 0.78, g: colour.g * 0.78, b: colour.b * 0.78, a: 1.0 };
+        let asleep = matches!(act, Act::Sleep);
+        g.tilted(lean, middle, floor, || {
+            for (y, line) in sprite.iter().enumerate() {
+                let foot = y + 2 >= sprite.len();
+                for (x, cell) in line.chars().enumerate() {
+                    // Every other leg is lifted, and the claws take turns going up.
+                    let lift = if foot && legs && x % 4 == 0 { -pixel / 2.0 } else { 0.0 };
+                    let claw = if y == 2 && (x == 0 || x + 1 == line.len()) && claws == Some(x == 0) { -pixel } else { 0.0 };
+                    let at = rect(left + x as f32 * pixel, top + y as f32 * pixel + lift + claw, pixel + 0.5, pixel + 0.5);
+                    match cell {
+                        '#' => g.fill(at, 0.0, if foot { darker } else { colour }),
+                        'e' if asleep => {
+                            g.fill(at, 0.0, colour);
+                            g.fill(Rect { top: at.top + pixel * 0.55, bottom: at.top + pixel * 0.75, ..at }, 0.0, shade(0.9));
+                        }
+                        'e' => {
+                            g.fill(at, 0.0, colour);
+                            let dx = glance * pixel * 0.3;
+                            g.fill(Rect { left: at.left + dx, right: at.right + dx, ..at }, 0.0, shade(0.95));
+                        }
+                        'm' => g.fill(at, 0.0, if busy && wave(1.2) > 0.0 { colour } else { shade(0.85) }), // the cursor blinks
+                        'k' => g.fill(at, 0.0, shade(0.85)),
+                        _ => {}
+                    }
                 }
-                round(x + side * 36.0, y + 2.0, 9.0, 5.5, Color { r: 1.0, g: 0.45, b: 0.50, a: 0.45 });
-            }
-            if busy {
-                round(x, y + 6.0, 8.0, 6.0 + 3.0 * arms.abs(), shade(0.85));
-            } else {
-                g.fill(rect(x - 6.0, y + 5.0, 12.0, 3.0), 1.5, shade(0.8));
             }
         });
-        if !busy && working.is_none() {
-            for (i, size) in [11.0_f32, 14.0, 17.0].iter().enumerate() {
-                g.text("z", rect(x + 50.0 + i as f32 * 12.0, y - 52.0 - i as f32 * 16.0, 24.0, 24.0), *size, 700, Align::Center, white(0.85));
+        match act {
+            Act::Sleep => {
+                for (i, size) in [11.0_f32, 14.0, 17.0].iter().enumerate() {
+                    let rise = (time * 0.3 + i as f32 / 3.0).fract();
+                    g.text("z", rect(middle + 64.0 + i as f32 * 12.0, top - 6.0 - i as f32 * 16.0, 24.0, 24.0), *size, 700, Align::Center, white(0.85 - 0.2 * rise));
+                }
             }
-        } else if busy {
-            // Notes that float up.
-            for i in 0..2 {
-                let rise = (beat * 0.5 + i as f32 * 0.5).fract();
-                let note = rect(if i == 0 { x - 92.0 } else { x + 70.0 }, y - 10.0 - rise * 60.0, 24.0, 24.0);
-                g.text(if i == 0 { "\u{266A}" } else { "\u{266B}" }, note, 18.0, 600, Align::Center, white(0.9 * (1.0 - rise)));
+            Act::Dance => {
+                // Notes that float up.
+                for i in 0..2 {
+                    let rise = (time * 1.1 + i as f32 * 0.5).fract();
+                    let note = rect(if i == 0 { middle - 110.0 } else { middle + 86.0 }, top + 20.0 - rise * 60.0, 24.0, 24.0);
+                    g.text(if i == 0 { "\u{266A}" } else { "\u{266B}" }, note, 18.0, 600, Align::Center, white(0.9 * (1.0 - rise)));
+                }
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    /// The days until a day that the user has chosen.
+    fn countdown(&self, g: &Gfx) -> Hits {
+        let (r, n) = (self.card(g, Kind::Countdown), &self.now);
+        let (month, day) = self.state.countdown;
+        let left = days_until(n.wYear.max(2000), n.wMonth.clamp(1, 12), n.wDay.max(1), month, day);
+        self.heading(g, r, &format!("{} {day} {}", t("Till"), capitalised(MONTHS[month as usize - 1]).to_lowercase()));
+        let wide = r.right - r.left;
+        g.text(&left.to_string(), rect(r.left, r.top + 16.0, wide, 66.0), 56.0, 700, Align::Center, white(0.98));
+        g.text(if left == 0 { t("Idag!") } else { t("dagar kvar") }, rect(r.left, r.top + 80.0, wide, 18.0), 12.5, 600, Align::Center, tone(g.light, 1.0));
+        // How much of the year before it has gone.
+        let gone = 1.0 - left as f32 / 365.0;
+        g.fill(rect(r.left, r.bottom - 6.0, wide, 6.0), 3.0, white(0.12));
+        g.fill(rect(r.left, r.bottom - 6.0, (wide * gone).max(6.0), 6.0), 3.0, tone(g.light, 1.0));
+        vec![]
+    }
+
+    /// The moon as it is tonight, lit row by row.
+    fn moon(&self, g: &Gfx) -> Hits {
+        const NAMES: [&str; 8] = ["Nymåne", "Tilltagande skära", "Första kvarteret", "Tilltagande måne", "Fullmåne", "Avtagande måne", "Sista kvarteret", "Avtagande skära"];
+        let (r, n) = (self.card(g, Kind::Moon), &self.now);
+        self.heading(g, r, t("Månen"));
+        let phase = moon_phase(n.wYear.max(2000), n.wMonth.clamp(1, 12), n.wDay.max(1), n.wHour as f32 + n.wMinute as f32 / 60.0);
+        let (x, y, radius) = ((r.left + r.right) / 2.0, r.top + 74.0, 48.0);
+        let light = Color { r: 0.96, g: 0.94, b: 0.86, a: 1.0 };
+        g.fill(rect(x - radius - 6.0, y - radius - 6.0, 2.0 * radius + 12.0, 2.0 * radius + 12.0), radius + 6.0, Color { a: 0.10 * (1.0 - (phase * 2.0 - 1.0).abs()), ..light });
+        let turn = (phase * std::f32::consts::TAU).cos();
+        g.fill(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, white(0.09));
+        // Whole pixels that overlap, so that no seams show between the rows.
+        for row in (-radius as i32)..(radius as i32) {
+            let edge = (radius * radius - (row as f32 + 0.5).powi(2)).max(0.0).sqrt();
+            let (from, to) = if phase < 0.5 { (turn * edge, edge) } else { (-edge, -turn * edge) };
+            if to > from {
+                g.fill(rect((x + from).floor(), (y + row as f32).floor(), (to - from).ceil(), 2.0), 0.0, light);
             }
         }
+        let lit = ((1.0 - turn) / 2.0 * 100.0).round();
+        g.text(t(NAMES[(phase * 8.0 + 0.5) as usize % 8]), rect(r.left, r.bottom - 34.0, r.right - r.left, 18.0), 13.0, 600, Align::Center, white(0.95));
+        g.text(&fill("{} % upplyst", &lit.to_string()), rect(r.left, r.bottom - 16.0, r.right - r.left, 16.0), 11.0, 400, Align::Center, white(0.65));
         vec![]
     }
 
@@ -2897,10 +3018,12 @@ impl App {
         let step = (r.right - r.left) / 4.0;
         self.often.iter().take(OFTEN).enumerate().map(|(i, program)| {
             let place = rect(r.left + (i % 4) as f32 * step, r.top + 24.0 + (i / 4) as f32 * 45.0, step, 45.0);
-            if self.pointed(Kind::Often, &place) {
+            let pointed = self.pointed(Kind::Often, &place);
+            if pointed {
                 g.fill(place, 10.0, white(0.14));
             }
-            let icon = rect((place.left + place.right) / 2.0 - 15.0, place.top + 7.5, 30.0, 30.0);
+            let half = if pointed { 17.0 } else { 15.0 }; // it grows under the pointer
+            let icon = rect((place.left + place.right) / 2.0 - half, place.top + 22.5 - half, 2.0 * half, 2.0 * half);
             match &program.icon {
                 Some(picture) => g.picture(picture, icon, 0.0, 1.0),
                 None => g.symbol(program.symbol, icon, 18.0, white(0.9)),
@@ -3341,12 +3464,22 @@ mod tests {
 
         app.set_windows(&g, 1.0, &[(HWND(7 as _), r"C:\Windows\explorer.exe".into())], HWND(7 as _));
         app.work = Work { claude: 1, codex: 0, doing: "{} skriver kod" };
-        for (step, file) in [(0, "glimt-kompis-0.png"), (5, "glimt-kompis-5.png"), (11, "glimt-kompis-11.png")] {
-            app.dance = step;
+        for (doing, step, file) in [("{} skriver kod", 3, "glimt-kompis-0.png"), ("{} tänker", 25, "glimt-kompis-5.png"), ("{} kör kommandon", 7, "glimt-kompis-11.png"), ("{} läser filer", 30, "glimt-kompis-las.png"), ("{} använder verktyg", 9, "glimt-kompis-dans.png")] {
+            (app.work, app.dance) = (Work { claude: 1, codex: 0, doing }, step);
             draw(&app, &g, Kind::Buddy, file);
         }
         app.work = Work { claude: 0, codex: 2, doing: "{} kör kommandon" };
         draw(&app, &g, Kind::Buddy, "glimt-kompis-codex.png");
+        for (day, file) in [(17, "glimt-widget-Moon-17.png"), (24, "glimt-widget-Moon-24.png"), (8, "glimt-widget-Moon-8.png")] {
+            app.now = SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: day, wHour: 20, ..app.now };
+            draw(&app, &g, Kind::Moon, file);
+        }
+        app.state.countdown = (6, 20);
+        draw(&app, &g, Kind::Countdown, "glimt-widget-Countdown-juni.png");
+        app.work = Work::default();
+        (app.pointer, app.poked) = (Some((Kind::Buddy, 100.0, 100.0)), Some(Instant::now()));
+        draw(&app, &g, Kind::Buddy, "glimt-kompis-vaken.png");
+        (app.pointer, app.poked) = (None, None);
         app.work = Work { claude: 1, codex: 0, doing: "{} skriver kod" };
         for (open, file) in [(0.0, "glimt-o.png"), (1.0, "glimt-o-oppen.png")] {
             (app.open, app.pill, app.beat) = (open, app.closed_pill(), 2);

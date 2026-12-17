@@ -291,10 +291,14 @@ impl Gfx {
 
     /// None for a plain colour or an unreadable picture: the dark tint alone still works.
     pub fn set_wallpaper(&mut self, picture: Option<Picture>) {
-        self.wallpaper = picture.and_then(|mut picture| {
+        self.set_blurred_wallpaper(picture.map(|mut picture| {
             blur(&mut picture, 6);
-            self.bitmap(&picture).ok()
-        });
+            picture
+        }));
+    }
+
+    pub fn set_blurred_wallpaper(&mut self, picture: Option<Picture>) {
+        self.wallpaper = picture.and_then(|picture| self.bitmap(&picture).ok());
     }
 
     // ---------- shapes ----------

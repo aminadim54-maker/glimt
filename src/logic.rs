@@ -50,6 +50,24 @@ pub fn first_column(day: u16, weekday: u16) -> u16 {
     (weekday + 6 + 35 - (day - 1)) % 7
 }
 
+/// The day of the year, from 1.
+pub fn day_of_year(year: u16, month: u16, day: u16) -> u16 {
+    (1..month).map(|m| days_in_month(year, m)).sum::<u16>() + day
+}
+
+/// Days until the next time it is `month` and `day`, 0 on the day itself. The 29th of February counts as the 28th in other years.
+pub fn days_until(year: u16, month: u16, day: u16, to_month: u16, to_day: u16) -> u16 {
+    let target = |year| day_of_year(year, to_month, to_day.min(days_in_month(year, to_month)));
+    let today = day_of_year(year, month, day);
+    if target(year) >= today { target(year) - today } else { day_of_year(year, 12, 31) - today + target(year + 1) }
+}
+
+/// Where the moon is in its month, from 0 at the new moon through 0.5 at the full moon.
+pub fn moon_phase(year: u16, month: u16, day: u16, hour: f32) -> f32 {
+    let days: f32 = (2000..year).map(|y| day_of_year(y, 12, 31) as f32).sum::<f32>() + day_of_year(year, month, day) as f32 - 1.0 + hour / 24.0;
+    ((days - 5.76) / 29.530_59).rem_euclid(1.0) // a new moon on the 6th of January 2000 at 18:14
+}
+
 // ---------- Ljusspåret ----------
 
 pub const BARS: usize = 144;
@@ -311,6 +329,10 @@ pub struct State {
     pub no_wheel: bool,
     /// Places in `sys::CITIES` for the world clock.
     pub cities: [usize; 4],
+    /// Month and day that the countdown counts to.
+    pub countdown: (u16, u16),
+    /// Size of each widget that is not normal, as a place in `view::WIDGET_SIZES`.
+    pub sizes: BTreeMap<String, usize>,
     /// Place in `lang::LANGUAGES`.
     pub language: usize,
     pub no_game_island: bool,
@@ -339,7 +361,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, cities: [0, 1, 2, 3], language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -396,6 +418,17 @@ impl State {
                 "shelf" if state.shelf.len() < crate::shelf::MOST => state.shelf.push(rest.into()),
                 "deep" => state.deep = true,
                 "no_wheel" => state.no_wheel = true,
+                "countdown" => {
+                    let mut parts = rest.split(' ').filter_map(|n| n.parse::<u16>().ok());
+                    if let (Some(month @ 1..=12), Some(day @ 1..=31)) = (parts.next(), parts.next()) {
+                        state.countdown = (month, day.min(days_in_month(2024, month)));
+                    }
+                }
+                "size" => {
+                    if let Some((size @ 0..=2, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
+                        state.sizes.insert(name.into(), size);
+                    }
+                }
                 "cities" => {
                     let found: Vec<usize> = rest.split(' ').filter_map(|n| n.parse().ok()).filter(|n| *n < crate::sys::CITIES.len()).collect();
                     if let Ok(cities) = found.try_into() {
@@ -532,6 +565,10 @@ impl State {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
+        text += &format!("countdown {} {}\n", self.countdown.0, self.countdown.1);
+        for (name, size) in &self.sizes {
+            text += &format!("size {size} {name}\n");
+        }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
         text += &format!("language {}\n", crate::lang::LANGUAGES[self.language].0);
         for (id, values) in &self.before {
@@ -653,6 +690,19 @@ pub const TWEAKS: [Tweak; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_and_the_moon_are_counted() {
+        assert_eq!([days_until(2026, 12, 17, 1, 1), days_until(2026, 12, 17, 12, 17), days_until(2026, 12, 17, 12, 16), days_until(2027, 1, 1, 2, 29), days_until(2028, 2, 1, 2, 29)], [15, 0, 364, 58, 28]);
+        // Full moons on the 3rd of January 2026 and the 24th of December 2026, a new moon on the 18th of January 2026.
+        let near = |phase: f32, to: f32| ((phase - to + 0.5).rem_euclid(1.0) - 0.5).abs() < 0.04;
+        assert!(near(moon_phase(2026, 1, 3, 10.0), 0.5) && near(moon_phase(2026, 12, 24, 1.0), 0.5) && near(moon_phase(2026, 1, 18, 19.0), 0.0));
+        let mut state = State::new();
+        (state.countdown, state.sizes) = ((2, 29), [("Månen".to_string(), 2)].into());
+        let back = State::parse(&state.to_text());
+        assert_eq!((back.countdown, back.sizes.get("Månen")), ((2, 29), Some(&2)));
+        assert_eq!(State::parse("countdown 13 40\nsize 7 Månen\n").countdown, (1, 1));
+    }
 
     #[test]
     fn trail_groups_minutes_into_bars_and_stretches() {

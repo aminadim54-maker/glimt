@@ -163,6 +163,100 @@ pub fn close(window: HWND) {
     _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }; // the program may still ask about unsaved work
 }
 
+/// The desktop of Explorer opens it, as if from a shortcut there.
+pub fn launch_by_explorer(path: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::core::{BSTR, Interface};
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let mut found = 0;
+        let desktop = windows.FindWindowSW(&VARIANT::from(CSIDL_DESKTOP as i32), &VARIANT::default(), SWC_DESKTOP, &mut found, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let background: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = background.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        shell.ShellExecute(&BSTR::from(path), &VARIANT::from(BSTR::new()), &VARIANT::from(BSTR::new()), &VARIANT::from(BSTR::from("open")), &VARIANT::from(SW_SHOWNORMAL.0))
+    }
+}
+
+/// Programs that are part of Windows itself, which must never be ended.
+const KEPT: [&str; 6] = ["explorer.exe", "applicationframehost.exe", "glimt.exe", "svchost.exe", "searchhost.exe", "startmenuexperiencehost.exe"];
+
+/// Closes the windows, and a moment later ends what is left of their programs with everything that they started, unless one of them still shows a window, such as a question about unsaved work.
+pub fn quit(windows: Vec<HWND>) {
+    windows.iter().for_each(|window| close(*window));
+    let ids: Vec<u32> = windows.iter().map(|window| { let mut id = 0; unsafe { GetWindowThreadProcessId(*window, Some(&mut id)) }; id }).filter(|id| *id != 0).collect();
+    let windows: Vec<isize> = windows.iter().map(|w| w.0 as isize).collect();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let all = processes();
+        for id in ids.iter().copied().collect::<std::collections::BTreeSet<_>>() {
+            let Some((_, name)) = all.iter().find(|p| p.0 .0 == id).map(|p| (p.0, p.1.clone())) else { continue };
+            let still = windows.iter().any(|w| unsafe { IsWindow(Some(HWND(*w as _))).as_bool() && IsWindowVisible(HWND(*w as _)).as_bool() });
+            if still || KEPT.contains(&name.to_lowercase().as_str()) || shows_window(id) {
+                continue;
+            }
+            for (child, _) in family(&all, id) {
+                end(child);
+            }
+        }
+    });
+}
+
+/// Id, parent and name of every process.
+fn processes() -> Vec<((u32, u32), String)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut all = vec![];
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            all.push(((entry.th32ProcessID, entry.th32ParentProcessID), String::from_utf16_lossy(&entry.szExeFile[..length])));
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        _ = CloseHandle(snapshot);
+    }
+    all
+}
+
+/// The process and all that it has started, children first.
+fn family(all: &[((u32, u32), String)], root: u32) -> Vec<(u32, String)> {
+    let mut found = vec![];
+    for ((id, parent), name) in all {
+        if *parent == root && *id != root && !KEPT.contains(&name.to_lowercase().as_str()) {
+            found.extend(family(all, *id));
+        }
+    }
+    found.extend(all.iter().find(|p| p.0 .0 == root).map(|p| (root, p.1.clone())));
+    found
+}
+
+fn shows_window(id: u32) -> bool {
+    unsafe extern "system" fn look(window: HWND, data: LPARAM) -> BOOL {
+        let (id, found) = unsafe { &mut *(data.0 as *mut (u32, bool)) };
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == *id && unsafe { IsWindowVisible(window) }.as_bool() && !unsafe { IsIconic(window) }.as_bool() {
+            let mut r = RECT::default();
+            *found |= unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.right - r.left > 40 && r.bottom - r.top > 40;
+        }
+        (!*found).into()
+    }
+    let mut data = (id, false);
+    _ = unsafe { EnumWindows(Some(look), LPARAM(&mut data as *mut _ as isize)) };
+    data.1
+}
+
+fn end(id: u32) {
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, id) {
+            _ = TerminateProcess(process, 0);
+            _ = CloseHandle(process);
+        }
+    }
+}
+
 /// The program that a shortcut starts.
 pub fn shortcut_target(path: &str) -> Option<String> {
     unsafe {
@@ -625,6 +719,29 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_ends_with_all_that_it_started_but_never_windows_itself() {
+        let all = [((1, 0), "explorer.exe"), ((10, 1), "steam.exe"), ((11, 10), "steamwebhelper.exe"), ((12, 11), "steamwebhelper.exe"), ((13, 10), "explorer.exe"), ((20, 1), "other.exe")].map(|(ids, name)| (ids, name.to_string()));
+        let ids: Vec<u32> = family(&all, 10).iter().map(|p| p.0).collect();
+        assert_eq!(ids, [12, 11, 10], "children first, and never Explorer");
+        assert!(processes().iter().any(|p| p.1.eq_ignore_ascii_case("explorer.exe")) && !shows_window(0));
+    }
+
+    /// Opens Notepad for a moment, to see that Explorer started it.
+    #[test]
+    #[ignore]
+    fn explorer_starts_programs() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let before: Vec<u32> = processes().iter().filter(|p| p.1.eq_ignore_ascii_case("notepad.exe")).map(|p| p.0 .0).collect();
+        launch_by_explorer("notepad.exe").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let all = processes();
+        let new: Vec<_> = all.iter().filter(|p| p.1.eq_ignore_ascii_case("notepad.exe") && !before.contains(&p.0 .0)).collect();
+        new.iter().for_each(|p| end(p.0 .0));
+        let parent = all.iter().find(|p| new.first().is_some_and(|n| p.0 .0 == n.0 .1)).map(|p| p.1.clone());
+        assert_eq!(parent.as_deref(), Some("explorer.exe"));
+    }
 
     /// With a window of the test's own.
     #[test]
