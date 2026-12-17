@@ -48,6 +48,17 @@ pub fn beside_dock(menu: [i32; 4], dock: [i32; 4], edge: usize) -> (i32, i32) {
     }
 }
 
+/// How warm the screens are at this hour, from 0 to 1: night light off, in the evening or always, and its strength.
+/// The evening comes in over an hour from half past seven, and leaves over an hour from half past six.
+pub fn night_warmth(night: usize, strength: usize, hour: f32) -> f32 {
+    let evening = match night {
+        0 => 0.0,
+        2 => 1.0,
+        _ => (hour - 19.5).clamp(0.0, 1.0).max(1.0 - (hour - 6.5).clamp(0.0, 1.0)),
+    };
+    evening * [0.4, 0.65, 0.9][strength.min(2)]
+}
+
 /// How fast everything moves, see `State::pace`.
 pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
 /// The size of the panels, see `State::panels`.
@@ -370,6 +381,9 @@ pub struct State {
     pub play: usize,
     /// How fast everything moves: calm, normal or quick.
     pub pace: usize,
+    /// Night light: off, in the evening or always, and how strong, see `night_warmth`.
+    pub night: usize,
+    pub night_strength: usize,
     /// The size of Start, the settings and the other panels: smaller, normal or larger.
     pub panels: usize,
     /// The corners of the panels: sharp, soft or round.
@@ -438,7 +452,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, panels: 1, corners: 1, style_all: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, panels: 1, corners: 1, style_all: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -487,6 +501,8 @@ impl State {
                 }
                 "play" => state.play = rest.parse().unwrap_or(0).min(PLAYS - 1),
                 "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "night" => state.night = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
+                "night_strength" => state.night_strength = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "style_all" => state.style_all = true,
@@ -650,7 +666,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("panels", self.panels), ("corners", self.corners)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -815,8 +831,11 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1])]), pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1])]), pace: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1]));
+        assert_eq!((changed.night, changed.night_strength), (1, 2));
+        assert_eq!([12.0, 20.0, 23.0, 3.0, 7.0, 7.5].map(|hour| night_warmth(1, 2, hour)), [0.0, 0.45, 0.9, 0.9, 0.45, 0.0]);
+        assert!(night_warmth(0, 2, 23.0) == 0.0 && night_warmth(2, 0, 12.0) == 0.4);
         assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
         // A menu opened from the dock at the bottom: its last row reached under the dock.

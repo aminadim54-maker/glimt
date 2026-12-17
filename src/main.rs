@@ -20,6 +20,7 @@ mod sys;
 mod tray;
 mod trust;
 mod view;
+mod ocr;
 mod wallpaper;
 mod pictures;
 
@@ -80,6 +81,7 @@ const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const REFLECTED: u32 = WM_APP + 9;
 const CAPTURED: u32 = WM_APP + 15;
+const TEXT_READ: u32 = WM_APP + 18;
 const NEARBY_DONE: u32 = WM_APP + 10;
 const TRAY_CHANGED: u32 = WM_APP + 11;
 const DESKTOP: u32 = WM_APP + 12;
@@ -138,6 +140,8 @@ struct Glimt {
     lock_at: Option<Instant>,
     /// The desktop changed: load the wallpaper and place everything again.
     rearrange: bool,
+    /// How warm the night light has made the screens.
+    warm: f32,
     /// Read by the thread that orders the frames.
     moving: Arc<AtomicBool>,
     pacer: std::thread::Thread,
@@ -391,6 +395,10 @@ fn main() -> Result<()> {
         && let Ok(process) = process.parse()
     {
         shell::guard(process);
+        // The warm curve stays after Glimt, so it is taken away. It is left alone for those who never used it.
+        if std::fs::read(data_folder().join("state.txt")).is_ok_and(|b| State::parse(&String::from_utf8_lossy(&b)).night != 0) {
+            shell::warm_screens(0.0);
+        }
         return Ok(());
     }
     if let [_, flag, process, scene, sound, look] = &arguments[..]
@@ -549,6 +557,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             unsaved: false,
             lock_at: None,
             rearrange: true,
+            warm: 0.0,
             moving,
             pacer: pacer.thread().clone(),
             last_frame: Instant::now(),
@@ -774,6 +783,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         SONG_CHANGED => with(|g| g.song_changed()),
         CLEAN_DONE => with(|g| g.clean_done()),
         OUTSIDE_DONE => with(|g| g.outside_done()),
+        TEXT_READ => with(|g| g.text_read()),
         NEARBY_DONE => with(|g| g.nearby_done(wparam.0 == 1)),
         PROGRAMS_DONE => with(|g| g.programs_done()),
         WORK_CHANGED => with(|g| g.work_changed()),
@@ -1567,6 +1577,7 @@ impl Glimt {
                 menu.push(("\u{E916}", fill("Timer {} min", &minutes.to_string()), Action::Timer(minutes)));
             }
             menu.push(("\u{E823}", t("Pomodoro 25 + 5").into(), Action::Timer(view::POMODORO)));
+            menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::ReadScreen));
         }
         let zoom = self.zoom(kind);
         if kind == Kind::Dock && matches!(self.hit(kind, x as f32 / zoom, y as f32 / zoom), Some((_, Action::Bin))) {
@@ -1608,6 +1619,7 @@ impl Glimt {
         if !settings::hides_icons() {
             menu.push(if state.no_desktop_icons { ("\u{E7B3}", t("Visa skrivbordets ikoner").into(), Action::Set(Setting::DesktopIcons)) } else { ("\u{ED1A}", t("Dölj skrivbordets ikoner").into(), Action::Set(Setting::DesktopIcons)) });
         }
+        menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::ReadScreen));
         menu.push(("\u{E7F4}", t("Bildskärmens inställningar").into(), Action::Screen));
         menu.push(("\u{E712}", t("Fler val från Windows…").into(), Action::WindowsMenu));
         self.app.menu = menu;
@@ -1694,6 +1706,12 @@ impl Glimt {
         }
         let before = std::mem::replace(&mut self.app.now, sys::now());
         let now = self.app.now;
+        // Windows puts the plain curve back after a game, sleep or a change of screens, so it is given again each minute.
+        let warmth = logic::night_warmth(self.app.state.night, self.app.state.night_strength, now.wHour as f32 + now.wMinute as f32 / 60.0);
+        if (warmth - self.warm).abs() > 0.01 || (warmth > 0.0 && now.wMinute != before.wMinute) {
+            shell::warm_screens(warmth);
+            self.warm = warmth;
+        }
         if self.lock_at.take_if(|at| *at <= Instant::now()).is_some() && let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper) {
             self.change_lock_picture(&scene.to_string());
         }
@@ -2443,6 +2461,22 @@ impl Glimt {
         After::Nothing
     }
 
+    /// The snipping tool is done, or a minute has gone.
+    fn text_read(&mut self) -> After {
+        let found = ocr::FOUND.lock().unwrap().take();
+        let notice = match found {
+            Some(Some(words)) => {
+                let mut notice = settings::Notice::own("Glimt", t("Texten är kopierad").into());
+                notice.text = words.chars().take(160).collect();
+                notice
+            }
+            Some(None) => settings::Notice::own("Glimt", t("Ingen text hittades i bilden").into()),
+            None => return After::Nothing,
+        };
+        self.peek(Some(notice));
+        After::Nothing
+    }
+
     fn outside_done(&mut self) -> After {
         self.outside_busy = false;
         let report = self.outside.lock().unwrap().clone();
@@ -2888,6 +2922,8 @@ impl Glimt {
             }
             Setting::Section(i) => self.app.section = (self.app.section != Some(i)).then_some(i),
             Setting::Pace(pace) => state.pace = pace,
+            Setting::Night(night) => state.night = night,
+            Setting::NightStrength(strength) => state.night_strength = strength,
             Setting::Panels(size) => {
                 state.panels = size;
                 self.rearrange = true;
@@ -3547,6 +3583,13 @@ impl Glimt {
             }
             Action::Screen => return After::Launch("ms-settings:display".into()),
             Action::Quiet => return After::Launch("ms-settings:notifications".into()),
+            Action::ReadScreen => {
+                if cfg!(test) {
+                    return After::Nothing;
+                }
+                ocr::start(self.surfaces[0].window, TEXT_READ);
+                return After::Launch("ms-screenclip:".into());
+            }
             Action::WindowsMenu => desktop::windows_menu(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::Clean => return self.toggle(Kind::Clean),
             Action::Close(kind) => return self.dismiss(kind),
@@ -4180,6 +4223,12 @@ mod tests {
             g.draw();
         }
         assert_eq!(g.app.section, None);
+        g.set(Setting::Tab(view::page::COLOUR));
+        for (night, strength) in [(1, 2), (2, 0), (0, 1)] {
+            g.set(Setting::Night(night));
+            g.set(Setting::NightStrength(strength));
+            g.draw();
+        }
         for (pace, size) in [(0, 0), (2, 2), (1, 1)] {
             g.set(Setting::Pace(pace));
             g.set(Setting::Panels(size));

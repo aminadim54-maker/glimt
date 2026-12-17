@@ -804,6 +804,49 @@ pub fn guard(process: u32) {
     show_desktop_icons(true);
 }
 
+// ---------- night light ----------
+
+/// Warms every screen, 0 is a plain screen and 1 the warmest. Windows refuses a curve too far from plain,
+/// then a weaker one is tried. Gives how warm it became.
+pub fn warm_screens(warmth: f32) -> f32 {
+    use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC, EnumDisplayMonitors, HDC, HMONITOR, MONITORINFOEXW};
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        let mut about = MONITORINFOEXW::default();
+        about.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut about.monitorInfo) }.as_bool() {
+            unsafe { &mut *(list.0 as *mut Vec<[u16; 32]>) }.push(about.szDevice);
+        }
+        true.into()
+    }
+    if cfg!(test) {
+        return warmth;
+    }
+    let mut screens: Vec<[u16; 32]> = vec![];
+    _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut screens as *mut _ as isize)) };
+    let mut became = warmth;
+    for screen in &screens {
+        let dc = unsafe { CreateDCW(w!("DISPLAY"), PCWSTR(screen.as_ptr()), None, None) };
+        if dc.is_invalid() {
+            continue;
+        }
+        for part in [1.0, 0.75, 0.5, 0.25, 0.0] {
+            let ramp = night_ramp(warmth * part);
+            if unsafe { windows::Win32::UI::ColorSystem::SetDeviceGammaRamp(dc, ramp.as_ptr() as *const _) }.as_bool() {
+                became = became.min(warmth * part);
+                break;
+            }
+        }
+        _ = unsafe { DeleteDC(dc) };
+    }
+    became
+}
+
+/// Red stays, green and most of all blue go down.
+fn night_ramp(warmth: f32) -> [[u16; 256]; 3] {
+    let keep = [1.0, 1.0 - 0.3 * warmth, 1.0 - 0.65 * warmth];
+    keep.map(|keep| std::array::from_fn(|i| (i as f32 * 257.0 * keep) as u16))
+}
+
 // ---------- the Windows key ----------
 
 /// No keyboard has this key. Together with the Windows key it is Glimt's shortcut for Start.

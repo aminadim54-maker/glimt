@@ -23,6 +23,11 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **An AI buddy:** a little pixel friend that dances while Claude Code or Codex works and says what it does, such as writing code or running commands. It reads only the names of their tools in their own logs, never what was said, and sleeps when nobody works.
 - **The mouse wheel over the dock or the island** changes the volume. One switch turns it off.
 - **Advanced settings:** twelve more colours, the size of the panels, round or sharp corners, the speed of every animation, and the dock's style on Start and the settings.
+- **Search the settings:** type anywhere in the settings to find a setting.
+- **Night light:** warmer colours in the evening or always, in three strengths.
+- **Text from the screen:** mark a piece of the screen and its text is copied. Windows' own reader does it, on the computer.
+- **Tune each live wallpaper:** its speed, light, colours and a mirrored version.
+- **Only Glimt's notices:** turn on Do not disturb in Windows, and the notices show only in the island.
 - **Nine ways for icons to move,** chosen in a list with an icon that shows each one.
 - **Put an app in the dock** by right-clicking it in Start.
 - **Start in groups:** all apps sorted into Games, Internet, Creative, Office, Code, Media and Tools, by their names and folders, with one click to show only one group.

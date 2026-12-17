@@ -176,6 +176,8 @@ pub enum Action {
     Screen,
     /// The page of Windows with Do not disturb.
     Quiet,
+    /// Text from a piece of the screen, with Windows' snipping tool and its reader.
+    ReadScreen,
     /// The menu that Windows itself has for the desktop.
     WindowsMenu,
     Clean,
@@ -236,6 +238,8 @@ pub enum Setting {
     /// Opens one part of the advanced settings, and closes the others.
     Section(usize),
     Pace(usize),
+    Night(usize),
+    NightStrength(usize),
     Panels(usize),
     Corners(usize),
     StyleAll,
@@ -1934,6 +1938,12 @@ impl App {
                 }
                 let area = row(t("Glas"), "");
                 self.choice(g, &mut hits, area, &[t("Klart"), t("Normalt"), t("Mörkt")], state.glass, Setting::Glass);
+                let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
+                self.choice(g, &mut hits, area, &[t("Av"), t("På kvällen"), t("Alltid")], state.night, Setting::Night);
+                if state.night != 0 {
+                    let area = row(t("Styrka"), t("Kvällen kommer halv åtta och går halv sju, under en timme"));
+                    self.choice(g, &mut hits, area, &[t("Svag"), t("Mellan"), t("Stark")], state.night_strength, Setting::NightStrength);
+                }
                 let area = row(t("Animationer"), t("Mjuka rörelser när appar och paneler öppnas"));
                 self.switch(g, &mut hits, area, !state.still, Setting::Still);
                 let area = row(t("Samma tema på alla fönster"), t("Ram och namnlist i dagens ljus"));
