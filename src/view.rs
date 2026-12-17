@@ -2460,7 +2460,7 @@ impl App {
                     g.fill(plate, 11.0, if reader.discord { white(0.05) } else { Color { r: 1.0, g: 0.3, b: 0.25, a: 0.16 } });
                     let who = if reader.discord { t("Discord själv") } else { t("Inte Discord") };
                     g.text(&reader.name(), rect(plate.left + 14.0, plate.top + 7.0, 400.0, 20.0), 14.0, 500, Align::Left, white(0.97));
-                    let detail = format!("{who} · {} · {}", reader.when(), fill("{} gånger", reader.count));
+                    let detail = format!("{who} · {} · {}", reader.when(), if reader.count == 1 { t("en gång").to_string() } else { fill("{} gånger", reader.count) });
                     g.text(&detail, rect(plate.left + 14.0, plate.top + 27.0, 440.0, 17.0), 11.5, 400, Align::Left, white(0.65));
                     g.text(&reader.program, rect(plate.left + 460.0, plate.top, plate.right - plate.left - 474.0, SETTING), 11.0, 400, Align::Right, white(0.5));
                 }

@@ -67,6 +67,8 @@ const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
 const WATCH_DONE: u32 = WM_APP + 19;
+/// The time of the latest read of Discord's login that Glimt has told about.
+const WATCH_SEEN: &str = "discord-seen.txt";
 const KEYBOARD: i32 = 1;
 const SEARCH: i32 = 2;
 const START: i32 = 3;
@@ -136,7 +138,7 @@ struct Glimt {
     app: App,
     /// When the notes of the Discord watch were last changed, as read.
     watch_seen: Option<SystemTime>,
-    /// The latest read already told about, so that only new ones are.
+    /// The latest read already told about, so that only new ones are, also those while Glimt was not running.
     watch_since: Option<String>,
     /// Whether a program that read Discord's login is Discord itself.
     discord: HashMap<String, bool>,
@@ -479,6 +481,7 @@ fn main() -> Result<()> {
 
         let mut glimt = build(state, folder)?;
         glimt.app.watch_on = watch::on();
+        glimt.watch_since = std::fs::read_to_string(glimt.folder.join(WATCH_SEEN)).ok().map(|t| t.trim().to_string());
         let main_window = glimt.surfaces[0].window;
         glimt.load_programs(true); // in the background, so that Start has its icons when it first opens
         glimt.cpu.read(); // the first reading is the average since start-up, so it is thrown away
@@ -755,7 +758,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WATCH_DONE => with(|g| {
             g.app.watch_busy = false;
             g.app.watch_on = watch::on();
-            (g.watch_seen, g.watch_since) = (None, None);
+            g.watch_seen = None;
+            if g.app.watch_on && wparam.0 == 0 {
+                g.saw_reads(watch::now()); // from now on
+            }
             if !g.app.watch_on {
                 g.app.readers.clear();
             }
@@ -1944,6 +1950,14 @@ impl Glimt {
         self.read_watch()
     }
 
+    /// Remembers the latest read told about, also for the next start of Glimt.
+    fn saw_reads(&mut self, time: String) {
+        if self.watch_since.as_ref() != Some(&time) {
+            _ = std::fs::write(self.folder.join(WATCH_SEEN), &time);
+            self.watch_since = Some(time);
+        }
+    }
+
     /// Reads the notes of the Discord watch when they have changed, and tells about a program that is not Discord.
     fn read_watch(&mut self) -> After {
         let changed = std::fs::metadata(watch::log()).and_then(|m| m.modified()).ok();
@@ -1963,13 +1977,10 @@ impl Glimt {
             }
         }
         readers.sort_by(|a, b| a.discord.cmp(&b.discord).then(b.time.cmp(&a.time))); // strangers first, the latest first
+        let since = self.watch_since.clone().unwrap_or_else(watch::now);
+        let strangers: Vec<String> = readers.iter().filter(|r| !r.discord && r.time > since).map(|r| r.name()).collect();
         let newest = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default();
-        // What was read before the watch was read the first time is only listed.
-        let strangers: Vec<String> = match &self.watch_since {
-            Some(since) => readers.iter().filter(|r| !r.discord && r.time > *since).map(|r| r.name()).collect(),
-            None => vec![],
-        };
-        self.watch_since = Some(newest.max(self.watch_since.take().unwrap_or_default()));
+        self.saw_reads(newest.max(since));
         self.app.readers = readers;
         self.stale(Kind::Settings);
         if strangers.is_empty() {

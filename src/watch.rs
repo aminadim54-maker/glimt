@@ -238,6 +238,12 @@ fn audit(path: &Path, on: bool) -> bool {
     }
 }
 
+/// Now in UTC, written as the notes write their time.
+pub fn now() -> String {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTime() };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.0000000Z", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond)
+}
+
 /// A program that read Discord's login, as noted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Read {
@@ -333,6 +339,7 @@ mod tests {
         assert!(parse(&note(r"C:\Users\a\AppData\Roaming\discord\Local State Old"), &watched).is_none());
         assert!(parse(&note(r"C:\Users\a\Documents\x.txt"), &watched).is_none());
         assert!(!is_discord(r"C:\Users\a\Downloads\Discord.exe"));
+        assert!(now().len() == read.time.len() && now() > read.time, "compared as text with the time of a note");
 
         // A file of notes as the task makes it, here from a log that anyone may copy.
         let copy = std::env::temp_dir().join(format!("glimt-notes-{}.evtx", std::process::id()));
