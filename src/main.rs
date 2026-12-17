@@ -919,8 +919,6 @@ fn show_parts() {
     }
 }
 
-/// The size of `wallpaper::STILL_SHEET`.
-const SHEET: (u32, u32) = (1920, 810);
 
 /// Any number below `most`, another one every time.
 fn any(most: usize) -> usize {
@@ -2728,7 +2726,7 @@ impl Glimt {
             self.load_pictures();
             let app = &mut self.app;
             app.gallery = if !app.state.wallpaper.is_empty() { 0 } else if app.still_now.is_some() { 1 } else if app.picture_now.is_some() { 2 } else { 0 };
-            app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, SHEET.0, SHEET.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
+            app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
             app.show_chosen();
             self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
         }
@@ -4428,8 +4426,9 @@ mod tests {
             seed ^= seed << 5;
             seed as usize % sides
         };
-        let mut g = build(State { windows_taskbar: true, plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
-        g.guarded = false; // nothing of Windows is taken over
+        // Glimt takes the place of the taskbar as for a user, which tests may: they never touch the real one, see `shell::fill_screen`.
+        let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
+        g.guarded = true;
         g.place_everything();
         g.draw();
         saved_desktops(&mut g);
@@ -4488,7 +4487,25 @@ mod tests {
                 }
                 11 => g.typed(window, [8, 13, 27, 32, 97, 0xE5, 0x1F600][dice(5) + 2] as u32),
                 12 => g.wheel_turned(if dice(2) == 0 { 120 } else { -360 }),
-                13 => match dice(6) {
+                13 => match dice(10) {
+                    // What Windows does unasked: Start over a game, the window switcher, a new screen, Glimt's own window in front.
+                    6 => {
+                        g.own_front ^= true;
+                        g.update_shown();
+                        After::Nothing
+                    }
+                    7 => {
+                        g.rearrange = true;
+                        g.second()
+                    }
+                    8 => {
+                        (g.full_screen, g.own_front) = (true, false);
+                        g.toggle(Kind::Search)
+                    }
+                    9 => {
+                        g.windows_changed();
+                        After::Nothing
+                    }
                     0 => {
                         g.full_screen ^= true;
                         g.last_front = HWND::default();
@@ -4550,6 +4567,11 @@ mod tests {
                 assert!(s.visible || !s.kind.is_panel() || s.hits.is_empty(), "{:?} is closed but can be pressed {latest:#?}", s.kind);
             }
             assert_eq!(State::parse(&g.app.state.to_text()).to_text(), g.app.state.to_text(), "{latest:#?}");
+            // The dock is there whenever it should be, also after a game, a switch of window or a click on its empty part.
+            let dock = g.surface(Kind::Dock);
+            let should = dock.visible && !g.tucked && (!g.full_screen || g.app.state.full_dock || g.own_front || g.surface(Kind::Search).visible);
+            assert_eq!(dock.wanted, should, "the dock is wanted {} but should be {should} {latest:#?}", dock.wanted);
+            assert!(!g.bar_wanted || dock.wanted, "a bar without its dock {latest:#?}");
         }
         // Everything let go and at rest: what is open can be reached.
         g.released();

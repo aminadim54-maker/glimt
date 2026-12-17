@@ -3948,7 +3948,9 @@ mod tests {
         assert!(app.scroll_page(0));
         draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
         // The stills, the last live wallpapers and the last styles.
-        let sheet = g.picture_from_bytes(wallpaper::STILL_SHEET, 1920, 810).unwrap();
+        let sheet = g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).unwrap();
+        assert_eq!(wallpaper::stills().len().div_ceil(wallpaper::SHEET) as u32 * 135, wallpaper::SHEET_SIZE.1, "draw the sheet again with GLIMT_LOOK empty");
+        assert!(wallpaper::STILLS.iter().all(|many| *many <= 8), "stills() shows at most eight of a family");
         app.stills = (0..wallpaper::stills().len() as u32).map(|i| g.bitmap(&sheet.part(i % 8 * 240, i / 8 * 135, 240, 135)).unwrap()).collect();
         (app.gallery, app.still_now, app.row) = (1, Some(3), 1);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-stilla.png");

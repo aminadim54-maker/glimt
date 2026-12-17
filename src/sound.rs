@@ -444,12 +444,12 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(86 + pentatonic(k)), 0.5, 0.5, 0.08));
             ((0.92, 1.3), 7.0, (900.0, 3600.0, 0.10))
         }
-        "Horisont" | "Dimskog" | "Dalen" => {
+        "Horisont" | "Dimskog" | "Dalen" | "Djungel" | "Toppar" => {
             hits.iter().for_each(|&(at, k)| (0..3).for_each(|n| m.bell(at + 0.11 * n as f32, hertz(69 + pentatonic(k * 2 + n)), 1.3, 0.3 + 0.2 * n as f32, 0.12)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(81 + pentatonic(k)), 0.45, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (250.0, 1500.0, 0.50))
         }
-        "Silke" | "Band" | "Veck" => {
+        "Silke" | "Band" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" => {
             hits.iter().for_each(|&(at, k)| [50, 57, 62, 66].into_iter().enumerate().for_each(|(n, note)| m.pluck(at + 0.05 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.8, 0.3 + 0.13 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
@@ -465,7 +465,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| (0..3).for_each(|n| bubble(&mut m, at + 0.05 * n as f32, 600.0 + 1500.0 * some(k * 5 + n, 4), some(k * 5 + n, 5), 0.16)));
             ((0.88, 0.9), 11.0, (160.0, 700.0, 0.85))
         }
-        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" => {
+        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" => {
             hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
@@ -488,7 +488,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.organ(at, 1.8, hertz(69 + [0, 3, 7, 10, 12, 15][k]), 0.5, 0.035));
             ((0.94, 1.4), 2.6, (50.0, 380.0, 1.10))
         }
-        "Neonstad" | "Stad från ovan" => {
+        "Neonstad" | "Stad från ovan" | "Solnedgång" => {
             for &(at, k) in &hits {
                 [57, 60, 64, 69].into_iter().for_each(|note| {
                     let pitch = hertz(note + [0, -4, 3, -2][k]);
@@ -1074,6 +1074,77 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 }
             }
             m.room(0.88, 0.7);
+        }
+        // Paper that rustles, and a slow warm tune.
+        "Pappersvågor" => {
+            m.noise(91, (1500.0, 7000.0), 0.8, 0.5, 0.05);
+            for (i, chord) in [[45, 64, 69, 72], [41, 60, 65, 69], [43, 62, 67, 71], [40, 59, 64, 67]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 13.0, hertz(note), 0.2 + 0.2 * k as f32, 0.034));
+            }
+            m.room(0.86, 0.7);
+        }
+        // A small tune in square notes over crickets at night.
+        "Pixelträdgård" => {
+            m.noise(92, (4000.0, 9000.0), 0.9, 0.2, 0.05);
+            for i in 0..40 {
+                let note = [72, 74, 76, 79, 81, 84][(some(i, 7) * 5.99) as usize];
+                m.add(i as f32 * SECONDS as f32 / 40.0, 0.5, some(i, 8), move |t| (TAU * hertz(note) * t).sin().signum() * (-t * 7.0).exp() * 0.035);
+            }
+            m.drone(hertz(48), 93, 0.6, 0.02);
+            m.room(0.7, 0.4);
+        }
+        // Birds, insects and dripping leaves in the morning mist.
+        "Djungel" => {
+            m.wide(94, (400.0, 3000.0), 0.4, 0.10);
+            m.noise(95, (3000.0, 8000.0), 0.85, 0.3, 0.06);
+            for i in 0..30 {
+                let at = anywhere(i + 500);
+                (0..2).for_each(|n| m.bell(at + n as f32 * 0.09, hertz([86, 89, 91, 93][(some(i, 9) * 3.99) as usize] + 2 * n as i32), 0.25, some(i, 10), 0.03));
+            }
+            m.room(0.9, 0.8);
+        }
+        // A cello-like pad that moves like the paint.
+        "Impasto" => {
+            for (i, chord) in [[38, 57, 62, 65], [43, 55, 62, 67], [41, 57, 60, 65], [36, 55, 60, 64]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 15.0, hertz(note), 0.15 + 0.22 * k as f32, 0.040));
+            }
+            m.drone(hertz(26), 96, 0.5, 0.02);
+            m.room(0.9, 0.85);
+        }
+        // Wind through dry leaves, and a soft guitar.
+        "Höstdal" => {
+            m.wide(97, (300.0, 4000.0), 0.45, 0.20);
+            for i in 0..24 {
+                m.pluck(anywhere(i + 600), hertz([52, 55, 57, 59, 62, 64][(some(i, 11) * 5.99) as usize]), 1.2, some(i, 12), 0.06);
+            }
+            m.room(0.85, 0.6);
+        }
+        // A slow synth line under the setting sun.
+        "Solnedgång" => {
+            for (i, chord) in [[33, 57, 60, 64], [29, 57, 60, 65], [31, 55, 59, 62], [28, 55, 59, 64]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 11.0, hertz(note), 0.1 + 0.25 * k as f32, 0.042));
+            }
+            m.drone(hertz(45), 98, 0.4, 0.02);
+            m.room(0.8, 0.6);
+        }
+        // Cold wind high up, and the snow that creaks.
+        "Toppar" => {
+            m.wide(99, (150.0, 1800.0), 0.3, 0.26);
+            m.noise(100, (60.0, 300.0), 0.5, 0.5, 0.16);
+            for i in 0..8 {
+                m.bell(anywhere(i + 700), hertz([79, 83, 86][(some(i, 13) * 2.99) as usize]), 2.0, some(i, 14), 0.03);
+            }
+            m.room(0.95, 0.9);
+        }
+        // Glass that sings softly, and lights that hum.
+        "Glaskulor" => {
+            for (i, note) in [43, 50, 55, 62].into_iter().enumerate() {
+                m.drone(hertz(note), i + 101, 0.4, [0.028, 0.022, 0.016, 0.010][i]);
+            }
+            for i in 0..18 {
+                m.bell(anywhere(i + 800), hertz([79, 81, 86, 88, 91][(some(i, 15) * 4.99) as usize]), 1.6, some(i, 16), 0.04);
+            }
+            m.room(0.92, 0.9);
         }
         // Rain on asphalt, and a car that passes in the wet.
         "Regnväg" => {

@@ -623,6 +623,9 @@ pub fn taskbar() -> Option<HWND> {
 
 /// Only hides the window. No Windows setting is changed, so a restart always brings the taskbar back.
 pub fn show_taskbar(show: bool) {
+    if cfg!(test) {
+        return; // a test must never change the real taskbar, icons or work area
+    }
     unsafe {
         if let Some(taskbar) = taskbar()
             && IsWindowVisible(taskbar).as_bool() != show
@@ -634,6 +637,9 @@ pub fn show_taskbar(show: bool) {
 
 /// Only hides the list, like the taskbar. Right-clicking the desktop works as before.
 pub fn show_desktop_icons(show: bool) {
+    if cfg!(test) {
+        return; // a test must never change the real taskbar, icons or work area
+    }
     // Someone who has turned them off in Windows itself keeps it that way.
     if let Some(list) = desktop_list() && unsafe { IsWindowVisible(list) }.as_bool() != show && !(show && crate::settings::hides_icons()) {
         _ = unsafe { ShowWindowAsync(list, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
@@ -643,6 +649,9 @@ pub fn show_desktop_icons(show: bool) {
 /// Moves all icons on the desktop this far from the left and the top edge, so that the dock does not lie on them. (0, 0) is their own place.
 // shortcut: one screen only, because the list covers all of them at once; place each icon by itself if someone with two asks
 pub fn move_desktop_icons((left, top): (i32, i32)) {
+    if cfg!(test) {
+        return; // a test must never change the real taskbar, icons or work area
+    }
     unsafe {
         let Some(list) = desktop_list() else { return };
         let Ok(parent) = GetParent(list) else { return };
@@ -678,6 +687,9 @@ pub fn desktop_list() -> Option<HWND> {
 /// Lasts until Windows restarts at most, because nothing is saved.
 // shortcut: forgets strips that other docks have reserved, add those up if someone runs two docks
 pub fn fill_screen(space: Option<RECT>) {
+    if cfg!(test) {
+        return; // a test must never change the real taskbar, icons or work area
+    }
     unsafe {
         let mut area = space.unwrap_or_else(|| RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) });
         let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
@@ -790,6 +802,9 @@ pub fn restore_windows() {
 
 /// Starts a second, idle copy of Glimt that restores Windows when this one ends for any reason, crashes included.
 pub fn start_guard() -> std::io::Result<()> {
+    if cfg!(test) {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     std::process::Command::new(std::env::current_exe()?).args(["--guard", &std::process::id().to_string()]).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
     Ok(())
 }
@@ -859,6 +874,9 @@ pub static OWN_START: AtomicBool = AtomicBool::new(false);
 
 /// Turns the Windows key, pressed on its own, into Glimt's shortcut. The hook goes away together with the process.
 pub fn watch_windows_key() {
+    if cfg!(test) {
+        return; // a test must never take the user's Windows key
+    }
     // A thread of its own, because every key press of the computer waits for the answer.
     std::thread::spawn(|| unsafe {
         _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);

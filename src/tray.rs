@@ -54,6 +54,9 @@ struct Host {
 
 pub fn start(window: HWND, message: u32) -> Shared {
     let icons = Shared::default();
+    if cfg!(test) {
+        return icons; // a test must not tell every program that the taskbar has come back
+    }
     let (shared, window) = (icons.clone(), window.0 as isize);
     // On its own thread, so that no program has to wait for Glimt.
     std::thread::spawn(move || _ = host(Host { icons: shared, window: HWND(window as _), message }));
