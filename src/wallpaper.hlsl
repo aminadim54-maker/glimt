@@ -1564,120 +1564,209 @@ float3 lighthouse(float2 p, float wide) {
     return color;
 }
 
-// ---------- Sommaräng ----------
-
-float2 heap(float2 p) {
-    float2 q = float2(p.x - time * 0.0045, p.y);
-    float best = -1;
-    for (int i = 0; i < 2; i++) {
-        float x = q.x * (i ? 2.3 : 1.05) + i * 5.3 + 0.30, n = floor(x), seed = hash(float2(n, i + 31));
-        float2 at = float2(frac(x) - 0.5 - 0.16 * (seed - 0.5), q.y - (i ? 0.475 : 0.500) - 0.05 * hash(float2(n, i + 7)));
-        float high = (i ? 0.12 : 0.34) * (0.65 + 0.6 * seed);
-        float tower = 1 - abs(at.x) / 0.46;
-        tower = tower * (0.45 + 0.9 * noise(float2(at.x * 5.5 + seed * 30, i)));
-        float puffs = 1 - abs(2 * clouds(q * float2(7, 8) * (i ? 1.7 : 1) + 3, 5) - 1);
-        float body = min(tower * 1.35 - max(at.y, 0) / high, at.y / high * 3.5 + 0.35) + (puffs - 0.62) * 0.75;
-        best = max(best, body);
+/// Round heads beside and on top of each other, like cauliflower.
+float puffs(float2 p, int detail) {
+    float sum = 0, weight = 0.56;
+    for (int i = 0; i < detail; i++) {
+        float2 cell = floor(p), at = frac(p);
+        float near = 1;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            float2 o = float2(x, y), d = o + 0.1 + 0.8 * float2(hash(cell + o), hash(cell + o + 57)) - at;
+            near = min(near, dot(d, d));
+        }
+        sum += weight * (1 - near);
+        p = turned(p, 0.7) * 2.1 + 13.7;
+        weight *= 0.46;
     }
-    return float2(best, best);
+    return sum;
+}
+
+/// How deep inside a bank of clouds a point is. `bank` is its flat underside, its height, its place and how wide its heaps are.
+float bank(float2 p, float4 b) {
+    float x = p.x / b.w + b.z, above = (p.y - b.x) / b.y;
+    float heap = smoothstep(0.40, 0.78, noise(float2(x, b.z))) * (0.55 + 0.50 * noise(float2(x * 2.7, 8)));
+    return min(heap - above, above * 3.2 + 0.12) - 0.12 - 0.5 * smoothstep(0.12, 0.0, heap);
+}
+
+/// How far inside the crown of the oak a point is, and how much its side of the branch turns to the sun.
+float2 oak(float2 q) {
+    const float3 balls[11] = { float3(-0.135, 0.150, 0.050), float3(-0.098, 0.198, 0.060), float3(-0.045, 0.244, 0.064), float3(0.022, 0.262, 0.064), float3(0.083, 0.226, 0.062), float3(0.128, 0.176, 0.055), float3(0.152, 0.134, 0.036), float3(-0.062, 0.160, 0.058), float3(0.005, 0.190, 0.072), float3(0.068, 0.158, 0.056), float3(-0.165, 0.118, 0.028) };
+    float2 best = float2(-9, 0);
+    for (int i = 0; i < 11; i++) {
+        float2 d = (q - balls[i].xy) / balls[i].z;
+        float inside = 1 - length(d * float2(0.94, 1.10));
+        if (inside > best.x) best = float2(inside, dot(d, float2(-0.50, 0.80)));
+    }
+    return best;
 }
 
 float3 meadow(float2 p, float wide) {
     float shift = alive * (pointer.x - wide / 2);
-    float3 color = lerp(float3(0.62, 1.00, 1.32), float3(0.070, 0.31, 0.98), smoothstep(0.36, 1.05, p.y));
-    float2 sun = float2(wide * 0.17, 0.90);
-    color += float3(1.2, 1.05, 0.70) * (exp(-length(p - sun) * 3.2) * 0.34 + exp(-length(p - sun) * 15) * 1.2);
-    // Clouds like heaps of cotton, lit from the upper left.
-    float2 here = heap(p + float2(shift * 0.006, 0));
-    float lit = saturate(0.50 + (here.y - heap(p + float2(shift * 0.006 - 0.022, 0.034)).y) * 1.15);
-    float much = smoothstep(0.0, 0.07, here.x);
-    float3 cotton = lerp(float3(0.50, 0.68, 1.02), float3(1.85, 1.80, 1.70), smoothstep(0.22, 0.80, lit));
-    cotton = lerp(cotton, float3(0.85, 1.05, 1.25), smoothstep(0.56, 0.40, p.y) * 0.65);
-    color = lerp(color, cotton, much * 0.97);
+    const float3 air = float3(0.74, 0.98, 1.18);
+    const float2 sun = float2(wide * 0.13, 0.97);
+    float3 color = lerp(air, float3(0.075, 0.30, 0.86), pow(saturate((p.y - 0.36) / 0.66), 0.70));
+    color += float3(1.2, 1.02, 0.70) * (exp(-length(p - sun) * 2.6) * 0.42 + exp(-length(p - sun) * 13) * 1.1);
 
-    // Hills with the shadows of the clouds moving over them.
-    for (int i = 0; i < 4; i++) {
-        float x = p.x + shift * 0.010 * i;
-        float top = i == 0 ? 0.400 + 0.10 * (clouds(float2(x * 1.6 + 3, 1), 5) - 0.45)
-                  : i == 1 ? 0.345 + 0.050 * sin(x * 2.1 + 2.0) + 0.02 * noise(float2(x * 4, 2))
-                  : i == 2 ? 0.265 + 0.085 * exp(-pow((x - wide * 0.70) / 0.42, 2)) + 0.018 * sin(x * 3.2)
-                  : 0.135 + 0.045 * sin(x * 1.4 + 0.5);
-        float under = top - p.y;
-        if (under < -0.03 && i != 2) continue; // the tree stands on the third
-        float shade = smoothstep(0.40, 0.62, clouds(float2(x * 1.4 - time * 0.02 + i, p.y * 4 + i), 3));
-        float3 grass = lerp(float3(0.30, 0.62, 0.62), float3(0.17, 0.52, 0.10), saturate(i / 2.0));
-        grass *= lerp(0.62, 1.22, shade);
-        float wind = noise(float2(x * 9 - time * 0.9, p.y * 22 + i * 3)) * noise(float2(x * 2.3 - time * 0.35, p.y * 5));
-        grass += float3(0.38, 0.46, 0.10) * wind * (i > 0 ? 0.95 : 0.2);
-        grass += float3(0.34, 0.36, 0.08) * exp(-max(under, 0) * 42);
-        grass *= 0.90 + 0.25 * clouds(turned(float2(x, p.y * 0.75), 0.6) * (120 - 18 * i), 3);
-        if (i >= 2) {
-            // Flowers, smaller the farther away they are.
-            for (int k = 0; k < 2; k++) {
-                float many = (i == 2 ? 74 : 40) - 12 * k;
-                float2 g = float2(x, p.y * 1.7) * many + k * 8.3, cell = floor(g);
-                float seed = hash(cell + i * 7);
-                float2 at = frac(g) - 0.5 - (float2(hash(cell + 4), hash(cell + 9)) - 0.5) * 0.6;
-                float3 petal = seed > 0.93 ? float3(1.75, 0.22, 0.20) : seed > 0.86 ? float3(1.65, 1.55, 1.50) : float3(1.75, 1.25, 0.14);
-                float size_ = 0.14 + 0.10 * hash(cell + 2);
-                grass = lerp(grass, petal, step(0.80, seed) * smoothstep(size_, size_ * 0.6, length(at)) * smoothstep(0.004, 0.02, under));
-            }
+    // Banks of clouds, the farthest first. The sun shines on their upper left sides and their undersides are flat and blue.
+    [branch] if (p.y > 0.36) for (int c = 0; c < 3; c++) {
+        float4 b = c == 0 ? float4(0.440, 0.075, 3.1, 0.15) : c == 1 ? float4(0.500, 0.205, 7.45, 0.30) : float4(0.660, 0.36, 12.35, 0.58);
+        float2 at = float2(p.x + shift * 0.004 * (c + 1) - time * 0.0011 * (c + 1), p.y);
+        float deep = bank(at, b), big = 26.0 / (1 + 1.1 * c), rough = 0.85 - 0.12 * c;
+        if (deep < -0.60) continue;
+        float2 q = at * big + c * 9;
+        float here = deep + rough * (puffs(q, 4) - 0.62);
+        if (here < -0.02) continue;
+        float2 to = float2(-0.55, 0.84) / big * 0.30;
+        float there = bank(at + to, b) + rough * (puffs((at + to) * big + c * 9, 3) - 0.60);
+        float beyond = bank(at + to * 4, b) + rough * (puffs((at + to * 4) * big + c * 9, 2) - 0.55);
+        float tall = saturate((p.y - b.x) / b.y * 1.6);
+        float lit = saturate(0.56 + (here - there) * 1.9 - max(beyond, 0) * 0.30) * lerp(0.50, 1, smoothstep(0.0, 0.40, tall + 0.25 * (puffs(q * 0.6 + 4, 1) - 0.3)));
+        float3 cloud = lerp(float3(0.56, 0.70, 0.96), float3(1.10, 1.22, 1.42), smoothstep(0.05, 0.50, lit));
+        cloud = lerp(cloud, float3(2.05, 1.94, 1.76), smoothstep(0.42, 0.88, lit));
+        cloud = lerp(cloud, air * 1.05, c == 0 ? 0.50 : c == 1 ? 0.20 : 0.04);
+        color = lerp(color, cloud, smoothstep(0.0, 0.10 + 0.05 * c, here) * 0.98);
+    }
+
+    // Blue mountains, then hills with forest, then fields.
+    float x = p.x + shift * 0.004;
+    float peak = 0.392 + 0.115 * (clouds(float2(x * 2.6 + 4, 3), 6) - 0.36);
+    color = lerp(color, lerp(float3(0.36, 0.58, 0.86), air, 0.30 + 0.45 * smoothstep(0.06, 0.0, p.y - 0.36)) * (0.92 + 0.16 * clouds(float2(x * 16 + p.y * 22, p.y * 30), 4)), smoothstep(0.0012, -0.0012, p.y - peak));
+    for (int h = 0; h < 2; h++) {
+        x = p.x + shift * (0.008 + 0.006 * h);
+        float top = (h ? 0.338 : 0.372) + (h ? 0.030 : 0.038) * sin(x * (h ? 2.3 : 1.7) + (h ? 4.2 : 0.6)) + 0.018 * (noise(float2(x * 5, h + 3)) - 0.5);
+        if (p.y > top + 0.02) continue;
+        float many = h ? 88 : 150;
+        float trees = puffs(float2(x, p.y * 1.5) * many, 2);
+        float wood = top + 0.013 * (trees - 0.5) * (h ? 1.3 : 0.8);
+        // Open fields between the woods.
+        float field = smoothstep(0.50, 0.56, clouds(float2(x * 3.2 + h * 5, (top - p.y) * 15 + h * 2), 3));
+        float3 forest = lerp(float3(0.030, 0.120, 0.085), float3(0.20, 0.40, 0.12), saturate(trees * 1.5 - 0.55 + 0.9 * (clouds(float2(x, p.y * 2) * 34, 3) - 0.44)));
+        float3 grass = lerp(float3(0.30, 0.50, 0.12), float3(0.62, 0.74, 0.20), noise(float2(x * 8, p.y * 60)));
+        float3 land = lerp(forest, grass, field * smoothstep(0.002, 0.010, top - p.y));
+        land *= lerp(0.62, 1.10, smoothstep(0.38, 0.58, clouds(float2(x * 1.6 - time * 0.010, p.y * 5 + h), 3))); // shadows of the clouds
+        color = lerp(color, lerp(land, air, h ? 0.24 : 0.48), smoothstep(0.0012, -0.0012, p.y - wood));
+    }
+
+    // The meadow itself, seen as ground that comes towards us.
+    x = p.x + shift * 0.022;
+    float2 foot = float2(wide * 0.715 - shift * 0.022, 0.318);
+    float crest = 0.236 + 0.086 * exp(-pow((x - wide * 0.715) / 0.46, 2)) + 0.012 * sin(x * 4.1 + 1);
+    float below = crest - p.y;
+    [branch] if (below > -0.012) {
+        float away = 0.30 / (below + 0.065);
+        float2 ground = float2((x - wide * 0.5) * (0.6 + away), away * 2.2);
+        float straw = noise(float2(x * 420, p.y * 70 + x * 40)) * 0.6 + noise(float2(x * 190, p.y * 46)) * 0.4;
+        float3 grass = lerp(float3(0.085, 0.240, 0.030), float3(0.40, 0.60, 0.085), saturate(0.15 + 0.50 * straw + 0.75 * (clouds(ground * 2.1, 4) - 0.25)));
+        grass = lerp(grass, float3(0.78, 0.78, 0.22), 0.55 * exp(-max(below, 0) * 30)); // light through the grass on the crest
+        grass *= lerp(0.58, 1.12, smoothstep(0.36, 0.58, clouds(float2(x * 1.3 - time * 0.012, p.y * 3 + 7), 3)));
+        float wave = noise(float2(x * 5 - time * 0.55, p.y * 16)) * noise(float2(x * 1.7 - time * 0.25, p.y * 5 + 3));
+        grass += float3(0.30, 0.34, 0.08) * wave;
+        // The shade of the oak, with spots of sun in it.
+        float2 cool = (p - foot - float2(0.075, -0.012)) / float2(0.215, 0.024);
+        grass *= 1 - 0.66 * smoothstep(1.1, 0.55, length(cool) + 0.35 * (noise(p * float2(70, 190)) - 0.5));
+        // Flowers grow in patches.
+        for (int k = 0; k < 2; k++) {
+            // Rows that get closer and smaller towards the crest.
+            float rows = 15 + 5 * k, near = log(max(below, 0) + 0.055) * rows + k * 0.4, far = exp((floor(near) + 0.5 - k * 0.4) / rows);
+            float2 g = float2(x / far * rows + hash(float2(floor(near), k)) * 9, near), cell = floor(g), o = frac(g) - 0.5 - (float2(hash(cell + 4), hash(cell + 9)) - 0.5) * 0.6;
+            float seed = hash(cell + 7), patch = clouds(float2(x * 3.1, near * 0.16) + k * 4, 3);
+            o.y *= 1.35;
+            float3 petal = k ? lerp(float3(1.5, 1.45, 1.35), float3(1.55, 1.10, 0.16), step(0.5, hash(cell + 21))) : float3(1.35, 0.12, 0.07);
+            grass = lerp(grass, petal, step(0.93 - 0.60 * smoothstep(0.42, 0.66, patch), seed) * smoothstep(0.20, 0.11, length(o)) * smoothstep(0.0, 0.02, below) * 0.9);
         }
-        color = lerp(color, grass, smoothstep(-0.0015, 0.0015, under + (i >= 2 ? 0.006 * noise(float2(x * 260, i)) : 0)));
-        if (i == 2) {
-            // The old tree on its hill.
-            float2 foot = float2(wide * 0.70 - shift * 0.02, 0.343), q = p - foot;
-            float sway = 0.006 * sin(time * 0.8) * saturate(q.y * 5);
-            q.x -= sway;
-            float trunk = abs(q.x - 0.012 * sin(q.y * 16)) - 0.011 - 0.012 * exp(-q.y * 45) - 0.0;
-            color = lerp(color, float3(0.16, 0.085, 0.050) * (0.7 + 0.8 * smoothstep(0.01, -0.012, q.x)), smoothstep(0.0012, -0.0012, trunk) * step(0, q.y + 0.006) * step(q.y, 0.20));
-            float crown = 9, front = 0;
-            for (int c = 0; c < 9; c++) {
-                float seed = hash(float2(c, 6)), other = hash(float2(c, 13));
-                float2 m = float2((seed - 0.5) * 0.27, 0.185 + 0.115 * other - 0.35 * abs(seed - 0.5) * 0.3);
-                float ball = length((q - m) * float2(0.92, 1.12)) - 0.060 - 0.026 * other;
-                crown = min(crown, ball);
-                front = max(front, saturate(-ball * 16) * (0.55 + 0.45 * saturate((q.y - m.y) * 11 - (q.x - m.x) * 7 + 0.5)));
-            }
-            crown += 0.026 * (noise(q * 70 + sin(time * 0.7) * 0.3) - 0.35) + 0.020 * (noise(q * 24) - 0.5);
-            float3 leaf = lerp(float3(0.020, 0.125, 0.055), float3(0.46, 0.80, 0.12), saturate(front * 1.05 + 0.95 * (clouds(turned(q, 0.6) * 62 + 3, 4) - 0.47)));
-            color = lerp(color, leaf, smoothstep(0.0018, -0.0018, crown));
+        color = lerp(color, grass, smoothstep(-0.0012, 0.0012, below + 0.0075 * noise(float2(x * 300, 3)) * noise(float2(x * 37, 5))));
+    }
+
+    // The old oak on the hill: trunk and boughs, the dark inside of its crown, and its leaves layer by layer.
+    float2 q = (p - foot) / 1.12;
+    q.x -= 0.004 * sin(time * 0.7) * saturate(q.y * 5);
+    [branch] if (abs(q.x) < 0.22 && q.y > -0.02 && q.y < 0.35) {
+        float bark = abs(q.x - 0.006 * sin(q.y * 34)) - 0.0105 - 0.016 * exp(-max(q.y, 0) * 60) + 0.028 * saturate(q.y - 0.05);
+        bark = max(bark, q.y - 0.21);
+        for (int l = 0; l < 5; l++) {
+            float side = l % 2 ? 1 : -1, from = 0.058 + 0.017 * l, run = saturate((q.x * side) / (0.105 - 0.012 * l));
+            float bough = abs(q.y - from - (0.080 + 0.012 * l) * pow(run, 0.8)) - 0.0065 * (1 - 0.8 * run);
+            if (q.x * side > 0 && run < 1) bark = min(bark, bough);
+        }
+        float3 wood = lerp(float3(0.045, 0.028, 0.022), float3(0.34, 0.215, 0.130), saturate(0.45 - q.x * 34) * (0.55 + 0.75 * noise(float2(q.x * 420, q.y * 42))));
+        color = lerp(color, wood * lerp(0.42, 1, smoothstep(0.10, 0.03, q.y)), smoothstep(0.0010, -0.0010, bark) * smoothstep(-0.008, 0.0, q.y + 0.004 * noise(float2(p.x * 300, 1))));
+        float2 whole = oak(q);
+        color = lerp(color, float3(0.018, 0.060, 0.022), smoothstep(0.10, 0.34, whole.x + 0.30 * (clouds(q * 95, 3) - 0.44)) * 0.96);
+        [branch] if (whole.x > -0.45) for (int k = 0; k < 9; k++) {
+            float many = 158 - 6 * k;
+            float2 sway = q + 0.0011 * float2(sin(time * 1.3 + q.y * 60 + k), cos(time * 1.1 + q.x * 70 + k));
+            float2 f = turned(sway, k * 0.83 + 0.2) * many + k * 5.3, id = floor(f), o = frac(f) - 0.5;
+            float2 middle = turned((id + 0.5 - k * 5.3) / many, -k * 0.83 - 0.2), in_ = oak(middle);
+            float seed = hash(id + k * 3), kind = hash(id + 41 + k);
+            // Fewer leaves in some places, where the dark shows.
+            if (in_.x < 0.02 + 0.26 * kind || noise(middle * 46 + k) < 0.10 + 0.045 * k) continue;
+            o = turned(o - (float2(seed, kind) - 0.5) * 0.22, seed * 6.28) / float2(0.46, 0.27);
+            float light = saturate(0.34 + 0.46 * in_.y + 0.055 * (k - 3) + 0.34 * (kind - 0.5) + 0.8 * (middle.y - 0.18));
+            float3 leaf = lerp(float3(0.022, 0.085, 0.022), float3(0.165, 0.36, 0.045), smoothstep(0.0, 0.50, light));
+            leaf = lerp(leaf, float3(0.74, 0.90, 0.20), smoothstep(0.46, 1.0, light)) * (0.85 + 0.25 * o.y);
+            color = lerp(color, leaf, smoothstep(1.0, 0.72, length(o)));
         }
     }
+
     // Tall grass close by, which bends in the wind and away from the pointer.
-    for (int l = 0; l < 3; l++) {
-        float many = 46 - l * 11, x = p.x * many + l * 31.7;
+    for (int l = 0; l < 4; l++) {
+        float many = 62 - l * 12, across = p.x * many + l * 31.7 + shift * l;
         for (int n = -2; n <= 2; n++) {
-            float cell = floor(x) + n, seed = hash(float2(cell, l + 4)), at = (cell - l * 31.7) / many;
-            float tall = (0.060 + 0.115 * seed) * (1 + 0.30 * l) * (0.55 + 0.8 * noise(float2(cell * 0.11, l + 2))), up = p.y / tall;
+            float cell = floor(across) + n, seed = hash(float2(cell, l + 4)), at = (cell - l * 31.7) / many;
+            float tall = (0.050 + 0.105 * seed) * (0.85 + 0.28 * l) * (0.45 + 0.95 * noise(float2(cell * 0.11, l + 2))), up = p.y / tall;
             if (up >= 1) continue;
-            float gust = noise(float2(at * 2.3 - time * 0.45, l)) * 1.9;
+            float gust = noise(float2(at * 2.3 - time * 0.45, l)) * 1.7;
             float push = alive * exp(-pow(at - pointer.x, 2) * 60) * smoothstep(0.40, 0.05, pointer.y) * 1.7 * sign(at - pointer.x);
-            float lean = (seed - 0.5) * 1.2 + gust + push + 0.25 * sin(time * 1.6 + cell);
-            float blade = abs(x - cell - 0.5 - lean * up * up) - 0.24 * (1 - up);
-            float3 green = lerp(float3(0.030, 0.150, 0.040), float3(0.42, 0.78, 0.12), up * (0.45 + 0.55 * seed)) * (0.75 + 0.14 * l);
+            float lean = (seed - 0.5) * 1.6 + gust + push + 0.22 * sin(time * 1.6 + cell);
+            float blade = abs(across - cell - 0.5 - lean * up * up) - 0.21 * (1 - up);
+            float3 green = lerp(float3(0.018, 0.085, 0.018), lerp(float3(0.30, 0.56, 0.07), float3(0.62, 0.70, 0.17), hash(float2(cell, 77))), up * (0.40 + 0.60 * seed)) * (0.70 + 0.14 * l);
             color = lerp(color, green, smoothstep(0.07, -0.07, blade));
         }
     }
-    // Seeds that fly, and two butterflies.
-    for (int f = 0; f < 22; f++) {
-        float seed = hash(float2(f, 8)), other = hash(float2(f, 21)), go = frac(time * (0.010 + 0.012 * seed) + other);
-        float2 at = float2(go * (wide + 0.2) - 0.1, 0.16 + 0.55 * seed + 0.05 * sin(time * 0.5 + f * 2) + 0.06 * go);
+    // Poppies and daisies among it.
+    for (int f = 0; f < 34; f++) {
+        float seed = hash(float2(f, 3)), other = hash(float2(f, 17)), size_ = 0.0085 + 0.0095 * other * other;
+        float2 root = float2((f + 0.8 * seed) / 34 * (wide + 0.1) - 0.05, 0);
+        float tall = 0.045 + 0.105 * hash(float2(f, 29)), up = saturate(p.y / tall);
+        float push = alive * exp(-pow(root.x - pointer.x, 2) * 60) * smoothstep(0.40, 0.05, pointer.y) * 0.05 * sign(root.x - pointer.x);
+        float bend = (seed - 0.5) * 0.035 + 0.020 * noise(float2(root.x * 2.3 - time * 0.45, 2)) + 0.003 * sin(time * 1.5 + f) + push;
+        [branch] if (abs(p.x - root.x - bend * up * up) > 0.03 || p.y > tall + 0.03) continue;
+        color = lerp(color, float3(0.10, 0.25, 0.04), smoothstep(0.0016, 0.0006, abs(p.x - root.x - bend * up * up)) * step(p.y, tall));
+        float2 o = (p - float2(root.x + bend, tall)) / size_;
+        if (f % 5 < 2) {
+            // A poppy from the side: a bowl of thin red petals.
+            o.y += 0.15;
+            float bowl = length(o * float2(0.92, o.y > 0 ? 1.35 : 1.05)) + 0.10 * sin(o.x * 5 + f);
+            float3 red = lerp(float3(0.62, 0.018, 0.018), float3(1.75, 0.20, 0.07), saturate(0.50 + 0.55 * o.y - 0.25 * o.x)) * (0.82 + 0.30 * noise(float2(atan2(o.y + 1.1, o.x) * 12, f)));
+            color = lerp(color, red, smoothstep(1.06, 0.94, bowl));
+            color = lerp(color, float3(0.10, 0.010, 0.020), 0.8 * smoothstep(0.42, 0.10, length(o * float2(0.75, 2.2) - float2(0, 1.05))));
+        } else {
+            o.y *= 1.45;
+            float r = length(o), leaf = 0.80 + 0.16 * cos(atan2(o.y, o.x) * 13 + f);
+            color = lerp(color, float3(1.75, 1.70, 1.62) * (0.72 + 0.28 * saturate(r + 0.3 * o.y)), smoothstep(leaf, leaf - 0.12, r * 1.05));
+            color = lerp(color, float3(1.55, 0.95, 0.08) * (0.8 + 0.3 * o.y), smoothstep(0.31, 0.25, r));
+        }
+    }
+
+    // Seeds that fly in the sun, and two butterflies.
+    for (int s = 0; s < 18; s++) {
+        float seed = hash(float2(s, 8)), other = hash(float2(s, 21)), go = frac(time * (0.010 + 0.012 * seed) + other);
+        float2 at = float2(go * (wide + 0.2) - 0.1, 0.10 + 0.42 * seed + 0.05 * sin(time * 0.5 + s * 2) + 0.06 * go);
         float2 away = at - pointer;
         at += alive * away * 0.5 * exp(-dot(away, away) * 40);
         float2 d = p - at;
-        color += exp(-dot(d, d) * lerp(90000, 24000, other)) * float3(1.3, 1.3, 1.2) * 0.9;
+        color += exp(-dot(d, d) * lerp(240000, 70000, other)) * float3(1.3, 1.25, 1.0) * 0.75;
     }
     for (int b = 0; b < 2; b++) {
         float t = time * (0.10 + 0.03 * b) + b * 9;
-        float2 at = float2(wide * (0.5 + 0.34 * sin(t) + 0.08 * sin(t * 2.7)), 0.27 + 0.07 * sin(t * 2.1 + 1) + 0.012 * sin(time * 5 + b));
+        float2 at = float2(wide * (0.5 + 0.34 * sin(t) + 0.08 * sin(t * 2.7)), 0.21 + 0.06 * sin(t * 2.1 + 1) + 0.012 * sin(time * 5 + b));
         at = lerp(at, pointer + float2(0.03 * sin(time * 2 + b * 3), 0.03 + 0.02 * cos(time * 1.7)), alive * exp(-dot(at - pointer, at - pointer) * 9) * 0.8);
         float flap = 0.25 + 0.75 * abs(sin(time * 8 + b * 2));
-        float2 d = turned(p - at, 0.3 * sin(t * 3)) / 0.017;
+        float2 d = turned(p - at, 0.3 * sin(t * 3)) / 0.013;
         d.x = abs(d.x) / flap;
         float wing = min(length((d - float2(0.52, 0.30)) / float2(0.56, 0.46)), length((d - float2(0.40, -0.36)) / float2(0.40, 0.36)));
-        float3 paint = b ? float3(1.7, 1.45, 0.25) : float3(0.35, 0.75, 1.70);
-        color = lerp(color, paint * (1.15 - 0.75 * smoothstep(0.72, 0.95, wing)), smoothstep(1.04, 0.96, wing));
+        float3 paint = b ? float3(1.55, 1.20, 0.22) : float3(0.30, 0.60, 1.45);
+        color = lerp(color, paint * (1.15 - 0.85 * smoothstep(0.66, 0.95, wing)), smoothstep(1.04, 0.96, wing));
         color = lerp(color, 0.04, smoothstep(0.10, 0.05, d.x * flap) * step(abs(d.y), 0.55));
     }
     return color;
