@@ -1371,15 +1371,15 @@ impl App {
         let light = tone(g.light, 1.0);
         g.clipped(whole, || {
             if self.state.tap == SPOT && let Some((Kind::Dock, x, y)) = self.pointer {
-                g.glow(x, y, 64.0, Color { a: 0.22 + 0.3 * tap.map_or(0.0, |t| 1.0 - t.t), ..light });
+                g.glow(x, y, 64.0, Color { a: 0.35 + 0.45 * tap.map_or(0.0, |t| 1.0 - t.t), ..light });
             }
             let Some(Tap { x, y, t, .. }) = tap else { return };
             let (fade, circle) = (1.0 - t, |r: f32| rect(x - r, y - r, 2.0 * r, 2.0 * r));
             match self.state.tap {
                 1 => {
-                    let r = 8.0 + 22.0 * t.sqrt(); // a drop of glass that spreads, in the ink of the style so that it shows on light docks too
-                    g.fill(circle(r), r, ink(0.16 * fade));
-                    g.outline(circle(r), r, ink(0.4 * fade), 1.0);
+                    let r = 16.0 + 26.0 * t.sqrt(); // a drop of glass that spreads from under the icon, in the ink of the style so that it shows on light docks too
+                    g.fill(circle(r), r, ink(0.2 * fade));
+                    g.outline(circle(r), r, ink(0.6 * fade), 1.5);
                 }
                 2 => {
                     g.glow(x, y, 30.0 + 24.0 * t, Color { a: fade, ..light });
@@ -4286,6 +4286,8 @@ mod tests {
         let look = app.state.look;
         (app.state.look, app.state.tap) = (LOOKS.iter().position(|l| l.name == "Neumorphism").unwrap(), 1);
         draw(&app, &g, Kind::Dock, "glimt-klick-glas-ljus.png");
+        (app.state.look, app.state.tap) = (LOOKS.iter().position(|l| l.name == "Maximal").unwrap(), SPOT);
+        draw(&app, &g, Kind::Dock, "glimt-klick-ljus-maximal.png");
         app.state.look = look;
         (app.state.tap, app.tap) = (0, None);
         // From edge to edge: as wide as the screen, the apps at the left or in the middle, search at the right.
