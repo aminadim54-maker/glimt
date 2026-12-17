@@ -68,6 +68,31 @@ pub fn moon_phase(year: u16, month: u16, day: u16, hour: f32) -> f32 {
     ((days - 5.76) / 29.530_59).rem_euclid(1.0) // a new moon on the 6th of January 2000 at 18:14
 }
 
+// ---------- groups in Start ----------
+
+pub const GROUPS: [&str; 9] = ["Alla", "Spel", "Internet", "Kreativt", "Kontor", "Kod", "Media", "Verktyg", "Övrigt"];
+
+/// Words in the name or the folders of a program that tell its group, in the order of `GROUPS` from 1. Earlier groups win.
+const GROUP_WORDS: [&[&str]; 7] = [
+    &["steam", "riot", "epic games", "roblox", "faceit", "valorant", "league of legends", "minecraft", "game", "games", "spel", "xbox", "ubisoft", "ea app", "battle net", "gog", "fishstrap", "medal", "rockstar", "counter strike", "fortnite", "bloxstrap", "spacewar", "mixed reality"],
+    &["chrome", "edge", "firefox", "brave", "opera", "nightly", "browser", "discord", "teams", "slack", "telegram", "whatsapp", "zoom", "skype", "outlook", "mail", "e post", "onedrive", "dropbox", "signal", "messenger", "thunderbird", "news", "weather", "maps", "phone link", "proton", "vpn"],
+    &["photoshop", "illustrator", "premiere", "after effects", "blender", "figma", "gimp", "krita", "paint", "canva", "davinci", "obs", "comfy", "capcut", "audacity", "fl studio", "ableton", "voicemod", "inkscape", "lightroom", "clip studio", "clipchamp", "whiteboard", "sound recorder", "journal"],
+    &["word", "excel", "powerpoint", "onenote", "publisher", "office", "notion", "obsidian", "acrobat", "pdf", "sticky notes", "libreoffice", "kalender", "calendar", "to do", "claude", "chatgpt", "copilot", "power automate"],
+    &["visual studio", "vs", "vs code", "git", "github", "python", "node", "cmake", "powershell", "terminal", "windows kits", "rust", "android studio", "jetbrains", "intellij", "pycharm", "docker", "wsl", "unity", "unreal", "godot", "sql", "postman", "cursor", "codex", "blend", "sdk", "software development kit", "uwp", "desktop apps", "app cert kit", "application verifier", "gpuview", "performance analyzer", "performance recorder", "dev home", "debuggable", "odbc"],
+    &["spotify", "itunes", "vlc", "media player", "netflix", "photos", "foton", "music", "musik", "movies", "filmer", "tidal", "youtube", "plex", "apple tv", "kamera", "camera"],
+    &["settings", "inst\u{e4}llningar", "control panel", "kontrollpanelen", "task manager", "aktivitetshanteraren", "explorer", "utforskaren", "notepad", "anteckningar", "calculator", "kalkylator", "nvidia", "logi", "nahimic", "winrar", "7 zip", "maintenance", "system tools", "administrative tools", "accessibility", "accessories", "snipping", "sk\u{e4}rmklipp", "defender", "security", "s\u{e4}kerhet", "command prompt", "kommandotolken", "registry", "macro", "update", "clock", "klocka", "3utools", "glimt", "tools", "management", "monitor", "services", "system", "disk", "drive", "drives", "event viewer", "magnifier", "narrator", "keyboard", "run", "recovery", "backup", "diagnostic", "task scheduler", "steps recorder", "character map", "quick assist", "realtek", "lenovo", "logitech", "g hub", "wireless display", "voice access", "live captions", "iscsi", "component services", "feedback hub", "get help", "get started", "store", "family", "what is new", "rar"],
+];
+
+/// The group of a program in `GROUPS`, from its name and what it opens.
+pub fn group_of(name: &str, target: &str) -> usize {
+    // Only the folders after the Start menu, the rest of the path is the same for all.
+    let folders = target.to_lowercase().replace('\\', "/");
+    let folders = folders.split("/programs/").nth(1).unwrap_or(if target.contains(':') { "" } else { &folders });
+    let words: String = format!("{name} {folders}").to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    let words = format!(" {} ", words.split_whitespace().collect::<Vec<_>>().join(" "));
+    GROUP_WORDS.iter().position(|list| list.iter().any(|word| words.contains(&format!(" {word} ")) || word.len() > 6 && words.contains(&format!(" {word}")))).map_or(GROUPS.len() - 1, |i| i + 1)
+}
+
 // ---------- Ljusspåret ----------
 
 pub const BARS: usize = 144;
@@ -705,6 +730,29 @@ pub const TWEAKS: [Tweak; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_find_their_group() {
+        let start = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\";
+        let cases = [
+            ("Counter-Strike 2", format!(r"{start}Steam\Counter-Strike 2.url"), 1),
+            ("Riot Client", format!(r"{start}Riot Games\Riot Client.lnk"), 1),
+            ("Google Chrome", format!(r"{start}Google Chrome.lnk"), 2),
+            ("Discord", format!(r"{start}Discord Inc\Discord.lnk"), 2),
+            ("Word", format!(r"{start}Word.lnk"), 4),
+            ("Visual Studio Code", format!(r"{start}Visual Studio Code\Visual Studio Code.lnk"), 5),
+            ("Windows PowerShell", format!(r"{start}Windows PowerShell\Windows PowerShell.lnk"), 5),
+            ("Spotify", r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(), 6),
+            ("Kalkylatorn", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(), 7),
+            ("WinRAR", format!(r"{start}WinRAR\WinRAR.lnk"), 7),
+            ("Proton VPN", format!(r"{start}Proton\Proton VPN.lnk"), 2),
+            ("Xeno", format!(r"{start}Xeno.lnk"), 8),
+            ("Wordle Helper", format!(r"{start}Wordle Helper.lnk"), 8),
+        ];
+        for (name, target, group) in cases {
+            assert_eq!(GROUPS[group_of(name, &target)], GROUPS[group], "{name}");
+        }
+    }
 
     #[test]
     fn screen_time_counts_minutes_of_today() {

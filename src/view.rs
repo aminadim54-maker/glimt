@@ -122,6 +122,8 @@ pub enum Action {
     Bin,
     EmptyBin,
     Sort(usize),
+    /// Shows only the programs of one of `GROUPS`.
+    Group(usize),
     Mixer,
     Quick,
     Mute(usize),
@@ -358,6 +360,10 @@ pub struct Search {
     pub scroll: usize,
     /// The choices for turning off the computer are shown.
     pub power: bool,
+    /// The group in `GROUPS` that is shown, 0 for all.
+    pub group: usize,
+    /// The groups that have programs, 0 first.
+    pub groups: Vec<usize>,
 }
 
 /// A question that has to be answered before anything happens.
@@ -585,6 +591,8 @@ const ROW: f32 = 44.0;
 const SEARCH: f32 = 608.0;
 pub const COLUMNS: usize = 6;
 const GRID_ROWS: usize = 3;
+/// The row of groups above all the programs.
+const CHIPS: f32 = 32.0;
 const TILE: f32 = 86.0;
 pub const BIG: f32 = 40.0;
 const NOTICE: f32 = 64.0;
@@ -858,7 +866,13 @@ impl App {
             search.results = self.items.iter().filter(|i| i.pinned).take(2 * COLUMNS).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
             let order = self.state.sorted(&programs.iter().map(|p| (p.name.as_str(), p.target.trim_start_matches(r"shell:AppsFolder\"), p.used)).collect::<Vec<_>>());
-            search.results.extend(order.into_iter().map(|i| found(&programs[i])));
+            let groups: Vec<usize> = programs.iter().map(|p| group_of(&p.name, &p.target)).collect();
+            search.groups = (0..GROUPS.len()).filter(|g| *g == 0 || groups.contains(g)).collect();
+            if !search.groups.contains(&search.group) {
+                search.group = 0;
+            }
+            let group = search.group;
+            search.results.extend(order.into_iter().filter(|i| group == 0 || groups[*i] == group).map(|i| found(&programs[i])));
             return;
         }
         let mut ranked: Vec<_> = programs.iter().enumerate().filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
@@ -997,7 +1011,7 @@ impl App {
         match kind {
             Kind::Dock if self.stands() => (DOCK + NAME, self.room),
             Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + DOCK + 2.0),
-            Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.pin_area() + 26.0 + GRID_ROWS as f32 * TILE + 52.0 + SIDE),
+            Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.pin_area() + 26.0 + CHIPS + GRID_ROWS as f32 * TILE + 52.0 + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
@@ -1435,15 +1449,34 @@ impl App {
     fn grid(&self, g: &Gfx, field: Rect, r: Rect) -> Hits {
         let search = &self.search;
         let mut hits = vec![];
-        let (pins_top, all_top) = (field.bottom + 34.0, field.bottom + 34.0 + self.pin_area());
+        let (pins_top, head) = (field.bottom + 34.0, field.bottom + 34.0 + self.pin_area());
+        let all_top = head + CHIPS;
         let title = |text: &str, top: f32| g.text(text, rect(r.left + 4.0, top - 24.0, 300.0, 18.0), 12.5, 600, Align::Left, white(0.75));
         if search.pins > 0 {
             title(t("Fästa"), pins_top);
         }
-        title(t("Alla program"), all_top);
+        title(t("Alla program"), head);
+        // The groups, each as wide as its name.
+        let mut x = field.left;
+        for &group in &search.groups {
+            let name = t(GROUPS[group]);
+            let place = rect(x, head + 1.0, name.chars().count() as f32 * 6.8 + 22.0, 24.0);
+            if place.right > field.right {
+                break;
+            }
+            let chosen = search.group == group;
+            if chosen || self.pointed(Kind::Search, &place) {
+                g.fill(place, 12.0, if chosen { tone(g.light, 1.0) } else { white(0.10) });
+            } else {
+                g.outline(rect(place.left + 0.5, place.top + 0.5, place.right - place.left - 1.0, 23.0), 11.5, white(0.14), 1.0);
+            }
+            g.text(name, place, 11.5, 600, Align::Center, if chosen { INK } else { white(0.8) });
+            hits.push((place, Action::Group(group)));
+            x = place.right + 6.0;
+        }
         for (i, name) in [t("Namn"), t("Senaste"), t("Mest använda")].into_iter().enumerate() {
             const WIDE: f32 = 88.0;
-            let place = rect(r.right - (3 - i) as f32 * WIDE, all_top - 27.0, WIDE - 4.0, 22.0);
+            let place = rect(r.right - (3 - i) as f32 * WIDE, head - 27.0, WIDE - 4.0, 22.0);
             let chosen = self.state.sort == i;
             if chosen || self.pointed(Kind::Search, &place) {
                 g.fill(place, 11.0, if chosen { tone(g.light, 1.0) } else { white(0.10) });
@@ -3466,6 +3499,26 @@ mod tests {
         }, |_, pixels| save_png(&g.images, "glimt-klockor.png", 1280, 1080, pixels)).unwrap();
     }
 
+    /// Draws Start with the programs and icons of this computer, as it looks for real.
+    #[test]
+    #[ignore]
+    fn real_start() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        let mut app = App::new(State::new(), sys::now());
+        let mut found = shell::all_programs().unwrap();
+        found.sort_by_cached_key(|p| p.0.to_lowercase());
+        let programs: Vec<Program> = found.into_iter().map(|(name, target)| Program { icon: sys::icon(&target, BIG as i32).ok(), name, target, used: (0, 0) }).collect();
+        for (group, file) in [(0, "glimt-start-riktig.png"), (1, "glimt-start-riktig-spel.png"), (2, "glimt-start-riktig-internet.png")] {
+            app.search.group = group;
+            app.find(&g, &programs);
+            let (w, h) = app.size(Kind::Search);
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Search), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+        }
+    }
+
     /// Writes glimt-*.png of every new panel, with made-up contents.
     #[test]
     fn panels() {
@@ -3489,7 +3542,9 @@ mod tests {
         let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
         app.state.pins = Some(files.map(|f| format!(r"C:\Windows\{f}")).into());
         app.load_pins(&g, 1.0);
-        let programs: Vec<Program> = (0..20).map(|i| Program { name: format!("Program {i}"), target: String::new(), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), used: (0, 0) }).collect();
+        const NAMES: [&str; 20] = ["Steam", "Discord", "Word", "Spotify", "Google Chrome", "Visual Studio Code", "Roblox", "Excel", "Blender", "WinRAR", "Riot Client", "Opera GX Browser", "PowerPoint", "Python 3.12", "iTunes", "Settings", "Epic Games Launcher", "Proton VPN", "OBS Studio", "Calculator"];
+        // Each its own address, as on a real computer: the icons are kept by it.
+        let programs: Vec<Program> = (0..20).map(|i| Program { name: NAMES[i].into(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), used: (0, 0) }).collect();
         app.find(&g, &programs);
         assert_eq!((app.search.pins, app.search.results.len()), (8, 28));
         app.choose(1, 0);
@@ -3503,6 +3558,13 @@ mod tests {
         app.search.chosen = 0;
         let hits = draw(&app, &g, Kind::Search, "glimt-start.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Result(_))).count(), 8 + 18);
+        assert_eq!(hits.iter().filter(|h| matches!(h, Action::Group(_))).count(), 8, "a group without programs is not shown, here Övrigt");
+        app.search.group = 1;
+        app.find(&g, &programs);
+        assert_eq!(app.search.results.len() - app.search.pins, 4, "Steam, Roblox, Riot and Epic");
+        draw(&app, &g, Kind::Search, "glimt-start-spel.png");
+        app.search.group = 0;
+        app.find(&g, &programs);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
         for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "las", "avinstallera", "klocka"].into_iter().enumerate() {
@@ -3557,9 +3619,9 @@ mod tests {
         }
         app.look_up_often(&g, 30.0, &programs);
         assert!(app.often.is_empty(), "nothing has been used");
-        app.state.used = (0..12).map(|i| (format!("program {i}"), (1, i))).collect();
+        app.state.used = (0..12).map(|i| (NAMES[i].to_lowercase(), (1, i as u32))).collect();
         app.look_up_often(&g, 30.0, &programs);
-        assert!(app.often.len() == OFTEN && app.often[0].name == "Program 11", "the most used comes first");
+        assert!(app.often.len() == OFTEN && app.often[0].name == NAMES[11], "the most used comes first");
         app.disks = vec![('C', 0.41, 611 << 30), ('D', 0.96, 1400 << 30)];
         (app.cpu, app.ram) = (31.0, 58.0);
         app.loads = (0..LOADS).map(|i| (20.0 + 18.0 * (i as f32 * 0.4).sin() + (i * 7 % 13) as f32, 55.0 + (i / 20) as f32)).collect();

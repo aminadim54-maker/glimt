@@ -904,6 +904,19 @@ mod tests {
         assert!(tree.iter().all(|p| !now.iter().any(|q| q.0 .0 == p.0 && q.2 == all.iter().find(|a| a.0 .0 == p.0).unwrap().2)), "all of it ended");
     }
 
+    /// The groups that the programs on this computer get in Start.
+    #[test]
+    #[ignore]
+    fn real_programs_get_groups() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut all: Vec<(usize, String)> = all_programs().unwrap().into_iter().map(|(name, target)| (crate::logic::group_of(&name, &target), name)).collect();
+        all.sort();
+        for group in 1..crate::logic::GROUPS.len() {
+            let names: Vec<&str> = all.iter().filter(|p| p.0 == group).map(|p| p.1.as_str()).collect();
+            println!("{} ({}): {}", crate::logic::GROUPS[group], names.len(), names.join(", "));
+        }
+    }
+
     /// Opens Notepad for a moment, to see that Explorer started it.
     #[test]
     #[ignore]

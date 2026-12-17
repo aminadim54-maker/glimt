@@ -3578,6 +3578,10 @@ impl Glimt {
                     (after, _) => after,
                 };
             }
+            Action::Group(group) => {
+                (self.app.search.group, self.app.search.scroll) = (group, 0);
+                self.search();
+            }
             Action::Sort(sort) => {
                 self.app.state.sort = sort;
                 self.app.search.scroll = 0;
