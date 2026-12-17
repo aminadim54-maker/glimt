@@ -801,15 +801,25 @@ pub fn restore_windows() {
 }
 
 /// Starts a second, idle copy of Glimt that restores Windows when this one ends for any reason, crashes included.
-pub fn start_guard() -> std::io::Result<()> {
+pub fn start_guard(flag: &str, process: u32) -> std::io::Result<()> {
     if cfg!(test) {
         return Err(std::io::ErrorKind::Unsupported.into());
     }
-    std::process::Command::new(std::env::current_exe()?).args(["--guard", &std::process::id().to_string()]).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    std::process::Command::new(std::env::current_exe()?).args([flag, &process.to_string()]).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
     Ok(())
 }
 
+fn guard_name(process: u32) -> HSTRING {
+    HSTRING::from(format!(r"Local\GlimtGuard{process}"))
+}
+
+/// True while a guard watches this Glimt.
+pub fn guarded() -> bool {
+    unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &guard_name(std::process::id())) }.is_ok_and(|seen| unsafe { CloseHandle(seen) }.is_ok())
+}
+
 pub fn guard(process: u32) {
+    let _seen = unsafe { CreateEventW(None, true, false, &guard_name(process)) }; // shows Glimt that it is watched, gone with this process
     unsafe {
         if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
             WaitForSingleObject(handle, INFINITE);

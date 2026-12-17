@@ -395,9 +395,14 @@ fn main() -> Result<()> {
     }
     let file = arguments.get(1).filter(|a| !a.starts_with("--")).and_then(|a| std::path::absolute(a).ok());
     if let [_, flag, process] = &arguments[..]
-        && flag == "--guard"
+        && (flag == "--guard" || flag == "--guarding")
         && let Ok(process) = process.parse()
     {
+        if flag == "--guard" {
+            // Starts the real one and leaves, so that it is no child of Glimt: Task Manager ends a program together with its children.
+            _ = shell::start_guard("--guarding", process);
+            return Ok(());
+        }
         shell::guard(process);
         // The warm curve stays after Glimt, so it is taken away. It is left alone for those who never used it.
         if std::fs::read(data_folder().join("state.txt")).is_ok_and(|b| State::parse(&String::from_utf8_lossy(&b)).night != 0) {
@@ -637,7 +642,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             reload: true,
             wheel: 0,
             cleaned: Default::default(),
-            guarded: shell::start_guard().is_ok(),
+            guarded: shell::start_guard("--guard", std::process::id()).is_ok(),
             full_screen: false,
             in_use: String::new(),
             same_for: 0,
@@ -808,6 +813,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_ENDSESSION => with(|g| {
             g.save();
             After::Nothing
+        }),
+        // Alt+F4, or taskkill without /f, would otherwise destroy a window that Glimt goes on using: then the dock or a panel is gone until Glimt starts again.
+        WM_CLOSE => with(|g| match g.kind_of(window) {
+            Some(kind) if kind.is_popup() => g.dismiss(kind),
+            Some(kind) if kind.is_panel() => {
+                g.close(kind);
+                After::Nothing
+            }
+            _ => After::Nothing,
         }),
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     };
@@ -1434,6 +1448,7 @@ impl Glimt {
     fn dismiss(&mut self, kind: Kind) -> After {
         self.own_front &= !self.full_screen; // the dock leaves together with the panel
         self.close(kind);
+        self.update_shown(); // also when the panel was already closed, since the dock may have to go
         // Otherwise Windows picks the next window by itself, and that can be the dock.
         let back = self.last_front;
         if unsafe { IsWindowVisible(back).as_bool() && !IsIconic(back).as_bool() } { After::Show(back) } else { After::Nothing }
@@ -1718,7 +1733,8 @@ impl Glimt {
         let now = self.app.now;
         // Windows puts the plain curve back after a game, sleep or a change of screens, so it is given again each minute.
         let warmth = logic::night_warmth(self.app.state.night, self.app.state.night_strength, now.wHour as f32 + now.wMinute as f32 / 60.0);
-        if (warmth - self.warm).abs() > 0.01 || (warmth > 0.0 && now.wMinute != before.wMinute) {
+        // Not over a game, which may have a curve of its own; it gets the warm one again when it leaves.
+        if (warmth - self.warm).abs() > 0.01 || (warmth > 0.0 && now.wMinute != before.wMinute && !self.full_screen) {
             shell::warm_screens(warmth);
             self.warm = warmth;
         }
@@ -1912,6 +1928,20 @@ impl Glimt {
             return;
         }
         let (own, other) = wallpaper::running();
+        // One that has stopped answering holds up the desktop, which waits for it, so it is started again.
+        if let (Some(window), Some(process)) = (own, &self.wallpaper)
+            && unsafe { IsHungAppWindow(window) }.as_bool()
+        {
+            let mut owner = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+            if owner == process.id() {
+                self.wallpaper.take().into_iter().for_each(end);
+            }
+        }
+        // A guard that was ended on its own is started again, else nothing would put the taskbar back after Glimt.
+        if self.guarded && self.app.now.wSecond.is_multiple_of(10) && !shell::guarded() {
+            _ = shell::start_guard("--guard", std::process::id());
+        }
         let scene = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
         // Another wallpaper program always wins, and a game gets all of the memory back.
         if std::mem::replace(&mut self.app.other_wallpaper, other.is_some()) != other.is_some() {
@@ -3040,7 +3070,10 @@ impl Glimt {
                 self.all_stale();
                 self.paint_bar();
             }
-            Setting::FullDock => state.full_dock ^= true,
+            Setting::FullDock => {
+                state.full_dock ^= true;
+                self.update_shown(); // at once, also while a game is in front
+            }
             Setting::Sound => {
                 state.sound ^= true;
                 self.tell_wallpaper();
@@ -3108,7 +3141,10 @@ impl Glimt {
                 self.all_stale();
             }
             Setting::Shape(shape) => (state.square, state.no_hover) = (shape == 1, shape == 2),
-            Setting::GameIsland => state.no_game_island ^= true,
+            Setting::GameIsland => {
+                state.no_game_island ^= true;
+                self.update_shown();
+            }
             Setting::News => state.no_news ^= true,
             Setting::Adjust => self.app.adjusting ^= true,
             Setting::Find => self.app.finding.clear(),
@@ -4568,10 +4604,11 @@ mod tests {
             }
             assert_eq!(State::parse(&g.app.state.to_text()).to_text(), g.app.state.to_text(), "{latest:#?}");
             // The dock is there whenever it should be, also after a game, a switch of window or a click on its empty part.
+            let (searching, tucked, game, kept, own, bar) = (g.surface(Kind::Search).visible, g.tucked, g.full_screen, g.app.state.full_dock, g.own_front, g.bar_wanted);
             let dock = g.surface(Kind::Dock);
-            let should = dock.visible && !g.tucked && (!g.full_screen || g.app.state.full_dock || g.own_front || g.surface(Kind::Search).visible);
-            assert_eq!(dock.wanted, should, "the dock is wanted {} but should be {should} {latest:#?}", dock.wanted);
-            assert!(!g.bar_wanted || dock.wanted, "a bar without its dock {latest:#?}");
+            let should = dock.visible && !tucked && (!game || kept || own || searching);
+            assert_eq!(dock.wanted, should, "the dock is wanted {} but should be {should}: shown {} tucked {tucked} game {game} kept {kept} own {own} searching {searching} {latest:#?}", dock.wanted, dock.visible);
+            assert!(!bar || dock.wanted, "a bar without its dock {latest:#?}");
         }
         // Everything let go and at rest: what is open can be reached.
         g.released();

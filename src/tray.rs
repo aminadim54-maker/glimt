@@ -132,6 +132,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
                 }
                 LRESULT(0)
             }
+            WM_CLOSE => LRESULT(0), // programs must keep finding a taskbar
             _ => DefWindowProcW(window, message, wparam, lparam),
         }
     }
