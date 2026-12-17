@@ -4,8 +4,6 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 
 ![Glimt on the wallpaper Black hole](visa/black-hole.jpg)
 
-> **The latest release is 0.2.0.** This page describes the source code, which is ahead of it. Build it yourself to get everything below, or wait for the next release.
-
 ## What is in it
 
 - **The dock** with Start, search, your apps, sound and notifications. Drag it to any edge of the screen, or pick a place in the settings. It can hide, move aside for windows, or always stay as a blurred bar, also in full screen if you like. There are 41 styles, 3D icons and different movements when you point at the icons, and you can hide the background of the dock, of the icons, or both. You also choose which apps it shows. The styles are my own interpretations of the pictures and names in [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler). No code from it is used.
