@@ -3712,6 +3712,67 @@ mod tests {
         assert!(g.app.state.presets.is_empty());
     }
 
+    /// Every page, clock, style and widget, the wheel everywhere, and wallpapers that change by themselves.
+    fn everything_once(g: &mut Glimt) {
+        _ = g.act(Action::SettingsAt(None));
+        assert!(g.app.scenes.len() == wallpaper::SCENES.len() && g.app.stills.len() == wallpaper::stills().len());
+        for tab in 0..14 {
+            for gallery in 0..3 {
+                g.set(Setting::Tab(tab));
+                g.set(Setting::Gallery(gallery));
+                g.app.pointer = None;
+                for turn in [120, -1200, 120, 12_000, -120] {
+                    g.wheel_turned(turn);
+                    g.stale(Kind::Settings);
+                    g.draw();
+                }
+                for down in [true, true, true, false, false] {
+                    g.set(Setting::Scroll(down));
+                }
+            }
+        }
+        for kind in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).chain(Kind::WIDGETS).filter(|kind| *kind != Kind::Clock) {
+            g.set(Setting::Part(kind));
+            g.draw();
+        }
+        for kind in Kind::ASKED_FOR {
+            g.set(Setting::Part(kind));
+        }
+        assert!(!g.app.disks.is_empty());
+        for clock in 0..=logic::CLOCKS {
+            g.set(Setting::Clock(clock));
+            g.draw();
+        }
+        for look in 0..look::LOOKS.len() {
+            g.set(Setting::Look(look));
+            g.stale(Kind::Dock);
+            g.draw();
+        }
+        let before = g.app.worn();
+        for _ in 0..30 {
+            g.set(Setting::Surprise);
+            assert!(logic::pieces(&g.app.state.outfit()).is_some_and(|p| p[0] > 0 && p[4] > 0));
+        }
+        g.set(Setting::Preset(99));
+        g.app.state.mine = before.clone();
+        g.set(Setting::Ready(logic::READY.len()));
+        assert_eq!(g.app.worn(), before);
+        g.set(Setting::Change(1));
+        g.set(Setting::Wallpaper(1));
+        let seen: std::collections::BTreeSet<String> = (0..200).map(|_| { g.change_by_itself(); g.app.state.wallpaper.clone() }).collect();
+        assert!(seen.len() > 5, "{seen:?}");
+        g.set(Setting::Change(0));
+        g.app.pointer = Some((Kind::Island, 100.0, 10.0));
+        (0..40).for_each(|i| _ = g.wheel_turned(if i < 20 { 240 } else { -360 }));
+        g.app.pointer = None;
+        g.close(Kind::Settings);
+        g.forget(Kind::Settings);
+        assert!(g.app.scenes.is_empty() && g.app.stills.is_empty());
+        _ = g.toggle(Kind::Settings);
+        assert!(!g.app.scenes.is_empty());
+        g.draw();
+    }
+
     fn monkey(folder: PathBuf, mut seed: u32, steps: usize) {
         unsafe {
             let hidden = CreateDesktopW(w!("GlimtTest"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
@@ -3729,6 +3790,7 @@ mod tests {
         g.place_everything();
         g.draw();
         saved_desktops(&mut g);
+        everything_once(&mut g);
         let mut latest: Vec<String> = vec![];
         let mut pressed: std::collections::BTreeMap<String, usize> = Default::default();
         for step in 0..steps {

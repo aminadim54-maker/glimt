@@ -89,16 +89,16 @@ impl Drop for Graphics {
 /// What the clock says in four other places.
 pub fn world() -> [(&'static str, SYSTEMTIME); 4] {
     const PLACES: [(&str, &str); 4] = [("Los Angeles", "Pacific Standard Time"), ("New York", "Eastern Standard Time"), ("London", "GMT Standard Time"), ("Tokyo", "Tokyo Standard Time")];
-    static ZONES: OnceLock<Vec<DYNAMIC_TIME_ZONE_INFORMATION>> = OnceLock::new();
+    static ZONES: OnceLock<[Option<DYNAMIC_TIME_ZONE_INFORMATION>; 4]> = OnceLock::new();
     let zones = ZONES.get_or_init(|| {
         let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
         let all: Vec<_> = (0..1000).map_while(|i| (unsafe { EnumDynamicTimeZoneInformation(i, &mut zone) } == 0).then_some(zone)).collect();
-        PLACES.iter().filter_map(|(_, name)| all.iter().find(|z| String::from_utf16_lossy(&z.TimeZoneKeyName).trim_end_matches('\0') == *name).copied()).collect()
+        PLACES.map(|(_, name)| all.iter().find(|z| String::from_utf16_lossy(&z.TimeZoneKeyName).split('\0').next() == Some(name)).copied()) // after the name there can be a piece of a longer one
     });
     let now = unsafe { GetSystemTime() };
     std::array::from_fn(|i| {
         let mut there = now;
-        _ = zones.get(i).map(|zone| unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(zone), &now, &mut there) });
+        _ = zones[i].map(|zone| unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&zone), &now, &mut there) });
         (PLACES[i].0, there)
     })
 }
@@ -337,6 +337,15 @@ pub fn press_key(key: VIRTUAL_KEY) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clocks_of_the_world_are_not_the_same() {
+        let minutes = world().map(|(_, t)| t.wDay as i32 * 1440 + t.wHour as i32 * 60 + t.wMinute as i32);
+        let now = unsafe { GetSystemTime() };
+        assert_eq!((now.wHour as i32 * 60 + now.wMinute as i32 + 540 - minutes[3]).rem_euclid(1440) / 2, 0, "Tokyo is always nine hours ahead");
+        assert!((120..=240).contains(&(minutes[1] - minutes[0]).rem_euclid(1440)) && (minutes[2] - minutes[1]).rem_euclid(1440) >= 240);
+        assert!(disks().iter().all(|(_, used, _)| (0.0..=1.0).contains(used)) && !disks().is_empty());
+    }
 
     #[test]
     fn the_graphics_card_can_be_read() {

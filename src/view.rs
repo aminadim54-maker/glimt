@@ -3064,7 +3064,7 @@ mod tests {
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Result(_))).count(), 8 + 18);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
-        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "las", "avinstallera"].into_iter().enumerate() {
+        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "las", "avinstallera", "klocka"].into_iter().enumerate() {
             app.tab = tab;
             app.tweaks[0] = true;
             app.state.away.extend(app.items.get(1).map(|i| i.program.clone()));
@@ -3094,7 +3094,40 @@ mod tests {
         (app.pictures, app.picture_before) = (vec![], None);
         assert!(app.scroll_page(0));
         draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
-        app.gallery = 0;
+        // The stills, the last live wallpapers and the last styles.
+        app.stills = (0..wallpaper::stills().len()).filter_map(|i| app.scenes.get(i % 30).cloned()).collect();
+        (app.gallery, app.still_now, app.row) = (1, Some(3), 1);
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-stilla.png");
+        assert!([Setting::StillPicture(5), Setting::Scroll(false), Setting::Scroll(true), Setting::Change(2)].iter().all(|s| hits.contains(&Action::Set(*s))) && !hits.contains(&Action::Set(Setting::StillPicture(4))));
+        assert!(App::still_named(":4-0").is_some() && App::still_named("4-0").is_none() && App::still_named(":99-0").is_none());
+        let worn = app.worn();
+        assert_eq!(State::from_worn(&worn).1.and_then(App::still_named), Some(3), "a saved desktop remembers its still");
+        for (tab, last, file) in [(page::WALLPAPER, Setting::Wallpaper(SCENES.len()), "glimt-installningar-levande-sist.png"), (page::LOOK, Setting::Look(LOOKS.len() - 1), "glimt-installningar-stil-sist.png")] {
+            (app.tab, app.gallery, app.still_now, app.row) = (tab, 0, None, 0);
+            assert!(app.scroll_page(99));
+            assert!(draw(&app, &g, Kind::Settings, file).contains(&Action::Set(last)));
+        }
+        app.row = 0;
+
+        // The widgets that came later, first without anything to show.
+        for kind in Kind::ASKED_FOR {
+            draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-tom.png"));
+        }
+        app.look_up_often(&g, 30.0, &programs);
+        assert!(app.often.is_empty(), "nothing has been used");
+        app.state.used = (0..12).map(|i| (format!("program {i}"), (1, i))).collect();
+        app.look_up_often(&g, 30.0, &programs);
+        assert!(app.often.len() == OFTEN && app.often[0].name == "Program 11", "the most used comes first");
+        app.disks = vec![('C', 0.41, 611 << 30), ('D', 0.96, 1400 << 30)];
+        (app.cpu, app.ram) = (31.0, 58.0);
+        app.loads = (0..LOADS).map(|i| (20.0 + 18.0 * (i as f32 * 0.4).sin() + (i * 7 % 13) as f32, 55.0 + (i / 20) as f32)).collect();
+        app.photo = app.scenes.get(10).cloned();
+        app.set_song(&g, Some(Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![], source: "Chrome".into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) }));
+        for kind in Kind::ASKED_FOR {
+            draw(&app, &g, kind, &format!("glimt-widget-{kind:?}.png"));
+        }
+        assert!(draw(&app, &g, Kind::Music, "glimt-widget-Music.png").contains(&Action::Media(Command::Toggle)));
+        app.set_song(&g, None);
 
         for clock in 1..=CLOCKS {
             app.state.clock = clock;

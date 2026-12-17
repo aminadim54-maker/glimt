@@ -818,17 +818,15 @@ float3 fuji(float2 p, float wide, float shore) {
     return color;
 }
 
-/// The gate: in x how much of it is here and in y how much of that is the dark roof.
-float2 gate(float2 p) {
+/// A boat with a roof: in x how much of it is here and in y how much of that is the dark roof with its posts.
+float2 boat(float2 p) {
     const float soft = 0.0010;
-    float post = abs(abs(p.x) - (0.094 - p.y * 0.055)) - 0.0100 - 0.004 * smoothstep(0.020, 0.0, p.y);
-    float shape = max(post, max(-p.y, p.y - 0.262));
-    shape = min(shape, max(abs(p.y - 0.205) - 0.0095, abs(p.x) - 0.118));
-    shape = min(shape, max(abs(p.y - 0.235) - 0.030, abs(p.x) - 0.0085));
-    float bow = 0.268 + 0.95 * p.x * p.x;
-    float roof = max(abs(p.y - bow) - 0.0155, abs(p.x) - 0.150 - (p.y - bow) * 0.5);
-    shape = min(shape, roof);
-    return float2(smoothstep(soft, -soft, shape), smoothstep(soft, -soft, max(roof, bow + 0.003 - p.y)));
+    float hull = max(max(p.y - 0.026 - 1.15 * p.x * p.x, -p.y), abs(p.x) - 0.100 - p.y * 0.75);
+    float roof = max(abs(p.y - 0.094 + 2.4 * p.x * p.x) - 0.0065, abs(p.x) - 0.074);
+    float posts = max(abs(abs(p.x) - 0.052) - 0.0028, abs(p.y - 0.055) - 0.034);
+    float pole = max(abs(p.x - 0.128) - 0.0016, abs(p.y - 0.070) - 0.040);
+    float dark = min(min(roof, posts), pole);
+    return float2(smoothstep(soft, -soft, min(hull, dark)), smoothstep(soft, -soft, dark));
 }
 
 /// Above 0 where there are flowers.
@@ -855,15 +853,17 @@ float3 sakura(float2 p, float wide) {
     }
     color += float3(1.5, 0.80, 0.66) * exp(-abs(p.y - shore) * 75) * 0.22 * (0.4 + noise(float2(p.x * 3 + time * 0.03, 2)));
 
-    // The gate stands in the water.
-    float2 g = (p - stand) / 1.35;
+    // A boat for the evening, with a lantern at the bow.
+    float2 g = (p - stand - float2(0, 0.0016 * sin(time * 0.9))) / 1.5;
     float2 under = float2(g.x + swell * 1.4, -g.y * 1.02);
-    float2 mirror = gate(under) * step(g.y, 0);
-    color = lerp(color, lerp(float3(0.62, 0.12, 0.13), float3(0.08, 0.04, 0.09), mirror.y), mirror.x * 0.72 * smoothstep(0.30, 0.0, -g.y));
-    float2 here = gate(g);
-    float3 wood = float3(1.15, 0.17, 0.10) * (0.62 + 0.55 * smoothstep(0.012, -0.012, abs(g.x) - 0.094 + g.y * 0.055) * smoothstep(0.08, -0.08, g.x) + 0.25 * noise(g * float2(160, 18)));
-    color = lerp(color, lerp(wood, float3(0.10, 0.05, 0.10), here.y), here.x * smoothstep(-0.002, 0.004, g.y));
-    color += float3(1.2, 0.9, 0.9) * exp(-abs(g.y) * 240) * exp(-pow((abs(g.x) - 0.094) * 42, 2)) * 0.35;
+    float2 mirror = boat(under) * step(g.y, 0);
+    color = lerp(color, lerp(float3(0.30, 0.10, 0.12), float3(0.08, 0.04, 0.09), mirror.y), mirror.x * 0.72 * smoothstep(0.16, 0.0, -g.y));
+    float2 here = boat(g);
+    float3 plank = float3(0.62, 0.25, 0.15) * (0.55 + 0.45 * smoothstep(0.05, -0.12, g.x) + 0.25 * noise(g * float2(18, 260)) + 0.5 * smoothstep(0.004, 0.0, abs(g.y - 0.021 - 1.15 * g.x * g.x)));
+    color = lerp(color, lerp(plank, float3(0.10, 0.05, 0.10), here.y), here.x * smoothstep(-0.002, 0.004, g.y));
+    float lamp = length((g - float2(0.128, 0.098)) * float2(1, 0.8));
+    color = lerp(color, float3(2.6, 1.35, 0.55), smoothstep(0.0115, 0.0100, lamp));
+    color += float3(1.5, 0.65, 0.22) * (exp(-lamp * 26) * 0.75 + exp(-abs(under.x - 0.128) * 70) * smoothstep(0, -0.01, g.y) * exp(g.y * 14) * 0.55);
 
     // Cherry trees in front.
     float2 wind = p + float2(sin(time * 0.7 + p.x * 5), cos(time * 0.9 + p.x * 7)) * 0.0022;

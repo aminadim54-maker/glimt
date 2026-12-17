@@ -564,6 +564,32 @@ mod tests {
         }
     }
 
+    /// Wide and tall screens, every time of the day, and a computer that has been on for weeks.
+    #[test]
+    fn every_picture_works_everywhere() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut wrong = vec![];
+        for scene in 0..SCENES.len() + STILLS.len() {
+            let painter = Painter::new(scene).unwrap();
+            let moments: Vec<(f32, f32)> = match scene.checked_sub(SCENES.len()) {
+                Some(family) => (0..STILLS[family]).map(|number| (number as f32, 12.0)).collect(),
+                None => vec![(0.0, 0.0), (60.0, 12.0), (3_000.0, 23.9), (2_000_000.0, 7.0)],
+            };
+            for size in [(320, 180), (640, 180), (180, 320), (240, 180)] {
+                for &(time, hour) in &moments {
+                    let pixels = painter.still(size, time, hour).unwrap();
+                    let light: Vec<f32> = pixels.chunks(4).map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0).collect();
+                    let mean = light.iter().sum::<f32>() / light.len() as f32;
+                    let spread = (light.iter().map(|l| (l - mean).powi(2)).sum::<f32>() / light.len() as f32).sqrt();
+                    if mean < 2.0 || mean > 250.0 || spread < 3.0 {
+                        wrong.push(format!("{scene} {size:?} at {time} {hour}: {mean:.1} {spread:.1}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// Draws every scene off screen and writes glimt-bakgrund-*.png.
     #[test]
     fn scenes() {

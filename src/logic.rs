@@ -798,6 +798,21 @@ mod tests {
         assert_eq!(unwanted("microsoft.bingnews").map(|i| UNWANTED[i].1), Some("Nyheter"));
     }
 
+    /// What a Glimt from before the new widgets has saved must not fill the desktop with them.
+    #[test]
+    fn new_widgets_wait_until_they_are_asked_for() {
+        let old = State::parse("version 1\nhidden Fokus\nclock 2\n");
+        assert!(Kind::ASKED_FOR.iter().all(|kind| old.hidden.contains(kind.name())) && old.hidden.contains("Fokus") && !old.hidden.contains("Kalender"));
+        let worn = old.worn(None);
+        assert!(State::from_worn(&worn).0.hidden == old.hidden);
+        let mut state = old;
+        (_, state.change) = (state.hidden.remove(Kind::Music.name()), 2);
+        let again = State::parse(&state.to_text());
+        assert!(!again.hidden.contains(Kind::Music.name()) && again.hidden == state.hidden && again.change == 2);
+        assert!(State::from_worn(&state.worn(None)).0.hidden == state.hidden);
+        assert!(State::parse("change 99\nclock 99\n").change == 0);
+    }
+
     #[test]
     fn light_and_calendar() {
         assert!(light_side(6.0) < -0.99 && light_side(12.0).abs() < 0.01 && light_side(18.0) > 0.99);
