@@ -26,6 +26,7 @@ pub const MENU: usize = 2;
 /// Where the icons are on the screen, in the order of Explorer.
 static CELLS: Mutex<Vec<RECT>> = Mutex::new(vec![]);
 static JOBS: OnceLock<Sender<Job>> = OnceLock::new();
+static LATER: OnceLock<Sender<Later>> = OnceLock::new();
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 static WANTED: AtomicBool = AtomicBool::new(false);
 /// Glimt's main window, the message it wants, and the window of the live wallpaper.
@@ -52,6 +53,17 @@ enum Job {
     Look,
     /// Mark the icons that this touches, and no others.
     Mark(RECT),
+    /// Let go of all icons.
+    Clear,
+}
+
+/// What the mouse must not wait for. Windows hears about a click only after the thread with the hook has answered,
+/// so a click that is sent from there makes both wait until Windows gives up, and then a button stays down.
+enum Later {
+    /// Windows gets the left button up, as soon as it has seen it go down.
+    LeftUp,
+    /// Windows gets an ordinary left click.
+    LeftClick,
 }
 
 /// Starts or stops listening to the mouse. It is never on during games.
@@ -66,6 +78,11 @@ pub fn listen(on: bool, main: HWND, message: u32, wallpaper: Option<HWND>) {
         JOBS.get_or_init(|| {
             let (send, jobs) = channel();
             std::thread::spawn(move || look_after(jobs));
+            send
+        });
+        LATER.get_or_init(|| {
+            let (send, later) = channel();
+            std::thread::spawn(move || do_later(later));
             send
         });
         std::thread::spawn(watch);
@@ -174,8 +191,8 @@ fn answer(message: u32, at: POINT) -> bool {
         WM_MOUSEMOVE => {
             if matches!(HELD.load(Relaxed), RIGHT | MARKING) {
                 let from = start();
-                if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 {
-                    HELD.store(MARKING, Relaxed);
+                if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 && HELD.swap(MARKING, Relaxed) == RIGHT {
+                    later(Later::LeftClick); // gives the desktop the keyboard, so that Delete and the like work on the icons
                 }
                 if HELD.load(Relaxed) == MARKING && !MOVED.swap(true, Relaxed) {
                     tell(MARK);
@@ -190,15 +207,16 @@ fn answer(message: u32, at: POINT) -> bool {
             // Whatever was held is over: either the other button is down too, or Windows never told that it was let go.
             OWED.fetch_and(!button, Relaxed);
             let_go();
-            let taken = is_empty(at) && if button == LEFT {
+            if !is_empty(at) || button == LEFT && (WALLPAPER.load(Relaxed) == 0 || !on_main_screen(at)) {
+                return false;
+            }
+            if button == LEFT {
                 // Windows gets an ordinary click, which gives the desktop the keyboard, lets go of marked icons and closes menus.
                 // What follows while the button stays down belongs to the wallpaper.
-                WALLPAPER.load(Relaxed) != 0 && on_main_screen(at) && click(&[MOUSEEVENTF_LEFTUP])
-            } else {
-                click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP])
-            };
-            if !taken {
-                return false;
+                later(Later::LeftUp);
+            } else if let Some(jobs) = JOBS.get() {
+                // No click here: Explorer would take the keyboard a moment later, and that closes Glimt's menu.
+                _ = jobs.send(Job::Clear);
             }
             *START.lock().unwrap() = at;
             MOVED.store(false, Relaxed);
@@ -212,24 +230,55 @@ fn answer(message: u32, at: POINT) -> bool {
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let button = if message == WM_LBUTTONUP { LEFT } else { RIGHT };
             let held = HELD.load(Relaxed);
+            // Windows does not wait for an answer for long. If it has seen the press after all, it must see the release too.
+            let seen = is_down(button);
             if held == button || held == MARKING && button == RIGHT {
                 let_go();
-                if held == RIGHT {
+                if held == RIGHT && !seen {
                     tell(MENU);
                 }
             }
-            OWED.fetch_and(!button, Relaxed) & button != 0
+            OWED.fetch_and(!button, Relaxed) & button != 0 && !seen
         }
         _ => false,
     }
 }
 
-fn click(parts: &[MOUSE_EVENT_FLAGS]) -> bool {
-    if cfg!(test) {
-        return true;
+fn later(what: Later) {
+    if let Some(hand) = LATER.get() {
+        _ = hand.send(what);
     }
+}
+
+fn do_later(jobs: Receiver<Later>) {
+    for job in jobs {
+        match job {
+            Later::LeftUp => {
+                // Before the press it would be lost, and the button would stay down.
+                let began = Instant::now();
+                while !is_down(LEFT) && began.elapsed() < Duration::from_millis(500) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if is_down(LEFT) {
+                    click(&[MOUSEEVENTF_LEFTUP]);
+                }
+            }
+            Later::LeftClick => click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]),
+        }
+    }
+}
+
+/// What Windows thinks, not what the finger does.
+fn is_down(button: u8) -> bool {
+    #[cfg(test)]
+    return tests::SEEN.load(Relaxed) & button != 0;
+    #[cfg(not(test))]
+    return unsafe { GetAsyncKeyState(if button == LEFT { VK_LBUTTON } else { VK_RBUTTON }.0 as i32) } < 0;
+}
+
+fn click(parts: &[MOUSE_EVENT_FLAGS]) {
     let parts: Vec<INPUT> = parts.iter().map(|part| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: *part, dwExtraInfo: OWN, ..Default::default() } } }).collect();
-    unsafe { SendInput(&parts, size_of::<INPUT>() as i32) == parts.len() as u32 }
+    unsafe { SendInput(&parts, size_of::<INPUT>() as i32) };
 }
 
 fn on_main_screen(at: POINT) -> bool {
@@ -299,8 +348,8 @@ fn look_after(jobs: Receiver<Job>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         while let Ok(newer) = jobs.try_recv() {
-            // Only the newest matters, but marking goes before looking.
-            if !matches!((&job, &newer), (Job::Mark(_), Job::Look)) {
+            // Only the newest matters, but looking can wait.
+            if !matches!((&job, &newer), (Job::Mark(_) | Job::Clear, Job::Look)) {
                 job = newer;
             }
         }
@@ -312,6 +361,10 @@ fn look_after(jobs: Receiver<Job>) {
             Job::Look => {
                 marked.clear();
                 cells(view).map(|new| *CELLS.lock().unwrap() = new)
+            }
+            Job::Clear => {
+                marked.clear();
+                view.cast::<IShellView>().and_then(|view| unsafe { view.SelectItem(std::ptr::null(), SVSI_DESELECTOTHERS.0 as u32) })
             }
             Job::Mark(area) => {
                 let touched: Vec<bool> = CELLS.lock().unwrap().iter().map(|cell| touches(cell, &area)).collect();
@@ -370,6 +423,9 @@ fn cell((x, y): (i32, i32), (wide, high): (i32, i32), icon: i32) -> RECT {
 mod tests {
     use super::*;
 
+    /// The buttons that Windows thinks are down.
+    pub static SEEN: AtomicU8 = AtomicU8::new(0);
+
     #[test]
     fn icons_are_touched_by_the_marking() {
         let icon = cell((20, 10), (76, 100), 48);
@@ -399,6 +455,11 @@ mod tests {
                 OWED.store(0, Relaxed);
             }
         }
+        // Windows gave up waiting and took the press, so it gets the release as well.
+        assert!(answer(WM_RBUTTONDOWN, desktop));
+        SEEN.store(RIGHT, Relaxed);
+        assert!(!answer(WM_RBUTTONUP, desktop) && HELD.load(Relaxed) == NONE);
+        SEEN.store(0, Relaxed);
     }
 
     /// Only looks: where Explorer says that the icons are.
