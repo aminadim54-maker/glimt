@@ -1,6 +1,6 @@
 //! What every part of Glimt shows and where it can be clicked.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
@@ -16,7 +16,7 @@ use crate::net::{Lock, Nearby, Network};
 use crate::settings::{Notice, Power, Report};
 use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Status};
 use crate::sys;
-use crate::wallpaper::SCENES;
+use crate::wallpaper::{self, SCENES};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -28,6 +28,13 @@ pub enum Kind {
     Note,
     Trail,
     Clock,
+    Music,
+    Graph,
+    Disks,
+    World,
+    Year,
+    Often,
+    Frame,
     Search,
     Clean,
     Mixer,
@@ -40,7 +47,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 24] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
@@ -51,7 +58,9 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 6] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock];
+    pub const WIDGETS: [Kind; 13] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame];
+    /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
+    pub const ASKED_FOR: [Kind; 7] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -63,6 +72,13 @@ impl Kind {
             Kind::Note => "Anteckning",
             Kind::Trail => "Ljusspåret",
             Kind::Clock => "Klocka",
+            Kind::Music => "Musik",
+            Kind::Graph => "Belastning",
+            Kind::Disks => "Lagring",
+            Kind::World => "Världsklocka",
+            Kind::Year => "Året",
+            Kind::Often => "Mest använda",
+            Kind::Frame => "Fotoram",
             Kind::Search => "Sök",
             Kind::Clean => "Rensa appar",
             Kind::Mixer => "Ljud",
@@ -85,6 +101,8 @@ pub enum Action {
     Notices,
     Installed,
     Result(usize),
+    /// One of the programs in `App::often`.
+    Often(usize),
     Sort(usize),
     Mixer,
     Quick,
@@ -172,8 +190,16 @@ pub struct Peek {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Setting {
     Tab(usize),
-    /// 1 for the user's own pictures in the settings, 0 for the live wallpapers.
-    OwnPictures(usize),
+    /// What the page about wallpapers shows: 0 for the live ones, 1 for the stills and 2 for the user's own.
+    Gallery(usize),
+    /// One of the pictures in `wallpaper::stills`.
+    StillPicture(usize),
+    /// How often the wallpaper changes by itself, see `State::change`.
+    Change(usize),
+    /// A page up or down where a page of the settings is longer than its window.
+    Scroll(bool),
+    /// A desktop that nobody has thought of.
+    Surprise,
     /// 0 for the earlier wallpaper, then the user's own pictures.
     Picture(usize),
     DropPicture(usize),
@@ -396,15 +422,19 @@ pub struct App {
     pub picture_before: Option<Option<ID2D1Bitmap>>,
     /// The one that Windows shows.
     pub picture_now: Option<usize>,
-    /// The settings show the pictures instead of the live wallpapers.
-    pub own_pictures: bool,
+    /// See `Setting::Gallery`.
+    pub gallery: usize,
+    /// Small pictures of the stills, and the one that Windows shows.
+    pub stills: Vec<ID2D1Bitmap>,
+    pub still_now: Option<usize>,
     pub own_ready: bool,
     /// The saved desktop whose name is being written, and whether the first letter replaces all of it.
     pub naming: Option<(usize, bool)>,
     /// What the switch for live wallpapers turns on again.
     // shortcut: forgotten when Glimt ends, save it in the state when somebody misses it
     pub last_scene: usize,
-    pub picture_row: usize,
+    /// How many rows the page in the settings has been pulled up.
+    pub row: usize,
     pub picture_note: String,
     /// Another wallpaper program is running.
     pub other_wallpaper: bool,
@@ -453,6 +483,12 @@ pub struct App {
     pub ram: f32,
     pub note: String,
     pub trail_bar: Option<usize>,
+    /// How busy the processor and the memory have been, a pair for every second.
+    pub loads: VecDeque<(f32, f32)>,
+    pub disks: Vec<(char, f32, u64)>,
+    /// The programs that have been in front the most.
+    pub often: Vec<Found>,
+    pub photo: Option<ID2D1Bitmap>,
     /// The pointer, in the coordinates of the part it is over.
     pub pointer: Option<(Kind, f32, f32)>,
     /// The button that the keyboard has reached.
@@ -464,6 +500,15 @@ pub struct App {
 pub const SIDE: f32 = 24.0;
 pub const TOP: f32 = 12.0;
 const CARD: f32 = 200.0;
+/// The frame with a photo, and how many disks there is room for.
+const FRAME: (f32, f32) = (280.0, 168.0);
+const DISKS: usize = 5;
+/// Seconds in the graph, and programs among the most used.
+pub const LOADS: usize = 60;
+pub const OFTEN: usize = 8;
+/// Every clock on the desktop. The first is no clock at all.
+const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0)];
+const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär"];
 /// Room above the dock for the name of the program under the pointer.
 pub const DOCK_TOP: f32 = 38.0;
 pub const DOCK: f32 = 44.0;
@@ -508,6 +553,7 @@ pub mod page {
     pub const WINDOWS: usize = 10;
     pub const LOCK: usize = 11;
     pub const REMOVE: usize = 12;
+    pub const CLOCK: usize = 13;
 }
 
 /// Page, symbol, name and what it is about.
@@ -517,7 +563,7 @@ const PAGES: &[(&str, &[PageRow])] = &[
     ("Utseende", &[
         (page::READY, "\u{E771}", "Färdiga skrivbord", "Hela utseendet med ett klick"),
         (page::COLOUR, "\u{E790}", "Färg och glas", "Färgen som lyser genom hela Glimt"),
-        (page::WALLPAPER, "\u{E91B}", "Bakgrund", "Levande som svarar när du rör dem, eller dina egna bilder"),
+        (page::WALLPAPER, "\u{E91B}", "Bakgrund", "Levande som svarar när du rör dem, stilla, eller dina egna"),
         (page::SOUND, "\u{E767}", "Ljud", "Det som hörs från bakgrunden"),
     ]),
     ("Docka", &[
@@ -527,7 +573,8 @@ const PAGES: &[(&str, &[PageRow])] = &[
     ]),
     ("På skärmen", &[
         (page::ISLAND, "\u{E7F4}", "Ön", "Det lilla fältet längst upp"),
-        (page::PARTS, "\u{E823}", "Klocka och delar", "Det som ligger på skrivbordet"),
+        (page::CLOCK, "\u{E823}", "Klocka", "Den stora klockan på skrivbordet"),
+        (page::PARTS, "\u{E8A9}", "Widgetar", "Det som ligger på skrivbordet"),
     ]),
     ("Dator", &[
         (page::GENERAL, "\u{E713}", "Allmänt", "Språk och hur Glimt startar"),
@@ -551,6 +598,8 @@ const SETTING: f32 = 52.0;
 /// How many wallpapers there are beside and below each other in the settings.
 const PICTURES_WIDE: usize = 5;
 const PICTURE_ROWS: usize = 5;
+const LOOKS_WIDE: usize = 5;
+const LOOK_ROWS: usize = 9;
 pub const SPLASH: f32 = 150.0;
 pub const DOCK_SIZES: [f32; 3] = [0.85, 1.0, 1.2];
 pub const TINTS: [f32; 3] = [0.72, 1.0, 1.28];
@@ -609,11 +658,13 @@ impl App {
             pictures: vec![],
             picture_before: None,
             picture_now: None,
-            own_pictures: false,
+            gallery: 0,
+            stills: vec![],
+            still_now: None,
             own_ready: false,
             naming: None,
             last_scene: 1,
-            picture_row: 0,
+            row: 0,
             picture_note: String::new(),
             other_wallpaper: false,
             used: HWND::default(),
@@ -644,6 +695,10 @@ impl App {
             ram: 0.0,
             note: String::new(),
             trail_bar: None,
+            loads: VecDeque::new(),
+            disks: vec![],
+            often: vec![],
+            photo: None,
             pointer: None,
             keyboard: None,
             looks: HashMap::new(),
@@ -736,6 +791,18 @@ impl App {
         (search.pins, search.scroll) = (0, 0);
     }
 
+    /// The programs that have been in front the most. What already has an icon keeps it.
+    pub fn look_up_often(&mut self, g: &Gfx, size: f32, programs: &[Program]) {
+        let times = |p: &Program| [p.name.to_lowercase(), p.target.trim_start_matches(r"shell:AppsFolder\").to_lowercase()].iter().filter_map(|key| self.state.used.get(key)).map(|u| u.1).sum::<u32>();
+        let mut order: Vec<_> = programs.iter().map(|p| (times(p), p)).filter(|p| p.0 > 0).collect();
+        order.sort_by_key(|p| std::cmp::Reverse(p.0));
+        let mut before = std::mem::take(&mut self.often);
+        self.often = order.into_iter().take(OFTEN).map(|(_, p)| {
+            let icon = before.iter_mut().find(|old| old.target == p.target).and_then(|old| old.icon.take());
+            Found { name: p.name.clone(), target: p.target.clone(), icon: icon.or_else(|| self.icon(g, &p.target, size)), symbol: "\u{E7C3}" }
+        }).collect();
+    }
+
     pub fn is_grid(&self) -> bool {
         self.search.query.trim().is_empty()
     }
@@ -771,14 +838,46 @@ impl App {
 
     /// The look of the desktop right now, see `State::worn`.
     pub fn worn(&self) -> String {
-        self.state.worn(self.picture_now.and_then(|i| self.pictures.get(i)).map(|p| p.0.as_str()))
+        // No file can have a name with such a sign in it.
+        let still = self.still_now.and_then(|i| wallpaper::stills().get(i).copied()).map(|(family, number)| format!(":{family}-{number}"));
+        self.state.worn(still.as_deref().or(self.picture_now.and_then(|i| self.pictures.get(i)).map(|p| p.0.as_str())))
     }
 
-    /// The same for the user's own pictures in the settings.
-    pub fn scroll_pictures(&mut self, rows: isize) -> bool {
-        let last = (self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE).saturating_sub(PICTURE_ROWS);
-        let row = self.picture_row.saturating_add_signed(rows).min(last);
-        self.tab == page::WALLPAPER && self.own_pictures && std::mem::replace(&mut self.picture_row, row) != row
+    /// The still that a saved desktop has written down, see `worn`.
+    pub fn still_named(name: &str) -> Option<usize> {
+        let name = name.strip_prefix(':')?;
+        wallpaper::stills().iter().position(|(family, number)| format!("{family}-{number}") == name)
+    }
+
+    /// How many rows the page has that is open in the settings, and how many there is room for.
+    fn rows(&self) -> (usize, usize) {
+        match (self.tab, self.gallery) {
+            (page::WALLPAPER, 0) => (SCENES.len().div_ceil(PICTURES_WIDE), PICTURE_ROWS),
+            (page::WALLPAPER, 1) => (wallpaper::stills().len().div_ceil(PICTURES_WIDE), PICTURE_ROWS),
+            (page::WALLPAPER, _) => ((self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE), PICTURE_ROWS),
+            (page::LOOK, _) => (LOOKS.len().div_ceil(LOOKS_WIDE), LOOK_ROWS),
+            _ => (0, 0),
+        }
+    }
+
+    /// Opens a page where what is chosen can be seen.
+    pub fn show_chosen(&mut self) {
+        let chosen = match (self.tab, self.gallery) {
+            (page::WALLPAPER, 0) => SCENES.iter().position(|name| *name == self.state.wallpaper),
+            (page::WALLPAPER, 1) => self.still_now,
+            (page::WALLPAPER, _) => self.picture_now.map(|i| i + self.picture_before.is_some() as usize),
+            _ => Some(self.state.look),
+        };
+        let wide = if self.tab == page::WALLPAPER { PICTURES_WIDE } else { LOOKS_WIDE };
+        self.row = (chosen.unwrap_or(0) / wide).saturating_sub(2);
+        self.scroll_page(0);
+    }
+
+    /// The same for the pages in the settings.
+    pub fn scroll_page(&mut self, by: isize) -> bool {
+        let (rows, room) = self.rows();
+        let row = self.row.saturating_add_signed(by).min(rows.saturating_sub(room));
+        std::mem::replace(&mut self.row, row) != row
     }
 
     /// Returns true if the mixer looks different.
@@ -841,7 +940,14 @@ impl App {
             Kind::Focus => card(190.0),
             Kind::Note => card(160.0),
             Kind::Trail => (BARS as f32 * BAR + 40.0 + 2.0 * SIDE, TOP + 108.0 + SIDE),
-            Kind::Clock => [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0)][self.state.clock],
+            Kind::Clock => CLOCK_SIZES[self.state.clock],
+            Kind::Music => card(154.0),
+            Kind::Graph => card(138.0),
+            Kind::Disks => card(52.0 + 36.0 * self.disks.len().clamp(1, DISKS) as f32),
+            Kind::World => card(52.0 + 4.0 * 33.0),
+            Kind::Year => card(186.0),
+            Kind::Often => card(142.0),
+            Kind::Frame => (FRAME.0 + 2.0 * SIDE, TOP + FRAME.1 + SIDE),
         }
     }
 
@@ -883,7 +989,14 @@ impl App {
             Kind::Focus => self.focus_timer(g),
             Kind::Note => self.note(g),
             Kind::Trail => self.trail(g),
-            Kind::Clock => self.clock(g),
+            Kind::Clock => self.clock(g, self.state.clock),
+            Kind::Music => self.music(g),
+            Kind::Graph => self.graph(g),
+            Kind::Disks => self.storage(g),
+            Kind::World => self.world(g),
+            Kind::Year => self.year(g),
+            Kind::Often => self.often(g),
+            Kind::Frame => self.frame(g),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
             Kind::Mixer => self.mixer_panel(g),
@@ -1459,6 +1572,22 @@ impl App {
         };
         let state = &self.state;
         let on = |kind: Kind| !state.hidden.contains(kind.name());
+        // Shows how far the page has been pulled, and pulls it when somebody clicks above or below.
+        let scroll = |hits: &mut Hits, high: f32| {
+            let (rows, room) = self.rows();
+            if rows > room {
+                let (track, part) = (rect(r.right + 3.0, top.get() + 3.0, 12.0, room as f32 * high), high * room as f32 / rows as f32);
+                let thumb = rect(track.left + 3.0, track.top + part * self.row as f32, 5.0, part * room as f32);
+                g.fill(Rect { left: thumb.left, right: thumb.right, ..track }, 2.5, white(0.07));
+                g.fill(thumb, 2.5, white(if self.pointed(Kind::Settings, &track) { 0.6 } else { 0.35 }));
+                if self.row > 0 {
+                    hits.push((Rect { bottom: thumb.top, ..track }, Action::Set(Setting::Scroll(false))));
+                }
+                if self.row + room < rows {
+                    hits.push((Rect { top: thumb.bottom, ..track }, Action::Set(Setting::Scroll(true))));
+                }
+            }
+        };
         match self.tab {
             page::READY => {
                 let (now, worn) = (state.outfit(), self.worn());
@@ -1478,7 +1607,7 @@ impl App {
                     for (i, (name, saved)) in state.presets.iter().enumerate() {
                         let ((look, own), card) = (State::from_worn(saved), place(i));
                         let scene = SCENES.iter().position(|name| *name == look.wallpaper);
-                        let bitmap = scene.map_or_else(|| self.pictures.iter().find(|p| Some(p.0.as_str()) == own).and_then(|p| p.1.as_ref()), |i| self.scenes.get(i));
+                        let bitmap = scene.map_or_else(|| own.and_then(App::still_named).and_then(|i| self.stills.get(i)).or_else(|| self.pictures.iter().find(|p| Some(p.0.as_str()) == own).and_then(|p| p.1.as_ref())), |i| self.scenes.get(i));
                         picture(card, bitmap, "", *saved == worn);
                         LOOKS[look.look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0), look.look == 0);
                         let writes = self.naming.filter(|n| n.0 == i);
@@ -1506,8 +1635,9 @@ impl App {
                     return hits;
                 }
                 if !state.mine.is_empty() && state.mine != worn && state.mine != now {
-                    offer(&mut hits, place(READY.len()), "\u{E7A7}", t("Tillbaka till mitt"), Setting::Ready(READY.len()));
+                    offer(&mut hits, place(READY.len() + 1), "\u{E7A7}", t("Tillbaka till mitt"), Setting::Ready(READY.len()));
                 }
+                offer(&mut hits, place(READY.len()), "\u{E8B1}", t("Överraska mig"), Setting::Surprise);
                 for (i, (name, outfit)) in READY.iter().enumerate() {
                     let Some([scene, _, _, look, _]) = pieces(outfit) else { continue };
                     let card = place(i);
@@ -1542,8 +1672,12 @@ impl App {
             page::WALLPAPER => {
                 const ROW_OF: usize = PICTURES_WIDE;
                 let scene = SCENES.iter().position(|name| *name == state.wallpaper);
-                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[t("Levande"), t("Egna")], self.own_pictures as usize, Setting::OwnPictures);
-                if self.own_pictures {
+                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[t("Levande"), t("Stilla"), t("Egna")], self.gallery, Setting::Gallery);
+                if self.gallery == 1 {
+                    let note = if self.picture_note.is_empty() { t("Målas i din skärms storlek. Drar ingen ström") } else { &self.picture_note };
+                    let area = row(t("Stilla bakgrund"), note);
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 120.0, area.top + 10.0, 120.0, 32.0), t("Förra"), false, self.picture_before.is_some().then_some(Action::Set(Setting::Picture(0))));
+                } else if self.gallery == 2 {
                     let note = if self.picture_note.is_empty() { t("Kopieras till Glimt. Växlande bilder från Windows stängs av") } else { &self.picture_note };
                     let area = row(t("Egna bilder"), note);
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - 120.0, area.top + 10.0, 120.0, 32.0), t("Lägg till…"), true, Some(Action::Set(Setting::AddPictures)));
@@ -1553,14 +1687,25 @@ impl App {
                 }
                 let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
+                let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
+                self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
                 let (gap, high) = (8.0, 76.0);
                 let wide = (r.right - left - (ROW_OF - 1) as f32 * gap) / ROW_OF as f32;
-                if self.own_pictures {
+                let place = |n: usize| rect(left + (n % ROW_OF) as f32 * (wide + gap), top.get() + 3.0 + (n / ROW_OF) as f32 * (high + gap), wide, high);
+                scroll(&mut hits, high + gap);
+                if self.gallery == 1 {
+                    for (n, (i, bitmap)) in self.stills.iter().enumerate().skip(self.row * ROW_OF).take(PICTURE_ROWS * ROW_OF).enumerate() {
+                        picture(place(n), Some(bitmap), "", self.still_now == Some(i) && scene.is_none());
+                        hits.push((place(n), Action::Set(Setting::StillPicture(i))));
+                    }
+                    return hits;
+                }
+                if self.gallery == 2 {
                     // The earlier wallpaper first, if there is one.
                     let first = self.picture_before.iter().map(|before| (before, t("Förra"), Setting::Picture(0), None));
                     let own = self.pictures.iter().enumerate().map(|(i, (name, picture))| (picture, name.as_str(), Setting::Picture(i + 1), Some(i)));
-                    for (n, (bitmap, name, setting, own)) in first.chain(own).skip(self.picture_row * ROW_OF).take(PICTURE_ROWS * ROW_OF).enumerate() {
-                        let card = rect(left + (n % ROW_OF) as f32 * (wide + gap), top.get() + 3.0 + (n / ROW_OF) as f32 * (high + gap), wide, high);
+                    for (n, (bitmap, name, setting, own)) in first.chain(own).skip(self.row * ROW_OF).take(PICTURE_ROWS * ROW_OF).enumerate() {
+                        let card = place(n);
                         let cross = rect(card.right - 25.0, card.top + 5.0, 20.0, 20.0);
                         // The picture says more than its file name, unless it cannot be read.
                         let short: String = if own.is_some() && bitmap.is_some() { String::new() } else { name.chars().take(9).collect() };
@@ -1572,18 +1717,13 @@ impl App {
                         }
                         hits.push((card, Action::Set(setting)));
                     }
-                    let rows = (self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(ROW_OF);
-                    if rows > PICTURE_ROWS {
-                        let (track, part) = (PICTURE_ROWS as f32 * (high + gap) - gap, 1.0 / rows as f32);
-                        g.fill(rect(r.right + 5.0, top.get() + 3.0 + track * part * self.picture_row as f32, 4.0, track * part * PICTURE_ROWS as f32), 2.0, white(0.35));
-                    }
                     if self.pictures.is_empty() && self.picture_before.is_none() {
                         g.text(t("Dina bilder hamnar här"), rect(left, top.get() + 60.0, r.right - left, 24.0), 13.0, 500, Align::Center, white(0.55));
                     }
                     return hits;
                 }
-                for (i, name) in SCENES.iter().enumerate() {
-                    let card = rect(left + (i % ROW_OF) as f32 * (wide + gap), top.get() + 3.0 + (i / ROW_OF) as f32 * (high + gap), wide, high);
+                for (n, (i, name)) in SCENES.iter().enumerate().skip(self.row * ROW_OF).take(PICTURE_ROWS * ROW_OF).enumerate() {
+                    let card = place(n);
                     picture(card, self.scenes.get(i), t(name), scene == Some(i));
                     hits.push((card, Action::Set(Setting::Wallpaper(i + 1))));
                 }
@@ -1624,10 +1764,11 @@ impl App {
                 self.switch(g, &mut hits, area, state.dock_song, Setting::DockSong);
             }
             page::LOOK => {
-                let (across, gap) = (5, 8.0);
-                let (wide, high) = ((r.right - left + gap) / across as f32, 62.0);
-                for (i, look) in LOOKS.iter().enumerate() {
-                    let card = rect(left + (i % across) as f32 * wide, top.get() + (i / across) as f32 * high, wide - gap, high - 6.0);
+                let gap = 8.0;
+                let (wide, high) = ((r.right - left + gap) / LOOKS_WIDE as f32, 62.0);
+                scroll(&mut hits, high);
+                for (n, (i, look)) in LOOKS.iter().enumerate().skip(self.row * LOOKS_WIDE).take(LOOK_ROWS * LOOKS_WIDE).enumerate() {
+                    let card = rect(left + (n % LOOKS_WIDE) as f32 * wide, top.get() + (n / LOOKS_WIDE) as f32 * high, wide - gap, high - 6.0);
                     let chosen = state.look == i;
                     g.fill(card, 9.0, white(if chosen { 0.14 } else if self.pointed(Kind::Settings, &card) { 0.10 } else { 0.05 }));
                     look.sample(g, rect(card.left + 6.0, card.top + 7.0, wide - gap - 12.0, 24.0), i == 0);
@@ -1685,16 +1826,35 @@ impl App {
                 let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
             }
-            page::PARTS => {
-                let area = row(t("Klocka på skrivbordet"), "");
-                self.choice(g, &mut hits, area, &[t("Ingen"), t("Dag"), t("Staplad"), t("Smal"), t("Prickar"), t("Blomma")], state.clock, Setting::Clock);
-                for kind in [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note] {
-                    let area = row(t(kind.name()), "");
-                    self.switch(g, &mut hits, area, on(kind), Setting::Part(kind));
+            page::CLOCK => {
+                let (gap, across) = (8.0, 3);
+                let (wide, high) = ((r.right - left - (across - 1) as f32 * gap) / across as f32, 108.0);
+                for (i, (name, (clock_wide, clock_high))) in CLOCK_NAMES.iter().zip(CLOCK_SIZES).enumerate() {
+                    let card = rect(left + (i % across) as f32 * (wide + gap), top.get() + (i / across) as f32 * (high + gap), wide, high);
+                    g.fill(card, 12.0, Color { r: 0.05, g: 0.06, b: 0.10, a: 0.45 });
+                    if i > 0 {
+                        let size = ((wide - 16.0) / clock_wide).min((high - 30.0) / clock_high);
+                        g.smaller((card.left + card.right - clock_wide * size) / 2.0, card.top + 6.0 + (high - 30.0 - clock_high * size) / 2.0, size, || _ = self.clock(g, i));
+                    }
+                    g.text(t(name), rect(card.left, card.bottom - 23.0, wide, 20.0), 11.5, 600, Align::Center, white(0.9));
+                    if state.clock == i || self.pointed(Kind::Settings, &card) {
+                        g.outline(card, 12.0, if state.clock == i { tone(g.light, 1.0) } else { white(0.5) }, if state.clock == i { 3.0 } else { 1.5 });
+                    }
+                    hits.push((card, Action::Set(Setting::Clock(i))));
                 }
-                let area = row(t("Ljusspåret"), t("Visar vilka program du använt idag"));
-                self.switch(g, &mut hits, area, on(Kind::Trail), Setting::Part(Kind::Trail));
-                let area = row(t("Pausa Ljusspåret"), "");
+            }
+            page::PARTS => {
+                // Two beside each other. The clock has a page of its own.
+                let (start, wide) = (top.get(), (r.right - left - GAP) / 2.0);
+                for (i, kind) in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).enumerate() {
+                    let plate = rect(left + (i % 2) as f32 * (wide + GAP), start + (i / 2) as f32 * (SETTING + GAP), wide, SETTING);
+                    g.fill(plate, 11.0, white(0.05));
+                    let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
+                    g.text(t(kind.name()), rect(area.left, area.top, wide - 90.0, SETTING), 14.0, 500, Align::Left, white(0.97));
+                    self.switch(g, &mut hits, area, on(kind), Setting::Part(kind));
+                    top.set(plate.bottom + GAP);
+                }
+                let area = row(t("Pausa Ljusspåret"), t("Det visar vilka program du använt idag"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Rensa…"), false, Some(Action::Set(Setting::ClearTrail)));
                 self.switch(g, &mut hits, area, state.paused, Setting::PauseTrail);
                 let area = row(t("Lås alla delars plats"), t("Högerklicka på en del för att bara låsa den"));
@@ -2242,8 +2402,8 @@ impl App {
     }
 
     /// The day and the time in large letters, right on the wallpaper.
-    fn clock(&self, g: &Gfx) -> Hits {
-        let (n, (wide, high)) = (&self.now, self.size(Kind::Clock));
+    fn clock(&self, g: &Gfx, style: usize) -> Hits {
+        let (n, (wide, high)) = (&self.now, CLOCK_SIZES[style]);
         g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
         let mix = |part: f32| tone(g.light.map(|c| c * part + 1.0 - part), 1.0);
         let (large, small) = (mix(0.55), mix(0.2));
@@ -2258,7 +2418,9 @@ impl App {
         let day = t(WEEKDAYS[n.wDayOfWeek as usize % 7]);
         let date = format!("{} {}", n.wDay, t(MONTHS[(n.wMonth as usize + 11) % 12]));
         let time = format!("{:02}:{:02}", n.wHour, n.wMinute);
-        match self.state.clock {
+        let circle = |x: f32, y: f32, radius: f32, color: Color| g.fill(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, color);
+        let shade = |alpha: f32| Color { r: 0.03, g: 0.035, b: 0.06, a: alpha };
+        match style {
             2 => {
                 line(&time[..2], -31.0, 128.0, 700, 0.0, large);
                 line(&time[3..], 67.0, 128.0, 700, 0.0, small);
@@ -2314,6 +2476,90 @@ impl App {
                 hand(n.wMinute as f32 / 60.0, 66.0, 10.0, mix(0.25));
                 round(x, y, 3.0, tone(g.light.map(|c| c * 0.13), 1.0));
                 line(&format!("{day} {}", n.wDay), 222.0, 14.0, 600, 0.15, small);
+            }
+            6 => {
+                // The hour fills the ring in half a day, and sixty dots around it the minute.
+                let (x, y) = (wide / 2.0, 112.0);
+                circle(x, y, 92.0, shade(0.62));
+                g.ring(x, y, 82.0, (n.wHour as f32 % 12.0 + n.wMinute as f32 / 60.0) / 12.0);
+                for minute in 0..60 {
+                    let (sin, cos) = (minute as f32 / 60.0 * std::f32::consts::TAU).sin_cos();
+                    circle(x + 102.0 * sin, y - 102.0 * cos, if minute % 15 == 0 { 2.6 } else { 1.7 }, if minute <= n.wMinute { mix(0.35) } else { shade(0.55) });
+                }
+                line(&time, 72.0, 46.0, 600, 0.0, white(0.98));
+                line(&format!("{day} {}", n.wDay), 226.0, 14.0, 600, 0.15, small);
+            }
+            7 => {
+                let (x, y) = (wide / 2.0, high / 2.0);
+                circle(x, y + 3.0, 117.0, shade(0.20));
+                circle(x, y, 114.0, Color { r: 0.97, g: 0.965, b: 0.95, a: 0.97 });
+                g.outline(rect(x - 114.0, y - 114.0, 228.0, 228.0), 114.0, shade(0.85), 3.0);
+                for minute in 0..60 {
+                    let (long, thick) = if minute % 5 == 0 { (15.0, 4.0) } else { (6.0, 1.5) };
+                    g.tilted(minute as f32 * 6.0, x, y, || g.fill(rect(x - thick / 2.0, y - 104.0, thick, long), thick / 2.0, shade(0.92)));
+                }
+                g.text(&n.wDay.to_string(), rect(x + 44.0, y - 12.0, 30.0, 24.0), 15.0, 700, Align::Center, shade(0.92));
+                let hand = |turn: f32, long: f32, back: f32, thick: f32, color: Color| g.tilted(turn * 360.0, x, y, || g.fill(rect(x - thick / 2.0, y - long, thick, long + back), thick / 2.0, color));
+                hand((n.wHour as f32 % 12.0 + n.wMinute as f32 / 60.0) / 12.0, 58.0, 16.0, 8.0, shade(0.97));
+                hand(n.wMinute as f32 / 60.0, 88.0, 18.0, 5.5, shade(0.97));
+                circle(x, y, 7.0, shade(1.0));
+                circle(x, y, 3.5, hex(0xd0302a));
+            }
+            8 => {
+                // Two leaves that could fall over, each with a fold in the middle.
+                for (i, text) in [&time[..2], &time[3..]].into_iter().enumerate() {
+                    let leaf = rect(wide / 2.0 - 168.0 + 172.0 * i as f32, 10.0, 164.0, 152.0);
+                    g.fill(Rect { top: leaf.top + 5.0, bottom: leaf.bottom + 5.0, ..leaf }, 20.0, shade(0.30));
+                    g.sheen(leaf, 20.0, Color { r: 0.17, g: 0.18, b: 0.21, a: 1.0 }, Color { r: 0.07, g: 0.075, b: 0.09, a: 1.0 }, false);
+                    _ = g.centred(text, Rect { top: leaf.top - 14.0, ..leaf }, 122.0, 700, 0.0, &[(0.0, 0.0, if i == 0 { white(0.97) } else { mix(0.45) })]);
+                    g.fill(rect(leaf.left, leaf.top + 75.0, 164.0, 3.0), 0.0, shade(0.95));
+                    for side in [leaf.left, leaf.right - 5.0] {
+                        g.fill(rect(side, leaf.top + 66.0, 5.0, 21.0), 2.0, Color { r: 0.30, g: 0.31, b: 0.35, a: 1.0 });
+                    }
+                }
+                line(&format!("{day} {date}"), 176.0, 15.0, 600, 0.15, small);
+            }
+            9 => line(&format!("{time}  ·  {day}  ·  {date}"), 8.0, 25.0, 600, 0.12, small),
+            10 => {
+                // Glass tubes: the colour around them, and nearly white inside.
+                let color = g.light;
+                let around: Vec<_> = (0..20).map(|i| {
+                    let (sin, cos) = (i as f32 * std::f32::consts::TAU / 10.0).sin_cos();
+                    let far = if i < 10 { 3.0 } else { 7.0 };
+                    (far * cos, far * sin, tone(color, if i < 10 { 0.16 } else { 0.055 }))
+                }).chain([(0.0, 0.0, tone(color.map(|c| c * 0.30 + 0.70), 1.0))]).collect();
+                _ = g.centred(&time, rect(14.0, -18.0, wide - 28.0, 190.0), 128.0, 300, 0.02, &around);
+                line(&format!("{day} {date}"), 152.0, 16.0, 600, 0.25, large);
+            }
+            11 => {
+                // The whole day as a line, with a mark for now.
+                let (left, long) = (40.0, wide - 80.0);
+                let now = (n.wHour as f32 * 60.0 + n.wMinute as f32) / 1440.0;
+                line(&format!("{time}  ·  {day} {date}"), 8.0, 20.0, 600, 0.10, small);
+                let bar = rect(left, 62.0, long, 14.0);
+                g.fill(Rect { top: bar.top + 3.0, bottom: bar.bottom + 3.0, ..bar }, 7.0, shade(0.25));
+                g.fill(bar, 7.0, shade(0.62));
+                g.fill(Rect { right: left + (long * now).max(14.0), ..bar }, 7.0, tone(g.light, 1.0));
+                circle(left + long * now, 69.0, 11.0, shade(0.5));
+                circle(left + long * now, 69.0, 9.0, white(1.0));
+                for hour in [0, 6, 12, 18, 24] {
+                    _ = g.centred(&format!("{hour:02}"), rect(left + long * hour as f32 / 24.0 - 20.0, 88.0, 40.0, 22.0), 13.0, 600, 0.0, &[(0.0, 1.0, shade(0.6)), (0.0, 0.0, white(0.9))]);
+                }
+            }
+            12 => {
+                // One column for every digit, with 8, 4, 2 and 1 from the top.
+                for (column, digit) in time.chars().filter_map(|c| c.to_digit(10)).enumerate() {
+                    let x = wide / 2.0 + (column as f32 - 1.5) * 46.0 + if column > 1 { 11.0 } else { -11.0 };
+                    for bit in 0..4 {
+                        let (y, on) = (26.0 + bit as f32 * 40.0, digit >> (3 - bit) & 1 == 1);
+                        circle(x, y + 2.0, 15.0, shade(0.30));
+                        circle(x, y, 15.0, if !on { shade(0.62) } else if column < 2 { tone(g.light, 1.0) } else { mix(0.35) });
+                        if on {
+                            circle(x - 4.0, y - 5.0, 3.5, white(0.55));
+                        }
+                    }
+                }
+                line(&format!("{day} {}", n.wDay), 178.0, 14.0, 600, 0.15, small);
             }
             _ => {
                 line(&day.replace('A', "Λ"), 0.0, 62.0, 400, 0.30, large);
@@ -2374,6 +2620,147 @@ impl App {
         vec![(page, Action::OpenNote)]
     }
 
+    fn music(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Music);
+        let cover = rect(r.left, r.top, 58.0, 58.0);
+        let Some(song) = &self.song else {
+            g.symbol("\u{E8D6}", rect(r.left, r.top + 18.0, r.right - r.left, 44.0), 32.0, tone(g.light, 0.9));
+            g.text(t("Inget spelas"), rect(r.left, r.top + 72.0, r.right - r.left, 22.0), 13.5, 500, Align::Center, white(0.75));
+            return vec![];
+        };
+        match &self.cover {
+            Some(bitmap) => g.picture(bitmap, cover, 10.0, 1.0),
+            None => {
+                g.fill(cover, 10.0, white(0.08));
+                g.symbol("\u{E8D6}", cover, 24.0, tone(g.light, 1.0));
+            }
+        }
+        g.text(&song.title, rect(r.left + 68.0, r.top + 8.0, r.right - r.left - 68.0, 22.0), 14.0, 600, Align::Left, white(1.0));
+        g.text(&song.artist, rect(r.left + 68.0, r.top + 30.0, r.right - r.left - 68.0, 18.0), 12.0, 400, Align::Left, white(0.75));
+        let mut hits = vec![(cover, Action::Player)];
+        if let Some((now, length)) = song.position().filter(|(_, length)| *length > 0.0) {
+            let bar = rect(r.left, r.top + 62.0, r.right - r.left, 18.0);
+            g.fill(rect(bar.left, bar.top + 7.0, r.right - r.left, 4.0), 2.0, white(0.16));
+            g.fill(rect(bar.left, bar.top + 7.0, (r.right - r.left) * (now / length).clamp(0.0, 1.0), 4.0), 2.0, tone(g.light, 1.0));
+            hits.push((bar, Action::Seek));
+        }
+        let middle = (r.left + r.right) / 2.0;
+        for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
+            let b = rect(middle - 18.0 + (i as f32 - 1.0) * 48.0, r.bottom - 36.0, 36.0, 36.0);
+            let strong = command == Command::Toggle;
+            g.fill(b, 18.0, if strong { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Music, &b) { 0.16 } else { 0.0 }) });
+            g.symbol(symbol, b, 14.0, if strong { INK } else { white(0.95) });
+            hits.push((b, Action::Media(command)));
+        }
+        hits
+    }
+
+    /// The last minute, the processor as bars and the memory as a line above them.
+    fn graph(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Graph);
+        self.heading(g, r, t("Belastning"));
+        let area = rect(r.left, r.top + 26.0, r.right - r.left, 56.0);
+        let step = (area.right - area.left) / LOADS as f32;
+        for (i, (cpu, ram)) in self.loads.iter().rev().take(LOADS).enumerate() {
+            let x = area.right - (i + 1) as f32 * step;
+            let high = (56.0 * cpu / 100.0).max(1.5);
+            g.fill(rect(x, area.bottom - high, step - 0.8, high), 0.8, tone(g.light, 0.95 - 0.5 * i as f32 / LOADS as f32));
+            g.fill(rect(x, area.bottom - 56.0 * ram / 100.0 - 1.0, step, 2.0), 0.0, white(0.75));
+        }
+        g.fill(rect(r.left, area.bottom + 1.0, r.right - r.left, 1.0), 0.0, white(0.15));
+        g.text(&format!("CPU {:.0}%", self.cpu), rect(r.left, r.bottom - 18.0, 80.0, 18.0), 12.0, 600, Align::Left, tone(g.light, 1.0));
+        g.text(&format!("RAM {:.0}%", self.ram), rect(r.right - 80.0, r.bottom - 18.0, 80.0, 18.0), 12.0, 600, Align::Right, white(0.85));
+        vec![]
+    }
+
+    fn storage(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Disks);
+        self.heading(g, r, t("Lagring"));
+        for (i, (letter, used, free)) in self.disks.iter().take(DISKS).enumerate() {
+            let y = r.top + 24.0 + i as f32 * 36.0;
+            let size = *free as f64 / (1u64 << 30) as f64;
+            let size = if size >= 1024.0 { format!("{:.1} TB", size / 1024.0) } else { format!("{size:.0} GB") };
+            g.text(&format!("{letter}:"), rect(r.left, y, 30.0, 20.0), 13.0, 600, Align::Left, white(0.95));
+            g.text(&fill("{} ledigt", &size), rect(r.left + 30.0, y, r.right - r.left - 30.0, 20.0), 12.0, 400, Align::Right, white(0.75));
+            g.fill(rect(r.left, y + 22.0, r.right - r.left, 6.0), 3.0, white(0.14));
+            let color = if *used > 0.92 { hex(0xff6a5a) } else { tone(g.light, 1.0) };
+            g.fill(rect(r.left, y + 22.0, ((r.right - r.left) * used).max(6.0), 6.0), 3.0, color);
+        }
+        vec![]
+    }
+
+    fn world(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::World);
+        self.heading(g, r, t("Världsklocka"));
+        for (i, (place, time)) in sys::world().into_iter().enumerate() {
+            let y = r.top + 24.0 + i as f32 * 33.0;
+            let day = match (time.wDayOfWeek + 7 - self.now.wDayOfWeek) % 7 {
+                0 => t("Idag"),
+                1 => t("Imorgon"),
+                _ => t("Igår"),
+            };
+            g.text(place, rect(r.left, y, 110.0, 18.0), 13.0, 600, Align::Left, white(0.97));
+            g.text(day, rect(r.left, y + 15.0, 110.0, 15.0), 10.5, 400, Align::Left, white(0.6));
+            // The sun or the moon there.
+            g.symbol(if (6..19).contains(&time.wHour) { "\u{E706}" } else { "\u{E708}" }, rect(r.right - 70.0, y + 2.0, 16.0, 26.0), 10.0, tone(g.light, 0.9));
+            g.text(&format!("{:02}:{:02}", time.wHour, time.wMinute), rect(r.right - 60.0, y + 2.0, 60.0, 26.0), 16.0, 600, Align::Right, white(1.0));
+        }
+        vec![]
+    }
+
+    /// A dot for every day of the year.
+    fn year(&self, g: &Gfx) -> Hits {
+        const ACROSS: u16 = 21;
+        let (r, n) = (self.card(g, Kind::Year), &self.now);
+        let today = (1..n.wMonth).map(|m| days_in_month(n.wYear, m)).sum::<u16>() + n.wDay;
+        let all: u16 = (1..=12).map(|m| days_in_month(n.wYear, m)).sum();
+        self.heading(g, r, &n.wYear.to_string());
+        g.text(&format!("{}%", today as u32 * 100 / all as u32), rect(r.left, r.top, r.right - r.left, 18.0), 12.0, 600, Align::Right, tone(g.light, 1.0));
+        let step = (r.right - r.left) / ACROSS as f32;
+        for day in 1..=all {
+            let (x, y) = (r.left + ((day - 1) % ACROSS) as f32 * step, r.top + 24.0 + ((day - 1) / ACROSS) as f32 * 7.4);
+            let (size, color) = if day == today { (6.4, white(1.0)) } else { (4.6, if day < today { tone(g.light, 0.95) } else { white(0.17) }) };
+            g.fill(rect(x + (step - size) / 2.0, y + (7.4 - size) / 2.0, size, size), size / 2.0, color);
+        }
+        vec![]
+    }
+
+    fn often(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Often);
+        self.heading(g, r, t("Mest använda"));
+        if self.often.is_empty() {
+            g.text(t("Fylls på när du använder datorn"), rect(r.left, r.top + 34.0, r.right - r.left, 44.0), 12.5, 400, Align::Page, white(0.7));
+        }
+        let step = (r.right - r.left) / 4.0;
+        self.often.iter().take(OFTEN).enumerate().map(|(i, program)| {
+            let place = rect(r.left + (i % 4) as f32 * step, r.top + 24.0 + (i / 4) as f32 * 45.0, step, 45.0);
+            if self.pointed(Kind::Often, &place) {
+                g.fill(place, 10.0, white(0.14));
+            }
+            let icon = rect((place.left + place.right) / 2.0 - 15.0, place.top + 7.5, 30.0, 30.0);
+            match &program.icon {
+                Some(picture) => g.picture(picture, icon, 0.0, 1.0),
+                None => g.symbol(program.symbol, icon, 18.0, white(0.9)),
+            }
+            (place, Action::Often(i))
+        }).collect()
+    }
+
+    /// One of the user's pictures, changed every hour.
+    fn frame(&self, g: &Gfx) -> Hits {
+        let r = rect(SIDE, TOP, FRAME.0, FRAME.1);
+        match &self.photo {
+            Some(photo) => g.picture(photo, r, 20.0, 1.0),
+            None => {
+                g.glass(r, 20.0);
+                g.symbol("\u{E91B}", rect(r.left, r.top + 36.0, FRAME.0, 44.0), 30.0, tone(g.light, 1.0));
+                g.text(t("Lägg till egna bilder under Bakgrund, så visas de här"), rect(r.left + 30.0, r.top + 92.0, FRAME.0 - 60.0, 50.0), 12.5, 400, Align::Page, white(0.8));
+            }
+        }
+        g.outline(rect(r.left + 1.0, r.top + 1.0, FRAME.0 - 2.0, FRAME.1 - 2.0), 19.0, white(0.35), 2.0);
+        vec![]
+    }
+
     fn trail(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Trail);
         self.heading(g, r, t("Ljusspåret"));
@@ -2410,6 +2797,12 @@ impl App {
         }
         vec![(area, Action::Trail)]
     }
+}
+
+/// A colour as it is written on the web.
+fn hex(color: u32) -> Color {
+    let part = |shift: u32| (color >> shift & 255) as f32 / 255.0;
+    Color { r: part(16), g: part(8), b: part(0), a: 1.0 }
 }
 
 /// The volume at a point on a slider.
@@ -2585,7 +2978,8 @@ mod tests {
             assert!(first > 5 && last < wide - 6, "nothing is cut");
             (first + last + 1) as f32 / 2.0
         };
-        let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)]];
+        let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)],
+            &[(0, 216), (224, 250)], &[(0, 250)], &[(0, 165), (174, 206)], &[(0, 50)], &[(10, 145), (150, 182)], &[(4, 36), (86, 115)], &[(0, 168), (176, 204)]];
         let mut app = App::new(State::new(), SYSTEMTIME::default());
         for day in 0..84 {
             app.now = SYSTEMTIME { wYear: 2026, wMonth: 1 + day % 12, wDay: 1 + day % 31, wDayOfWeek: day % 7, wHour: day % 24, wMinute: day * 7 % 60, ..Default::default() };
@@ -2691,18 +3085,18 @@ mod tests {
         assert!(!draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-fullt.png").contains(&Action::Set(Setting::SavePreset)));
         (app.own_ready, app.naming) = (false, None);
         // More of the user's own pictures than there is room for, one that cannot be read, and then none at all.
-        (app.tab, app.own_pictures, app.picture_now, app.picture_before) = (page::WALLPAPER, true, Some(1), Some(app.scenes.get(3).cloned()));
+        (app.tab, app.gallery, app.row, app.picture_now, app.picture_before) = (page::WALLPAPER, 2, 0, Some(1), Some(app.scenes.get(3).cloned()));
         app.pictures = (0..28).map(|i| (format!("Semester {i}"), app.scenes.get((i * 5) % 23).cloned())).collect();
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-egna.png");
         assert!(hits.contains(&Action::Set(Setting::Picture(0))) && hits.contains(&Action::Set(Setting::DropPicture(0))) && !hits.contains(&Action::Set(Setting::Picture(28))));
-        assert!(app.scroll_pictures(9) && !app.scroll_pictures(1));
+        assert!(app.scroll_page(9) && !app.scroll_page(1));
         assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-egna-sist.png").contains(&Action::Set(Setting::Picture(28))));
         (app.pictures, app.picture_before) = (vec![], None);
-        assert!(app.scroll_pictures(0));
+        assert!(app.scroll_page(0));
         draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
-        app.own_pictures = false;
+        app.gallery = 0;
 
-        for clock in 1..=5 {
+        for clock in 1..=CLOCKS {
             app.state.clock = clock;
             draw(&app, &g, Kind::Clock, &format!("glimt-klocka-{clock}.png"));
         }

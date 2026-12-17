@@ -439,7 +439,7 @@ fn answers(scene: usize) -> Answers {
         });
     };
     let (room, many, rub) = match SCENES[scene] {
-        "Norrsken" => {
+        "Norrsken" | "Splittrad ring" => {
             hits.iter().for_each(|&(at, k)| (0..4).for_each(|n| m.bell(at + 0.07 * n as f32, hertz(74 + pentatonic(k + n * 2)), 1.1, 0.2 + 0.2 * n as f32, 0.10)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(86 + pentatonic(k)), 0.5, 0.5, 0.08));
             ((0.92, 1.3), 7.0, (900.0, 3600.0, 0.10))
@@ -449,7 +449,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(81 + pentatonic(k)), 0.45, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (250.0, 1500.0, 0.50))
         }
-        "Silke" => {
+        "Silke" | "Band" => {
             hits.iter().for_each(|&(at, k)| [50, 57, 62, 66].into_iter().enumerate().for_each(|(n, note)| m.pluck(at + 0.05 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.8, 0.3 + 0.13 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
@@ -465,12 +465,12 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| (0..3).for_each(|n| bubble(&mut m, at + 0.05 * n as f32, 600.0 + 1500.0 * some(k * 5 + n, 4), some(k * 5 + n, 5), 0.16)));
             ((0.88, 0.9), 11.0, (160.0, 700.0, 0.85))
         }
-        "Eldflugor" | "Sommaräng" | "Blomman" => {
+        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" => {
             hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
         }
-        "Rymden" | "Planeten" => {
+        "Rymden" | "Planeten" | "Rymdfönster" => {
             // A shooting star.
             for &(at, k) in &hits {
                 let (top, mut filter) = (2600.0 + 500.0 * k as f32, Filter::default());
@@ -479,7 +479,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(88 + pentatonic(k)), 0.6, 0.5, 0.05));
             ((0.94, 1.5), 6.0, (200.0, 1500.0, 0.28))
         }
-        "Svart hål" => {
+        "Svart hål" | "Skuggan" => {
             // Space itself that gives way.
             for &(at, k) in &hits {
                 m.add(at, 3.4, 0.5, |t| (TAU * (34.0 + 4.0 * k as f32) * t + 20.0 * (1.0 - (-t * 5.0).exp())).sin() * (t * 90.0).min(1.0) * (-t * 1.3).exp() * 0.60);
@@ -488,7 +488,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.organ(at, 1.8, hertz(69 + [0, 3, 7, 10, 12, 15][k]), 0.5, 0.035));
             ((0.94, 1.4), 2.6, (50.0, 380.0, 1.10))
         }
-        "Neonstad" => {
+        "Neonstad" | "Stad från ovan" => {
             for &(at, k) in &hits {
                 [57, 60, 64, 69].into_iter().for_each(|note| {
                     let pitch = hertz(note + [0, -4, 3, -2][k]);
@@ -501,13 +501,13 @@ fn answers(scene: usize) -> Answers {
             }
             ((0.88, 0.9), 9.6, (300.0, 4200.0, 0.16))
         }
-        "Sakura" => {
+        "Sakura" | "Svärdet" => {
             let scale = [62, 63, 67, 69, 70, 74, 75, 79];
             hits.iter().for_each(|&(at, k)| [0, 2, 4].into_iter().enumerate().for_each(|(n, step)| m.pluck(at + 0.09 * n as f32, hertz(scale[(k + step) % 8]), 0.9, 0.35 + 0.15 * n as f32, 0.13)));
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(scale[k] + 12), 0.4, 0.5, 0.08));
             ((0.88, 0.8), 6.0, (500.0, 1900.0, 0.22))
         }
-        "Paradis" => {
+        "Paradis" | "Bladverk" => {
             hits.iter().for_each(|&(at, k)| {
                 splash(&mut m, at, 900.0 + 250.0 * k as f32, 110 + k, 0.65);
                 (0..6).for_each(|n| bubble(&mut m, at + 0.12 + 0.5 * some(n + k * 9, 6), 500.0 + 900.0 * some(n + k * 9, 7), some(n, 8), 0.10));
@@ -515,7 +515,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| splash(&mut m, at, 1500.0 + 300.0 * k as f32, 130 + k, 0.20));
             ((0.80, 0.4), 5.0, (350.0, 1900.0, 0.80))
         }
-        "Lava" => {
+        "Lava" | "Röd skog" => {
             for &(at, k) in &hits {
                 m.add(at, 0.8, 0.5, |t| (TAU * (58.0 + 9.0 * k as f32) * t * (1.0 + 1.1 * t)).sin() * (t * 70.0).min(1.0) * (-t * 5.0).exp() * 0.75);
                 let mut filter = Filter::default();
@@ -536,7 +536,7 @@ fn answers(scene: usize) -> Answers {
             });
             ((0.80, 0.45), 6.0, (900.0, 2400.0, 0.12))
         }
-        "Krom" => {
+        "Krom" | "Flytande guld" => {
             let drop = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 0.6, 0.5, |t| (TAU * pitch * (t + 0.012 * (1.0 - (-t * 30.0).exp()))).sin() * (t * 300.0).min(1.0) * (-t * 9.0).exp() * gain);
             hits.iter().for_each(|&(at, k)| (0..3).for_each(|n| drop(&mut m, at + 0.13 * n as f32, hertz([68, 72, 75, 79, 80, 84][k + n % 3]), 0.28 / (n + 1) as f32)));
             grains.iter().for_each(|&(at, k)| drop(&mut m, at, hertz([80, 84, 87, 91, 92, 96][k]), 0.11));
@@ -548,7 +548,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| key(&mut m, at, hertz(79 + pentatonic(k)), 0.07));
             ((0.86, 0.7), 5.0, (400.0, 1500.0, 0.14))
         }
-        "Kod" | "Ögat" => {
+        "Kod" | "Ögat" | "Glastangenter" => {
             let beep = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 0.06, 0.5, |t| ((TAU * pitch * t).sin() + 0.3 * (TAU * pitch * 3.0 * t).sin()) * (t * 900.0).min(1.0) * gain);
             hits.iter().for_each(|&(at, k)| (0..7).for_each(|n| beep(&mut m, at + 0.065 * n as f32, 700.0 + 1700.0 * some(n + k * 11, 15), 0.14)));
             grains.iter().for_each(|&(at, k)| beep(&mut m, at, 900.0 + 1900.0 * some(k, 16), 0.11));
@@ -1035,6 +1035,172 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 }
             }
             m.room(0.90, 0.9);
+        }
+        // Keys that somebody presses far away, and a hum from the glass.
+        "Glastangenter" => {
+            for (i, note) in [40, 47, 52, 59].into_iter().enumerate() {
+                m.drone(hertz(note), i + 31, 0.3, [0.030, 0.026, 0.020, 0.012][i]);
+            }
+            for i in 0..120 {
+                let mut filter = Filter::default();
+                m.add(anywhere(i), 0.05, some(i, 1), |t| filter.pass(chance((t * RATE as f32) as usize, 300 + i) * 2.0 - 1.0, 1400.0 + 1200.0 * some(i, 2), 1.2).1 * (-t * 130.0).exp() * 0.20);
+            }
+            for i in 0..22 {
+                m.bell(anywhere(i + 200), hertz([76, 78, 83, 85, 88, 90][(some(i, 3) * 5.99) as usize]), 1.0, some(i, 4), 0.045);
+            }
+            m.room(0.90, 0.9);
+        }
+        // Rain on asphalt, and a car that passes in the wet.
+        "Regnväg" => {
+            m.wide(61, (900.0, 9000.0), 0.75, 0.30);
+            m.noise(62, (120.0, 300.0), 0.7, 0.5, 0.35);
+            for (n, at) in [4.0, 19.0, 31.0].into_iter().enumerate() {
+                let mut filter = Filter::default();
+                m.add(at, 7.0, [0.3, 0.7, 0.5][n], |t| filter.pass(chance((t * RATE as f32) as usize, 320 + n) * 2.0 - 1.0, 700.0 + 900.0 * (t / 7.0 * TAU / 2.0).sin(), 0.7).1 * (t / 7.0 * TAU / 2.0).sin().powi(4) * 0.42);
+            }
+            for (i, chord) in [[45, 60, 64], [41, 57, 64], [43, 59, 62], [45, 60, 67]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.3 * k as f32, 0.030));
+            }
+            m.room(0.84, 0.5);
+        }
+        // The traffic from the thirtieth floor.
+        "Stad från ovan" => {
+            m.noise(63, (70.0, 210.0), 0.7, 0.55, 0.70);
+            m.wide(64, (200.0, 2600.0), 0.35, 0.14);
+            for (i, chord) in [[41, 60, 64, 67], [45, 59, 64, 69], [38, 57, 62, 65], [43, 59, 62, 69]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 15.0, hertz(note), 0.15 + 0.23 * k as f32, 0.040));
+            }
+            for i in 0..7 {
+                let pitch = [392.0, 440.0, 349.0][i % 3];
+                m.add(anywhere(i + 40), 0.35, some(i, 5), |t| ((TAU * pitch * t).sin() + (TAU * pitch * 1.26 * t).sin()) * (t / 0.35 * TAU / 2.0).sin() * 0.010);
+            }
+            m.room(0.91, 1.0);
+        }
+        // A jungle: drops, birds and leaves.
+        "Bladverk" => {
+            m.wide(65, (400.0, 6000.0), 0.25, 0.13);
+            m.noise(66, (300.0, 800.0), 0.7, 0.3, 0.10);
+            for i in 0..90 {
+                let pitch = 700.0 + 1500.0 * some(i, 6);
+                m.add(anywhere(i + 60), 0.12, some(i, 7), |t| (TAU * pitch * t * (1.0 + 2.5 * t)).sin() * (t * 500.0).min(1.0) * (-t * 45.0).exp() * 0.09);
+            }
+            for i in 0..16 {
+                let (at, pitch, side) = (anywhere(i + 160), 1900.0 + 1600.0 * some(i, 8), some(i, 9));
+                for n in 0..2 + (some(i, 10) * 4.0) as usize {
+                    m.add(at + 0.19 * n as f32, 0.13, side, |t| (TAU * (pitch * t + 900.0 * t * t)).sin() * (t / 0.13 * TAU / 2.0).sin().powi(2) * 0.030);
+                }
+            }
+            m.room(0.86, 0.8);
+        }
+        // Inside a space ship, with the machines in the wall.
+        "Rymdfönster" => {
+            m.noise(67, (90.0, 170.0), 0.9, 0.7, 0.60);
+            for (i, note) in [31, 43, 50, 55].into_iter().enumerate() {
+                m.drone(hertz(note), i + 41, 0.5, [0.050, 0.030, 0.018, 0.012][i]);
+            }
+            for (i, chord) in [[55, 62, 69], [52, 59, 67], [48, 60, 67], [50, 57, 66]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.choir(i as f32 * 10.0, 15.0, hertz(note), 0.2 + 0.3 * k as f32, 0.026));
+            }
+            for i in 0..8 {
+                m.add(2.5 + 5.0 * i as f32, 0.09, 0.8, |t| (TAU * 1318.0 * t).sin() * (t * 400.0).min(1.0) * 0.016);
+            }
+            m.room(0.92, 1.0);
+        }
+        // Wind between the trunks, and something low that waits.
+        "Röd skog" => {
+            m.noise(68, (140.0, 520.0), 1.4, 0.2, 0.36);
+            m.wide(69, (300.0, 3200.0), 0.2, 0.10);
+            for (i, note) in [28, 35, 40, 43].into_iter().enumerate() {
+                m.drone(hertz(note), i + 51, 0.15, [0.050, 0.034, 0.024, 0.014][i]);
+            }
+            for (i, note) in [64, 63, 59, 60, 64, 67].into_iter().enumerate() {
+                m.pad(i as f32 * 6.6, 9.0, hertz(note), 0.3 + 0.08 * i as f32, 0.026);
+            }
+            m.crackle(60, 330, 0.35);
+            m.room(0.92, 1.1);
+        }
+        // A harp under the tree.
+        "Drömträdet" => {
+            for (i, chord) in [[48, 60, 64, 67, 71], [45, 57, 64, 67, 72], [41, 57, 60, 65, 69], [43, 59, 62, 67, 74]].into_iter().enumerate() {
+                m.pad(i as f32 * 10.0, 15.0, hertz(chord[0]), 0.5, 0.040);
+                for step in 0..12 {
+                    let note = chord[1 + [0, 1, 2, 3, 2, 1][step % 6]] + if step >= 6 { 12 } else { 0 };
+                    m.pluck(i as f32 * 10.0 + step as f32 * 0.8, hertz(note), 1.0, 0.25 + 0.5 * some(i * 12 + step, 11), 0.060);
+                }
+            }
+            m.wide(70, (400.0, 4200.0), 0.2, 0.05);
+            for i in 0..18 {
+                m.bell(anywhere(i + 80), hertz([84, 86, 88, 91, 93, 96][(some(i, 12) * 5.99) as usize]), 0.8, some(i, 13), 0.022);
+            }
+            m.room(0.90, 0.9);
+        }
+        // Long soft strings that cross each other.
+        "Band" => {
+            for (i, note) in [50, 57, 62, 66, 69, 73, 69, 64].into_iter().enumerate() {
+                m.pad(i as f32 * 5.0, 12.0, hertz(note), if i % 2 == 0 { 0.2 } else { 0.8 }, 0.055);
+            }
+            for (i, note) in [38, 43].into_iter().enumerate() {
+                m.drone(hertz(note), i + 61, 0.2, 0.030);
+            }
+            m.noise(71, (600.0, 1800.0), 1.2, 0.1, 0.045);
+            m.room(0.91, 1.0);
+        }
+        // Slow metal, as from a singing bowl.
+        "Flytande guld" => {
+            for i in 0..8 {
+                m.bell(i as f32 * 5.0, hertz([45, 52, 50, 57, 45, 54, 49, 57][i]), 3.2, 0.3 + 0.4 * some(i, 14), 0.10);
+                m.bell(i as f32 * 5.0 + 2.5, hertz([69, 73, 76, 78][i % 4]), 1.8, some(i, 15), 0.030);
+            }
+            for (i, note) in [33, 45, 52].into_iter().enumerate() {
+                m.drone(hertz(note), i + 71, 0.3, [0.034, 0.024, 0.012][i]);
+            }
+            m.noise(72, (180.0, 420.0), 1.6, 0.2, 0.12);
+            m.room(0.94, 1.3);
+        }
+        // Pieces of glass that float.
+        "Splittrad ring" => {
+            for i in 0..60 {
+                m.bell(anywhere(i + 120), hertz([81, 84, 88, 91, 95, 96, 100][(some(i, 16) * 6.99) as usize]), 0.7 + some(i, 17), some(i, 18), 0.010 + 0.030 * some(i, 19));
+            }
+            for (i, note) in [36, 48, 55, 59].into_iter().enumerate() {
+                m.drone(hertz(note), i + 81, 0.2, [0.044, 0.028, 0.020, 0.010][i]);
+            }
+            m.noise(73, (1200.0, 3200.0), 2.5, 0.0, 0.05);
+            m.room(0.94, 1.4);
+        }
+        // A flute in the evening, and a drum far away.
+        "Svärdet" => {
+            m.noise(74, (200.0, 560.0), 0.8, 0.3, 0.12);
+            for (at, long, note) in [(1.0, 3.6, 74), (5.0, 2.0, 75), (7.2, 4.2, 70), (14.0, 3.0, 69), (17.4, 4.6, 67), (25.0, 3.2, 74), (28.6, 1.6, 79), (30.4, 4.8, 75)] {
+                let mut filter = Filter::default();
+                m.add(at, long, 0.45, |t| {
+                    let shape = (t * 3.0).min(1.0) * ((long - t) * 1.6).min(1.0);
+                    let pitch = hertz(note) * (t - 0.03 * (-t * 9.0).exp()) + 1.1 * (TAU * 5.0 * t).sin() * (t / 1.5).min(1.0);
+                    let breath = filter.pass(chance((t * RATE as f32) as usize, 340) * 2.0 - 1.0, hertz(note) * 2.0, 2.0).1;
+                    ((TAU * pitch).sin() + 0.25 * (TAU * 2.0 * pitch).sin() + 0.30 * breath) * shape * 0.075
+                });
+            }
+            for at in [0.0, 10.0, 20.0, 30.0, 31.2] {
+                m.add(at, 1.8, 0.5, |t| (TAU * (62.0 * t + 1.6 * (1.0 - (-t * 18.0).exp()))).sin() * (t * 300.0).min(1.0) * (-t * 3.2).exp() * 0.40);
+            }
+            m.drone(hertz(38), 91, 0.4, 0.030);
+            m.room(0.92, 1.1);
+        }
+        // Hardly anything at all, and a heart.
+        "Skuggan" => {
+            for (i, note) in [24, 31, 36, 37].into_iter().enumerate() {
+                m.drone(hertz(note), i + 101, 0.3, [0.060, 0.044, 0.020, 0.007][i]);
+            }
+            m.noise(75, (80.0, 240.0), 1.0, 0.3, 0.40);
+            for beat in 0..25 {
+                for (later, gain) in [(0.0, 0.20), (0.28, 0.13)] {
+                    m.add(beat as f32 * 1.6 + later, 0.4, 0.5, |t| (TAU * 46.0 * t * (1.0 - 0.3 * t)).sin() * (t * 80.0).min(1.0) * (-t * 11.0).exp() * gain);
+                }
+            }
+            for (i, note) in [60, 59, 55, 56].into_iter().enumerate() {
+                m.choir(i as f32 * 10.0, 12.0, hertz(note), 0.3 + 0.13 * i as f32, 0.026);
+            }
+            m.room(0.94, 1.3);
         }
         // Rain on the window, drops on the sill and thunder far away.
         _ => {

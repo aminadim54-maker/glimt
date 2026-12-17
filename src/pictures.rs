@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::draw::{Gfx, Picture, save_png};
-use crate::{settings, sys};
+use crate::{settings, sys, wallpaper};
 
 const THUMB: (u32, u32) = (376, 212);
 /// What the file dialog offers. Windows can read the last ones if it has got the extensions for them.

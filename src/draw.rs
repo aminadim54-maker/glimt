@@ -55,6 +55,17 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
+impl Picture {
+    /// A piece of it.
+    pub fn part(&self, x: u32, y: u32, width: u32, height: u32) -> Picture {
+        let pixels = (y..y + height).flat_map(|row| {
+            let from = ((row * self.width + x) * 4) as usize;
+            &self.pixels[from..from + width as usize * 4]
+        }).copied().collect();
+        Picture { width, height, pixels }
+    }
+}
+
 pub struct Gfx {
     factory: ID2D1Factory,
     target: ID2D1DCRenderTarget,

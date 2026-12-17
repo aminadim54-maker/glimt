@@ -231,6 +231,10 @@ struct Glimt {
     full_screen: bool,
     /// The program that was in front a moment ago.
     in_use: String,
+    /// Minutes since the wallpaper changed by itself.
+    same_for: u16,
+    /// The picture in the frame on the desktop.
+    photo: Option<PathBuf>,
     /// Where the pointer rests on the island over a window, and since when. Without a time it is busy with what is behind.
     resting: Option<(POINT, Option<Instant>)>,
     /// The pointer has rested there long enough for the island to come back.
@@ -359,6 +363,13 @@ fn main() -> Result<()> {
     {
         return wallpaper::run(process, scene, sound);
     }
+    if let [_, flag, family, number, file] = &arguments[..]
+        && flag == "--still"
+        && let (Ok(family), Ok(number)) = (family.parse(), number.parse())
+        && wallpaper::stills().contains(&(family, number))
+    {
+        return wallpaper::save_still(family, number, file);
+    }
     if let [_, flag, folder, scene] = &arguments[..]
         && flag == "--lock-picture"
     {
@@ -377,7 +388,11 @@ fn main() -> Result<()> {
         if let Err(error) = std::fs::create_dir_all(&folder) {
             MessageBoxW(None, &HSTRING::from(format!("{}\n{error}", fill("Glimt kan inte spara i {}.", folder.display()))), w!("Glimt"), MB_ICONWARNING);
         }
-        let state = std::fs::read(folder.join("state.txt")).map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| State { hidden: [Kind::Trail.name().into()].into(), ..State::new() }); // Ljusspåret is off until it is asked for
+        let state = std::fs::read(folder.join("state.txt")).map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
+            let mut state = State::new();
+            state.hidden.insert(Kind::Trail.name().into()); // off until it is asked for
+            state
+        });
         lang::choose(state.language);
 
         let mut glimt = build(state, folder)?;
@@ -561,6 +576,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             guarded: shell::start_guard().is_ok(),
             full_screen: false,
             in_use: String::new(),
+            same_for: 0,
+            photo: None,
             resting: None,
             called: false,
             start_key: false,
@@ -783,6 +800,15 @@ fn show_parts() {
     }
 }
 
+/// The size of `wallpaper::STILL_SHEET`.
+const SHEET: (u32, u32) = (1920, 810);
+
+/// Any number below `most`, another one every time.
+fn any(most: usize) -> usize {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish() as usize % most.max(1)
+}
+
 impl Glimt {
     fn surface(&mut self, kind: Kind) -> &mut Surface {
         self.surfaces.iter_mut().find(|s| s.kind == kind).unwrap()
@@ -936,6 +962,10 @@ impl Glimt {
         match kind {
             Kind::Search => self.app.search = Default::default(),
             Kind::Splash => self.app.splash = None,
+            Kind::Settings => {
+                let app = &mut self.app;
+                (app.scenes, app.stills, app.pictures, app.picture_before) = Default::default();
+            }
             _ => {}
         }
     }
@@ -1532,8 +1562,10 @@ impl Glimt {
         }
         if before.wMinute != now.wMinute {
             self.set_light();
+            self.fill_widgets();
             self.all_stale();
             self.save();
+            self.change_by_itself();
         }
 
         // A hidden Ljusspåret records nothing.
@@ -1553,6 +1585,14 @@ impl Glimt {
         self.app.look_up_programs();
 
         let load = (self.cpu.read().round(), sys::ram().round());
+        self.app.loads.push_back(load);
+        if self.app.loads.len() > view::LOADS {
+            self.app.loads.pop_front();
+        }
+        self.stale(Kind::Graph);
+        if self.app.song.as_ref().is_some_and(|song| song.playing) {
+            self.stale(Kind::Music);
+        }
         if load != (self.app.cpu, self.app.ram) {
             (self.app.cpu, self.app.ram) = load;
             self.stale(Kind::Computer);
@@ -1620,6 +1660,53 @@ impl Glimt {
         self.windows_changed();
         self.update_wallpaper();
         After::Nothing
+    }
+
+    /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
+    fn fill_widgets(&mut self) {
+        if self.surface(Kind::Disks).visible {
+            let disks = sys::disks();
+            if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
+                self.rearrange = true; // it is as high as it has to be
+            }
+            self.stale(Kind::Disks);
+        }
+        if self.surface(Kind::Often).visible {
+            let programs = self.programs.clone();
+            self.app.look_up_often(&self.g, (30.0 * self.scale).round(), &programs.lock().unwrap());
+            self.stale(Kind::Often);
+        }
+        if self.surface(Kind::Frame).visible {
+            let (files, now) = (pictures::list(&self.folder), self.app.now);
+            let file = files.get((now.wDay as usize * 24 + now.wHour as usize) % files.len().max(1)).cloned();
+            if file != self.photo || self.app.photo.is_none() {
+                self.app.photo = file.as_ref().and_then(|file| self.g.bitmap(&self.g.picture_from_file(&file.to_string_lossy(), 560, 336).ok()?).ok());
+                self.photo = file;
+                self.stale(Kind::Frame);
+            }
+        }
+    }
+
+    /// Another wallpaper of the same kind, when the user wants that and the time has come.
+    fn change_by_itself(&mut self) {
+        let Some(wait) = self.app.state.change.checked_sub(1).and_then(|i| logic::CHANGES.get(i)) else { return };
+        self.same_for += 1;
+        if self.same_for < *wait || self.full_screen || self.app.other_wallpaper {
+            return;
+        }
+        self.same_for = 0;
+        let other = |now: usize, all: usize| (now + 1 + any(all - 1)) % all;
+        if let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper) {
+            self.set(Setting::Wallpaper(other(scene, wallpaper::SCENES.len()) + 1));
+        } else if let Some(still) = pictures::still_now(&self.folder) {
+            self.work_with_pictures(pictures::Job::Still(other(still, wallpaper::stills().len())));
+        } else {
+            let files = pictures::list(&self.folder);
+            if let Some(now) = pictures::now(&files) && files.len() > 1 {
+                self.work_with_pictures(pictures::Job::Use(files[other(now, files.len())].clone()));
+            }
+        }
+        self.unsaved = true;
     }
 
     // ---------- moving wallpaper ----------
@@ -1991,6 +2078,10 @@ impl Glimt {
 
     fn programs_done(&mut self) -> After {
         self.load_work_icons();
+        if self.surface(Kind::Often).visible && self.app.often.is_empty() {
+            self.fill_widgets();
+            self.draw();
+        }
         if self.surface(Kind::Search).visible {
             let (chosen, scroll) = (self.app.search.chosen, self.app.search.scroll);
             self.app.find(&self.g, &self.programs.lock().unwrap());
@@ -2013,15 +2104,36 @@ impl Glimt {
         self.wheel += turn;
         let rows = self.wheel / NOTCH;
         self.wheel %= NOTCH;
+        if rows != 0 && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
+            self.turn_volume(rows);
+            return After::Nothing;
+        }
         if rows != 0 && self.surface(Kind::Search).visible && self.app.scroll(-rows as isize) {
             self.stale(Kind::Search);
             self.draw();
         }
-        if rows != 0 && self.surface(Kind::Settings).visible && self.app.scroll_pictures(-rows as isize) {
+        if rows != 0 && self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize) {
             self.stale(Kind::Settings);
             self.draw();
         }
         After::Nothing
+    }
+
+    /// The wheel over the dock or the island. The island tells how loud it became.
+    fn turn_volume(&mut self, steps: i32) {
+        let by = steps as f32 * 0.02;
+        let volume = if cfg!(test) { Ok((50.0 + 100.0 * by).clamp(0.0, 100.0) as u8) } else { shell::turn_volume(by) };
+        let Ok(volume) = volume else { return };
+        self.app.status.volume = Some(volume);
+        self.stale(Kind::Dock);
+        // It does not push away something that is being read.
+        if self.app.peek.as_ref().is_none_or(|p| p.notice.as_ref().is_none_or(|n| n.app == t("Ljud")) || p.until < Instant::now()) {
+            self.peek(Some(settings::Notice::own(t("Ljud"), fill("Volym {}%", &volume.to_string()))));
+            if let Some(peek) = &mut self.app.peek {
+                peek.until = Instant::now() + Duration::from_millis(1600);
+            }
+        }
+        self.draw();
     }
 
     fn typed(&mut self, window: HWND, code: u32) -> After {
@@ -2248,7 +2360,10 @@ impl Glimt {
         self.app.starts = settings::starts();
         if self.app.scenes.is_empty() {
             self.load_pictures();
-            self.app.own_pictures = self.app.picture_now.is_some() && self.app.state.wallpaper.is_empty();
+            let app = &mut self.app;
+            app.gallery = if !app.state.wallpaper.is_empty() { 0 } else if app.still_now.is_some() { 1 } else if app.picture_now.is_some() { 2 } else { 0 };
+            app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, SHEET.0, SHEET.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
+            app.show_chosen();
             self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
         }
     }
@@ -2256,10 +2371,11 @@ impl Glimt {
     fn load_pictures(&mut self) {
         let files = pictures::list(&self.folder);
         self.app.picture_now = pictures::now(&files);
+        self.app.still_now = pictures::still_now(&self.folder);
         self.app.picture_before = pictures::can_go_back(&self.folder).then(|| self.g.bitmap(&pictures::small_before(&self.g, &self.folder)?).ok());
         self.app.pictures = files.iter().map(|file| (file.file_stem().unwrap_or_default().to_string_lossy().into_owned(), pictures::small(&self.g, file).and_then(|p| self.g.bitmap(&p)).ok())).collect();
         self.picture_files = files;
-        self.app.scroll_pictures(0); // there may be fewer now
+        self.app.scroll_page(0); // there may be fewer now
     }
 
     fn work_with_pictures(&mut self, job: pictures::Job) -> After {
@@ -2279,7 +2395,10 @@ impl Glimt {
             self.save();
         }
         self.app.picture_note = if failed > 0 { fill("Windows kunde inte använda {} av bilderna", &failed.to_string()) } else { String::new() };
-        self.load_pictures();
+        if self.surface(Kind::Settings).visible {
+            self.load_pictures();
+        }
+        self.fill_widgets();
         self.rearrange = true; // the glass shows the new wallpaper
         self.stale(Kind::Settings);
         self.draw();
@@ -2327,6 +2446,7 @@ impl Glimt {
     /// The same for everything that is saved with a desktop.
     fn wear(&mut self, worn: &str) {
         let (wanted, picture) = logic::State::from_worn(worn);
+        let still = picture.and_then(App::still_named);
         let picture = picture.and_then(|name| self.app.pictures.iter().position(|p| p.0 == name));
         let mut steps = vec![];
         {
@@ -2334,6 +2454,7 @@ impl Glimt {
             let mut step = |differs: bool, setting: Setting| steps.extend(differs.then_some(setting));
             // The live wallpaper leaves by itself when Windows shows the picture.
             step(picture.is_some() && (picture != self.app.picture_now || !now.wallpaper.is_empty()), Setting::Picture(picture.map_or(0, |i| i + 1)));
+            step(still.is_some() && (still != self.app.still_now || !now.wallpaper.is_empty()), Setting::StillPicture(still.unwrap_or(0)));
             step(wanted.dock != now.dock, Setting::Dock(wanted.dock));
             step(wanted.place != now.place, Setting::Place(wanted.place));
             step(wanted.play != now.play, Setting::Play(wanted.play));
@@ -2353,7 +2474,7 @@ impl Glimt {
             self.set(setting);
         }
         let mut outfit = wanted.outfit();
-        if picture.is_some() {
+        if picture.is_some() || still.is_some() {
             outfit = format!("{}{outfit}", self.app.state.wallpaper);
         }
         self.dress(&outfit);
@@ -2371,8 +2492,23 @@ impl Glimt {
         }
         let state = &mut self.app.state;
         match setting {
-            Setting::Tab(tab) => (self.app.tab, self.app.naming) = (tab, None),
-            Setting::OwnPictures(own) => self.app.own_pictures = own == 1,
+            Setting::Tab(tab) => {
+                (self.app.tab, self.app.naming) = (tab, None);
+                self.app.show_chosen();
+            }
+            Setting::Gallery(gallery) => {
+                self.app.gallery = gallery;
+                self.app.show_chosen();
+            }
+            Setting::Scroll(down) => _ = self.app.scroll_page(if down { 4 } else { -4 }),
+            Setting::StillPicture(i) => return self.work_with_pictures(pictures::Job::Still(i)),
+            Setting::Change(change) => (state.change, self.same_for) = (change, 0),
+            Setting::Surprise => {
+                self.keep_mine();
+                let scene = any(wallpaper::SCENES.len());
+                let look = look::LOOKS[any(look::LOOKS.len())].name;
+                self.dress(&format!("{}|{}|{}|{look}|{}", wallpaper::SCENES[scene], any(logic::COLOURS.len() + 1), any(3), 1 + any(logic::CLOCKS)));
+            }
             Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
             Setting::Picture(i) => return self.picture_files.get(i - 1).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Use(file))),
             Setting::DropPicture(i) => return self.picture_files.get(i).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Remove(file))),
@@ -2701,6 +2837,7 @@ impl Glimt {
         let room = self.app.song_room();
         self.app.set_song(&self.g, song);
         self.stale(Kind::Island);
+        self.stale(Kind::Music);
         if self.app.state.dock_song {
             self.stale(Kind::Dock);
         }
@@ -2841,6 +2978,7 @@ impl Glimt {
         self.surface(kind).visible = visible;
         if visible {
             self.app.state.hidden.remove(kind.name());
+            self.fill_widgets();
         } else {
             self.app.state.hidden.insert(kind.name().into());
         }
@@ -3023,6 +3161,7 @@ impl Glimt {
             Action::SettingsAt(page) => {
                 if let Some(page) = page {
                     self.app.tab = page;
+                    self.app.show_chosen();
                     self.stale(Kind::Settings);
                 }
                 return self.toggle(Kind::Settings);
@@ -3175,6 +3314,11 @@ impl Glimt {
                 self.draw();
                 return open.map_or(After::Launch(target), After::Show);
             }
+            Action::Often(i) => {
+                let Some(target) = self.app.often.get(i).map(|program| program.target.clone()) else { return After::Nothing };
+                let open = self.app.items.iter().find(|item| item.launch == target).and_then(|item| item.windows.first().copied());
+                return open.map_or(After::Launch(target), After::Show);
+            }
             Action::Mute(i) => {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
                 self.change_sound(&program, |sound| sound.muted ^= true);
@@ -3196,7 +3340,7 @@ impl Glimt {
             Action::ShowParts if self.full_screen || self.free => return self.act(Action::Player),
             Action::ShowParts => return After::ShowParts,
             Action::Peek => {
-                let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target);
+                let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target).filter(|target| !target.is_empty());
                 self.stale(Kind::Island);
                 self.start_moving();
                 return target.map_or(After::Nothing, After::Launch);
@@ -3211,6 +3355,7 @@ impl Glimt {
                     }
                     song.playing ^= command == media::Command::Toggle;
                 }
+                self.stale(Kind::Music);
                 self.stale(Kind::Island);
                 self.stale(Kind::Dock);
                 self.draw();
@@ -3504,8 +3649,8 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Picture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
+            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }
     }
@@ -3553,7 +3698,7 @@ mod tests {
         set(g, &[Setting::Clock(1)]);
         let middle = |g: &Glimt| g.app.state.positions[Kind::Clock.name()].0 + g.pixels(Kind::Clock).0 / 2;
         let before = middle(g);
-        for clock in [2, 3, 4, 5, 0, 1] {
+        for clock in (2..=logic::CLOCKS).chain([0, 1]) {
             set(g, &[Setting::Clock(clock)]);
             assert!((middle(g) - before).abs() <= 2, "clock {clock}");
         }

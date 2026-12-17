@@ -85,7 +85,7 @@ const fn shade(name: &'static str, top: Color, bottom: Color, radius: f32) -> Lo
 }
 
 /// The first is Glimt's own glass, which is drawn in another way.
-pub const LOOKS: [Look; 41] = [
+pub const LOOKS: [Look; 56] = [
     BASE,
     sheet("TranslucentTaskbar", NONE, 0.0),
     Look { parts: Parts::Two, edge: c(0xffffff, 0.08), ..sheet("DockLike", c(0x1b2032, 0.90), 8.0) },
@@ -127,6 +127,22 @@ pub const LOOKS: [Look; 41] = [
     Look { front: c(0x081019, 1.0), tile_radius: 12.0, mark_color: c(0x8fb4d8, 0.9), ..sheet("Blob", c(0x182c42, 0.97), 0.0) },
     Look { tile: c(0x2e2e2e, 0.62), tile_edge: c(0x9b9b9b, 0.95), tile_radius: 0.0, front: c(0x4b4b4b, 0.75), front_edge: c(0xffffff, 1.0), edge: c(0x0a0a0a, 1.0), mark_color: c(0x7cc04a, 1.0), ..sheet("Minecraft Hotbar", c(0x1a1a1a, 0.70), 0.0) },
     Look { tile: c(0xe9edf1, 0.96), tile_radius: 12.0, only_apps: true, front: c(0xffffff, 1.0), edge: c(0xffffff, 0.10), ..sheet("One UI 8.5", c(0x11161b, 0.72), 22.0) },
+    // Glimt's own.
+    Look { tile: c(0xffffff, 0.06), tile_radius: 9.0, front: c(0xffffff, 0.16), edge: c(0xffffff, 0.14), mark: Mark::Line, ..shade("Graphite", c(0x3a3c42, 0.95), c(0x17181b, 0.97), 13.0) },
+    Look { edge: c(0xffe3ec, 0.55), front: c(0xffffff, 0.26), tile_radius: 12.0, mark_color: c(0xffd9e6, 1.0), ..shade("Rosé", c(0xe58fb0, 0.62), c(0x8f4a78, 0.72), 20.0) },
+    Look { edge: c(0xf2cf7a, 0.95), front: c(0x3a2c0c, 1.0), front_edge: c(0xf2cf7a, 0.8), tile_radius: 8.0, ink: [0.97, 0.87, 0.62], mark: Mark::Line, mark_color: c(0xf2cf7a, 1.0), ..shade("Gold", c(0x1c1708, 0.96), c(0x0b0903, 0.98), 12.0) },
+    Look { front: c(0xff6a1a, 0.30), edge: c(0xff7a2a, 0.55), tile_radius: 10.0, mark: Mark::Wide, mark_color: c(0xff8a3a, 1.0), ..shade("Ember", c(0x2a0f08, 0.94), c(0x5c1a08, 0.94), 16.0) },
+    Look { ink: DARK, edge: c(0xffffff, 0.75), front: c(0xffffff, 0.70), tile_radius: 14.0, mark_color: c(0x1f7a5c, 1.0), ..shade("Mint", c(0xc9f5e2, 0.90), c(0x93dcc0, 0.90), 22.0) },
+    Look { edge: c(0x8fe0ff, 0.35), front: c(0x5fc8ff, 0.28), tile_radius: 10.0, mark: Mark::Line, mark_color: c(0x8fe0ff, 1.0), ..shade("Ocean", c(0x0b4a78, 0.90), c(0x041c38, 0.95), 16.0) },
+    Look { parts: Parts::Loose, ink: DARK, tile: c(0xffc6e2, 0.94), tile_radius: 22.0, front: c(0xb8e6ff, 1.0), front_edge: c(0xffffff, 1.0), mark_color: c(0xff5fa8, 1.0), ..sheet("Candy", NONE, 22.0) },
+    Look { tile: c(0x1b1b1d, 1.0), tile_edge: c(0xffffff, 0.06), tile_radius: 3.0, front: c(0xd02030, 0.92), mark: Mark::Above, mark_color: c(0xff4050, 1.0), ..shade("Carbon", c(0x111113, 0.98), c(0x050506, 0.99), 4.0) },
+    Look { ink: DARK, edge: c(0x000000, 0.10), front: c(0x000000, 0.08), tile_radius: 6.0, mark: Mark::Line, mark_color: c(0xc4542c, 1.0), ..sheet("Paper", c(0xf7f2e8, 0.98), 10.0) },
+    Look { parts: Parts::Two, edge: c(0x8c9cff, 0.30), front: c(0x8c9cff, 0.24), tile_radius: 10.0, mark_color: c(0xb9c4ff, 1.0), ..shade("Midnight", c(0x11163a, 0.94), c(0x070918, 0.97), 18.0) },
+    Look { edge: c(0x35ffd0, 1.0), front: c(0x35ffd0, 0.16), front_edge: c(0xff3fb4, 1.0), tile_radius: 6.0, mark: Mark::Wide, mark_color: c(0xff3fb4, 1.0), ..sheet("Neon Edge", c(0x05070d, 0.90), 8.0) },
+    Look { tile: c(0x000000, 0.16), tile_radius: 7.0, front: c(0xffdfae, 0.28), edge: c(0xe0a868, 0.60), ink: [1.0, 0.93, 0.82], mark_color: c(0xffd9a0, 1.0), ..shade("Wood", c(0x8a5630, 0.97), c(0x4e2c16, 0.98), 9.0) },
+    Look { parts: Parts::Two, gloss: true, edge: c(0xffb0b8, 0.50), front: c(0xffffff, 0.24), tile_radius: 12.0, mark_color: c(0xffffff, 0.95), ..shade("Cherry", c(0xc81e3c, 0.92), c(0x6c0a1e, 0.95), 20.0) },
+    Look { gloss: true, ink: DARK, edge: c(0xffffff, 0.95), front: c(0xffffff, 0.60), tile_radius: 12.0, mark_color: c(0x2a6f9c, 1.0), ..shade("Ice", c(0xeafaff, 0.78), c(0xa9d9f2, 0.74), 18.0) },
+    Look { ink: [0.35, 1.0, 0.50], edge: c(0x35ff70, 0.55), front: c(0x35ff70, 0.16), front_edge: c(0x35ff70, 0.9), tile_radius: 0.0, mark: Mark::Line, mark_color: c(0x35ff70, 1.0), ..sheet("Terminal", c(0x010602, 0.96), 0.0) },
 ];
 
 impl Look {

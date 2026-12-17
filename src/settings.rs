@@ -39,8 +39,13 @@ pub struct Notice {
     pub target: String,
 }
 
-#[cfg(test)]
 impl Notice {
+    /// Something that Glimt itself tells, without a program behind it.
+    pub fn own(app: &str, title: String) -> Self {
+        Notice { id: 0, app: app.into(), title, text: String::new(), age: String::new(), target: String::new() }
+    }
+
+    #[cfg(test)]
     pub fn made_up(app: &str, title: &str, text: &str, age: &str) -> Self {
         Notice { id: 0, app: app.into(), title: title.into(), text: text.into(), age: age.into(), target: "x".into() }
     }

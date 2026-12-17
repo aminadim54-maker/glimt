@@ -337,6 +337,19 @@ pub fn sounds() -> Vec<Sound> {
     read().unwrap_or_default()
 }
 
+/// Turns the volume of the computer up or down, and says what it became.
+pub fn turn_volume(by: f32) -> Result<u8> {
+    unsafe {
+        let master: IAudioEndpointVolume = sound_part()?;
+        let level = (master.GetMasterVolumeLevelScalar()? + by).clamp(0.0, 1.0);
+        master.SetMasterVolumeLevelScalar(level, std::ptr::null())?;
+        if by > 0.0 {
+            master.SetMute(false, std::ptr::null())?;
+        }
+        Ok(if master.GetMute()?.as_bool() { 0 } else { (level * 100.0).round() as u8 })
+    }
+}
+
 pub fn set_sound(sound: &Sound) -> Result<()> {
     unsafe {
         if sound.program == MASTER {
