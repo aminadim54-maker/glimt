@@ -760,6 +760,18 @@ float3 rain(float2 p, float wide) {
 
 // ---------- Sakura ----------
 
+/// Sharp ridges with round valleys between them.
+float ribs(float2 p) {
+    float sum = 0, weight = 0.5;
+    for (int i = 0; i < 4; i++) {
+        float n = 1 - abs(2 * noise(p) - 1);
+        sum += weight * n * n;
+        p = p * float2(2.1, 1.7) + float2(5.3, 11.9);
+        weight *= 0.5;
+    }
+    return sum;
+}
+
 float3 fuji(float2 p, float wide, float shore) {
     float high = (p.y - shore) / (1 - shore);
     float3 low = float3(1.55, 0.82, 0.62);
@@ -775,14 +787,26 @@ float3 fuji(float2 p, float wide, float shore) {
 
     float x = p.x - wide * 0.44 + shift * 0.006, d = abs(x);
     float rough = clouds(float2(x * 14, 3), 5) - 0.47;
-    float ridge = min(shore + 0.50 * exp(-d * 2.25), shore + 0.415 + 0.014 * noise(float2(x * 46, 1)) - 0.05 * d) + rough * 0.016;
-    float gully = clouds(float2(x * 26 / (0.35 + d * 2.2), p.y * 5), 4);
-    float lit = saturate(0.55 + x * 2.0 + (gully - 0.47) * 1.5);
-    float3 rock = lerp(float3(0.21, 0.17, 0.42), float3(0.72, 0.36, 0.48), lit);
-    float3 snow = lerp(float3(0.72, 0.62, 1.10), float3(2.0, 1.45, 1.35), lit);
-    float line_ = shore + 0.255 + (gully - 0.47) * 0.30 + d * 0.10;
-    float3 hill = lerp(rock, snow, smoothstep(-0.012, 0.012, p.y - line_));
-    hill = lerp(hill, low * 0.95, exp(-(p.y - shore) * 9) * 0.80);
+    // The rim of the crater has horns at both ends and a dip between them.
+    float rim = 0.408 + 0.012 * smoothstep(0.035, 0.070, d) - 0.05 * d + 0.010 * noise(float2(x * 46, 1)) + 0.006 * noise(float2(x * 130, 4));
+    float ridge = shore + min(0.50 * exp(-d * (x < 0 ? 2.15 : 2.35)) + 0.009 * exp(-pow((x - 0.235) / 0.035, 2)), rim) + rough * 0.012;
+    float3 hill = 0;
+    [branch] if (p.y < ridge + 0.002) {
+        // Round the mountain and down it, so that ribs and gullies run from the top and spread out.
+        float tall = saturate((p.y - shore) / 0.50), side = clamp(x * 2.25 / -log(clamp(tall, 0.02, 0.86)), -1, 1);
+        float bent = (clouds(float2(x * 7 + 2, p.y * 9), 4) - 0.47) * 0.55;
+        float2 at = float2(asin(side * 0.97) * 3.1 + bent + 9, tall * 1.5 + 3);
+        float rib = ribs(at), turn = (ribs(at - float2(0.05, 0)) - ribs(at + float2(0.05, 0))) * 1.5;
+        float grain = clouds(turned(p, 0.5) * 150, 4) - 0.47;
+        float lit = saturate(0.42 + 0.34 * side + turn + grain * 0.35);
+        float3 rock = lerp(float3(0.125, 0.095, 0.270), float3(0.66, 0.30, 0.36), lit * lit * (3 - 2 * lit)) * (0.86 + 0.30 * rib);
+        float3 snow = lerp(float3(0.50, 0.46, 0.98), float3(2.05, 1.50, 1.36), smoothstep(0.10, 0.90, lit));
+        // Snow stays longest in the gullies, and the ribs stick up through it.
+        float deep = tall - 0.50 - (rib - 0.42) * 0.42 - grain * 0.16 - d * 0.18;
+        hill = lerp(rock, snow, smoothstep(-0.012, 0.030, deep) * lerp(0.80, 1, smoothstep(0.02, 0.16, deep)));
+        hill = lerp(hill, float3(0.80, 0.46, 0.66), 0.16 + 0.20 * (1 - tall)); // the air between
+        hill = lerp(hill, low * 0.95, exp(-(p.y - shore) * 9) * 0.80);
+    }
     color = lerp(color, hill, smoothstep(0.0012, -0.0012, p.y - ridge));
     for (int i = 0; i < 3; i++) {
         float far = p.x * (2.2 + i) + i * 19.7 + shift * 0.02 * (i + 1);
@@ -837,7 +861,7 @@ float3 sakura(float2 p, float wide) {
     float2 mirror = gate(under) * step(g.y, 0);
     color = lerp(color, lerp(float3(0.62, 0.12, 0.13), float3(0.08, 0.04, 0.09), mirror.y), mirror.x * 0.72 * smoothstep(0.30, 0.0, -g.y));
     float2 here = gate(g);
-    float3 wood = float3(1.15, 0.17, 0.10) * (0.62 + 0.55 * smoothstep(0.012, -0.012, abs(g.x) - 0.094 + g.y * 0.055) * step(0.0, -g.x) + 0.25 * noise(g * float2(160, 18)));
+    float3 wood = float3(1.15, 0.17, 0.10) * (0.62 + 0.55 * smoothstep(0.012, -0.012, abs(g.x) - 0.094 + g.y * 0.055) * smoothstep(0.08, -0.08, g.x) + 0.25 * noise(g * float2(160, 18)));
     color = lerp(color, lerp(wood, float3(0.10, 0.05, 0.10), here.y), here.x * smoothstep(-0.002, 0.004, g.y));
     color += float3(1.2, 0.9, 0.9) * exp(-abs(g.y) * 240) * exp(-pow((abs(g.x) - 0.094) * 42, 2)) * 0.35;
 
@@ -1424,7 +1448,7 @@ float3 planet(float2 p, float wide) {
     }
     // The beach in front, with crystals that glow.
     float sand = 0.085 + 0.060 * sin(p.x * 1.7 + 0.4) + 0.028 * (clouds(float2(p.x * 3 + 4, 2), 4) - 0.5);
-    float3 ground = float3(0.052, 0.026, 0.072) + float3(0.20, 0.085, 0.11) * exp(-max(sand - p.y, 0) * 55) * (0.5 + noise(p * 60));
+    float3 ground = float3(0.052, 0.026, 0.072) + float3(0.20, 0.085, 0.11) * exp(-max(sand - p.y, 0) * 55) * (0.5 + 1.1 * clouds(turned(p, 0.6) * 60, 3));
     for (int n = 0; n < 9; n++) {
         float seed = hash(float2(n, 3)), other = hash(float2(n, 17));
         float x0 = n < 5 ? wide * (0.80 + 0.030 * n) + 0.02 * seed : wide * (0.055 + 0.030 * (n - 5)) + 0.02 * seed;
@@ -1586,7 +1610,7 @@ float3 meadow(float2 p, float wide) {
         float wind = noise(float2(x * 9 - time * 0.9, p.y * 22 + i * 3)) * noise(float2(x * 2.3 - time * 0.35, p.y * 5));
         grass += float3(0.38, 0.46, 0.10) * wind * (i > 0 ? 0.95 : 0.2);
         grass += float3(0.34, 0.36, 0.08) * exp(-max(under, 0) * 42);
-        grass *= 0.90 + 0.22 * noise(float2(x * (120 - 18 * i), p.y * (90 - 14 * i)));
+        grass *= 0.90 + 0.25 * clouds(turned(float2(x, p.y * 0.75), 0.6) * (120 - 18 * i), 3);
         if (i >= 2) {
             // Flowers, smaller the farther away they are.
             for (int k = 0; k < 2; k++) {
@@ -1606,7 +1630,7 @@ float3 meadow(float2 p, float wide) {
             float sway = 0.006 * sin(time * 0.8) * saturate(q.y * 5);
             q.x -= sway;
             float trunk = abs(q.x - 0.012 * sin(q.y * 16)) - 0.011 - 0.012 * exp(-q.y * 45) - 0.0;
-            color = lerp(color, float3(0.16, 0.085, 0.050) * (0.7 + 0.8 * smoothstep(0.01, -0.012, q.x)), smoothstep(0.0012, -0.0012, trunk) * step(0, q.y + 0.006) * step(q.y, 0.17));
+            color = lerp(color, float3(0.16, 0.085, 0.050) * (0.7 + 0.8 * smoothstep(0.01, -0.012, q.x)), smoothstep(0.0012, -0.0012, trunk) * step(0, q.y + 0.006) * step(q.y, 0.20));
             float crown = 9, front = 0;
             for (int c = 0; c < 9; c++) {
                 float seed = hash(float2(c, 6)), other = hash(float2(c, 13));
@@ -1616,7 +1640,7 @@ float3 meadow(float2 p, float wide) {
                 front = max(front, saturate(-ball * 16) * (0.55 + 0.45 * saturate((q.y - m.y) * 11 - (q.x - m.x) * 7 + 0.5)));
             }
             crown += 0.026 * (noise(q * 70 + sin(time * 0.7) * 0.3) - 0.35) + 0.020 * (noise(q * 24) - 0.5);
-            float3 leaf = lerp(float3(0.020, 0.125, 0.055), float3(0.46, 0.80, 0.12), saturate(front * 1.05 + 0.40 * (noise(q * 85 + 3) - 0.5)));
+            float3 leaf = lerp(float3(0.020, 0.125, 0.055), float3(0.46, 0.80, 0.12), saturate(front * 1.05 + 0.95 * (clouds(turned(q, 0.6) * 62 + 3, 4) - 0.47)));
             color = lerp(color, leaf, smoothstep(0.0018, -0.0018, crown));
         }
     }

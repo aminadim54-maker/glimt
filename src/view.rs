@@ -142,6 +142,7 @@ pub enum Action {
     Quit,
     /// The program that the menu was opened for.
     CloseProgram,
+    HideProgram,
     Pin(bool),
     /// Choose an own icon, or take back the old one.
     Icon(bool),
@@ -171,6 +172,8 @@ pub struct Peek {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Setting {
     Tab(usize),
+    /// Whether the dock shows the program at this place.
+    App(usize),
     Colour(usize),
     Glass(usize),
     Dock(usize),
@@ -664,12 +667,12 @@ impl App {
 
     /// How many programs fit between the search field and the status symbols.
     // shortcut: programs that do not fit are left out, add an overflow list if docks get that full
-    fn shown_items(&self) -> usize {
+    fn shown_items(&self) -> Vec<usize> {
         if self.state.no_apps {
-            return 0;
+            return vec![];
         }
         let others = if self.stands() { 280.0 } else { 520.0 + self.song_room() };
-        self.items.len().min(((self.room - others) / STEP).max(1.0) as usize)
+        (0..self.items.len()).filter(|&i| !self.state.away.contains(&self.items[i].program)).take(((self.room - others) / STEP).max(1.0) as usize).collect()
     }
 
     pub fn find(&mut self, g: &Gfx, programs: &[Program]) {
@@ -917,7 +920,7 @@ impl App {
     }
 
     fn dock_width(&self) -> f32 {
-        6.0 + 38.0 + self.field() + 12.0 + self.shown_items() as f32 * STEP + 12.0 + self.song_room() + self.tray_button() + self.status_width() + 34.0 + 6.0
+        6.0 + 38.0 + self.field() + 12.0 + self.shown_items().len() as f32 * STEP + 12.0 + self.song_room() + self.tray_button() + self.status_width() + 34.0 + 6.0
     }
 
     fn dock(&self, g: &Gfx) -> Hits {
@@ -1002,7 +1005,8 @@ impl App {
         }
         x += 8.0;
 
-        for (i, item) in self.items.iter().enumerate().take(self.shown_items()) {
+        for i in self.shown_items() {
+            let item = &self.items[i];
             let area = button(&mut x, STEP, Action::Item(i), None);
             let active = item.windows.contains(&self.front);
             let middle = along(&area);
@@ -1513,6 +1517,27 @@ impl App {
                 self.switch(g, &mut hits, area, state.deep, Setting::Deep);
                 let area = row(t("Appar i dockan"), t("Göm alla för en ren docka. Du når dem från Start"));
                 self.switch(g, &mut hits, area, !state.no_apps, Setting::Apps);
+                if !state.no_apps && !self.items.is_empty() {
+                    let area = row(t("Välj appar"), t("Klicka för att dölja eller visa"));
+                    let step = ((area.right - area.left - 190.0) / self.items.len() as f32).min(38.0);
+                    for (i, item) in self.items.iter().enumerate() {
+                        let place = rect(area.right - (self.items.len() - i) as f32 * step, area.top + 8.0, step, SETTING - 16.0);
+                        let away = state.away.contains(&item.program);
+                        if self.pointed(Kind::Settings, &place) {
+                            g.fill(place, 9.0, white(0.12));
+                        }
+                        let size = 26f32.min(step - 2.0);
+                        let icon = rect((place.left + place.right - size) / 2.0, (place.top + place.bottom - size) / 2.0, size, size);
+                        match &item.big {
+                            Some(big) => g.picture(big, icon, 0.0, if away { 0.25 } else { 1.0 }),
+                            None => g.symbol("\u{E7C3}", icon, 16.0, white(if away { 0.25 } else { 0.9 })),
+                        }
+                        if away {
+                            g.symbol("\u{ED1A}", icon, 15.0, white(0.95));
+                        }
+                        hits.push((place, Action::Set(Setting::App(i))));
+                    }
+                }
                 let area = row(t("Ikoner på skrivbordet"), "");
                 self.switch(g, &mut hits, area, !state.no_desktop_icons, Setting::DesktopIcons);
             }
@@ -2296,6 +2321,11 @@ mod tests {
         assert!(app.set_windows(&g, 1.0, &windows, HWND(2 as _)));
         assert!(!app.set_windows(&g, 1.0, &windows, HWND(2 as _)), "nothing new, nothing to redraw");
         assert_eq!(app.items.last().unwrap().windows.len(), 2, "two windows of one program share a place");
+        // A program that is put away leaves no gap, and the others keep their own places in the list.
+        let (wide, gone) = (app.dock_width(), app.items[0].program.clone());
+        app.state.away.insert(gone.clone());
+        assert!(app.dock_width() == wide - STEP && app.shown_items()[0] == 1);
+        app.state.away.remove(&gone);
         app.status = Status { volume: Some(60), online: true, battery: None };
         (app.cpu, app.ram, app.note) = (23.0, 64.0, "Ring tandläkaren\nKöp kaffe".into());
         let song = Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![1, 2, 3], source: "Chrome".into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) };
@@ -2344,6 +2374,51 @@ mod tests {
             assert_eq!(app.items.len(), pinned.max(1), "a closed program leaves the dock");
             app.set_windows(&g, 1.0, &windows, HWND(2 as _));
             save_png(&g.images, file, 1600, 900, &picture).unwrap();
+        }
+    }
+
+    /// The pictures for the page on GitHub: whole desktops, with nothing of the computer that they are made on.
+    #[test]
+    #[ignore = "writes glimt-visa-*.png, which become the pictures of the README"]
+    fn showcase() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        const SIZE: (usize, usize) = (2560, 1440);
+        const ZOOM: f32 = 1.6;
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 17, wDayOfWeek: 4, wHour: 20, wMinute: 26, ..Default::default() });
+        app.load_pins(&g, ZOOM);
+        app.status = Status { volume: Some(60), online: true, battery: None };
+        app.set_windows(&g, ZOOM, &[(HWND(1 as _), r"C:\Windows\explorer.exe".into())], HWND::default());
+        app.set_song(&g, Some(Song { title: "Night drive".into(), artist: "Glimt".into(), playing: true, cover: vec![], source: "Music".into(), time: None }));
+        for (file, scene, clock, look, colour, song) in [
+            ("black-hole", "Svart hål", 1, "Matter", 4, false), ("planet", "Planeten", 2, "", 5, true), ("sakura", "Sakura", 3, "", 4, false), ("jellyfish", "Manet", 1, "Matter", 2, false),
+            ("lighthouse", "Fyren", 4, "", 1, true), ("neon", "Neonstad", 2, "Matter", 4, true), ("forest", "Dimskog", 3, "", 1, false), ("meadow", "Sommaräng", 4, "", 5, false),
+        ] {
+            let number = SCENES.iter().position(|s| *s == scene).unwrap();
+            let wall = crate::wallpaper::Painter::new(number).unwrap().still((SIZE.0 as u32, SIZE.1 as u32), 60.0, 18.0).unwrap();
+            let path = format!("{}\\glimt-visa.png", std::env::temp_dir().display());
+            save_png(&g.images, &path, SIZE.0 as u32, SIZE.1 as u32, &wall).unwrap();
+            g.load_wallpaper(&path);
+            g.set_hour(20.4);
+            g.light = COLOURS[colour];
+            (app.state.clock, app.state.look, app.state.dock_song) = (clock, LOOKS.iter().position(|l| l.name == look).unwrap_or(0), song);
+            let mut picture = wall;
+            let ((clock_wide, _), (dock_wide, dock_high)) = (app.size(Kind::Clock), app.size(Kind::Dock));
+            for (kind, x, y) in [(Kind::Clock, 800.0 - clock_wide / 2.0, 70.0), (Kind::Dock, 800.0 - dock_wide / 2.0, 898.0 - dock_high), (Kind::Island, 800.0 - app.size(Kind::Island).0 / 2.0, 0.0)] {
+                g.origin = (x, y);
+                let size = app.size(kind);
+                let (w, h) = ((size.0 * ZOOM) as usize, (size.1 * ZOOM) as usize);
+                let part = g.canvas(w as i32, h as i32, ZOOM, |g| _ = app.paint(g, kind), |_, pixels| Ok(pixels.to_vec())).unwrap();
+                let (left, top) = ((x * ZOOM) as usize, (y * ZOOM) as usize);
+                for (row, col) in (0..h.min(SIZE.1 - top)).flat_map(|r| (0..w).map(move |c| (r, c))) {
+                    let (from, to) = ((row * w + col) * 4, ((row + top) * SIZE.0 + col + left) * 4);
+                    let rest = 255 - part[from + 3] as u32;
+                    (0..4).for_each(|i| picture[to + i] = (part[from + i] as u32 + picture[to + i] as u32 * rest / 255).min(255) as u8);
+                }
+            }
+            save_png(&g.images, &format!("glimt-visa-{file}.png"), SIZE.0 as u32, SIZE.1 as u32, &picture).unwrap();
+            _ = std::fs::remove_file(path);
         }
     }
 
@@ -2415,9 +2490,11 @@ mod tests {
         for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "las", "avinstallera"].into_iter().enumerate() {
             app.tab = tab;
             app.tweaks[0] = true;
+            app.state.away.extend(app.items.get(1).map(|i| i.program.clone()));
             let hits = draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}.png"));
             assert!(hits.contains(&Action::Close(Kind::Settings)) && hits.len() > 15, "{name}");
         }
+        app.state.away.clear();
 
         for clock in 1..=4 {
             app.state.clock = clock;

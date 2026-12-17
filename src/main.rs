@@ -1354,6 +1354,7 @@ impl Glimt {
             if self.app.state.icons.contains_key(&item.launch) {
                 menu.push(("\u{E7A7}", t("Ta tillbaka ikonen").into(), Action::Icon(false)));
             }
+            menu.push(("\u{ED1A}", fill("Dölj {}", &item.name), Action::HideProgram));
             self.menu_program = item.launch.clone();
         }
         if Kind::WIDGETS.contains(&kind) {
@@ -1717,6 +1718,7 @@ impl Glimt {
                 self.start_moving();
             }
             if self.app.items.len() != places {
+                self.stale(Kind::Settings); // it lists them
                 self.arrange();
             }
             if !self.full_screen {
@@ -2292,6 +2294,12 @@ impl Glimt {
             Setting::PauseTrail => state.paused ^= true,
             Setting::ClearTrail => return self.ask(t("Rensa Ljusspåret?").into(), t("Dagens ljusspår tas bort. Det går inte att ångra.").into(), t("Rensa"), Some(Question::ClearTrail)),
             Setting::Apps => state.no_apps ^= true,
+            Setting::App(i) => {
+                let Some(program) = self.app.items.get(i).map(|item| item.program.clone()) else { return After::Nothing };
+                if !state.away.remove(&program) {
+                    state.away.insert(program);
+                }
+            }
             Setting::DesktopIcons => {
                 state.no_desktop_icons ^= true;
                 shell::show_desktop_icons(!state.no_desktop_icons);
@@ -2802,6 +2810,10 @@ impl Glimt {
             }
             Action::Icon(true) => return After::ChooseIcon(self.menu_program.clone()),
             Action::Icon(false) => self.set_icon(&self.menu_program.clone(), None),
+            Action::HideProgram => {
+                let place = self.app.items.iter().position(|i| i.launch == self.menu_program);
+                return place.map_or(After::Nothing, |i| self.set(Setting::App(i)));
+            }
             Action::CloseProgram => self.app.items.iter().filter(|i| i.launch == self.menu_program).flat_map(|i| &i.windows).for_each(|w| shell::close(*w)),
             Action::Pin(true) => return self.check_and_pin(self.menu_program.clone()),
             Action::Pin(false) => self.pin(&self.menu_program.clone(), false),
@@ -3155,12 +3167,13 @@ impl Glimt {
             let inside = if stands { p.1 - self.app.dock_left() } else { p.2 - self.app.dock_top() };
             (0.0..=view::DOCK).contains(&inside)
         }).map(|p| if stands { p.2 } else { p.1 });
-        let middles: Vec<f32> = self.surface(Kind::Dock).hits.iter().filter(|h| matches!(h.1, Action::Item(_))).map(|h| if stands { h.0.top + h.0.bottom } else { h.0.left + h.0.right } / 2.0).collect();
+        let middles: Vec<(usize, f32)> = self.surface(Kind::Dock).hits.iter().filter_map(|h| if let Action::Item(i) = h.1 { Some((i, if stands { h.0.top + h.0.bottom } else { h.0.left + h.0.right } / 2.0)) } else { None }).collect();
         let mut lifted = false;
-        for (item, middle) in self.app.items.iter_mut().zip(&middles) {
+        for (i, item) in self.app.items.iter_mut().enumerate() {
+            let Some((_, middle)) = middles.iter().find(|m| m.0 == i) else { continue };
             lifted |= go(&mut item.lift, pointer.map_or(0.0, |x| logic::wave((x - middle) / view::STEP)), LIVELY);
         }
-        let over = pointer.and_then(|x| middles.iter().position(|middle| (x - middle).abs() <= view::STEP / 2.0));
+        let over = pointer.and_then(|x| middles.iter().find(|m| (x - m.1).abs() <= view::STEP / 2.0).map(|m| m.0));
         if let Some(item) = over.filter(|_| over != self.over_item).and_then(|i| self.app.items.get_mut(i)) && animated && matches!(self.app.state.play, 1 | 2) {
             item.play.speed = 14.0;
         }
@@ -3238,7 +3251,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
+            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }
     }

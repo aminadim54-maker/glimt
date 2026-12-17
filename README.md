@@ -1,69 +1,74 @@
 # Glimt
 
-Ett eget skrivbord för Windows 11, skrivet i Rust. Glimt ersätter aktivitetsfältet med en docka, en ö och rutor av glas som följer dagens ljus.
+A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar with a dock, an island and glass widgets that follow the light of the day.
 
-![Glimt på bakgrunden Norrsken](visa/glimt.jpg)
+![Glimt on the wallpaper Black hole](visa/black-hole.jpg)
 
-## Det här finns
+> **The latest release is 0.2.0.** This page describes the source code, which is ahead of it. Build it yourself to get everything below, or wait for the next release.
 
-- **Dockan** med Start, sökning, dina appar, ljud och aviseringar. Den kan ligga nere i mitten, nere till vänster eller längs hela vänstra sidan. Den kan gömma sig, flytta sig för fönster eller alltid synas som en suddig list, och om du vill även i helskärm. Välj mellan 41 stilar, 3D-ikoner och hur ikonerna rör sig när du pekar. Stilarna är egna tolkningar av bilderna och namnen i [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler), ingen kod därifrån används.
-- **Ön** högst upp med klocka, musik och vad Claude eller Codex håller på med. När en ny låt börjar eller en notis kommer öppnar den sig en stund, även i spel och helskärm där allt annat försvinner. Peka på den för att styra musiken, klicka på låten för en större spelare och på en notis för att öppna den.
-- **Hyllan i ön:** dra filer till ön så väntar de där, och dra dem vidare när du vill. Glimt minns bara var de ligger och flyttar eller kopierar dem aldrig själv.
-- **Stor klocka** på skrivbordet i fyra stilar, och **åtta färdiga skrivbord** som byter bakgrund, färg, dockstil och klocka med ett klick. Du kan alltid gå tillbaka till ditt eget.
-- **Om du vill:** musik i dockan med omslagets färg, datorns belastning i ön när något täcker skärmen, och fönster som delar på skärmen av sig själva.
-- **Snabbval** för Bluetooth-enheter och Wi-Fi, en egen panel för ljudet och ikonerna för program i bakgrunden.
-- **Rutor** för dator, kalender, fokus och anteckningar. Anteckningar öppnar och sparar vanliga txt-filer.
-- **Sexton levande bakgrunder** som svarar på musen, bland annat en haj, ett svart hål, en neonstad, körsbärsblom vid Fuji, lava och flytande krom. Var och en har ett eget ljud som du kan slå på. Det hörs bara när skrivbordet är i fokus.
-- **Fyra språk:** engelska, svenska, tyska och spanska. Engelska från början, byt i Settings → Look.
-- **Eget tema, egna appikoner, egen låsskärm** och en lista där du kan ta bort appar du inte vill ha.
-- **Lätt:** runt 25 MB RAM när den mättes på en dator med 16 GB.
+## What is in it
+
+- **The dock** with Start, search, your apps, sound and notifications. Drag it to any edge of the screen, or pick a place in the settings. It can hide, move aside for windows, or always stay as a blurred bar, also in full screen if you like. There are 41 styles, 3D icons and different movements when you point at the icons, and you can hide the background of the dock, of the icons, or both. You also choose which apps it shows. The styles are my own interpretations of the pictures and names in [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler). No code from it is used.
+- **The island** at the top with the clock, your music and what Claude or Codex is working on. It opens for a moment when a new song starts or a notification arrives, also in games and full screen, where everything else goes away. Point at it to control the music, click the song for a larger player, and click a notification to open it.
+- **The shelf in the island:** drag files to the island and they wait there until you drag them on. Glimt only remembers where they are. It never moves or copies them by itself.
+- **22 live wallpapers** that answer the mouse, among them a shark, a black hole, a neon city, cherry blossom by Mount Fuji, jellyfish, a lighthouse in a storm and ink in water. Pull with the left button and the picture follows along. In the rain you lead the water down the window.
+- **Sound for every wallpaper**, with its own volume and effects when you click and pull. Off from the start, and only heard while you are at the desktop.
+- **Its own desktop mouse:** pulling with the right button marks icons in Glimt's style, and a right click on the empty desktop opens Glimt's menu. The menu of Windows is one click away, and Shift + right click opens it directly. One switch turns all of this off.
+- **A large clock** on the desktop in four styles, and **eight ready-made desktops** that change wallpaper, colours, dock and clock with one click. You can always go back to your own.
+- **Widgets** for the computer, calendar, focus and notes. Drag them where you want and lock them there. Notes open and save ordinary txt files.
+- **Quick settings** for Bluetooth devices and Wi-Fi, a panel for the sound of each program, and the icons of programs in the background.
+- **If you want:** music in the dock in the colour of the cover, the load of the computer in the island when something covers the screen, and windows that share the screen by themselves.
+- **Four languages:** English, Swedish, German and Spanish. Change it in Settings → General.
+- **Your own window theme, app icons and lock screen**, and a list where you can remove apps that you do not want.
+
+## Pictures
 
 | | |
 |---|---|
-| ![Hajen](visa/hajen.jpg) | ![Bakgrunder i inställningarna](visa/bakgrunder.jpg) |
+| ![Sakura](visa/sakura.jpg) | ![The planet](visa/planet.jpg) |
+| ![Neon city](visa/neon.jpg) | ![Jellyfish](visa/jellyfish.jpg) |
+| ![Lighthouse](visa/lighthouse.jpg) | ![Misty forest](visa/forest.jpg) |
+| ![Summer meadow](visa/meadow.jpg) | ![The wallpaper page in the settings](visa/settings.jpg) |
 
-## Kom igång
+## Get started
 
-1. Ladda ner `Glimt.exe` från [Releases](../../releases/latest) och lägg den i en egen mapp.
-2. Starta den. Filen är inte signerad, så Windows kan varna första gången. Vill du inte lita på den kan du bygga den själv, se nedan.
-3. **Alt + mellanslag** öppnar Start. Högerklicka på dockan för inställningar.
+1. Download `Glimt.exe` from [Releases](../../releases/latest) and put it in a folder of its own.
+2. Start it. The file is not signed, so Windows may warn you the first time. If you would rather not trust it, build it yourself as described below.
+3. **Alt + Space** opens Start. Right-click the dock for the settings.
 
-Vill du sluta: Inställningar → Avinstallera → Ta bort Glimt. Då ställs det som Glimt har ändrat i Windows tillbaka.
+To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has changed in Windows is then put back.
 
-## Bra att veta
+## Good to know
 
-- Glimt är ett hobbyprojekt och bara provat på en enda dator med Windows 11. Dockan och bakgrunden visas på huvudskärmen.
-- Windows-tangenten öppnar Glimts Start, även ovanpå spel, men inte när ett program som körs som administratör är i fokus. För det lyssnar Glimt på tangentbordet, men bara för att se om Windows-tangenten trycks ensam. Inget sparas, och du kan stänga av det i Inställningar → Windows.
-- Wi-Fi-lösenord som du skriver i panelen lämnas direkt till Windows och sparas inte av Glimt.
-- Inloggningen är alltid Windows egen.
-- Innan en app fästs i dockan kontrolleras dess signatur. Det ersätter inte ett antivirusprogram.
-- Ljusspåret minns vilka program du använt under dagen. Det sparas bara på din dator, i mappen `.glimt` i din hemmapp. Där sparas också när och hur ofta appar har använts, för sorteringen i Start, som även läser Windows egna uppgifter om det. Är Ljusspåret pausat sparas inget av detta. Om du öppnar ljudkällan läser Glimt namnen på webbläsarens flikar för att hitta rätt. Notiser läses bara för att visas i ön och sparas inte. Från hyllan sparas bara filernas sökvägar. Glimt skickar ingenting vidare. Väljer du Sök på webben öppnas Google i din webbläsare.
+- Glimt is a hobby project and has only been tried on one computer with Windows 11. The dock and the wallpaper are shown on the main screen.
+- The Windows key opens Glimt's Start, also on top of games, but not while a program that runs as administrator is in front. For this Glimt listens to the keyboard, only to see whether the Windows key is pressed on its own. Nothing is saved, and you can turn it off in Settings → Windows.
+- For the desktop mouse Glimt listens to the mouse, only to see clicks and pulls on the empty desktop. Nothing is saved, it stops while something fills the screen, and you can turn it off in Settings → Background.
+- Wi-Fi passwords that you write in the panel go straight to Windows and are not saved by Glimt.
+- Signing in is always done by Windows itself.
+- Before an app is pinned to the dock its signature is checked. That does not replace an antivirus program.
+- The Light trail remembers which programs you have used during the day. It is only saved on your computer, in the folder `.glimt` in your home folder, together with when and how often apps have been used, for the sorting in Start, which also reads what Windows itself knows about that. Nothing of this is saved while the Light trail is paused. When you open the source of a song, Glimt reads the names of the browser's tabs to find the right one. Notifications are only read to be shown in the island and are not saved. Of the shelf only the paths of the files are saved. Glimt does not send any of this anywhere. If you choose Search the web, Google opens in your browser.
 
-## Bygg själv
+## Build it yourself
 
-Du behöver [Rust](https://rustup.rs) och Microsofts C++-byggverktyg.
+You need [Rust](https://rustup.rs) and Microsoft's C++ build tools.
 
 ```powershell
 cargo build --release
 cargo test
 ```
 
-Programmet hamnar i `target\release\glimt.exe`. Testerna ritar också bilder av alla delar (`glimt-*.png`), så att du ser hur en ändring blev.
+The program ends up in `target\release\glimt.exe`. The tests also draw pictures of every part (`glimt-*.png`), so that you can see what a change looks like. One of them clicks, pulls and types at random on a desktop that nobody sees.
 
-## Förslag och ändringar
+## Ideas and changes
 
-Skriv en [issue](../../issues) om du har en idé eller hittat ett fel. Vill du ändra själv:
+Open an [issue](../../issues) if you have an idea or have found a bug. To change something yourself:
 
-1. Gör en fork och en ny gren.
-2. Ändra, och kör `cargo test`.
-3. Öppna en pull request och berätta vad den gör. En bild hjälper om det syns.
+1. Fork the repository and make a new branch.
+2. Make the change and run `cargo test`.
+3. Open a pull request and say what it does. A picture helps if it can be seen.
 
-När du skickar en pull request går du med på att din ändring delas under samma licens som resten.
+By sending a pull request you agree that your change is shared under the same licence as the rest. Swedish and English are both fine.
 
-## Licens
+## Licence
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md). Du får använda, ändra och dela Glimt privat och för annat som inte är kommersiellt. Du får inte sälja det eller använda det i ett företag.
-
----
-
-**In English:** Glimt is a custom Windows 11 desktop in Rust: dock, island, glass widgets and live wallpapers. The interface is in English, Swedish, German or Spanish. Free for personal and other noncommercial use. Issues and pull requests are welcome in Swedish or English.
+[PolyForm Noncommercial 1.0.0](LICENSE.md). You may use, change and share Glimt privately and for other noncommercial purposes. You may not sell it or use it in a company.

@@ -314,6 +314,8 @@ pub struct State {
     pub hide_dock: bool,
     /// No programs in the dock.
     pub no_apps: bool,
+    /// Programs that the dock leaves out, also while they are open.
+    pub away: BTreeSet<String>,
     pub no_desktop_icons: bool,
     /// The Windows key opens the Start of Windows instead of Glimt's.
     pub windows_start: bool,
@@ -328,7 +330,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -343,6 +345,7 @@ impl State {
                         state.positions.insert(name.into(), (x, y));
                     }
                 }
+                "away" => _ = state.away.insert(rest.into()),
                 "hidden" => _ = state.hidden.insert(rest.into()),
                 "paused" => state.paused = true,
                 "windows_taskbar" => state.windows_taskbar = true,
@@ -463,6 +466,9 @@ impl State {
         }
         for name in &self.hidden {
             text += &format!("hidden {name}\n");
+        }
+        for program in &self.away {
+            text += &format!("away {program}\n");
         }
         for name in &self.locked {
             text += &format!("locked {name}\n");
@@ -644,6 +650,7 @@ mod tests {
         let mut state = State::new();
         state.positions.insert("Ljusspåret".into(), (-5, 40));
         state.hidden.insert("Fokus".into());
+        state.away.insert(r"C:\a b.exe".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
         (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 2, true, true, true, true, true, true, true, true, true);
         (state.place, state.square, state.language, state.look, state.play, state.sound, state.deep) = (2, true, 2, 13, 3, true, true);
