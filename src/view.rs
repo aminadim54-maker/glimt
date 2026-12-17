@@ -174,6 +174,8 @@ pub enum Action {
     SettingsAt(Option<usize>),
     /// What Windows has about the screen.
     Screen,
+    /// The page of Windows with Do not disturb.
+    Quiet,
     /// The menu that Windows itself has for the desktop.
     WindowsMenu,
     Clean,
@@ -237,6 +239,12 @@ pub enum Setting {
     Panels(usize),
     Corners(usize),
     StyleAll,
+    /// Empties the search field of the settings.
+    Find,
+    /// Opens or closes the speed, light and colour of the live wallpaper.
+    Adjust,
+    /// One of those three, and its new value.
+    SceneLook(usize, usize),
     /// 0 for the earlier wallpaper, then the user's own pictures.
     Picture(usize),
     DropPicture(usize),
@@ -444,6 +452,12 @@ pub struct App {
     pub preview: (Spring, Spring, f32),
     /// The open part of the advanced settings.
     pub section: Option<usize>,
+    /// The speed, light and colour of the live wallpaper are shown instead of the wallpapers.
+    pub adjusting: bool,
+    /// What is written in the search field of the settings.
+    pub finding: String,
+    /// The rows that the pages of the settings have shown, for the search: page, name and detail.
+    pub seen_rows: std::cell::RefCell<Vec<(usize, String, String)>>,
     pub now: SYSTEMTIME,
     pub items: Vec<Item>,
     /// The window the user is working in.
@@ -814,6 +828,9 @@ impl App {
             play_open: false,
             preview: (Spring::default(), Spring::default(), 0.0),
             section: None,
+            adjusting: false,
+            finding: String::new(),
+            seen_rows: Default::default(),
             picture_note: String::new(),
             other_wallpaper: false,
             used: HWND::default(),
@@ -1765,11 +1782,40 @@ impl App {
         self.close_button(g, Kind::Settings, &mut hits, r);
 
         let left = r.left + SIDEBAR;
+        // Write anywhere in the settings to search them.
+        let field = rect(r.right - 290.0, r.top - 6.0, 250.0, 30.0);
+        g.fill(field, 15.0, white(if self.pointed(Kind::Settings, &field) { 0.11 } else { 0.07 }));
+        g.symbol(if self.finding.is_empty() { "\u{E721}" } else { "\u{E711}" }, rect(field.left + 6.0, field.top, 24.0, 30.0), 11.0, white(0.75));
+        let empty = self.finding.is_empty();
+        g.text(if empty { t("Skriv för att söka i inställningarna") } else { &self.finding }, rect(field.left + 32.0, field.top, field.right - field.left - 40.0, 30.0), 12.0, 400, Align::Left, white(if empty { 0.5 } else { 0.97 }));
+        hits.push((field, Action::Set(Setting::Find)));
+        if !empty {
+            g.text(t("Sökresultat"), rect(left, r.top - 4.0, 300.0, 28.0), 20.0, 600, Align::Left, white(1.0));
+            let found = self.found_settings();
+            if found.is_empty() {
+                g.text(t("Inget hittades"), rect(left, r.top + 54.0, r.right - left, SETTING), 14.0, 500, Align::Left, white(0.65));
+            }
+            for (i, (page, name, detail)) in found.iter().enumerate() {
+                let plate = rect(left, r.top + 54.0 + i as f32 * (SETTING + 5.0), r.right - left, SETTING);
+                g.fill(plate, 11.0, white(if self.pointed(Kind::Settings, &plate) { 0.11 } else { 0.05 }));
+                let symbol = PAGES.iter().flat_map(|(_, p)| p.iter()).find(|p| p.0 == *page).map_or("", |p| p.1);
+                g.symbol(symbol, rect(plate.left + 10.0, plate.top, 26.0, SETTING), 15.0, tone(g.light, 1.0));
+                g.text(name, rect(plate.left + 46.0, plate.top + 7.0, 520.0, 20.0), 14.0, 500, Align::Left, white(0.97));
+                g.text(detail, rect(plate.left + 46.0, plate.top + 27.0, 560.0, 17.0), 11.5, 400, Align::Left, white(0.65));
+                g.symbol("\u{E76C}", rect(plate.right - 34.0, plate.top, 24.0, SETTING), 11.0, white(0.6));
+                hits.push((plate, Action::Set(Setting::Tab(*page))));
+            }
+            return hits;
+        }
         g.text(t(title.0), rect(left, r.top - 4.0, 400.0, 28.0), 20.0, 600, Align::Left, white(1.0));
         g.text(t(title.1), rect(left, r.top + 24.0, r.right - left, 18.0), 12.0, 400, Align::Left, white(0.65));
         let top = std::cell::Cell::new(r.top + 54.0);
         // Each setting on a plate of its own.
         let row = |name: &str, detail: &str| {
+            let mut seen = self.seen_rows.borrow_mut();
+            if !seen.iter().any(|s| s.0 == self.tab && s.1 == name) {
+                seen.push((self.tab, name.into(), detail.into()));
+            }
             let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
             g.fill(plate, 11.0, white(0.05));
             let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
@@ -1910,6 +1956,32 @@ impl App {
                 } else {
                     let area = row(t("Levande bakgrund"), if self.other_wallpaper { t("Väntar, ett annat program är igång") } else { "" });
                     self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { self.last_scene }));
+                    if scene.is_some() {
+                        self.button(g, Kind::Settings, &mut hits, rect(area.right - 170.0, area.top + 10.0, 112.0, 32.0), t("Justera…"), self.adjusting, Some(Action::Set(Setting::Adjust)));
+                    }
+                    if self.adjusting && let Some(scene) = scene {
+                        let [speed, light, hue] = state.scene_looks.get(SCENES[scene]).copied().unwrap_or([1, 1, 0]);
+                        let area = row(t("Fart"), t("Bara för den här bakgrunden"));
+                        self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], speed, |i| Setting::SceneLook(0, i));
+                        let area = row(t("Ljus"), "");
+                        self.choice(g, &mut hits, area, &[t("Mörkare"), t("Normal"), t("Ljusare")], light, |i| Setting::SceneLook(1, i));
+                        let area = row(t("Färgton"), t("Alla färger vrids ett steg runt färgcirkeln"));
+                        for i in 0..6 {
+                            let dot = rect(area.right - 34.0 * (6 - i) as f32 + 6.0, area.top + 12.0, 28.0, 28.0);
+                            // What its red would become.
+                            let turn = i as f32 * std::f32::consts::TAU / 6.0;
+                            let color = [0.5 + 0.45 * turn.cos(), 0.5 + 0.45 * (turn - 2.094).cos(), 0.5 + 0.45 * (turn + 2.094).cos()];
+                            g.fill(rect(dot.left + 4.0, dot.top + 4.0, 20.0, 20.0), 10.0, tone(color, 1.0));
+                            if i == 0 {
+                                g.symbol("\u{E7A7}", dot, 11.0, INK);
+                            }
+                            if hue == i || self.pointed(Kind::Settings, &dot) {
+                                g.outline(dot, 14.0, white(if hue == i { 1.0 } else { 0.4 }), 2.0);
+                            }
+                            hits.push((dot, Action::Set(Setting::SceneLook(2, i))));
+                        }
+                        return hits;
+                    }
                 }
                 let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
@@ -2063,6 +2135,11 @@ impl App {
                 self.switch(g, &mut hits, area, !state.no_game_island, Setting::GameIsland);
                 let area = row(t("Notiser i ön"), "");
                 self.switch(g, &mut hits, area, !state.no_news, Setting::News);
+                if !state.no_news {
+                    // Windows draws its boxes inside the shell, where nothing else can hide them, but it leaves them out under Do not disturb.
+                    let area = row(t("Bara Glimts notiser"), t("Slå på Stör ej i Windows, så visas notiserna bara här i ön"));
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Stör ej…"), false, Some(Action::Quiet));
+                }
                 let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
                 self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
                 let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
@@ -2214,6 +2291,22 @@ impl App {
             None => g.symbol("\u{E7C3}", place, 18.0 * size, tone(g.light, 1.0)),
         };
         if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
+    }
+
+    /// Pages and rows whose name or words have what is written in the search field: page, name, and where it is.
+    pub fn found_settings(&self) -> Vec<(usize, String, String)> {
+        let query = self.finding.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let pages = PAGES.iter().flat_map(|(_, p)| p.iter());
+        let page_name = |page: usize| pages.clone().find(|p| p.0 == page).map_or("", |p| t(p.2));
+        let mut found: Vec<(usize, String, String)> = pages.clone().filter(|p| has(t(p.2)) || has(t(p.3))).map(|p| (p.0, t(p.2).to_string(), t(p.3).to_string())).collect();
+        for (page, name, detail) in self.seen_rows.borrow().iter().filter(|s| has(&s.1) || has(&s.2)) {
+            if !found.iter().any(|f| f.0 == *page && f.1 == *name) {
+                found.push((*page, name.clone(), if detail.is_empty() { page_name(*page).to_string() } else { format!("{} · {detail}", page_name(*page)) }));
+            }
+        }
+        found.truncate(10);
+        found
     }
 
     fn switch(&self, g: &Gfx, hits: &mut Hits, area: Rect, on: bool, setting: Setting) {
@@ -3764,6 +3857,16 @@ mod tests {
             assert!(hits.contains(&Action::Close(Kind::Settings)) && hits.len() > 15, "{name}");
         }
         app.state.away.clear();
+        // Every page has been drawn, so every row can be found.
+        app.finding = "recycle bin".into(); // the pictures are drawn in English
+        let found = app.found_settings();
+        assert!(found.iter().any(|f| f.0 == page::DOCK), "{found:?}");
+        app.finding = "dock".into();
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-sok.png");
+        assert!(hits.contains(&Action::Set(Setting::Tab(page::LOOK))) && hits.contains(&Action::Set(Setting::Find)));
+        app.finding = "xyzzy".into();
+        assert!(app.found_settings().is_empty());
+        app.finding.clear();
         // The list of the ways to move, and the advanced settings, open, in the style of the dock.
         (app.tab, app.play_open, app.state.play, app.preview.0) = (page::ICONS, true, 7, Spring::resting(1.0));
         app.preview.1 = Spring::resting(0.12);

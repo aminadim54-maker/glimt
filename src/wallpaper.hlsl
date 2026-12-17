@@ -14,6 +14,7 @@ cbuffer Now : register(b0) {
     float2 blob;    // the water that has gathered under the pointer, and falls when it is let go
     float mass;     // 0 to 1, how much of it
     float held;     // 1 while the button is down
+    float4 look;    // how light it is, and how far the colours are turned, in radians
 };
 
 /// What the pointer has done lately: how far things have been pulled (xy), and where it was, as a broad (z) and a thin (w) line.
@@ -3163,5 +3164,9 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     color = color * (1 - 0.38 * dot(edge, edge));
     color = pow(saturate(1 - exp(-color * 1.55)), 1 / 1.22);
     color = saturate(lerp(dot(color, float3(0.3, 0.59, 0.11)), color, 1.22));
+    // The colours turn around the grey in the middle, and the light is the user's.
+    float3 grey = float3(0.57735, 0.57735, 0.57735);
+    color = color * cos(look.y) + cross(grey, color) * sin(look.y) + grey * dot(grey, color) * (1 - cos(look.y));
+    color = saturate(color * look.x);
     return float4(color + (hash(at.xy + frac(time)) - 0.5) / 160, 1); // a trace of grain hides the steps between dark shades
 }

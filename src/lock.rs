@@ -128,7 +128,7 @@ fn show(folder: &Path) -> Result<()> {
                 DispatchMessageW(&message);
             }
             if let Ok((painter, chain)) = &picture {
-                painter.paint(&chain.GetBuffer(0)?, pixels, 60.0 + began.elapsed().as_secs_f32() % 36000.0, hour(), Default::default())?;
+                painter.paint(&chain.GetBuffer(0)?, pixels, 60.0 + began.elapsed().as_secs_f32() % 36000.0, hour(), Default::default(), [1.0, 0.0, 0.0, 0.0])?;
                 chain.Present(0, DXGI_PRESENT(0)).ok()?;
             }
             let now = sys::now();

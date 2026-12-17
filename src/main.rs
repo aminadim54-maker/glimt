@@ -393,11 +393,11 @@ fn main() -> Result<()> {
         shell::guard(process);
         return Ok(());
     }
-    if let [_, flag, process, scene, sound] = &arguments[..]
+    if let [_, flag, process, scene, sound, look] = &arguments[..]
         && flag == "--wallpaper"
-        && let (Ok(process), Ok(scene), Ok(sound)) = (process.parse(), scene.parse(), sound.parse())
+        && let (Ok(process), Ok(scene), Ok(sound), Ok(look)) = (process.parse(), scene.parse(), sound.parse(), look.parse())
     {
-        return wallpaper::run(process, scene, sound);
+        return wallpaper::run(process, scene, sound, look);
     }
     if let [_, flag, family, number, file] = &arguments[..]
         && flag == "--still"
@@ -1909,7 +1909,7 @@ impl Glimt {
                 }
             }
             // After a failure it waits a while before the next attempt.
-            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state)).ok(),
+            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state), wallpaper::look_of(&self.app.state)).ok(),
             Some(_) => {}
         }
         if !desktop::marking() {
@@ -2316,6 +2316,30 @@ impl Glimt {
         self.draw();
     }
 
+    /// Writing in the settings searches them. All pages are drawn once where nobody sees them, so that each knows its rows.
+    fn find_typed(&mut self, code: u32) -> After {
+        let was_empty = self.app.finding.is_empty();
+        let finding = &mut self.app.finding;
+        match code {
+            8 => _ = finding.pop(),
+            127 => finding.clear(),
+            22 => finding.extend(shell::clipboard_text().unwrap_or_default().chars().filter(|c| !c.is_control())),
+            _ => finding.extend(char::from_u32(code).filter(|c| !c.is_control())),
+        }
+        if was_empty && !self.app.finding.is_empty() {
+            let (tab, finding) = (self.app.tab, std::mem::take(&mut self.app.finding));
+            let (w, h) = self.app.size(Kind::Settings);
+            for page in 0..=view::page::ADVANCED {
+                self.app.tab = page;
+                _ = self.g.canvas(w as i32, h as i32, 1.0, |g| _ = self.app.paint(g, Kind::Settings), |_, _| Ok(()));
+            }
+            (self.app.tab, self.app.finding) = (tab, finding);
+        }
+        self.app.row = 0;
+        self.stale(Kind::Settings);
+        After::Nothing
+    }
+
     fn typed(&mut self, window: HWND, code: u32) -> After {
         const BACKSPACE: u32 = 8;
         const PASTE: u32 = 22;
@@ -2327,7 +2351,7 @@ impl Glimt {
             (Some(Kind::Mixer), Some(_)) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
             (Some(Kind::Mixer), Some((_, password))) => password,
             (Some(Kind::Settings), _) => {
-                let Some((i, all)) = self.app.naming else { return After::Nothing };
+                let Some((i, all)) = self.app.naming else { return self.find_typed(code) };
                 let Some((name, _)) = self.app.state.presets.get_mut(i) else { return After::Nothing };
                 if all && (code == BACKSPACE || code == PASTE || char::from_u32(code).is_some_and(|c| !c.is_control())) {
                     name.clear();
@@ -2782,7 +2806,8 @@ impl Glimt {
         let state = &mut self.app.state;
         match setting {
             Setting::Tab(tab) => {
-                (self.app.tab, self.app.naming, self.app.play_open, self.app.section) = (tab, None, false, None);
+                (self.app.tab, self.app.naming, self.app.play_open, self.app.section, self.app.adjusting) = (tab, None, false, None, false);
+                self.app.finding.clear();
                 self.app.show_chosen();
             }
             Setting::Gallery(gallery) => {
@@ -2977,6 +3002,7 @@ impl Glimt {
                 self.load_icons();
             }
             Setting::Language(language) => {
+                self.app.seen_rows.borrow_mut().clear(); // their words are in the language before
                 state.language = language;
                 lang::choose(language);
                 self.all_stale();
@@ -2984,6 +3010,17 @@ impl Glimt {
             Setting::Shape(shape) => (state.square, state.no_hover) = (shape == 1, shape == 2),
             Setting::GameIsland => state.no_game_island ^= true,
             Setting::News => state.no_news ^= true,
+            Setting::Adjust => self.app.adjusting ^= true,
+            Setting::Find => self.app.finding.clear(),
+            Setting::SceneLook(part, value) => {
+                let name = state.wallpaper.clone();
+                let look = state.scene_looks.entry(name.clone()).or_insert([1, 1, 0]);
+                look[part.min(2)] = value;
+                if *look == [1, 1, 0] {
+                    state.scene_looks.remove(&name);
+                }
+                self.tell_wallpaper();
+            }
             Setting::Work => {
                 state.no_work ^= true;
                 self.work_wanted.store(!state.no_work, Ordering::Relaxed);
@@ -3088,6 +3125,7 @@ impl Glimt {
         if let Some(window) = wallpaper::running().0 {
             let state = &self.app.state;
             _ = unsafe { PostMessageW(Some(window), wallpaper::SOUND, WPARAM(wallpaper::loudness(state)), LPARAM(0)) };
+            _ = unsafe { PostMessageW(Some(window), wallpaper::LOOK, WPARAM(wallpaper::look_of(state)), LPARAM(0)) };
         }
     }
 
@@ -3500,6 +3538,7 @@ impl Glimt {
                 return self.toggle(Kind::Settings);
             }
             Action::Screen => return After::Launch("ms-settings:display".into()),
+            Action::Quiet => return After::Launch("ms-settings:notifications".into()),
             Action::WindowsMenu => desktop::windows_menu(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::Clean => return self.toggle(Kind::Clean),
             Action::Close(kind) => return self.dismiss(kind),
@@ -4139,6 +4178,22 @@ mod tests {
             g.set(Setting::Corners(size));
             g.draw();
         }
+        g.set(Setting::Tab(view::page::GENERAL));
+        for code in "dock".chars().map(|c| c as u32).chain([8, 8, 8, 8, 'x' as u32, 127]) {
+            g.find_typed(code);
+            g.draw();
+        }
+        assert!(g.app.finding.is_empty() && g.app.tab == view::page::GENERAL && g.app.seen_rows.borrow().len() > 40);
+        g.set(Setting::Wallpaper(3));
+        g.set(Setting::Tab(view::page::WALLPAPER));
+        g.set(Setting::Gallery(0));
+        g.set(Setting::Adjust);
+        for (part, value) in [(0, 2), (1, 0), (2, 5), (0, 1), (1, 1), (2, 0)] {
+            g.set(Setting::SceneLook(part, value));
+            g.draw();
+        }
+        assert!(g.app.state.scene_looks.is_empty(), "back to plain, nothing kept");
+        g.set(Setting::Adjust);
         for _ in 0..2 {
             g.set(Setting::StyleAll);
             g.set(Setting::Look(5));

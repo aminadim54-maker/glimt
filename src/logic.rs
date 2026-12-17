@@ -408,6 +408,8 @@ pub struct State {
     pub countdown: (u16, u16),
     /// Size of each widget that is not normal, as a place in `view::WIDGET_SIZES`.
     pub sizes: BTreeMap<String, usize>,
+    /// For a live wallpaper by its name: its speed, its light and the turn of its colours, see `wallpaper::look_of`.
+    pub scene_looks: BTreeMap<String, [usize; 3]>,
     /// Place in `lang::LANGUAGES`.
     pub language: usize,
     pub no_game_island: bool,
@@ -436,7 +438,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, panels: 1, corners: 1, style_all: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, panels: 1, corners: 1, style_all: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -502,6 +504,13 @@ impl State {
                     let mut parts = rest.split(' ').filter_map(|n| n.parse::<u16>().ok());
                     if let (Some(month @ 1..=12), Some(day @ 1..=31)) = (parts.next(), parts.next()) {
                         state.countdown = (month, day.min(days_in_month(2024, month)));
+                    }
+                }
+                "scene_look" => {
+                    let mut words = rest.splitn(4, ' ');
+                    let mut number = |most: usize| words.next()?.parse::<usize>().ok().filter(|n| *n <= most);
+                    if let (Some(speed), Some(light), Some(hue)) = (number(2), number(2), number(5)) && let Some(name) = words.next() {
+                        state.scene_looks.insert(name.into(), [speed, light, hue]);
                     }
                 }
                 "size" => {
@@ -648,6 +657,9 @@ impl State {
         text += &format!("countdown {} {}\n", self.countdown.0, self.countdown.1);
         for (name, size) in &self.sizes {
             text += &format!("size {size} {name}\n");
+        }
+        for (name, [speed, light, hue]) in &self.scene_looks {
+            text += &format!("scene_look {speed} {light} {hue} {name}\n");
         }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
         text += &format!("language {}\n", crate::lang::LANGUAGES[self.language].0);
@@ -803,7 +815,8 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5])]), pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5]));
         assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
         // A menu opened from the dock at the bottom: its last row reached under the dock.

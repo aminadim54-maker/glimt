@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -46,6 +46,8 @@ struct Now {
     light: Rgb,
     passed: f32,
     touch: Touch,
+    /// How light it is, and how far its colours are turned, in radians.
+    look: [f32; 4],
 }
 
 /// What the user does to the picture. Places are in heights of the screen, counted upwards.
@@ -61,6 +63,18 @@ pub struct Touch {
     blob: [f32; 2],
     mass: f32,
     held: f32,
+}
+
+/// The speed, light and colour that the user has chosen for this wallpaper, see `look_of`.
+static LOOK_NOW: AtomicUsize = AtomicUsize::new(LOOK_PLAIN);
+const LOOK_PLAIN: usize = 1 + 3;
+const SPEEDS: [f32; 3] = [0.5, 1.0, 2.0];
+const LIGHTS: [f32; 3] = [0.7, 1.0, 1.25];
+
+/// What the user has chosen for the live wallpaper that is on, in one number.
+pub fn look_of(state: &crate::logic::State) -> usize {
+    let [speed, light, hue] = state.scene_looks.get(&state.wallpaper).copied().unwrap_or([1, 1, 0]);
+    speed + 3 * light + 9 * hue
 }
 
 /// The button is down on the empty desktop. Glimt says so, because it takes care of those clicks itself.
@@ -160,11 +174,11 @@ impl Painter {
     }
 
     /// `passed` is the time in seconds since the picture before.
-    pub fn paint(&self, onto: &ID3D11Texture2D, size: (u32, u32), time: f32, hour: f32, (touch, passed): (Touch, f32)) -> Result<()> {
+    pub fn paint(&self, onto: &ID3D11Texture2D, size: (u32, u32), time: f32, hour: f32, (touch, passed): (Touch, f32), look: [f32; 4]) -> Result<()> {
         unsafe {
             let mut view = None;
             self.device.CreateRenderTargetView(onto, None, Some(&mut view))?;
-            let now = Now { size: [size.0 as f32, size.1 as f32], time, hour, light: light_color(hour), passed, touch };
+            let now = Now { size: [size.0 as f32, size.1 as f32], time, hour, light: light_color(hour), passed, touch, look };
             self.context.UpdateSubresource(&self.now, 0, None, &now as *const _ as *const c_void, 0, 0);
             let area = |size: (u32, u32)| self.context.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
             let (newest, calm) = self.turn.get();
@@ -221,11 +235,11 @@ impl Painter {
     }
 
     fn touched(&self, size: (u32, u32), time: f32, hour: f32, touch: Touch) -> Result<Vec<u8>> {
-        self.pulled(size, time, hour, &[touch])
+        self.pulled(size, time, hour, &[touch], [1.0, 0.0, 0.0, 0.0])
     }
 
     /// The picture after all of these, one every thirtieth of a second.
-    fn pulled(&self, size: (u32, u32), time: f32, hour: f32, touches: &[Touch]) -> Result<Vec<u8>> {
+    fn pulled(&self, size: (u32, u32), time: f32, hour: f32, touches: &[Touch], look: [f32; 4]) -> Result<Vec<u8>> {
         let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
         let readable = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
         let (mut canvas, mut copy) = (None, None);
@@ -234,7 +248,7 @@ impl Painter {
             self.device.CreateTexture2D(&readable, None, Some(&mut copy))?;
             let (canvas, copy) = (canvas.unwrap(), copy.unwrap());
             for touch in touches {
-                self.paint(&canvas, size, time, hour, (*touch, 1.0 / 30.0))?;
+                self.paint(&canvas, size, time, hour, (*touch, 1.0 / 30.0), look)?;
             }
             self.context.CopyResource(&copy, &canvas);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
@@ -384,6 +398,8 @@ pub const SOUND: u32 = WM_APP;
 pub const HOLD: u32 = WM_APP + 1;
 /// Fade away and end.
 pub const LEAVE: u32 = WM_APP + 2;
+/// A new number from `look_of`.
+pub const LOOK: u32 = WM_APP + 3;
 static LEAVING: AtomicBool = AtomicBool::new(false);
 /// How long one wallpaper takes to become another.
 const FADE: f32 = 0.9;
@@ -393,8 +409,8 @@ pub fn loudness(state: &crate::logic::State) -> usize {
     state.sound as usize | (!state.no_effects as usize) << 1 | state.volume << 2
 }
 
-pub fn start(scene: usize, sound: usize) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string(), &sound.to_string()]).spawn()
+pub fn start(scene: usize, sound: usize, look: usize) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string(), &sound.to_string(), &look.to_string()]).spawn()
 }
 
 fn is_desktop(window: HWND) -> bool {
@@ -423,10 +439,13 @@ pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
 // shortcut: the main screen only, start one for each screen when somebody asks for it
-pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
+pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
     unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if message == SOUND {
             sound::set(wparam.0);
+        }
+        if message == LOOK {
+            LOOK_NOW.store(wparam.0, Relaxed);
         }
         if message == HOLD {
             HELD.store(wparam.0 != 0, Relaxed);
@@ -461,9 +480,9 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
         arrive(20_000)?;
         const THERE: u32 = 6;
 
+        LOOK_NOW.store(look, Relaxed);
         sound::set(sound);
         sound::start(scene);
-        let began = Instant::now();
         let mut message = MSG::default();
         let (mut frame, mut hidden, mut busy) = (0u32, false, false);
         let (mut touch, mut last) = (Touch::default(), Instant::now());
@@ -476,6 +495,8 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
             }
         };
         let (mut seen, mut changed) = (0.0f32, Instant::now());
+        // Seconds of the scene, which go faster or slower than real ones.
+        let mut clock = 0.0f32;
         while IsWindow(Some(window)).as_bool() && screen() == size {
             if frame.is_multiple_of(15) || hidden {
                 hidden = covered();
@@ -487,7 +508,10 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
                 let passed = last.elapsed().as_secs_f32().min(0.1);
                 busy = touch.follow(size, passed);
                 last = Instant::now();
-                painter.paint(&chain.GetBuffer(0)?, pixels, began.elapsed().as_secs_f32() % 36000.0, hour, (touch, passed))?;
+                let look = LOOK_NOW.load(Relaxed);
+                clock = (clock + passed * SPEEDS[look % 3]) % 36000.0;
+                let look = [LIGHTS[look / 3 % 3], (look / 9 % 6) as f32 * std::f32::consts::TAU / 6.0, 0.0, 0.0];
+                painter.paint(&chain.GetBuffer(0)?, pixels, clock, hour, (touch, passed), look)?;
                 chain.Present(0, DXGI_PRESENT(0)).ok()?;
             }
             if frame == 0 {
@@ -567,6 +591,21 @@ mod tests {
         }
     }
 
+    /// Darker is darker, and a turn of the colours changes them but not the light much.
+    #[test]
+    fn the_user_turns_the_colours_and_the_light() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (painter, size) = (Painter::new(0).unwrap(), (320, 180));
+        let draw = |light: f32, turn: usize| painter.pulled(size, 60.0, 18.0, &[Touch::default()], [light, turn as f32 * std::f32::consts::TAU / 6.0, 0.0, 0.0]).unwrap();
+        let sum = |pixels: &[u8]| pixels.chunks(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
+        let (plain, dark, turned) = (draw(1.0, 0), draw(LIGHTS[0], 0), draw(1.0, 2));
+        assert!(sum(&dark) < sum(&plain) * 8 / 10, "darker");
+        assert!(plain != turned && sum(&turned).abs_diff(sum(&plain)) < sum(&plain) / 4, "other colours, about as light");
+        let mut both = plain.clone();
+        both.extend(turned);
+        save_png(&Gfx::new().unwrap().images, "glimt-bakgrund-vriden.png", size.0, size.1 * 2, &both).unwrap();
+    }
+
     /// In a thread where nothing has been prepared, as in a process of its own.
     #[test]
     fn a_still_is_written() {
@@ -642,12 +681,12 @@ mod tests {
             let small = (480, 270);
             let rest = painter.touched(small, 60.0, 18.0, without).unwrap();
             let still = painter.touched(size, 60.0, 18.0, without).unwrap();
-            let picture = painter.pulled(size, 60.0, 18.0, &path).unwrap();
+            let picture = painter.pulled(size, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap();
             save_png(&images, &format!("glimt-drag-{scene}.png"), size.0, size.1, &picture).unwrap();
             let changed = picture.chunks(4).zip(still.chunks(4)).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 12)).count();
             assert!(changed > 12_000, "{} is not pulled along: {changed}", SCENES[scene]);
             path = vec![without; 30 * 10];
-            assert!(painter.pulled(small, 60.0, 18.0, &path).unwrap() == rest, "{} comes to rest", SCENES[scene]);
+            assert!(painter.pulled(small, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap() == rest, "{} comes to rest", SCENES[scene]);
         }
         // Bubbles after a click far away from the shark: the upper left part of the picture.
         let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive, ..Default::default() }).unwrap();
