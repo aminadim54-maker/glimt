@@ -31,12 +31,14 @@ static WANTED: AtomicBool = AtomicBool::new(false);
 /// Glimt's main window, the message it wants, and the window of the live wallpaper.
 static MAIN: (AtomicIsize, AtomicU32) = (AtomicIsize::new(0), AtomicU32::new(0));
 static WALLPAPER: AtomicIsize = AtomicIsize::new(0);
-/// Which button is held on the empty desktop, see `Held`.
+/// Which button is held on the empty desktop.
 static HELD: AtomicU8 = AtomicU8::new(NONE);
 const NONE: u8 = 0;
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const MARKING: u8 = 3;
+/// The buttons whose release Windows must not see, because it has not seen them go down, or has seen them go up already.
+static OWED: AtomicU8 = AtomicU8::new(0);
 /// Where the right button went down.
 static START: Mutex<POINT> = Mutex::new(POINT { x: 0, y: 0 });
 /// A move that Glimt has not looked at yet.
@@ -118,7 +120,7 @@ fn watch() {
         let mut message = MSG::default();
         // Stopped before it could be told: then `WANTED` says so.
         while WANTED.load(Relaxed) && GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if message.message == WM_TIMER && HELD.load(Relaxed) == NONE && let Ok(new) = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0) {
+            if message.message == WM_TIMER && let Ok(new) = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0) {
                 if let Ok(old) = std::mem::replace(&mut hook, Ok(new)) {
                     _ = UnhookWindowsHookEx(old);
                 }
@@ -168,57 +170,64 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 /// Whether Windows should never hear about this.
 fn answer(message: u32, at: POINT) -> bool {
-    match (message, HELD.load(Relaxed)) {
-        (WM_MOUSEMOVE, RIGHT | MARKING) => {
-            let from = start();
-            if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 {
-                HELD.store(MARKING, Relaxed);
-            }
-            if HELD.load(Relaxed) == MARKING && !MOVED.swap(true, Relaxed) {
-                tell(MARK);
-            }
-            false
-        }
-        (WM_MOUSEMOVE, _) => {
-            look_soon(at);
-            false
-        }
-        // Windows gets an ordinary click, which gives the desktop the keyboard, lets go of marked icons and closes menus.
-        // What follows while the button stays down belongs to the wallpaper.
-        (WM_LBUTTONDOWN, NONE) => {
-            if WALLPAPER.load(Relaxed) != 0 && on_main_screen(at) && is_empty(at) && click(&[MOUSEEVENTF_LEFTUP]) {
-                HELD.store(LEFT, Relaxed);
-                hold_wallpaper(true);
+    match message {
+        WM_MOUSEMOVE => {
+            if matches!(HELD.load(Relaxed), RIGHT | MARKING) {
+                let from = start();
+                if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 {
+                    HELD.store(MARKING, Relaxed);
+                }
+                if HELD.load(Relaxed) == MARKING && !MOVED.swap(true, Relaxed) {
+                    tell(MARK);
+                }
+            } else {
+                look_soon(at);
             }
             false
         }
-        (WM_LBUTTONUP, LEFT) => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            let button = if message == WM_LBUTTONDOWN { LEFT } else { RIGHT };
+            // Whatever was held is over: either the other button is down too, or Windows never told that it was let go.
+            OWED.fetch_and(!button, Relaxed);
             let_go();
-            true
-        }
-        (WM_RBUTTONDOWN, NONE) => {
-            if !is_empty(at) || !click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]) {
+            let taken = is_empty(at) && if button == LEFT {
+                // Windows gets an ordinary click, which gives the desktop the keyboard, lets go of marked icons and closes menus.
+                // What follows while the button stays down belongs to the wallpaper.
+                WALLPAPER.load(Relaxed) != 0 && on_main_screen(at) && click(&[MOUSEEVENTF_LEFTUP])
+            } else {
+                click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP])
+            };
+            if !taken {
                 return false;
             }
             *START.lock().unwrap() = at;
             MOVED.store(false, Relaxed);
-            HELD.store(RIGHT, Relaxed);
-            true
-        }
-        (WM_RBUTTONUP, RIGHT | MARKING) => {
-            if let_go() == RIGHT {
-                tell(MENU);
+            OWED.fetch_or(button, Relaxed);
+            HELD.store(button, Relaxed);
+            if button == LEFT {
+                hold_wallpaper(true);
             }
-            true
+            button == RIGHT
         }
-        // The other button, while one is held already.
-        (WM_LBUTTONDOWN | WM_LBUTTONUP, RIGHT | MARKING) => true,
-        (WM_RBUTTONDOWN | WM_RBUTTONUP, LEFT) => true,
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            let button = if message == WM_LBUTTONUP { LEFT } else { RIGHT };
+            let held = HELD.load(Relaxed);
+            if held == button || held == MARKING && button == RIGHT {
+                let_go();
+                if held == RIGHT {
+                    tell(MENU);
+                }
+            }
+            OWED.fetch_and(!button, Relaxed) & button != 0
+        }
         _ => false,
     }
 }
 
 fn click(parts: &[MOUSE_EVENT_FLAGS]) -> bool {
+    if cfg!(test) {
+        return true;
+    }
     let parts: Vec<INPUT> = parts.iter().map(|part| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: *part, dwExtraInfo: OWN, ..Default::default() } } }).collect();
     unsafe { SendInput(&parts, size_of::<INPUT>() as i32) == parts.len() as u32 }
 }
@@ -243,6 +252,9 @@ fn is_desktop(at: POINT) -> bool {
 
 /// The desktop is there, with no icon on it, and nothing else waits for this click.
 fn is_empty(at: POINT) -> bool {
+    if cfg!(test) {
+        return at.x < 100;
+    }
     unsafe {
         if !is_desktop(at) || GetSystemMetrics(SM_SWAPBUTTON) != 0 {
             return false;
@@ -364,6 +376,29 @@ mod tests {
         assert_eq!(icon, RECT { left: 6, top: 10, right: 82, bottom: 110 });
         assert!(touches(&icon, &RECT { left: 80, top: 100, right: 300, bottom: 300 }));
         assert!(!touches(&icon, &RECT { left: 82, top: 0, right: 300, bottom: 300 }));
+    }
+
+    /// Whatever gets lost on the way, other programs get both halves of every click.
+    #[test]
+    fn no_click_is_ever_stolen() {
+        const LOST: u32 = 0;
+        let (desktop, program) = (POINT { x: 50, y: 50 }, POINT { x: 900, y: 50 });
+        WALLPAPER.store(1, Relaxed);
+        // Left: Windows sees the press, and not the release, which it has had already.
+        assert!(!answer(WM_LBUTTONDOWN, desktop) && HELD.load(Relaxed) == LEFT && answer(WM_LBUTTONUP, desktop) && HELD.load(Relaxed) == NONE);
+        // Right: neither of them. Pulled, it marks.
+        assert!(answer(WM_RBUTTONDOWN, desktop) && !answer(WM_MOUSEMOVE, program) && marking() && answer(WM_RBUTTONUP, program) && !marking());
+        for before in [
+            &[WM_LBUTTONDOWN, LOST][..], &[WM_RBUTTONDOWN, LOST], &[WM_RBUTTONDOWN, WM_MOUSEMOVE, LOST], &[WM_LBUTTONDOWN, WM_RBUTTONDOWN, LOST],
+            &[WM_RBUTTONDOWN, WM_LBUTTONDOWN, LOST], &[WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_LBUTTONUP, LOST], &[WM_RBUTTONDOWN, WM_LBUTTONDOWN, WM_RBUTTONUP, LOST],
+        ] {
+            for (down, up) in [(WM_LBUTTONDOWN, WM_LBUTTONUP), (WM_RBUTTONDOWN, WM_RBUTTONUP)] {
+                before.iter().for_each(|message| _ = answer(*message, desktop));
+                assert!(!answer(down, program) && HELD.load(Relaxed) == NONE, "{before:?} then {down:#x}");
+                assert!(!answer(WM_MOUSEMOVE, desktop) && !answer(up, program), "{before:?} then {up:#x}");
+                OWED.store(0, Relaxed);
+            }
+        }
     }
 
     /// Only looks: where Explorer says that the icons are.
