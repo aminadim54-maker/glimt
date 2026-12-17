@@ -38,9 +38,15 @@ pub fn start(window: HWND, message: u32, shared: Shared, launches: Vec<String>) 
 }
 
 pub fn check(launch: &str) -> Verdict {
-    // An app from the Microsoft Store, which Windows checked when it was installed.
-    if let Some(id) = launch.strip_prefix(r"shell:AppsFolder\") && id.contains('!') && !id.contains('\\') {
-        return Verdict::Trusted;
+    // A program as Start knows it: by its file, by its file in a known folder, or by a name that Windows itself keeps.
+    if let Some(id) = launch.strip_prefix(r"shell:AppsFolder\") {
+        return match start_file(launch) {
+            Some(file) => check(&file),
+            None if id.starts_with('{') => Verdict::Unknown("Filen finns inte längre."),
+            None if id.contains('\\') => Verdict::Dangerous("Det är inte ett vanligt program utan till exempel ett skript."),
+            // A Store app, which Windows checked when it was installed, or a name that a program's installer gave its shortcut in Start.
+            None => Verdict::Trusted,
+        };
     }
     let program = if launch.to_lowercase().ends_with(".lnk") {
         match shell::shortcut_target(launch) {
@@ -69,6 +75,25 @@ pub fn check(launch: &str) -> Verdict {
         TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN => scan(&program),
         _ => Verdict::Dangerous("Signaturen är ogiltig. Filen kan ha ändrats av någon annan än utgivaren."),
     }
+}
+
+/// The file behind a program as Start knows it: by its file, or by its file in a known folder such as Program Files.
+pub fn start_file(launch: &str) -> Option<String> {
+    let id = launch.strip_prefix(r"shell:AppsFolder\")?;
+    if id.contains(":\\") {
+        return Some(id.into());
+    }
+    let (folder, rest) = id.split_once('\\').filter(|f| f.0.starts_with('{'))?;
+    Some(format!(r"{}\{rest}", known_folder(folder)?))
+}
+
+/// The path of a known folder such as Program Files, from its GUID in braces.
+fn known_folder(guid: &str) -> Option<String> {
+    let id = windows::core::GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
+    let path = unsafe { windows::Win32::UI::Shell::SHGetKnownFolderPath(&id, windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG(0), None) }.ok()?;
+    let text = unsafe { path.to_string() }.ok();
+    unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const c_void)) };
+    text
 }
 
 /// Windows keeps the signatures of its own programs in a separate list, but only an administrator can put anything here.
@@ -132,6 +157,15 @@ mod tests {
         assert_eq!(check(r"C:\Windows\System32\cmd.exe"), Verdict::Trusted);
         assert!(matches!(check(r"\\server\share\a.exe"), Verdict::Dangerous(_)));
         assert!(matches!(check(r"C:\Temp\a.vbs"), Verdict::Dangerous(_)));
+        // As Start knows programs.
+        assert_eq!(check(r"shell:AppsFolder\C:\Windows\explorer.exe"), Verdict::Trusted);
+        assert_eq!(check(r"shell:AppsFolder\{F38BF404-1D43-42F2-9305-67DE0B28FC23}\explorer.exe"), Verdict::Trusted);
+        assert_eq!(check(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), Verdict::Trusted);
+        assert!(matches!(check(r"shell:AppsFolder\C:\Temp\a.vbs"), Verdict::Dangerous(_)));
+        assert!(matches!(check(r"shell:AppsFolder\a\b"), Verdict::Dangerous(_)));
+        assert!(matches!(check(r"shell:AppsFolder\{00000000-0000-0000-0000-000000000000}\a.exe"), Verdict::Unknown(_)));
+        assert_eq!(start_file(r"shell:AppsFolder\{F38BF404-1D43-42F2-9305-67DE0B28FC23}\regedit.exe").map(|f| f.to_lowercase()), Some(r"c:\windows\regedit.exe".into()));
+        assert!(!crate::sys::display_name(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").contains('!'), "the name Start shows");
         assert!(!protected(r"C:\Windows\Temp\a.exe") && !protected(r"C:\Windows\System32\Tasks\a.exe"), "anyone can write there");
 
         let copy = std::env::temp_dir().join(format!("glimt-trust-{}.exe", std::process::id()));

@@ -703,6 +703,17 @@ pub fn pose(play: usize, round: bool, lift: f32, swing: f32) -> Pose {
     }
 }
 
+/// Whether a window of `program` belongs to the item for `own`. An app from the Store is started by its name in Windows, and runs from its folder in WindowsApps, whose name begins with the same.
+fn same_program(own: &str, program: &str) -> bool {
+    if own.eq_ignore_ascii_case(program) {
+        return true;
+    }
+    let Some(family) = own.strip_prefix(r"shell:AppsFolder\").and_then(|id| id.split_once('!')).map(|f| f.0.to_lowercase()) else { return false };
+    let Some((name, publisher)) = family.rsplit_once('_') else { return false };
+    let program = program.to_lowercase();
+    program.contains(&format!(r"\windowsapps\{name}_")) && program.contains(&format!("__{publisher}\\"))
+}
+
 /// Starts the swing of an icon that the pointer has just come to.
 pub fn kick(play: usize, swing: &mut Spring) {
     match play {
@@ -876,26 +887,26 @@ impl App {
     fn item(&self, g: &Gfx, scale: f32, launch: String, pinned: bool) -> Item {
         let shortcut = launch.to_lowercase().ends_with(".lnk");
         // The shortcut to File Explorer points to a place instead of a program.
-        let program = if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { launch.clone() };
+        let program = if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
         let name = if shortcut { std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { sys::display_name(&launch) };
         let picture = |size: f32| {
             let picture = self.icon_picture(g, &launch, (size * scale).round())?;
             g.bitmap(&if self.state.deep { g.deep(&picture).unwrap_or(picture) } else { picture }).ok()
         };
-        Item { icon: picture(ICON), big: picture(if self.state.play == 3 { RISEN } else { LIFTED }), launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() }
+        Item { icon: picture(ICON), big: picture(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }), launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() }
     }
 
     /// Returns true if the dock looks different.
     pub fn set_windows(&mut self, g: &Gfx, scale: f32, windows: &[(HWND, String)], front: HWND) -> bool {
         let mut changed = std::mem::replace(&mut self.front, front) != front;
         for (_, program) in windows {
-            if !self.items.iter().any(|i| i.program.eq_ignore_ascii_case(program)) {
+            if !self.items.iter().any(|i| same_program(&i.program, program)) {
                 let item = self.item(g, scale, program.clone(), false);
                 self.items.push(item);
             }
         }
         for item in &mut self.items {
-            let open: Vec<HWND> = windows.iter().filter(|(_, p)| p.eq_ignore_ascii_case(&item.program)).map(|w| w.0).collect();
+            let open: Vec<HWND> = windows.iter().filter(|(_, p)| same_program(&item.program, p)).map(|w| w.0).collect();
             changed |= open.len() != item.windows.len();
             item.windows = open;
         }
@@ -3665,6 +3676,15 @@ mod tests {
             let (w, h) = app.size(Kind::Search);
             g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Search), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
         }
+    }
+
+    #[test]
+    fn store_apps_are_known_by_their_folder() {
+        let spotify = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+        assert!(same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2.3.0_x64__zpdnekdrzrea0\Spotify.exe"));
+        assert!(!same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusicBeta_1.0.0.0_x64__zpdnekdrzrea0\Spotify.exe"));
+        assert!(!same_program(spotify, r"C:\Program Files\Spotify\Spotify.exe"));
+        assert!(same_program(r"C:\A\b.exe", r"c:\a\B.EXE") && !same_program(r"shell:AppsFolder\Microsoft.Windows.Explorer", r"C:\Windows\explorer.exe"));
     }
 
     /// Every way to move lies still at rest, the old ones as before, and the new ones move.

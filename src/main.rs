@@ -3274,7 +3274,10 @@ impl Glimt {
                 (Kind::Menu, _) => {
                     let ((x, y), top) = (self.menu_at, (view::TOP * self.scale) as i32);
                     let y = if y + h - top > area.bottom { y - h + shadow } else { y - top };
-                    ((x - shadow).clamp(area.left, (area.right - w).max(area.left)), y.max(area.top))
+                    let (x, y) = ((x - shadow).clamp(area.left, (area.right - w).max(area.left)), y.max(area.top));
+                    // The dock lies above every other window, so a menu that reaches under it goes beside it.
+                    let (dx, dy) = logic::beside_dock([x + shadow, y + top, x + w - shadow, y + h - shadow], [dock_left, dock_top, dock_left + dock_wide, dock_top + dock_high], edge);
+                    (x + dx, y + dy)
                 }
                 // Kept on screen, because the screen may have become smaller since.
                 (_, Some((x, y))) => (x.min(area.right - w).max(area.left), y.min(area.bottom - h).max(area.top)),

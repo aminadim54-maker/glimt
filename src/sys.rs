@@ -214,7 +214,15 @@ pub fn display_name(path: &str) -> String {
             name
         })
     };
-    described.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned())
+    // A program as Start knows it has the name that Start shows.
+    let shown = || unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path), None::<&IBindCtx>).and_then(|item| item.GetDisplayName(SIGDN_NORMALDISPLAY)).ok().map(|text| {
+            let name = text.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(text.0 as *const c_void));
+            name
+        })
+    };
+    described.filter(|name| !name.trim().is_empty()).or_else(|| path.starts_with("shell:").then(shown).flatten()).unwrap_or_else(|| Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned())
 }
 
 // shortcut: Store apps have no .lnk file here, read the shell's AppsFolder if they are wanted

@@ -36,6 +36,18 @@ pub fn colour(i: usize) -> Option<Rgb> {
     COLOURS.iter().chain(&MORE).nth(i.checked_sub(1)?).copied()
 }
 
+/// How far a menu (left, top, right and bottom of what shows of it) has to move to come out from under the dock, towards the middle of the screen from the `edge` of the dock.
+pub fn beside_dock(menu: [i32; 4], dock: [i32; 4], edge: usize) -> (i32, i32) {
+    let under = menu[0] < dock[2] && dock[0] < menu[2] && menu[1] < dock[3] && dock[1] < menu[3];
+    match edge {
+        _ if !under => (0, 0),
+        0 => (0, dock[1] - menu[3]),
+        1 => (0, dock[3] - menu[1]),
+        2 => (dock[2] - menu[0], 0),
+        _ => (dock[0] - menu[2], 0),
+    }
+}
+
 /// How fast everything moves, see `State::pace`.
 pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
 /// The size of the panels, see `State::panels`.
@@ -794,6 +806,13 @@ mod tests {
         let changed = State::parse(&State { pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
+        // A menu opened from the dock at the bottom: its last row reached under the dock.
+        let (menu, dock) = ([1500, 700, 1750, 1010], [0, 960, 1920, 1080]);
+        assert_eq!(beside_dock(menu, dock, 0), (0, -50));
+        assert_eq!(beside_dock([1500, 400, 1750, 700], dock, 0), (0, 0), "clear of it");
+        assert_eq!(beside_dock([40, 300, 290, 600], [0, 0, 90, 1080], 2), (50, 0));
+        assert_eq!(beside_dock([1800, 300, 2050, 600], [1830, 0, 1920, 1080], 3), (-220, 0));
+        assert_eq!(beside_dock([500, 30, 750, 330], [0, 0, 1920, 70], 1), (0, 40));
     }
 
     #[test]

@@ -915,6 +915,10 @@ mod tests {
             let names: Vec<&str> = all.iter().filter(|p| p.0 == group).map(|p| p.1.as_str()).collect();
             println!("{} ({}): {}", crate::logic::GROUPS[group], names.len(), names.join(", "));
         }
+        let store: Vec<String> = all_programs().unwrap().into_iter().map(|p| p.1).filter(|t| t.starts_with("shell:")).collect();
+        for target in store.iter().filter(|t| t.matches('\\').count() > 1) {
+            println!("{target}: {:?}", crate::trust::check(target));
+        }
     }
 
     /// Opens Notepad for a moment, to see that Explorer started it.
