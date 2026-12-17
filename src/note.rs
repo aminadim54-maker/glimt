@@ -196,7 +196,7 @@ pub fn open(path: &Path, home: bool, corner: Option<(i32, i32)>, size: Option<(i
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         // Both are harmless the second time.
         LoadLibraryExW(w!("Msftedit.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtNote"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtNote"), hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         // The frame is there for the sake of Windows, which then handles resizing, snapping and the opening animation. It is never seen.
         // Without the maximise box Windows does not blow the note up when it is moved to an edge or clicked twice.
         let style = WS_OVERLAPPEDWINDOW & !WS_MINIMIZEBOX & !WS_MAXIMIZEBOX | WS_CLIPCHILDREN;

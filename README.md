@@ -1,3 +1,5 @@
+<img src="visa/icon.png" width="140" alt="The icon of Glimt, a smiling blue shark">
+
 # Glimt
 
 A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar with a dock, an island and glass widgets that follow the light of the day.

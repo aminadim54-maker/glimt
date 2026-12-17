@@ -443,7 +443,7 @@ fn main() -> Result<()> {
 fn build(state: State, folder: PathBuf) -> Result<Glimt> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("Glimt"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("Glimt"), hIcon: LoadIconW(Some(instance), windows::core::PCWSTR(1 as _)).unwrap_or_default(), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&class);
         let mut surfaces = vec![];
         for kind in Kind::ALL {
