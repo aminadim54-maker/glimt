@@ -31,7 +31,12 @@ pub const COLOURS: [Rgb; 6] = [[0.62, 0.91, 0.82], [0.55, 0.76, 1.0], [0.79, 0.6
 /// More colours, in the advanced settings. In `State::colour` they come after `COLOURS`.
 pub const MORE: [Rgb; 12] = [[1.0, 0.55, 0.55], [1.0, 0.70, 0.45], [1.0, 0.90, 0.45], [0.80, 0.95, 0.45], [0.55, 0.92, 0.55], [0.45, 0.90, 0.75], [0.45, 0.88, 0.95], [0.50, 0.70, 1.0], [0.62, 0.60, 1.0], [0.75, 0.55, 1.0], [0.95, 0.55, 0.95], [1.0, 0.55, 0.75]];
 
-/// The colour chosen in `State::colour`, or none to follow the light of the day.
+/// The colour of Glimt itself, for the styles that have none of their own.
+pub const WHITE: Rgb = [0.94, 0.955, 0.985];
+/// The place in `State::colour` of the light of the day, after all the others.
+pub const DAYLIGHT: usize = COLOURS.len() + MORE.len() + 1;
+
+/// The colour chosen in `State::colour`, or none to leave it to the style of the dock or the light of the day.
 pub fn colour(i: usize) -> Option<Rgb> {
     COLOURS.iter().chain(&MORE).nth(i.checked_sub(1)?).copied()
 }
@@ -65,6 +70,15 @@ pub fn picture_colours(pixels: &[u8]) -> (Rgb, Rgb) {
     (mean, accent.map(|a| a / weight))
 }
 
+/// The middle one of many colours, so that a few words or pictures among them change nothing. `pixels` are blue, green, red and alpha.
+pub fn middle_colour(pixels: &[u8]) -> Rgb {
+    [2, 1, 0].map(|part| {
+        let mut all: Vec<u8> = pixels.iter().skip(part).step_by(4).copied().collect();
+        all.sort_unstable();
+        all.get(all.len() / 2).map_or(0.0, |v| *v as f32 / 255.0)
+    })
+}
+
 /// How far apart two colours are in their kind, whatever their light.
 pub fn colour_distance(a: Rgb, b: Rgb) -> f32 {
     let bright = |c: Rgb| c.map(|v| v / c[0].max(c[1]).max(c[2]).max(0.02));
@@ -93,8 +107,6 @@ pub fn night_warmth(night: usize, strength: usize, hour: f32) -> f32 {
 pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
 /// The size of the panels, see `State::panels`.
 pub const PANEL_SIZES: [f32; 3] = [0.9, 1.0, 1.1];
-/// How round the corners of the panels are, see `State::corners`.
-pub const CORNERS: [f32; 3] = [8.0, 20.0, 30.0];
 /// How many ways an icon can move, see `State::play`.
 pub const PLAYS: usize = 9;
 /// How many things a click in the dock can do, see `State::tap`.
@@ -137,31 +149,6 @@ pub fn days_until(year: u16, month: u16, day: u16, to_month: u16, to_day: u16) -
 pub fn moon_phase(year: u16, month: u16, day: u16, hour: f32) -> f32 {
     let days: f32 = (2000..year).map(|y| day_of_year(y, 12, 31) as f32).sum::<f32>() + day_of_year(year, month, day) as f32 - 1.0 + hour / 24.0;
     ((days - 5.76) / 29.530_59).rem_euclid(1.0) // a new moon on the 6th of January 2000 at 18:14
-}
-
-// ---------- groups in Start ----------
-
-pub const GROUPS: [&str; 9] = ["Alla", "Spel", "Internet", "Kreativt", "Kontor", "Kod", "Media", "Verktyg", "Övrigt"];
-
-/// Words in the name or the folders of a program that tell its group, in the order of `GROUPS` from 1. Earlier groups win.
-const GROUP_WORDS: [&[&str]; 7] = [
-    &["steam", "riot", "epic games", "roblox", "faceit", "valorant", "league of legends", "minecraft", "game", "games", "spel", "xbox", "ubisoft", "ea app", "battle net", "gog", "fishstrap", "medal", "rockstar", "counter strike", "fortnite", "bloxstrap", "spacewar", "mixed reality"],
-    &["chrome", "edge", "firefox", "brave", "opera", "nightly", "browser", "discord", "teams", "slack", "telegram", "whatsapp", "zoom", "skype", "outlook", "mail", "e post", "onedrive", "dropbox", "signal", "messenger", "thunderbird", "news", "weather", "maps", "phone link", "proton", "vpn"],
-    &["photoshop", "illustrator", "premiere", "after effects", "blender", "figma", "gimp", "krita", "paint", "canva", "davinci", "obs", "comfy", "capcut", "audacity", "fl studio", "ableton", "voicemod", "inkscape", "lightroom", "clip studio", "clipchamp", "whiteboard", "sound recorder", "journal"],
-    &["word", "excel", "powerpoint", "onenote", "publisher", "office", "notion", "obsidian", "acrobat", "pdf", "sticky notes", "libreoffice", "kalender", "calendar", "to do", "claude", "chatgpt", "copilot", "power automate"],
-    &["visual studio", "vs", "vs code", "git", "github", "python", "node", "cmake", "powershell", "terminal", "windows kits", "rust", "android studio", "jetbrains", "intellij", "pycharm", "docker", "wsl", "unity", "unreal", "godot", "sql", "postman", "cursor", "codex", "blend", "sdk", "software development kit", "uwp", "desktop apps", "app cert kit", "application verifier", "gpuview", "performance analyzer", "performance recorder", "dev home", "debuggable", "odbc"],
-    &["spotify", "itunes", "vlc", "media player", "netflix", "photos", "foton", "music", "musik", "movies", "filmer", "tidal", "youtube", "plex", "apple tv", "kamera", "camera"],
-    &["settings", "inst\u{e4}llningar", "control panel", "kontrollpanelen", "task manager", "aktivitetshanteraren", "explorer", "utforskaren", "notepad", "anteckningar", "calculator", "kalkylator", "nvidia", "logi", "nahimic", "winrar", "7 zip", "maintenance", "system tools", "administrative tools", "accessibility", "accessories", "snipping", "sk\u{e4}rmklipp", "defender", "security", "s\u{e4}kerhet", "command prompt", "kommandotolken", "registry", "macro", "update", "clock", "klocka", "3utools", "glimt", "tools", "management", "monitor", "services", "system", "disk", "drive", "drives", "event viewer", "magnifier", "narrator", "keyboard", "run", "recovery", "backup", "diagnostic", "task scheduler", "steps recorder", "character map", "quick assist", "realtek", "lenovo", "logitech", "g hub", "wireless display", "voice access", "live captions", "iscsi", "component services", "feedback hub", "get help", "get started", "store", "family", "what is new", "rar"],
-];
-
-/// The group of a program in `GROUPS`, from its name and what it opens.
-pub fn group_of(name: &str, target: &str) -> usize {
-    // Only the folders after the Start menu, the rest of the path is the same for all.
-    let folders = target.to_lowercase().replace('\\', "/");
-    let folders = folders.split("/programs/").nth(1).unwrap_or(if target.contains(':') { "" } else { &folders });
-    let words: String = format!("{name} {folders}").to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
-    let words = format!(" {} ", words.split_whitespace().collect::<Vec<_>>().join(" "));
-    GROUP_WORDS.iter().position(|list| list.iter().any(|word| words.contains(&format!(" {word} ")) || word.len() > 6 && words.contains(&format!(" {word}")))).map_or(GROUPS.len() - 1, |i| i + 1)
 }
 
 // ---------- Ljusspåret ----------
@@ -246,6 +233,29 @@ pub fn rank(name: &str, query: &str) -> Option<usize> {
         Some(1)
     } else {
         name.contains(&query).then_some(2)
+    }
+}
+
+/// The letter that a program stands under in Start, and where that comes: first # for all that is no letter, then A to Z, then Å, Ä and Ö.
+pub fn letter_of(name: &str) -> (u32, char) {
+    let first = name.trim_start().chars().next().and_then(|c| c.to_uppercase().next()).unwrap_or('#');
+    let letter = match first {
+        'Á' | 'À' | 'Â' | 'Ã' => 'A',
+        'É' | 'È' | 'Ê' | 'Ë' => 'E',
+        'Í' | 'Ì' | 'Î' | 'Ï' => 'I',
+        'Ó' | 'Ò' | 'Ô' | 'Õ' => 'O',
+        'Ú' | 'Ù' | 'Û' | 'Ü' => 'U',
+        'Ñ' => 'N',
+        'Ç' => 'C',
+        other => other,
+    };
+    match letter {
+        'Å' => (100, letter),
+        'Ä' => (101, letter),
+        'Ö' => (102, letter),
+        'A'..='Z' => (letter as u32, letter),
+        other if other.is_alphabetic() => (1000 + other as u32, other),
+        _ => (0, '#'),
     }
 }
 
@@ -380,15 +390,13 @@ pub struct State {
     pub plain_windows: bool,
     /// Name of the moving wallpaper, empty for none.
     pub wallpaper: String,
-    /// 0 follows the light of the day, the others are places in `COLOURS`, counted from 1.
+    /// 0 is the colour of the dock style, or white. The others are places in `COLOURS` and `MORE`, counted from 1, and then `DAYLIGHT`.
     pub colour: usize,
     /// 0 to 2, with the usual look in the middle.
     pub glass: usize,
     pub dock: usize,
     /// Where the dock is, see `edge` and `along`. The numbers are in the order in which the places were added.
     pub place: usize,
-    /// The dock has no glass or sheet of its own.
-    pub no_sheet: bool,
     /// No tiles behind the icons.
     pub no_tiles: bool,
     /// Nothing behind the icon under the pointer.
@@ -403,7 +411,7 @@ pub struct State {
     pub plain_desktop: bool,
     pub still: bool,
     pub no_field: bool,
-    /// The dock stays in full screen too, as a bar from edge to edge.
+    /// The dock stays in full screen too.
     pub full_dock: bool,
     /// A square behind what the pointer is at in the dock, instead of a circle.
     pub square: bool,
@@ -417,14 +425,14 @@ pub struct State {
     pub opening: usize,
     /// What a click in the dock does, see `view::TAP_NAMES`.
     pub tap: usize,
-    /// A lying dock from one end of the screen to the other: 0 no, 1 with the apps at the left, 2 with them in the middle.
+    /// 0 for a dock that floats, or a lying one from one end of the screen to the other like the taskbar of Windows: 1 with the apps at the left, 2 with them in the middle.
     pub wide: usize,
     /// Night light: off, in the evening or always, and how strong, see `night_warmth`.
     pub night: usize,
     pub night_strength: usize,
     /// The size of Start, the settings and the other panels: smaller, normal or larger.
     pub panels: usize,
-    /// The corners of the panels: sharp, soft or round.
+    /// The corners of the panels: right angles, those of the style, or rounder.
     pub corners: usize,
     /// Start, the settings and the other panels wear the style of the dock.
     pub style_all: bool,
@@ -444,8 +452,6 @@ pub struct State {
     pub mine: String,
     /// Desktops that the user has saved: name and `worn`.
     pub presets: Vec<(String, String)>,
-    /// Order of all the programs in Start: 0 by name, 1 the latest first, 2 the most used first.
-    pub sort: usize,
     /// When each program was last in front, in seconds since 1601 as Windows counts, and how many times. By name, or by its address in Start.
     pub used: BTreeMap<String, (u64, u32)>,
     /// The live wallpaper can be heard while the desktop is in focus.
@@ -470,7 +476,7 @@ pub struct State {
     /// Notifications are not shown in the island.
     pub no_news: bool,
     pub no_work: bool,
-    /// The dock keeps a strip of the screen for itself instead of moving aside for windows.
+    /// The dock keeps a strip of the screen for itself, like the taskbar of Windows, instead of moving aside for windows.
     pub keep_dock: bool,
     /// The dock only shows itself to the pointer at the bottom of the screen.
     pub hide_dock: bool,
@@ -492,12 +498,14 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: false, match_style: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
     pub fn parse(text: &str) -> Self {
         let mut state = State::new();
+        // What earlier versions wrote in another way: whether the dock stayed, a dock without a sheet, and one from edge to edge.
+        let (mut kept, mut no_sheet, mut bar, mut wide) = (None, false, None, 0);
         for line in text.lines() {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
@@ -514,13 +522,13 @@ impl State {
                 "paused" => state.paused = true,
                 "windows_taskbar" => state.windows_taskbar = true,
                 "plain_windows" => state.plain_windows = true,
-                "wallpaper" => state.wallpaper = rest.into(),
-                "colour" => state.colour = rest.parse().ok().filter(|n| *n <= COLOURS.len() + MORE.len()).unwrap_or(0),
+                "wallpaper" => state.wallpaper = crate::wallpaper::still_here(rest).into(),
+                "colour" => state.colour = rest.parse().ok().filter(|n| *n <= DAYLIGHT).unwrap_or(0),
                 "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "still" => state.still = true,
                 "place" => state.place = rest.parse().ok().filter(|n| *n < PLACES.len()).unwrap_or(0),
-                "no_sheet" => state.no_sheet = true,
+                "no_sheet" => no_sheet = true,
                 "no_tiles" => state.no_tiles = true,
                 "no_hover" => state.no_hover = true,
                 "locked" => _ = state.locked.insert(rest.into()),
@@ -530,9 +538,8 @@ impl State {
                 "no_field" => state.no_field = true,
                 "full_dock" => state.full_dock = true,
                 "language" => state.language = crate::lang::LANGUAGES.iter().position(|l| l.0 == rest).unwrap_or(0),
-                "look" => state.look = crate::look::LOOKS.iter().position(|l| l.name == rest).unwrap_or(0),
+                "look" => state.look = crate::look::named(rest).unwrap_or(0),
                 "sound" => state.sound = true,
-                "sort" => state.sort = rest.parse().unwrap_or(0).min(2),
                 "used" => {
                     let mut words = rest.splitn(3, ' ');
                     if let (Some(Ok(time)), Some(Ok(times)), Some(name)) = (words.next().map(str::parse), words.next().map(str::parse), words.next()) {
@@ -543,12 +550,13 @@ impl State {
                 "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "opening" => state.opening = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
-                "wide" => state.wide = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
+                "wide" => wide = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
+                "bar" => bar = rest.parse().ok().filter(|n| *n <= 2),
                 "night" => state.night = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "night_strength" => state.night_strength = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
-                "style_all" => state.style_all = true,
+                "plain_panels" => state.style_all = false,
                 "match_style" => state.match_style = true,
                 "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
@@ -588,7 +596,8 @@ impl State {
                 "no_game_island" => state.no_game_island = true,
                 "no_news" => state.no_news = true,
                 "no_work" => state.no_work = true,
-                "keep_dock" => state.keep_dock = true,
+                "keep_dock" => kept = Some(true),
+                "auto_dock" => kept = Some(false),
                 "hide_dock" => state.hide_dock = true,
                 "no_apps" => state.no_apps = true,
                 "no_desktop_icons" => state.no_desktop_icons = true,
@@ -615,6 +624,12 @@ impl State {
                 _ => {}
             }
         }
+        state.keep_dock = kept.unwrap_or(!state.hide_dock);
+        // A dock that always stayed used to get a bar from edge to edge behind it.
+        state.wide = bar.unwrap_or(if kept == Some(true) && wide == 0 { 2 } else { wide });
+        if no_sheet && crate::look::LOOKS[state.look].parts != crate::look::Parts::Loose {
+            state.look = crate::look::BARE;
+        }
         let known = state.trail.apps.len() as u16;
         state.trail.minutes.iter_mut().filter(|m| **m > known).for_each(|m| *m = 0);
         state
@@ -628,6 +643,15 @@ impl State {
     /// Where along the bottom or the top: 0 to the left, 1 in the middle, 2 to the right. A dock at the side fills it.
     pub fn along(&self) -> usize {
         PLACES[self.place].1
+    }
+
+    /// What is behind the icons in the dock: 0 for what the style has there, 1 for a circle and 2 for a square under the pointer alone, 3 for nothing.
+    pub fn behind(&self) -> usize {
+        match (self.no_tiles, self.no_hover) {
+            (false, _) => 0,
+            (_, true) => 3,
+            _ => 1 + self.square as usize,
+        }
     }
 
     /// The whole look of the desktop on one line, with tabs between what would be lines of their own. `picture` is the user's own wallpaper.
@@ -665,21 +689,6 @@ impl State {
         }
     }
 
-    /// Puts programs in the chosen order. `programs` are in order by name already: name, address and what Windows knows about them.
-    pub fn sorted(&self, programs: &[(&str, &str, (u64, u32))]) -> Vec<usize> {
-        let used = |i: usize| {
-            let (name, address, (time, times)) = programs[i];
-            [name, address].into_iter().filter_map(|key| self.used.get(&key.to_lowercase())).fold((time, times), |sum, own| (sum.0.max(own.0), sum.1.saturating_add(own.1)))
-        };
-        let mut order: Vec<usize> = (0..programs.len()).collect();
-        match self.sort {
-            1 => order.sort_by_cached_key(|&i| std::cmp::Reverse(used(i).0)),
-            2 => order.sort_by_cached_key(|&i| std::cmp::Reverse(used(i).1)),
-            _ => {}
-        }
-        order
-    }
-
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for (name, (x, y)) in &self.positions {
@@ -697,7 +706,7 @@ impl State {
         for name in &self.locked {
             text += &format!("locked {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (self.style_all, "style_all"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -711,7 +720,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("tap", self.tap), ("wide", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -731,7 +740,6 @@ impl State {
         for (program, icon) in &self.icons {
             text += &format!("icon {program}|{icon}\n");
         }
-        text += &format!("sort {}\n", self.sort);
         for (name, (time, times)) in &self.used {
             text += &format!("used {time} {times} {name}\n");
         }
@@ -791,27 +799,27 @@ pub const CHANGES: [u16; 3] = [10, 30, 60];
 
 /// Ready-made desktops, written like `State::outfit`.
 pub const READY: [(&str, &str); 10] = [
-    ("Lugn", "Pastell|6|0|SimplyTransparent|3"),
-    ("Guldkust", "Paradis|5|1|DockLike|1"),
-    ("Blomning", "Sakura|4|1|RosePine|1"),
-    ("Vinterkväll", "Snöstuga|5|1|FrostedAcrylic|3"),
-    ("Rymdresa", "Svart hål|5|2|LiquidGlass2|1"),
-    ("Neon", "Neonstad|3|2|Luminosity|2"),
-    ("Hacker", "Kod|1|2|Command Center|4"),
-    ("Flytande", "Krom|2|0|OS26 Liquid Glass|2"),
-    ("Drömmar", "Drömträdet|4|1|Rosé|9"),
-    ("Spelrum", "Glastangenter|1|2|Graphite|9"),
+    ("Lugn", "Pastell|6|0|Line|3"),
+    ("Guldkust", "Paradis|5|1|Glass Islands|1"),
+    ("Blomning", "Sakura|4|1|Bubbles|1"),
+    ("Vinterkväll", "Snöstuga|5|1|Shelf|3"),
+    ("Rymdresa", "Svart hål|5|2|Liquid Glass|1"),
+    ("Neon", "Neonstad|3|2|Neon|2"),
+    ("Hacker", "Kod|1|2|Terminal|4"),
+    ("Flytande", "Krom|2|0|Liquid Glass|2"),
+    ("Drömmar", "Drömträdet|4|1|Clay|9"),
+    ("Spelrum", "Glastangenter|1|2|Keyboard|9"),
 ];
 
 /// Places in the settings of everything in an outfit, the wallpaper counted from 1. None if it is damaged.
 pub fn pieces(outfit: &str) -> Option<[usize; 5]> {
     let mut parts = outfit.split('|');
     let scene = parts.next()?;
-    let scene = if scene.is_empty() { 0 } else { crate::wallpaper::SCENES.iter().position(|name| *name == scene)? + 1 };
+    let scene = if scene.is_empty() { 0 } else { crate::wallpaper::SCENES.iter().position(|name| *name == crate::wallpaper::still_here(scene))? + 1 };
     let mut number = |most: usize| parts.next()?.parse().ok().filter(|n| *n <= most);
-    let (colour, glass) = (number(COLOURS.len() + MORE.len())?, number(2)?);
+    let (colour, glass) = (number(DAYLIGHT)?, number(2)?);
     let look = parts.next()?;
-    Some([scene, colour, glass, crate::look::LOOKS.iter().position(|l| l.name == look)?, parts.next()?.parse().ok().filter(|n| *n <= CLOCKS)?])
+    Some([scene, colour, glass, crate::look::named(look)?, parts.next()?.parse().ok().filter(|n| *n <= CLOCKS)?])
 }
 
 // ---------- settings of Windows ----------
@@ -845,29 +853,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn programs_find_their_group() {
-        let start = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\";
-        let cases = [
-            ("Counter-Strike 2", format!(r"{start}Steam\Counter-Strike 2.url"), 1),
-            ("Riot Client", format!(r"{start}Riot Games\Riot Client.lnk"), 1),
-            ("Google Chrome", format!(r"{start}Google Chrome.lnk"), 2),
-            ("Discord", format!(r"{start}Discord Inc\Discord.lnk"), 2),
-            ("Word", format!(r"{start}Word.lnk"), 4),
-            ("Visual Studio Code", format!(r"{start}Visual Studio Code\Visual Studio Code.lnk"), 5),
-            ("Windows PowerShell", format!(r"{start}Windows PowerShell\Windows PowerShell.lnk"), 5),
-            ("Spotify", r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(), 6),
-            ("Kalkylatorn", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(), 7),
-            ("WinRAR", format!(r"{start}WinRAR\WinRAR.lnk"), 7),
-            ("Proton VPN", format!(r"{start}Proton\Proton VPN.lnk"), 2),
-            ("Xeno", format!(r"{start}Xeno.lnk"), 8),
-            ("Wordle Helper", format!(r"{start}Wordle Helper.lnk"), 8),
-        ];
-        for (name, target, group) in cases {
-            assert_eq!(GROUPS[group_of(name, &target)], GROUPS[group], "{name}");
-        }
-    }
-
-    #[test]
     fn screen_time_counts_minutes_of_today() {
         let mut trail = Trail::new(20261217);
         trail.apps = vec!["a".into(), "b".into()];
@@ -876,7 +861,7 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
         assert_eq!((changed.night, changed.night_strength, changed.opening, changed.tap, changed.wide), (1, 2, 2, 4, 2));
         assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
@@ -890,7 +875,7 @@ mod tests {
         }
         assert_eq!([12.0, 20.0, 23.0, 3.0, 7.0, 7.5].map(|hour| night_warmth(1, 2, hour)), [0.0, 0.45, 0.9, 0.9, 0.45, 0.0]);
         assert!(night_warmth(0, 2, 23.0) == 0.0 && night_warmth(2, 0, 12.0) == 0.4);
-        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));
+        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, false, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
         // A menu opened from the dock at the bottom: its last row reached under the dock.
         let (menu, dock) = ([1500, 700, 1750, 1010], [0, 960, 1920, 1080]);
@@ -974,8 +959,8 @@ mod tests {
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
-        (state.sort, state.clock, state.mine) = (2, 4, "Hajen|0|1|Glimt|1".into());
-        (state.no_sheet, state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, true, 3, true, true, ["Klocka".into()].into());
+        (state.clock, state.mine) = (4, "Rymden|0|1|Glimt|1".into());
+        (state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, 3, true, true, ["Klocka".into()].into());
         (state.dock_song, state.game_load, state.tiles, state.shelf) = (true, true, true, vec![r"C:\en fil.txt".into()]);
         state.use_program("Google Chrome", 77);
         let worn = state.worn(Some("Semester"));
@@ -1024,18 +1009,25 @@ mod tests {
     }
 
     #[test]
-    fn programs_by_name_latest_and_most_used() {
+    fn the_oldest_programs_are_forgotten() {
         let mut state = State::new();
-        let programs = [("Anteckningar", "a", (0, 0)), ("Discord", "d", (50, 9)), ("Paint", "p", (0, 0)), ("Steam", "s", (90, 2))];
-        assert_eq!(state.sorted(&programs), [0, 1, 2, 3]);
-        state.use_program("PAINT", 70); // seen in front
-        state.use_program("p", 80); // started from Start
-        state.sort = 1;
-        assert_eq!(state.sorted(&programs), [3, 2, 1, 0]);
-        state.sort = 2;
-        assert_eq!(state.sorted(&programs), [1, 2, 3, 0], "the same number stays in order by name");
-        (0..400).for_each(|i| state.use_program(&format!("program {i}"), 100 + i));
-        assert!(state.used.len() == 300 && state.used.contains_key("program 399"), "the oldest are forgotten");
+        (0..400).for_each(|i| state.use_program(&format!("Program {i}"), 100 + i));
+        assert!(state.used.len() == 300 && state.used.contains_key("program 399") && !state.used.contains_key("program 0"));
+    }
+
+    #[test]
+    fn the_dock_of_an_earlier_version_is_understood() {
+        let dock = |text: &str| { let s = State::parse(text); (s.keep_dock, s.hide_dock, s.wide) };
+        assert_eq!(dock(""), (true, false, 0), "windows stop at the dock, as at the taskbar of Windows");
+        assert_eq!(dock("hide_dock\nwide 1"), (false, true, 1));
+        assert_eq!(dock("keep_dock\nwide 0"), (true, false, 2), "it had a bar behind it");
+        assert_eq!((dock("keep_dock\nbar 0"), dock("auto_dock\nbar 0")), ((true, false, 0), (false, false, 0)));
+        let look = |text: &str| crate::look::LOOKS[State::parse(text).look].name;
+        assert_eq!([look("look WinXP"), look("look WinXP\nno_sheet"), look("no_sheet\nlook Matter"), look("look Nothing")], ["Windows XP", "Bare", "Squircle", "Glimt"]);
+        for behind in 0..4 {
+            let state = State { no_tiles: behind > 0, no_hover: behind == 3, square: behind == 2, ..State::new() };
+            assert_eq!(State::parse(&state.to_text()).behind(), behind);
+        }
     }
 
     #[test]
@@ -1044,6 +1036,21 @@ mod tests {
         assert_eq!((found("CodeBlocks"), found("Visual Studio Code"), found("Barcode"), found("Paint")), (Some(0), Some(1), Some(2), None));
         assert_eq!(rank("Övrigt", "öv"), Some(0));
         assert_eq!(encoded(" å&b=c \"x "), "%C3%A5%26b%3Dc%20%22x");
+    }
+
+    #[test]
+    fn a_few_words_do_not_change_the_colour_above() {
+        let mut row: Vec<u8> = [40, 36, 32, 255].repeat(128);
+        row[40..200].fill(250);
+        assert_eq!(middle_colour(&row).map(|v| (v * 255.0).round() as u8), [32, 36, 40]);
+        assert_eq!(middle_colour(&[]), [0.0; 3]);
+    }
+
+    #[test]
+    fn every_program_has_its_letter() {
+        let mut names = ["Öppna", "7-Zip", "zoom", "Ändra", "Éclair", "Åka", "excel", "_tools", "Жук", "Discord"];
+        names.sort_by_key(|name| letter_of(name).0);
+        assert_eq!(names.map(|name| letter_of(name).1), ['#', '#', 'D', 'E', 'E', 'Z', 'Å', 'Ä', 'Ö', 'Ж']);
     }
 
     #[test]

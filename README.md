@@ -8,11 +8,12 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 
 ## What is in it
 
-- **The dock** with Start, search, your apps, sound and notifications. Drag it to any edge of the screen, or pick a place in the settings. In Advanced it can also reach from edge to edge, with the apps at the left or in the middle and search and the buttons at the right. Pull an app to another place in the dock and it stays there. Quick settings also switches the keyboard language, like the language button of the Windows taskbar. It can hide, move aside for windows, or always stay as a blurred bar, also in full screen if you like. There are 61 styles, 3D icons and different movements when you point at the icons, and you can hide the background of the dock, of the icons, or both. You also choose which apps it shows. Most of them are my own interpretations of the pictures and names in [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler). No code from it is used; twenty styles are Glimt's own, among them Neumorphism, Clay, Bento, Spatial and Maximal. Turn the mouse wheel over the dock or the island to change the volume.
+- **The dock** with Start, search, your apps, sound and notifications. Drag it to any edge of the screen, or pick a place in the settings. Settings → Dock → Layout shows its shapes as pictures: a dock that floats, or a taskbar from edge to edge like the one in Windows, with Start, search and the apps at the left or in the middle and the buttons at the right. Pull an app to another place in the dock and it stays there. Quick settings also switches the keyboard language, like the language button of the Windows taskbar. It always shows, and maximised windows stop at it as they do at the taskbar of Windows. It can also make room for windows or hide until you point at the edge, and show over full screen if you like. There are 24 styles in six groups, and each is built in its own way and not only coloured: among them islands of glass, bubbles, a taskbar from Windows XP or 95, a glass shelf with reflections, the keys of a keyboard, wood, paper, neon and a terminal. The island, Start, the settings, the menus and the widgets wear the same style, with its colours and corners. A taskbar without a background of its own takes the colour of the app that fills the screen above it. The idea came from [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler). No code from it is used. There are also 3D icons and different movements when you point at the icons, and you choose which apps the dock shows. Turn the mouse wheel over the dock or the island to change the volume.
 - **The island** at the top with the clock, your music and what Claude or Codex is working on. It opens for a moment when a new song starts or a notification arrives, also in games and full screen, where everything else goes away. Point at it to control the music, click the song for a larger player, and click a notification to open it.
 - **The shelf in the island:** drag files to the island and they wait there until you drag them on. Glimt only remembers where they are. It never moves or copies them by itself.
-- **46 live wallpapers** that answer the mouse and fade softly into each other, among them a shark, a black hole, a neon city, cherry blossom by Mount Fuji, jellyfish, a lighthouse in a storm, an eye that follows the pointer, a flower made of letters, glass keys, a rainy road, a tree of dreams, liquid gold, a sword, waves of cut paper, a pixel garden where the flowers bow to the pointer, a misty jungle that clears under your hand, thick oil paint, an autumn valley, a striped retro sun, snowy peaks under the moon and glass orbs behind frosted panes. Pull with the left button and the picture follows along. In the rain you lead the water down the window.
-- **68 still wallpapers** that Glimt paints in exactly the size of your screen: folded ribbons, mountains, dunes, planets, ribbed glass, paper, cubes, soft colour blends, still lakes at every time of day, a sea of clouds seen from above and more. After that they use no power at all.
+- **48 live wallpapers** that answer the mouse and fade softly into each other, among them northern lights over a mountain lake, a black hole, a neon city, cherry blossom by Mount Fuji, fireflies in a glade, a sunrise over misty woods, an eye that follows the pointer, a flower made of letters, glass keys, a rainy road, a tree of dreams, liquid gold, a sword, waves of cut paper, six in large pixels (a garden where the flowers bow to the pointer, a city, the sea, space, a winter night and a waterfall), a misty jungle that clears under your hand, thick oil paint, an autumn valley, a striped retro sun, snowy peaks under the moon and glass orbs behind frosted panes. Pull with the left button and the picture follows along. In the rain you lead the water down the window.
+- **105 still wallpapers** that Glimt paints in exactly the size of your screen: satin drapes, petals, rays, soft hills, glass waves, mountains, dunes with sharp crests, planets, paper, still lakes at every time of day, a sea of clouds seen from above, a lake in pixels and more. After that they use no power at all.
+- **One place to look through them all:** Settings → Background → Browse shows every wallpaper at once, with the stills gathered by motif. Point at one to see it large before you choose it, and pick a kind such as nature, space or pixels.
 - **Wallpapers that change by themselves** every 10 or 30 minutes or every hour, if you want.
 - **Your own pictures** as wallpapers, from JPG and PNG to WebP and whatever else your Windows can read. Windows shows them by itself. Glimt works on copies and never touches the originals.
 - **Sound for every wallpaper**, with its own volume and effects when you click and pull. Off from the start, and only heard while you are at the desktop.
@@ -22,16 +23,17 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Widgets** for the computer, calendar, focus, notes, music, the load of the last minute, storage, the time in four cities of your choice, the days of the year, a countdown to a day you choose, the moon tonight, your screen time today, the apps that take the most right now (with a button to close them), a sound wave that moves to what plays, your most used apps and your own photos. Drag them where you want, lock them there and make each one small, normal or large with a right click. Notes open and save ordinary txt files.
 - **An AI buddy:** a little pixel friend that dances while Claude Code or Codex works and says what it does, such as writing code or running commands. It reads only the names of their tools in their own logs, never what was said, and sleeps when nobody works.
 - **The mouse wheel over the dock or the island** changes the volume. One switch turns it off.
-- **Advanced settings:** twelve more colours, the size of the panels, round or sharp corners, the speed of every animation, the dock's style on Start and the settings, and what shows when an app opens: only its icon, with its name, or on a tile.
+- **More to choose:** eighteen colours, the size of the panels, corners like those of the dock, rounder ones or true right angles, the speed of every animation, and what shows when an app opens: only its icon, with its name, or on a tile.
+- **Settings that are easy to find your way in:** six parts, a first page with what is changed the most, Undo for the last changes and a button that resets the page.
 - **Search the settings:** type anywhere in the settings to find a setting.
 - **Night light:** warmer colours in the evening or always, in three strengths.
 - **Text from the screen:** mark a piece of the screen and its text is copied. Windows' own reader does it, on the computer.
 - **Tune each live wallpaper:** its speed, light, colours and a mirrored version.
 - **Only Glimt's notices:** turn on Do not disturb in Windows, and the notices show only in the island.
 - **Nine ways for icons to move,** chosen in a list with an icon that shows each one.
-- **Six ways for the dock to answer a click,** in Advanced → Motion: a drop of glass, a neon glow, a bounce, a ripple, a light that follows the pointer, or the icon lifting while its neighbours step aside.
+- **Six ways for the dock to answer a click,** in Dock → Icons: a drop of glass, a neon glow, a bounce, a ripple, a light that follows the pointer, or the icon lifting while its neighbours step aside.
 - **Put an app in the dock** by right-clicking it in Start.
-- **Start in groups:** all apps sorted into Games, Internet, Creative, Office, Code, Media and Tools, by their names and folders, with one click to show only one group.
+- **Start from A to Z:** all apps in order with a letter for each group, and the letters at the side take you straight to one. The settings and the power button are beside the search field.
 - **Timer in the island:** right-click the island for a timer of 5, 15 or 25 minutes, or a pomodoro of 25 minutes work and 5 minutes break. The island counts down instead of showing the clock and says when time is up.
 - **Recycle bin in the dock:** at the far end, with a dot when something is in it. Right-click to empty it, Windows asks first.
 - **Closing for real:** Close in the dock ends the whole program with everything it started, also the ones that hide in the corner by the clock, such as Steam. A program that asks about unsaved work is left alone.
@@ -48,11 +50,12 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 | ![The dream tree](visa/dream-tree.jpg) | ![Glass keys](visa/glass-keys.jpg) |
 | ![Sakura](visa/sakura.jpg) | ![The planet](visa/planet.jpg) |
 | ![City from above](visa/city.jpg) | ![The sword](visa/sword.jpg) |
-| ![Neon city](visa/neon.jpg) | ![Jellyfish](visa/jellyfish.jpg) |
-| ![Lighthouse](visa/lighthouse.jpg) | ![Misty forest](visa/forest.jpg) |
+| ![Neon city](visa/neon.jpg) | ![Fireflies](visa/glade.jpg) |
+| ![Northern lights](visa/aurora.jpg) | ![Misty forest](visa/forest.jpg) |
 | ![The eye](visa/eye.jpg) | ![The flower](visa/flower.jpg) |
 | ![Summer meadow](visa/meadow.jpg) | ![Clocks in the settings](visa/clocks.jpg) |
-| ![Live wallpapers in the settings](visa/settings.jpg) | ![Still wallpapers in the settings](visa/stills.jpg) |
+| ![The first page of the settings](visa/settings.jpg) | ![All wallpapers in the settings](visa/backgrounds.jpg) |
+| ![The dock styles](visa/styles.jpg) | |
 
 ## Get started
 
@@ -70,7 +73,7 @@ To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has change
 - Wi-Fi passwords that you write in the panel go straight to Windows and are not saved by Glimt.
 - Signing in is always done by Windows itself.
 - Before an app is pinned to the dock its signature is checked. That does not replace an antivirus program.
-- The Light trail remembers which programs you have used during the day. It is only saved on your computer, in the folder `.glimt` in your home folder, together with when and how often apps have been used, for the sorting in Start, which also reads what Windows itself knows about that. Nothing of this is saved while the Light trail is paused. When you open the source of a song, Glimt reads the names of the browser's tabs to find the right one. Notifications are only read to be shown in the island and are not saved. Of the shelf only the paths of the files are saved. Glimt does not send any of this anywhere. If you choose Search the web, Google opens in your browser.
+- The Light trail remembers which programs you have used during the day. It is only saved on your computer, in the folder `.glimt` in your home folder, together with when and how often apps have been used, for the widget with your most used apps. Nothing of this is saved while the Light trail is paused. When you open the source of a song, Glimt reads the names of the browser's tabs to find the right one. Notifications are only read to be shown in the island and are not saved. Of the shelf only the paths of the files are saved. Glimt does not send any of this anywhere. If you choose Search the web, Google opens in your browser.
 
 ## Build it yourself
 

@@ -336,23 +336,22 @@ fn shell_picture(path: &str, size: i32, what: SIIGBF) -> Result<Picture> {
     }
 }
 
-/// A small copy of a part of the screen, upside down like a reflection.
-pub fn reflection(area: RECT, width: i32, height: i32) -> Option<Picture> {
-    unsafe {
+/// The colour that most of a thin strip of the screen has, or lies nearest to.
+pub fn colour_of(strip: RECT) -> Option<crate::logic::Rgb> {
+    const PLACES: i32 = 128;
+    let pixels = unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
-        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let bitmap = CreateCompatibleBitmap(screen, PLACES, 1);
         let old = SelectObject(dc, bitmap.into());
-        SetStretchBltMode(dc, HALFTONE);
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        let mut done = StretchBlt(dc, 0, 0, width, height, Some(screen), area.left, area.top, area.right - area.left, area.bottom - area.top, SRCCOPY).as_bool();
+        let mut pixels = vec![0u8; PLACES as usize * 4];
+        let mut done = StretchBlt(dc, 0, 0, PLACES, 1, Some(screen), strip.left, strip.top, strip.right - strip.left, strip.bottom - strip.top, SRCCOPY).as_bool();
         SelectObject(dc, old);
-        done &= GetDIBits(dc, bitmap, 0, height as u32, Some(pixels.as_mut_ptr() as *mut c_void), &mut top_down_bitmap(width, height), DIB_RGB_COLORS) == height;
+        done &= GetDIBits(dc, bitmap, 0, 1, Some(pixels.as_mut_ptr() as *mut c_void), &mut top_down_bitmap(PLACES, 1), DIB_RGB_COLORS) == 1;
         _ = (DeleteObject(bitmap.into()), DeleteDC(dc), ReleaseDC(None, screen));
-        let mut pixels: Vec<u8> = pixels.rchunks(width as usize * 4).flatten().copied().collect();
-        pixels.chunks_mut(4).for_each(|p| p[3] = 255);
-        done.then_some(Picture { width: width as u32, height: height as u32, pixels })
-    }
+        done.then_some(pixels)?
+    };
+    Some(crate::logic::middle_colour(&pixels))
 }
 
 pub fn top_down_bitmap(width: i32, height: i32) -> BITMAPINFO {
