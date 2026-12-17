@@ -456,6 +456,14 @@ impl Gfx {
         self.write_text(text, r, size, weight, align, color, false);
     }
 
+    /// The room that a line of text takes.
+    pub fn width(&self, text: &str, size: f32, weight: i32) -> f32 {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let mut room = DWRITE_TEXT_METRICS::default();
+        _ = self.font(size, weight, Align::Left, false).and_then(|font| unsafe { self.write.CreateTextLayout(&text, &font, 4000.0, 100.0)?.GetMetrics(&mut room) });
+        room.width
+    }
+
     /// One line with `gap` between its letters, and what is seen of it exactly in the middle of `r`, whatever room the font leaves beside the first and the last one.
     /// It gets smaller rather than wider than `r`. The colours are painted on top of each other, each with its own offset.
     pub fn centred(&self, text: &str, r: Rect, size: f32, weight: i32, gap: f32, colours: &[(f32, f32, Color)]) -> Result<()> {

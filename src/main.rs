@@ -3508,6 +3508,44 @@ mod tests {
         _ = std::fs::remove_dir_all(folder);
     }
 
+    /// Saves a desktop, changes everything in it, and gets all of it back.
+    fn saved_desktops(g: &mut Glimt) {
+        let settings = g.surface(Kind::Settings).window;
+        let set = |g: &mut Glimt, all: &[Setting]| all.iter().for_each(|s| _ = g.set(*s));
+        set(g, &[Setting::Wallpaper(10), Setting::Colour(3), Setting::Look(5), Setting::Clock(2), Setting::Place(1), Setting::Part(Kind::Note)]);
+        g.app.state.positions.insert(Kind::Clock.name().into(), (700, 90));
+        let saved = g.app.worn();
+        set(g, &[Setting::SavePreset]);
+        "Te kl 8".chars().for_each(|c| _ = g.typed(settings, c as u32));
+        g.key(settings, VK_RETURN);
+        assert_eq!(g.app.state.presets, [("Te kl 8".to_string(), saved.clone())]);
+        assert!(g.app.naming.is_none());
+        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(2), Setting::Sheet, Setting::IconTiles, Setting::Shape(1), Setting::FullDock, Setting::Field, Setting::Deep, Setting::DockSong, Setting::Play(3), Setting::Aside(0), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
+        let changed = g.app.worn();
+        assert!(changed != saved);
+        set(g, &[Setting::Preset(0)]);
+        assert_eq!(g.app.worn(), saved);
+        // The way back is the look that was not saved, also after a ready-made one and a change.
+        set(g, &[Setting::Ready(2), Setting::Ready(logic::READY.len())]);
+        assert_eq!(g.app.worn(), changed);
+        // Every clock keeps the same middle.
+        set(g, &[Setting::Clock(1)]);
+        let middle = |g: &Glimt| g.app.state.positions[Kind::Clock.name()].0 + g.pixels(Kind::Clock).0 / 2;
+        let before = middle(g);
+        for clock in [2, 3, 4, 5, 0, 1] {
+            set(g, &[Setting::Clock(clock)]);
+            assert!((middle(g) - before).abs() <= 2, "clock {clock}");
+        }
+        // A name that was rubbed out, and one that is removed after a question.
+        set(g, &[Setting::NamePreset(0)]);
+        g.typed(settings, 8);
+        g.key(settings, VK_ESCAPE);
+        assert!(!g.app.state.presets[0].0.is_empty());
+        set(g, &[Setting::DropPreset(0)]);
+        g.answer(true);
+        assert!(g.app.state.presets.is_empty());
+    }
+
     fn monkey(folder: PathBuf, mut seed: u32, steps: usize) {
         unsafe {
             let hidden = CreateDesktopW(w!("GlimtTest"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
@@ -3524,6 +3562,7 @@ mod tests {
         g.guarded = false; // nothing of Windows is taken over
         g.place_everything();
         g.draw();
+        saved_desktops(&mut g);
         let mut latest: Vec<String> = vec![];
         let mut pressed: std::collections::BTreeMap<String, usize> = Default::default();
         for step in 0..steps {

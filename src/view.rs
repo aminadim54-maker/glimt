@@ -1445,7 +1445,7 @@ impl App {
                 None => g.fill(card, 12.0, white(0.08)),
             }
             if !name.is_empty() {
-                let label = rect(card.left + 6.0, card.top + 6.0, name.chars().count() as f32 * 7.0 + 18.0, 19.0);
+                let label = rect(card.left + 6.0, card.top + 6.0, g.width(name, 11.5, 600) + 18.0, 19.0);
                 g.fill(label, 9.5, Color { a: 0.55, ..Default::default() });
                 g.text(name, label, 11.5, 600, Align::Center, white(1.0));
             }

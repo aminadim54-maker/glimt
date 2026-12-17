@@ -465,7 +465,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| (0..3).for_each(|n| bubble(&mut m, at + 0.05 * n as f32, 600.0 + 1500.0 * some(k * 5 + n, 4), some(k * 5 + n, 5), 0.16)));
             ((0.88, 0.9), 11.0, (160.0, 700.0, 0.85))
         }
-        "Eldflugor" | "Sommaräng" => {
+        "Eldflugor" | "Sommaräng" | "Blomman" => {
             hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
@@ -548,7 +548,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| key(&mut m, at, hertz(79 + pentatonic(k)), 0.07));
             ((0.86, 0.7), 5.0, (400.0, 1500.0, 0.14))
         }
-        "Kod" => {
+        "Kod" | "Ögat" => {
             let beep = |m: &mut Mix, at: f32, pitch: f32, gain: f32| m.add(at, 0.06, 0.5, |t| ((TAU * pitch * t).sin() + 0.3 * (TAU * pitch * 3.0 * t).sin()) * (t * 900.0).min(1.0) * gain);
             hits.iter().for_each(|&(at, k)| (0..7).for_each(|n| beep(&mut m, at + 0.065 * n as f32, 700.0 + 1700.0 * some(n + k * 11, 15), 0.14)));
             grains.iter().for_each(|&(at, k)| beep(&mut m, at, 900.0 + 1900.0 * some(k, 16), 0.11));
@@ -973,6 +973,38 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
             }
             m.echo(&drops, 0.42, 0.55);
             m.room(0.94, 1.2);
+        }
+        // A slow heart, a low hum, and a machine that thinks far away.
+        "Ögat" => {
+            for (i, note) in [29, 36, 41, 48, 55].into_iter().enumerate() {
+                m.drone(hertz(note), i + 5, 0.3, [0.040, 0.040, 0.032, 0.018, 0.010][i]);
+            }
+            for beat in 0..32 {
+                for (later, gain) in [(0.0, 0.30), (0.27, 0.20)] {
+                    m.add(beat as f32 * 1.25 + later, 0.35, 0.5, |t| (TAU * (44.0 + 34.0 * (-t * 26.0).exp()) * t).sin() * (t * 160.0).min(1.0) * (-t * 13.0).exp() * gain);
+                }
+            }
+            let mut signals = Mix::new();
+            for i in 0..18 {
+                let (at, pitch) = (anywhere(i), hertz([77, 80, 84, 89][(some(i, 1) * 3.99) as usize]));
+                (0..3).for_each(|k| signals.add(at + 0.09 * k as f32, 0.07, some(i, 2), |t| (TAU * pitch * t).sin() * (t * 500.0).min(1.0) * (-t * 30.0).exp() * 0.045));
+            }
+            m.echo(&signals, 0.42, 0.6);
+            m.room(0.92, 1.0);
+        }
+        // A music box that opens with the petals, over soft voices and a breeze.
+        "Blomman" => {
+            m.wide(77, (300.0, 3400.0), 0.22, 0.06);
+            for (i, chord) in [[53, 60, 65, 69], [50, 57, 65, 69], [46, 58, 65, 70], [48, 60, 64, 70]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.choir(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.2 * k as f32, 0.026);
+                }
+                for k in 0..10 {
+                    let note = chord[1 + (some(i * 13 + k, 1) * 2.99) as usize] + if some(i * 13 + k, 2) > 0.5 { 24 } else { 12 };
+                    m.bell(i as f32 * 10.0 + k as f32 + 0.5 * (some(i * 13 + k, 3) > 0.7) as u8 as f32, hertz(note), 0.8, 0.25 + 0.5 * some(i * 13 + k, 4), 0.050);
+                }
+            }
+            m.room(0.91, 0.9);
         }
         // Morning among the spruces: a faint wind high up, a cuckoo, and a woodpecker now and then.
         "Dimskog" => {

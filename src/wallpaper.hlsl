@@ -1849,6 +1849,162 @@ float3 forest(float2 p, float wide) {
     return color;
 }
 
+// ---------- pictures made of signs ----------
+
+/// How much of the sign for this brightness covers the place: nothing . : * o & 8 @ #
+float letter(float2 p, float2 box, float bright) {
+    const uint signs[9] = { 0, 4096, 65600, 332772, 15255086, 13121101, 15252014, 13195790, 11512810 };
+    uint sign_ = signs[(int)clamp(bright * 9, 0, 8)];
+    float2 dot_ = (frac(p / box) - float2(0.06, 0.08)) / float2(0.88, 0.84) * 5;
+    int2 cell = (int2)floor(dot_);
+    if (cell.x < 0 || cell.x > 4 || cell.y < 0 || cell.y > 4) return 0;
+    float2 in_ = abs(frac(dot_) - 0.5);
+    return ((sign_ >> (uint)(cell.x + 5 * (4 - cell.y))) & 1u) * smoothstep(0.58, 0.40, max(in_.x, in_.y));
+}
+
+// ---------- Ögat ----------
+
+float shut() {
+    float beat = frac(time / 6.7) * 6.7, own = (beat - 0.4) / 0.09, asked = (since - 0.13) / 0.09;
+    return max(exp(-own * own), alive * exp(-asked * asked));
+}
+
+float3 eyeAt(float2 p, float wide) {
+    float2 u = p - float2(wide / 2, 0.5);
+    float open = 1 - shut(), arch = saturate(1 - u.x * u.x / 0.50);
+    float low = -0.235 * pow(arch, 0.85) + 0.05 * u.x, high = lerp(low, 0.335 * pow(arch, 0.62) + 0.05 * u.x, open);
+    float inside = min(high - u.y, u.y - low);
+    // It looks around by itself, and at the pointer when there is one.
+    float turn = floor(time / 2.9), come = smoothstep(0, 0.12, frac(time / 2.9));
+    float2 from = float2(hash(float2(turn, 3)), hash(float2(turn, 8))) - 0.5, to = float2(hash(float2(turn + 1, 3)), hash(float2(turn + 1, 8))) - 0.5;
+    float2 seen = pointer - float2(wide / 2, 0.5);
+    float2 look = lerp(lerp(from, to, come) * float2(0.22, 0.08), seen / (0.45 + length(seen)) * float2(0.26, 0.13), alive);
+    float2 v = u - look;
+    float r = length(v), size_ = 0.232;
+    float2 way = v / max(r, 1e-4);
+
+    float3 color = float3(0.30, 0.42, 0.62) * (0.80 + 0.35 * clouds(u * 9, 3)) * smoothstep(0.78, 0.15, length(u)); // the white
+    float vein = noise(float2(u.x * 5 + noise(u * 17) * 1.4, u.y * 34));
+    color *= 1 - 0.35 * smoothstep(0.62, 0.80, vein) * smoothstep(0.24, 0.5, r);
+    float rays = 0.55 * noise(way * 13 + r * 5) + 0.45 * noise(way * 34 - r * 9);
+    float deep = r / size_;
+    float3 iris = lerp(float3(0.02, 0.20, 0.75), float3(0.20, 0.85, 1.75), saturate(rays * 1.7 - 0.35));
+    iris += float3(0.35, 0.85, 1.0) * exp(-pow((deep - 0.50 - 0.10 * rays) * 7, 2)) * 0.75; // the bright wreath
+    iris *= lerp(0.10, 1, smoothstep(1.0, 0.80, deep));
+    color = lerp(color, iris, smoothstep(1.02, 0.98, deep));
+    float pupil = 0.094 + 0.006 * sin(time * 1.3) + 0.030 * held + 0.022 * alive * exp(-since * 2);
+    color *= smoothstep(pupil - 0.004, pupil + 0.010, r);
+    float2 shine = v - float2(-0.062, 0.070), small = v - float2(0.070, -0.060);
+    color += float3(1.6, 1.9, 2.2) * (smoothstep(0.034, 0.018, length(shine * float2(1, 1.15))) + 0.35 * smoothstep(0.016, 0.006, length(small)));
+    color *= 0.22 + 0.78 * smoothstep(0.0, 0.15, high - u.y); // the shadow of the lid
+    color *= 0.45 + 0.55 * smoothstep(0.0, 0.05, u.y - low);
+
+    // The lids with a fold above and lashes, and loose signs farther out.
+    float above = u.y - high, below = low - u.y, out_ = max(above, below);
+    float3 skin = float3(0.015, 0.055, 0.13) * (0.5 + clouds(u * 7, 3)) * smoothstep(0.62, 0.0, out_);
+    skin += float3(0.10, 0.42, 0.85) * exp(-pow((above - 0.070 * arch - 0.012) * 55, 2)) * smoothstep(0.02, 0.45, arch) * 0.55;
+    skin += float3(0.16, 0.55, 1.05) * exp(-max(out_, 0) * 75) * 0.55 * smoothstep(0.0, 0.15, arch);
+    float comb = abs(frac(u.x * 21 + above * u.x * 14) - 0.5), long_ = 0.10 + 0.05 * hash(floor(u.x * 21 + above * u.x * 14));
+    skin *= 1 - 0.85 * smoothstep(0.30, 0.12, comb + above * 1.5) * smoothstep(long_, 0.0, above) * step(0, above) * smoothstep(0.0, 0.3, arch);
+    float2 block = floor(float2(p.x * 26, p.y * 60));
+    float blocks = smoothstep(0.56, 0.80, noise(block * float2(0.16, 0.10) + float2(0, time * 0.10))) * step(0.35, hash(block + floor(time * 0.7 + hash(block) * 9)));
+    skin += float3(0.05, 0.36, 0.95) * blocks * smoothstep(0.10, 0.40, out_ + abs(u.x) * 0.12) * 0.85;
+    return lerp(skin, color, smoothstep(-0.003, 0.004, inside) * step(0.001, arch));
+}
+
+float3 eye(float2 p, float wide) {
+    const float2 box = float2(0.0066, 0.0088);
+    float2 cell = floor(p / box), middle = (cell + 0.5) * box;
+    // Now and then some rows slip aside, and where it is pulled.
+    float row = floor(cell.y / 3), when = floor(time * 14);
+    float broken = step(0.80, hash(float2(floor(time * 0.6), 5))) * step(0.5, frac(time * 0.6)) + flow.z;
+    float slip = broken * step(0.86, hash(float2(row, when))) * (hash(float2(when, row + 9)) - 0.5) * 0.16;
+    middle.x += slip;
+    float3 color = eyeAt(middle, wide);
+    float wave = length(middle - spot) - since * 0.75, hit = alive * exp(-wave * wave * 420) * exp(-since * 1.6);
+    color += float3(0.12, 0.60, 1.20) * hit * (0.4 + hash(cell + when));
+    float bright = saturate(dot(color, float3(0.35, 0.45, 0.30)) * 1.05);
+    bright = saturate(pow(bright, 0.62) + (hash(cell + floor(time * 3 + hash(cell) * 7)) - 0.5) * 0.10);
+    float3 sharp = color / max(max(color.r, max(color.g, color.b)), 0.06);
+    float3 ink_ = sharp * (0.15 + 1.35 * bright) + float3(0.9, -0.1, 0.5) * slip * 4;
+    return max(color * 0.30 + ink_ * letter(p, box, bright) * 1.15, 0) * (0.93 + 0.07 * sin(p.y * 1400));
+}
+
+// ---------- Blomman ----------
+
+/// How far it has come out, and how much of it the wind has taken.
+float2 life() {
+    float t = frac(time / 46);
+    return float2(smoothstep(0.0, 0.30, t), smoothstep(0.80, 0.985, t));
+}
+
+float4 bloomAt(float2 p, float wide, float open) {
+    float2 lean = alive * clamp(pointer - float2(wide / 2, 0.5), -0.6, 0.6);
+    float2 u = p - float2(wide / 2, 0.5) - lean * 0.035 - 0.006 * float2(sin(time * 0.7), cos(time * 0.9));
+    float r = length(u), a = atan2(u.y, u.x);
+    float3 color = 0;
+    float there = 0;
+    for (int k = 0; k < 6; k++) {
+        // From the widest petals to the ones that are still folded.
+        float grown = smoothstep(0.06 * (5 - k), 0.50 + 0.10 * (5 - k), open * 1.02);
+        float breath = 1 + 0.018 * sin(time * 0.8 + k) + 0.06 * dot(u / max(r, 1e-3), lean);
+        float far = (0.440 - 0.066 * k) * grown * breath;
+        float many = k < 3 ? 6 : k < 5 ? 5 : 4, turned_ = a * many / (2 * PI) + k * 0.46 + 0.10 * sin(time * 0.23 + k * 1.3) + many * 8;
+        float petal = floor(turned_), x = frac(turned_) - 0.5, seed = hash(float2(fmod(petal, many), k * 3 + 1));
+        // Every other petal lies on top of its neighbours and is wider.
+        float edge = far * (0.86 + 0.14 * seed) * pow(saturate(cos(x * 2.95)), 0.36) * (1 - 0.055 * exp(-x * x * 220) + 0.014 * sin(a * 31 + seed * 40));
+        float in_ = smoothstep(0.003, -0.003, r - edge);
+        if (in_ <= 0 || far < 0.004) continue;
+        float inner = (0.440 - 0.066 * (k + 1)) * grown * breath * 0.80, up = saturate((r - inner) / max(edge - inner, 1e-3));
+        float lines = noise(float2(x * 30 + seed * 9 + 40, r * 7));
+        float3 tint = lerp(float3(0.30, 0.015, 0.12), float3(1.15, 0.24, 0.62), smoothstep(0.0, 0.55, up));
+        tint = lerp(tint, float3(1.55, 0.86, 1.22), smoothstep(0.45, 0.95, up));
+        tint = lerp(tint, float3(1.90, 1.55, 1.75), smoothstep(0.86, 1.0, up + 0.06 * lines)); // the thin rim
+        tint *= 0.55 + 0.62 * lines;
+        tint *= 1 - 0.80 * smoothstep(0.27, 0.49, abs(x)) * (0.55 + 0.45 * up); // it bends down towards the next one
+        tint *= 0.80 + 0.36 * dot(u / max(r, 1e-3), float2(-0.5, 0.8));
+        color = lerp(color, tint * (1 - 0.06 * k), in_);
+        there = max(there, in_);
+    }
+    return float4(color, there);
+}
+
+float3 bloom(float2 p, float wide) {
+    const float2 box = float2(0.0063, 0.0084);
+    float2 cell = floor(p / box), middle = (cell + 0.5) * box, now = life();
+    float seed = hash(cell), other = hash(cell + 31.7);
+    float3 color = 0;
+    // The wind comes from the left, and every sign lets go in its own time.
+    float gone = saturate(now.y * 2.1 - (middle.x / wide) * 0.75 - seed * 0.35);
+    float4 stays = bloomAt(middle, wide, now.x);
+    color = stays.rgb * stays.a * step(gone, 0.001);
+    if (now.y > 0 && now.y < 1) {
+        for (int k = 0; k < 3; k++) {
+            float away = now.y * (0.75 + 0.75 * k) * (0.7 + 0.6 * hash(cell * 0.37 + k));
+            float2 from = middle - float2(away * 1.25, 0.22 * away + 0.10 * sin(away * 7 + other * 6 + k) * away + (other - 0.5) * 0.35 * away);
+            float left = saturate(now.y * 2.1 - (from.x / wide) * 0.75 - 0.35 * hash(floor(from / box)));
+            float4 flies = bloomAt(from, wide, 1);
+            color += flies.rgb * flies.a * step(0.001, left) * step(0.72, hash(cell + k * 7 + floor(time * 9))) * (1 - now.y) * 1.3;
+        }
+    }
+    // What is left in the middle, and where the next one begins.
+    float2 u = middle - float2(wide / 2, 0.5) - alive * clamp(pointer - float2(wide / 2, 0.5), -0.6, 0.6) * 0.035;
+    float heart = smoothstep(0.052, 0.030, length(u) + 0.012 * noise(cell * 0.9)) * (now.y > 0 ? 1 - smoothstep(0.90, 1.0, now.y) : smoothstep(0.80, 1.0, now.x));
+    color = lerp(color, float3(1.75, 1.05, 0.16) * (0.55 + 0.75 * noise(cell * 0.8 + time * 0.6)), heart);
+    color += float3(1.5, 0.9, 1.2) * smoothstep(0.016, 0.004, length(u)) * (1 - smoothstep(0.05, 0.12, now.x));
+    float wave = length(middle - spot) - since * 0.42, hit = alive * exp(-wave * wave * 900) * exp(-since * 1.2);
+    color += float3(1.25, 0.45, 0.85) * hit * (0.25 + seed) + color * hit;
+    // Pollen in the dark.
+    float2 high = float2(middle.x - time * 0.012, middle.y + 0.02 * sin(middle.x * 5 + time * 0.3));
+    float2 speck = floor(high / (box * 3));
+    color += float3(0.55, 0.16, 0.34) * step(0.965, hash(speck)) * step(0.80, hash(cell + 2)) * (0.5 + 0.5 * sin(time * 0.9 + hash(speck + 4) * 40)) * (1 - stays.a);
+    color += float3(1.3, 0.75, 0.95) * flow.z * step(0.55, hash(cell + floor(time * 8))) * 0.6;
+    float bright = saturate(pow(saturate(dot(color, float3(0.36, 0.38, 0.30))), 0.75) * 0.95 + (hash(cell + floor(time * 2 + seed * 9)) - 0.5) * 0.12 * step(0.02, color.r));
+    float3 ink_ = color / max(max(color.r, max(color.g, color.b)), 0.05) * (0.18 + 1.30 * bright);
+    float3 night = float3(0.010, 0.006, 0.014) + float3(0.060, 0.012, 0.040) * exp(-length(p - float2(wide / 2, 0.5)) * 2.6) * now.x * (1 - now.y);
+    return night + color * 0.16 + ink_ * letter(p, box, bright) * 1.2;
+}
+
 float4 picture(float4 at : SV_Position) : SV_Target {
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
@@ -1898,6 +2054,10 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     float3 color = ink(p, wide);
 #elif SCENE == 21
     float3 color = forest(p, wide);
+#elif SCENE == 22
+    float3 color = eye(p, wide);
+#elif SCENE == 23
+    float3 color = bloom(p, wide);
 #endif
 #if SCENE == 0 || SCENE == 12
     color += dust(p, float3(0.45, 1.00, 0.85));
