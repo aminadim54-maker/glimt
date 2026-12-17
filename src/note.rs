@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::draw::{Align, Color, Gfx, Rect, contains, rect, tone, white};
 use crate::lang::{fill, t};
@@ -305,7 +305,17 @@ pub fn choose_icon(window: HWND) -> Option<PathBuf> {
     choose_file::<IFileOpenDialog>(window, &FileOpenDialog, "", &[COMDLG_FILTERSPEC { pszName: w!("Bilder och ikoner"), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.exe") }])
 }
 
-fn choose_file<T: windows::core::Interface>(window: HWND, kind: &windows::core::GUID, name: &str, kinds: &[COMDLG_FILTERSPEC]) -> Option<PathBuf> {
+/// One or more pictures for the wallpaper.
+pub fn choose_pictures(window: HWND) -> Vec<PathBuf> {
+    let name = HSTRING::from(t("Bilder"));
+    choose_files::<IFileOpenDialog>(window, &FileOpenDialog, "", &[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: crate::pictures::KINDS }], FOS_ALLOWMULTISELECT).unwrap_or_default()
+}
+
+fn choose_file<T: Interface>(window: HWND, kind: &windows::core::GUID, name: &str, kinds: &[COMDLG_FILTERSPEC]) -> Option<PathBuf> {
+    choose_files::<T>(window, kind, name, kinds, Default::default())?.pop()
+}
+
+fn choose_files<T: Interface>(window: HWND, kind: &windows::core::GUID, name: &str, kinds: &[COMDLG_FILTERSPEC], also: FILEOPENDIALOGOPTIONS) -> Option<Vec<PathBuf>> {
     unsafe {
         let dialog: IFileDialog = CoCreateInstance::<_, T>(kind, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?;
         dialog.SetFileTypes(kinds).ok()?;
@@ -313,12 +323,19 @@ fn choose_file<T: windows::core::Interface>(window: HWND, kind: &windows::core::
             dialog.SetDefaultExtension(w!("txt")).ok()?;
         }
         dialog.SetFileName(&HSTRING::from(name)).ok()?;
-        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | also).ok()?;
         dialog.Show(Some(window)).ok()?; // also ends here when the user cancels
-        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let text = path.to_string().ok();
-        CoTaskMemFree(Some(path.0 as *const c_void));
-        text.map(PathBuf::from)
+        let path = |item: IShellItem| {
+            let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let text = path.to_string().ok();
+            CoTaskMemFree(Some(path.0 as *const c_void));
+            text.map(PathBuf::from)
+        };
+        if also == FOS_ALLOWMULTISELECT {
+            let all = dialog.cast::<IFileOpenDialog>().ok()?.GetResults().ok()?;
+            return Some((0..all.GetCount().ok()?).filter_map(|i| path(all.GetItemAt(i).ok()?)).collect());
+        }
+        Some(vec![path(dialog.GetResult().ok()?)?])
     }
 }
 

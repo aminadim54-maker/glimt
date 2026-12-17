@@ -362,6 +362,7 @@ pub fn remove(folder: &Path, changed: &BTreeMap<String, Vec<Option<u32>>>) -> Re
         }
     }
     announce();
+    crate::pictures::leave(folder)?;
     if folder.join(LOCK_BEFORE).exists() {
         let process = std::process::Command::new(std::env::current_exe().map_err(|_| E_FAIL)?).arg("--lock-picture").arg(folder).arg("back").creation_flags(CREATE_NO_WINDOW.0).status();
         process.ok().filter(|code| code.success()).ok_or(E_FAIL)?;
@@ -382,7 +383,7 @@ pub fn remove(folder: &Path, changed: &BTreeMap<String, Vec<Option<u32>>>) -> Re
     Ok(())
 }
 
-fn recycle(path: &Path) -> Result<()> {
+pub fn recycle(path: &Path) -> Result<()> {
     let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect(); // a list, so it ends twice
     let mut work = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16, ..Default::default() };
     match unsafe { SHFileOperationW(&mut work) } {

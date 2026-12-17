@@ -21,6 +21,7 @@ mod tray;
 mod trust;
 mod view;
 mod wallpaper;
+mod pictures;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -68,6 +69,8 @@ const PROGRAMS_DONE: u32 = WM_APP + 4;
 const WORK_CHANGED: u32 = WM_APP + 5;
 const TRUST_DONE: u32 = WM_APP + 6;
 const LOCK_DONE: u32 = WM_APP + 7;
+/// The work with the user's own pictures is done.
+const PICTURES_DONE: u32 = WM_APP + 13;
 const FRAME: u32 = WM_APP + 8;
 const REFLECTED: u32 = WM_APP + 9;
 const NEARBY_DONE: u32 = WM_APP + 10;
@@ -236,6 +239,8 @@ struct Glimt {
     themed: HashMap<isize, logic::Rgb>,
     /// The process that draws the moving wallpaper.
     wallpaper: Option<std::process::Child>,
+    /// The same as in `app.pictures`, with their places on the disk.
+    picture_files: Vec<PathBuf>,
     /// Wallpaper window of any program that the glass shows, and when to copy it next.
     behind: Option<HWND>,
     copy_at: Instant,
@@ -261,6 +266,8 @@ enum After {
     Carry(HWND, Vec<String>),
     /// Lets the user choose an icon for a program in the dock.
     ChooseIcon(String),
+    /// The same for pictures to have as wallpapers.
+    ChoosePictures(HWND),
     /// True to remove Glimt as well.
     Quit(bool),
 }
@@ -548,6 +555,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             own_front: false,
             themed: HashMap::new(),
             wallpaper: None,
+            picture_files: vec![],
             behind: None,
             copy_at: Instant::now(),
         })
@@ -644,6 +652,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         PROGRAMS_DONE => with(|g| g.programs_done()),
         WORK_CHANGED => with(|g| g.work_changed()),
         TRUST_DONE => with(|g| g.trust_done()),
+        PICTURES_DONE => with(|g| g.pictures_done(wparam.0)),
         LOCK_DONE => with(|g| g.lock_done(wparam.0 == 1)),
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => with(|g| {
             g.rearrange = true; // done at the next second, when the change is complete
@@ -684,6 +693,12 @@ fn run(after: Option<After>) {
                 && let Some(icon) = note::choose_icon(dock)
             {
                 with(|g| g.set_icon(&program, Some(icon)));
+            }
+        }
+        Some(After::ChoosePictures(window)) => {
+            let files = note::choose_pictures(window);
+            if !files.is_empty() {
+                with(|g| g.work_with_pictures(pictures::Job::Add(files)));
             }
         }
         Some(After::Note(window, then)) => note::then(window, then),
@@ -1951,6 +1966,10 @@ impl Glimt {
             self.stale(Kind::Search);
             self.draw();
         }
+        if rows != 0 && self.surface(Kind::Settings).visible && self.app.scroll_pictures(-rows as isize) {
+            self.stale(Kind::Settings);
+            self.draw();
+        }
         After::Nothing
     }
 
@@ -2162,14 +2181,55 @@ impl Glimt {
         self.app.opens_text = settings::opens_text();
         self.app.starts = settings::starts();
         if self.app.scenes.is_empty() {
+            self.load_pictures();
+            self.app.own_pictures = self.app.picture_now.is_some() && self.app.state.wallpaper.is_empty();
             self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
         }
+    }
+
+    fn load_pictures(&mut self) {
+        let files = pictures::list(&self.folder);
+        self.app.picture_now = pictures::now(&files);
+        self.app.picture_before = pictures::can_go_back(&self.folder).then(|| self.g.bitmap(&pictures::small_before(&self.g, &self.folder)?).ok());
+        self.app.pictures = files.iter().map(|file| (file.file_stem().unwrap_or_default().to_string_lossy().into_owned(), pictures::small(&self.g, file).and_then(|p| self.g.bitmap(&p)).ok())).collect();
+        self.picture_files = files;
+        self.app.scroll_pictures(0); // there may be fewer now
+    }
+
+    fn work_with_pictures(&mut self, job: pictures::Job) -> After {
+        // One of the pictures takes the place of the live wallpaper.
+        if matches!(&job, pictures::Job::Use(_) | pictures::Job::Back) || matches!(&job, pictures::Job::Add(files) if files.len() == 1) {
+            self.app.state.wallpaper.clear();
+            self.stop_wallpaper();
+            self.update_wallpaper();
+        }
+        self.app.picture_note = t("Arbetar…").into();
+        pictures::start(self.surfaces[0].window, PICTURES_DONE, self.folder.clone(), job);
+        self.unsaved = true;
+        self.save();
+        self.stale(Kind::Settings);
+        self.draw();
+        After::Nothing
+    }
+
+    fn pictures_done(&mut self, failed: usize) -> After {
+        self.app.picture_note = if failed > 0 { fill("Windows kunde inte använda {} av bilderna", &failed.to_string()) } else { String::new() };
+        self.load_pictures();
+        self.rearrange = true; // the glass shows the new wallpaper
+        self.stale(Kind::Settings);
+        self.draw();
+        After::Nothing
     }
 
     fn set(&mut self, setting: Setting) -> After {
         let state = &mut self.app.state;
         match setting {
             Setting::Tab(tab) => self.app.tab = tab,
+            Setting::OwnPictures(own) => self.app.own_pictures = own == 1,
+            Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
+            Setting::Picture(i) => return self.picture_files.get(i - 1).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Use(file))),
+            Setting::DropPicture(i) => return self.picture_files.get(i).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Remove(file))),
+            Setting::AddPictures => return After::ChoosePictures(self.surface(Kind::Settings).window),
             Setting::Colour(colour) => {
                 state.colour = colour;
                 self.set_light();
@@ -3250,7 +3310,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Picture(_) | Setting::DropPicture(_) | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
             Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }

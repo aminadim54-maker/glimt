@@ -172,6 +172,12 @@ pub struct Peek {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Setting {
     Tab(usize),
+    /// 1 for the user's own pictures in the settings, 0 for the live wallpapers.
+    OwnPictures(usize),
+    /// 0 for the earlier wallpaper, then the user's own pictures.
+    Picture(usize),
+    DropPicture(usize),
+    AddPictures,
     /// Whether the dock shows the program at this place.
     App(usize),
     Colour(usize),
@@ -378,6 +384,16 @@ pub struct App {
     pub starts: bool,
     /// Small pictures of the wallpapers, while the settings have been used.
     pub scenes: Vec<ID2D1Bitmap>,
+    /// The user's own pictures: the name, and how it looks if it can be read.
+    pub pictures: Vec<(String, Option<ID2D1Bitmap>)>,
+    /// The earlier wallpaper, while there is a way back to it.
+    pub picture_before: Option<Option<ID2D1Bitmap>>,
+    /// The one that Windows shows.
+    pub picture_now: Option<usize>,
+    /// The settings show the pictures instead of the live wallpapers.
+    pub own_pictures: bool,
+    pub picture_row: usize,
+    pub picture_note: String,
     /// Another wallpaper program is running.
     pub other_wallpaper: bool,
     /// The last window in use that belongs to a program in the dock.
@@ -489,7 +505,7 @@ const PAGES: &[(&str, &[PageRow])] = &[
     ("Utseende", &[
         (page::READY, "\u{E771}", "Färdiga skrivbord", "Byter bakgrund, färg, dockstil och klocka på en gång"),
         (page::COLOUR, "\u{E790}", "Färg och glas", "Färgen som lyser genom hela Glimt"),
-        (page::WALLPAPER, "\u{E91B}", "Bakgrund", "Levande bakgrunder som svarar när du rör dem"),
+        (page::WALLPAPER, "\u{E91B}", "Bakgrund", "Levande som svarar när du rör dem, eller dina egna bilder"),
         (page::SOUND, "\u{E767}", "Ljud", "Det som hörs från bakgrunden"),
     ]),
     ("Docka", &[
@@ -520,6 +536,9 @@ const SMALL: f32 = 46.0;
 /// Room beside a standing dock for the name of what the pointer is at.
 pub const NAME: f32 = 220.0;
 const SETTING: f32 = 52.0;
+/// How many wallpapers there are beside and below each other in the settings.
+const PICTURES_WIDE: usize = 5;
+const PICTURE_ROWS: usize = 5;
 pub const SPLASH: f32 = 150.0;
 pub const DOCK_SIZES: [f32; 3] = [0.85, 1.0, 1.2];
 pub const TINTS: [f32; 3] = [0.72, 1.0, 1.28];
@@ -575,6 +594,12 @@ impl App {
             on_bar: false,
             starts: false,
             scenes: vec![],
+            pictures: vec![],
+            picture_before: None,
+            picture_now: None,
+            own_pictures: false,
+            picture_row: 0,
+            picture_note: String::new(),
             other_wallpaper: false,
             used: HWND::default(),
             work: Work::default(),
@@ -727,6 +752,13 @@ impl App {
         let last = (self.search.results.len() - self.search.pins).div_ceil(COLUMNS).saturating_sub(GRID_ROWS);
         let scroll = self.search.scroll.saturating_add_signed(rows).min(last);
         self.is_grid() && std::mem::replace(&mut self.search.scroll, scroll) != scroll
+    }
+
+    /// The same for the user's own pictures in the settings.
+    pub fn scroll_pictures(&mut self, rows: isize) -> bool {
+        let last = (self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE).saturating_sub(PICTURE_ROWS);
+        let row = self.picture_row.saturating_add_signed(rows).min(last);
+        self.tab == page::WALLPAPER && self.own_pictures && std::mem::replace(&mut self.picture_row, row) != row
     }
 
     /// Returns true if the mixer looks different.
@@ -1388,14 +1420,16 @@ impl App {
             area
         };
         // A picture to choose, with its name on it.
-        let picture = |card: Rect, scene: Option<usize>, name: &str, chosen: bool| {
-            match scene.and_then(|i| self.scenes.get(i)) {
+        let picture = |card: Rect, bitmap: Option<&ID2D1Bitmap>, name: &str, chosen: bool| {
+            match bitmap {
                 Some(picture) => g.picture(picture, card, 12.0, 1.0),
                 None => g.fill(card, 12.0, white(0.08)),
             }
-            let label = rect(card.left + 6.0, card.top + 6.0, name.chars().count() as f32 * 7.0 + 18.0, 19.0);
-            g.fill(label, 9.5, Color { a: 0.55, ..Default::default() });
-            g.text(name, label, 11.5, 600, Align::Center, white(1.0));
+            if !name.is_empty() {
+                let label = rect(card.left + 6.0, card.top + 6.0, name.chars().count() as f32 * 7.0 + 18.0, 19.0);
+                g.fill(label, 9.5, Color { a: 0.55, ..Default::default() });
+                g.text(name, label, 11.5, 600, Align::Center, white(1.0));
+            }
             if chosen || self.pointed(Kind::Settings, &card) {
                 g.outline(card, 12.0, if chosen { tone(g.light, 1.0) } else { white(0.5) }, if chosen { 3.0 } else { 1.5 });
             }
@@ -1413,7 +1447,7 @@ impl App {
                 for (i, (name, outfit)) in READY.iter().enumerate() {
                     let Some([scene, _, _, look, _]) = pieces(outfit) else { continue };
                     let card = rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
-                    picture(card, scene.checked_sub(1), t(name), now == *outfit);
+                    picture(card, scene.checked_sub(1).and_then(|i| self.scenes.get(i)), t(name), now == *outfit);
                     LOOKS[look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0), look == 0);
                     hits.push((card, Action::Set(Setting::Ready(i))));
                 }
@@ -1442,17 +1476,51 @@ impl App {
                 self.switch(g, &mut hits, area, self.tweaks[0], Setting::Tweak(0));
             }
             page::WALLPAPER => {
-                const ROW_OF: usize = 5;
+                const ROW_OF: usize = PICTURES_WIDE;
                 let scene = SCENES.iter().position(|name| *name == state.wallpaper);
-                let area = row(t("Levande bakgrund"), if self.other_wallpaper { t("Väntar, ett annat program är igång") } else { "" });
-                self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { 1 }));
+                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[t("Levande"), t("Egna")], self.own_pictures as usize, Setting::OwnPictures);
+                if self.own_pictures {
+                    let note = if self.picture_note.is_empty() { t("Kopieras till Glimt. Växlande bilder från Windows stängs av") } else { &self.picture_note };
+                    let area = row(t("Egna bilder"), note);
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 120.0, area.top + 10.0, 120.0, 32.0), t("Lägg till…"), true, Some(Action::Set(Setting::AddPictures)));
+                } else {
+                    let area = row(t("Levande bakgrund"), if self.other_wallpaper { t("Väntar, ett annat program är igång") } else { "" });
+                    self.switch(g, &mut hits, area, scene.is_some(), Setting::Wallpaper(if scene.is_some() { 0 } else { 1 }));
+                }
                 let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
                 let (gap, high) = (8.0, 76.0);
                 let wide = (r.right - left - (ROW_OF - 1) as f32 * gap) / ROW_OF as f32;
+                if self.own_pictures {
+                    // The earlier wallpaper first, if there is one.
+                    let first = self.picture_before.iter().map(|before| (before, t("Förra"), Setting::Picture(0), None));
+                    let own = self.pictures.iter().enumerate().map(|(i, (name, picture))| (picture, name.as_str(), Setting::Picture(i + 1), Some(i)));
+                    for (n, (bitmap, name, setting, own)) in first.chain(own).skip(self.picture_row * ROW_OF).take(PICTURE_ROWS * ROW_OF).enumerate() {
+                        let card = rect(left + (n % ROW_OF) as f32 * (wide + gap), top.get() + 3.0 + (n / ROW_OF) as f32 * (high + gap), wide, high);
+                        let cross = rect(card.right - 25.0, card.top + 5.0, 20.0, 20.0);
+                        // The picture says more than its file name, unless it cannot be read.
+                        let short: String = if own.is_some() && bitmap.is_some() { String::new() } else { name.chars().take(9).collect() };
+                        picture(card, bitmap.as_ref(), &short, own.is_some() && own == self.picture_now && scene.is_none());
+                        if let Some(i) = own {
+                            g.fill(cross, 10.0, Color { a: if self.pointed(Kind::Settings, &cross) { 0.9 } else { 0.55 }, ..Default::default() });
+                            g.symbol("\u{E711}", cross, 8.5, white(1.0));
+                            hits.push((cross, Action::Set(Setting::DropPicture(i))));
+                        }
+                        hits.push((card, Action::Set(setting)));
+                    }
+                    let rows = (self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(ROW_OF);
+                    if rows > PICTURE_ROWS {
+                        let (track, part) = (PICTURE_ROWS as f32 * (high + gap) - gap, 1.0 / rows as f32);
+                        g.fill(rect(r.right + 5.0, top.get() + 3.0 + track * part * self.picture_row as f32, 4.0, track * part * PICTURE_ROWS as f32), 2.0, white(0.35));
+                    }
+                    if self.pictures.is_empty() && self.picture_before.is_none() {
+                        g.text(t("Dina bilder hamnar här"), rect(left, top.get() + 60.0, r.right - left, 24.0), 13.0, 500, Align::Center, white(0.55));
+                    }
+                    return hits;
+                }
                 for (i, name) in SCENES.iter().enumerate() {
                     let card = rect(left + (i % ROW_OF) as f32 * (wide + gap), top.get() + 3.0 + (i / ROW_OF) as f32 * (high + gap), wide, high);
-                    picture(card, Some(i), t(name), scene == Some(i));
+                    picture(card, self.scenes.get(i), t(name), scene == Some(i));
                     hits.push((card, Action::Set(Setting::Wallpaper(i + 1))));
                 }
             }
@@ -2495,6 +2563,17 @@ mod tests {
             assert!(hits.contains(&Action::Close(Kind::Settings)) && hits.len() > 15, "{name}");
         }
         app.state.away.clear();
+        // More of the user's own pictures than there is room for, one that cannot be read, and then none at all.
+        (app.tab, app.own_pictures, app.picture_now, app.picture_before) = (page::WALLPAPER, true, Some(1), Some(app.scenes.get(3).cloned()));
+        app.pictures = (0..28).map(|i| (format!("Semester {i}"), app.scenes.get((i * 5) % 23).cloned())).collect();
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-egna.png");
+        assert!(hits.contains(&Action::Set(Setting::Picture(0))) && hits.contains(&Action::Set(Setting::DropPicture(0))) && !hits.contains(&Action::Set(Setting::Picture(28))));
+        assert!(app.scroll_pictures(9) && !app.scroll_pictures(1));
+        assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-egna-sist.png").contains(&Action::Set(Setting::Picture(28))));
+        (app.pictures, app.picture_before) = (vec![], None);
+        assert!(app.scroll_pictures(0));
+        draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
+        app.own_pictures = false;
 
         for clock in 1..=4 {
             app.state.clock = clock;

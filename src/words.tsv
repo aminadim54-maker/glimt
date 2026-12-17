@@ -367,7 +367,7 @@ Ikoner	Icons	Symbole	Iconos
 Avsluta	Quit	Beenden	Salir
 Färg och glas	Colour and glass	Farbe und Glas	Color y cristal
 Färgen som lyser genom hela Glimt	The colour that shines through all of Glimt	Die Farbe, die durch ganz Glimt leuchtet	El color que brilla en todo Glimt
-Levande bakgrunder som svarar när du rör dem	Live wallpapers that answer when you touch them	Lebendige Hintergründe, die auf dich reagieren	Fondos vivos que responden cuando los tocas
+Levande som svarar när du rör dem, eller dina egna bilder	Live ones that answer your touch, or your own pictures	Lebendige, die auf Berührung reagieren, oder eigene Bilder	En vivo que responden al tacto, o tus propias imágenes
 Det som hörs från bakgrunden	What you hear from the wallpaper	Was man vom Hintergrund hört	Lo que se oye del fondo
 Plats och storlek	Place and size	Platz und Größe	Lugar y tamaño
 Var dockan ligger och vad som finns i den	Where the dock is and what is in it	Wo das Dock liegt und was darin ist	Dónde está el dock y qué contiene
@@ -418,3 +418,13 @@ Visa skrivbordets ikoner	Show desktop icons	Desktopsymbole anzeigen	Mostrar icon
 Dölj skrivbordets ikoner	Hide desktop icons	Desktopsymbole ausblenden	Ocultar iconos del escritorio
 Bildskärmens inställningar	Display settings	Anzeigeeinstellungen	Configuración de pantalla
 Fler val från Windows…	More from Windows…	Mehr von Windows…	Más opciones de Windows…
+Levande	Live	Live	En vivo
+Egna	Yours	Eigene	Tuyos
+Egna bilder	Your pictures	Eigene Bilder	Tus imágenes
+Bilder	Pictures	Bilder	Imágenes
+Lägg till…	Add…	Hinzufügen…	Añadir…
+Förra	Previous	Vorheriges	Anterior
+Kopieras till Glimt. Växlande bilder från Windows stängs av	Copied to Glimt. Daily pictures from Windows are turned off	In Glimt kopiert. Tägliche Bilder von Windows werden beendet	Se copian a Glimt. Las imágenes diarias de Windows se desactivan
+Dina bilder hamnar här	Your pictures end up here	Deine Bilder erscheinen hier	Tus imágenes aparecen aquí
+Windows kunde inte använda {} av bilderna	Windows could not use {} of the pictures	Windows konnte {} der Bilder nicht verwenden	Windows no pudo usar {} de las imágenes
+Arbetar…	Working…	Arbeitet…	Trabajando…
