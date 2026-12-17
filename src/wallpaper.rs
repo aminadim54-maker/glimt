@@ -23,9 +23,14 @@ use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
 use crate::{sound, sys};
 
-pub const SCENES: [&str; 24] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Manet", "Planeten", "Fyren", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman"];
+pub const SCENES: [&str; 36] = ["Norrsken", "Horisont", "Silke", "Hajen", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Manet", "Planeten", "Fyren", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan"];
+/// How many pictures each family of stills has. Their shaders come after the scenes. Only add at the end, because saved desktops know them by number.
+pub const STILLS: [usize; 9] = [6, 8, 4, 6, 5, 5, 4, 5, 5];
+/// All of them side by side, `SHEET` in a row, in the order of `stills`.
+pub const STILL_SHEET: &[u8] = include_bytes!("../bilder/stilla.jpg");
+pub const SHEET: usize = 8;
 /// Small pictures of them for the settings.
-pub const PICTURES: [&[u8]; 24] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/manet.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/fyren.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg")];
+pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/manet.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/fyren.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg")];
 const FRAME: Duration = Duration::from_millis(33);
 /// While the pointer moves over the desktop.
 const QUICK: Duration = Duration::from_millis(16);
@@ -251,8 +256,22 @@ pub fn save_picture(scene: usize, file: &str) -> Result<()> {
     save_png(&Gfx::new()?.images, file, size.0, size.1, &pixels)
 }
 
-/// Every scene as build.rs compiled it: the corners, the picture and the trail.
-const COMPILED: [[&[u8]; 3]; SCENES.len()] = include!(concat!(env!("OUT_DIR"), "/scenes.rs"));
+/// Family and number of every still, mixed so that neighbours differ.
+pub fn stills() -> Vec<(usize, usize)> {
+    (0..8).flat_map(|n| STILLS.iter().enumerate().filter(move |(_, many)| n < **many).map(move |(family, _)| (family, n))).collect()
+}
+
+/// Writes a still that fills the main screen.
+pub fn save_still(family: usize, number: usize, file: &str) -> Result<()> {
+    _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let (width, height) = screen();
+    let size = (width as u32, height as u32);
+    let pixels = Painter::new(SCENES.len() + family)?.still(size, number as f32, 12.0)?;
+    save_png(&Gfx::new()?.images, file, size.0, size.1, &pixels)
+}
+
+/// Every scene and family of stills as build.rs compiled it: the corners, the picture and the trail.
+const COMPILED: [[&[u8]; 3]; SCENES.len() + STILLS.len()] = include!(concat!(env!("OUT_DIR"), "/scenes.rs"));
 
 // ---------- the layer behind the icons ----------
 
@@ -395,7 +414,7 @@ fn in_focus(glimt: u32) -> bool {
 
 /// Two thirds is enough for soft pictures and more than halves the graphics memory. The shark has outlines.
 pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
-    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Fyren" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
+    if matches!(SCENES[scene], "Hajen" | "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Fyren" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman" | "Glastangenter" | "Stad från ovan" | "Bladverk" | "Rymdfönster" | "Röd skog" | "Drömträdet" | "Band" | "Splittrad ring" | "Svärdet") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
 }
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
@@ -514,6 +533,37 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
+    /// GLIMT_LOOK=24,25 draws those scenes, and the sheet with the stills if it is empty.
+    #[test]
+    #[ignore = "only for looking at"]
+    fn look() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let images = Gfx::new().unwrap().images;
+        let wanted = std::env::var("GLIMT_LOOK").unwrap_or_default();
+        let size = (1600, 900);
+        for scene in wanted.split(',').filter_map(|n| n.parse::<usize>().ok()) {
+            let painter = Painter::new(scene).unwrap();
+            for number in 0..scene.checked_sub(SCENES.len()).map_or(1, |family| STILLS[family]) {
+                let pixels = painter.still(size, if scene < SCENES.len() { 60.0 } else { number as f32 }, 18.0).unwrap();
+                save_png(&images, &format!("glimt-look-{scene}-{number}.png"), size.0, size.1, &pixels).unwrap();
+            }
+        }
+        if wanted.is_empty() {
+            let (all, (wide, high)) = (stills(), (480, 270));
+            let (across, down) = (SHEET as u32 * wide, all.len().div_ceil(SHEET) as u32 * high);
+            let mut sheet = vec![0; (across * down * 4) as usize];
+            for (i, (family, number)) in all.into_iter().enumerate() {
+                let pixels = Painter::new(SCENES.len() + family).unwrap().still((wide, high), number as f32, 12.0).unwrap();
+                let left = (i % SHEET) * wide as usize * 4;
+                for (y, row) in pixels.chunks(wide as usize * 4).enumerate() {
+                    let at = ((i / SHEET) * high as usize + y) * across as usize * 4 + left;
+                    sheet[at..at + row.len()].copy_from_slice(row);
+                }
+            }
+            save_png(&images, "glimt-look-sheet.png", across, down, &sheet).unwrap();
+        }
+    }
+
     /// Draws every scene off screen and writes glimt-bakgrund-*.png.
     #[test]
     fn scenes() {
@@ -562,7 +612,7 @@ mod tests {
         let click = |alive: f32| painters[3].touched(size, 60.0, 13.0, Touch { pointer: [0.3, 0.6], spot: [0.3, 0.6], since: 0.4, alive, ..Default::default() }).unwrap();
         let changed = click(1.0).chunks(4).zip(click(0.0).chunks(4)).enumerate().filter(|(i, (a, b))| i % 1600 < 500 && *i < 1600 * 450 && a != b).count();
         assert!(changed > 200, "bubbles: {changed}");
-        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0), ("svart-hal", 6, 22.0), ("neonstad", 7, 22.0), ("regn", 8, 22.0), ("sakura", 9, 18.0), ("paradis", 10, 18.0), ("lava", 11, 18.0), ("snostuga", 12, 18.0), ("krom", 13, 18.0), ("pastell", 14, 18.0), ("kod", 15, 18.0), ("manet", 16, 18.0), ("planeten", 17, 18.0), ("fyren", 18, 18.0), ("sommarang", 19, 18.0), ("black", 20, 18.0), ("dimskog", 21, 18.0), ("ogat", 22, 18.0), ("blomman", 23, 18.0)] {
+        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("hajen", 3, 13.0), ("hajen-natt", 3, 23.0), ("eldflugor", 4, 21.0), ("rymden", 5, 22.0), ("svart-hal", 6, 22.0), ("neonstad", 7, 22.0), ("regn", 8, 22.0), ("sakura", 9, 18.0), ("paradis", 10, 18.0), ("lava", 11, 18.0), ("snostuga", 12, 18.0), ("krom", 13, 18.0), ("pastell", 14, 18.0), ("kod", 15, 18.0), ("manet", 16, 18.0), ("planeten", 17, 18.0), ("fyren", 18, 18.0), ("sommarang", 19, 18.0), ("black", 20, 18.0), ("dimskog", 21, 18.0), ("ogat", 22, 18.0), ("blomman", 23, 18.0), ("glastangenter", 24, 18.0), ("regnvag", 25, 18.0), ("stad-fran-ovan", 26, 18.0), ("bladverk", 27, 18.0), ("rymdfonster", 28, 18.0), ("rod-skog", 29, 18.0), ("dromtradet", 30, 18.0), ("band", 31, 18.0), ("flytande-guld", 32, 18.0), ("splittrad-ring", 33, 18.0), ("svardet", 34, 18.0), ("skuggan", 35, 18.0)] {
             let shot = |time: f32| painters[scene].still(size, time, hour).unwrap();
             let picture = shot(60.0);
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();

@@ -23,10 +23,45 @@ pub enum Job {
     Use(PathBuf),
     Back,
     Remove(PathBuf),
+    /// One of the pictures that Glimt makes itself, by its place in `wallpaper::stills`.
+    Still(usize),
 }
 
 fn home(folder: &Path) -> PathBuf {
     folder.join("bakgrunder")
+}
+
+/// Only the one in use is kept here. The others are painted when somebody wants them.
+fn stills(folder: &Path) -> PathBuf {
+    folder.join("stilla")
+}
+
+/// Which of Glimt's own pictures Windows shows.
+pub fn still_now(folder: &Path) -> Option<usize> {
+    let shown = PathBuf::from(sys::wallpaper_path());
+    if !shown.parent()?.to_string_lossy().eq_ignore_ascii_case(&stills(folder).to_string_lossy()) {
+        return None;
+    }
+    let (family, number) = shown.file_stem()?.to_str()?.split_once('-')?;
+    let wanted = (family.parse().ok()?, number.parse().ok()?);
+    wallpaper::stills().iter().position(|still| *still == wanted)
+}
+
+/// In a process of its own, because the code for the graphics card would otherwise stay in memory.
+fn use_still(folder: &Path, still: usize) -> Result<()> {
+    let (family, number) = *wallpaper::stills().get(still).ok_or(E_INVALIDARG)?;
+    let (home, file) = (stills(folder), format!("{family}-{number}.png"));
+    std::fs::create_dir_all(&home).map_err(|_| E_ACCESSDENIED)?;
+    let picture = home.join(&file);
+    let made = std::env::current_exe().and_then(|glimt| std::process::Command::new(glimt).arg("--still").arg(family.to_string()).arg(number.to_string()).arg(&picture).status());
+    if !made.is_ok_and(|status| status.success()) {
+        return Err(E_FAIL.into());
+    }
+    show(folder, &picture)?;
+    for old in std::fs::read_dir(home).into_iter().flatten().flatten().filter(|old| old.file_name() != file.as_str()) {
+        _ = std::fs::remove_file(old.path());
+    }
+    Ok(())
 }
 
 fn thumb(picture: &Path) -> PathBuf {
@@ -75,6 +110,7 @@ pub fn start(window: HWND, message: u32, folder: PathBuf, job: Job) {
             Job::Add(files) => add(&folder, &files),
             Job::Use(picture) => one(show(&folder, &picture)),
             Job::Back => one(back(&folder)),
+            Job::Still(still) => one(use_still(&folder, still)),
             Job::Remove(picture) => (remove(&folder, &picture).is_err() as usize, false),
         };
         _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(failed), LPARAM(shown as isize)) };
@@ -150,7 +186,7 @@ fn turned(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
 }
 
 fn is_ours(folder: &Path, picture: &str) -> bool {
-    picture.to_lowercase().starts_with(&format!("{}\\", home(folder).to_string_lossy().to_lowercase()))
+    [home(folder), stills(folder)].iter().any(|home| picture.to_lowercase().starts_with(&format!("{}\\", home.to_string_lossy().to_lowercase())))
 }
 
 /// Which of the pictures Windows shows.

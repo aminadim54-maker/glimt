@@ -245,6 +245,8 @@ pub fn free_place(wanted: Area, taken: &[Area], screen: Area, gap: i32) -> Area 
 pub struct State {
     pub positions: BTreeMap<String, (i32, i32)>,
     pub hidden: BTreeSet<String>,
+    /// How often another wallpaper comes by itself: 0 for never, otherwise a place in `CHANGES`, counted from 1.
+    pub change: usize,
     pub paused: bool,
     /// The user wants the Windows taskbar back.
     pub windows_taskbar: bool,
@@ -333,7 +335,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -350,6 +352,8 @@ impl State {
                 }
                 "away" => _ = state.away.insert(rest.into()),
                 "hidden" => _ = state.hidden.insert(rest.into()),
+                "shown" => _ = state.hidden.remove(rest),
+                "change" => state.change = rest.parse().ok().filter(|n| *n <= CHANGES.len()).unwrap_or(0),
                 "paused" => state.paused = true,
                 "windows_taskbar" => state.windows_taskbar = true,
                 "plain_windows" => state.plain_windows = true,
@@ -440,7 +444,7 @@ impl State {
         let text = self.to_text();
         let look = text.lines().filter(|line| match line.split_once(' ').unwrap_or((line, "")) {
             ("position", rest) => rest.splitn(3, ' ').nth(2).is_some_and(part),
-            ("hidden", name) => part(name),
+            ("hidden" | "shown", name) => part(name),
             (key, _) => KEYS.contains(&key),
         });
         let picture = picture.filter(|_| self.wallpaper.is_empty()).map(|name| format!("picture {name}"));
@@ -487,8 +491,11 @@ impl State {
         for (name, (x, y)) in &self.positions {
             text += &format!("position {x} {y} {name}\n");
         }
-        for name in &self.hidden {
+        for name in self.hidden.iter().filter(|name| !Kind::ASKED_FOR.iter().any(|kind| kind.name() == *name)) {
             text += &format!("hidden {name}\n");
+        }
+        for kind in Kind::ASKED_FOR.iter().filter(|kind| !self.hidden.contains(kind.name())) {
+            text += &format!("shown {}\n", kind.name());
         }
         for program in &self.away {
             text += &format!("away {program}\n");
@@ -510,7 +517,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
@@ -575,10 +582,13 @@ pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
 pub const PRESETS: usize = 9;
 
 /// How many clocks there are for the desktop.
-pub const CLOCKS: usize = 5;
+pub const CLOCKS: usize = 12;
+
+/// Minutes until the next wallpaper, for those who want it to change.
+pub const CHANGES: [u16; 3] = [10, 30, 60];
 
 /// Ready-made desktops, written like `State::outfit`.
-pub const READY: [(&str, &str); 8] = [
+pub const READY: [(&str, &str); 10] = [
     ("Lugn", "Pastell|6|0|SimplyTransparent|3"),
     ("Guldkust", "Paradis|5|1|DockLike|1"),
     ("Blomning", "Sakura|4|1|RosePine|1"),
@@ -586,7 +596,8 @@ pub const READY: [(&str, &str); 8] = [
     ("Rymdresa", "Svart hål|5|2|LiquidGlass2|1"),
     ("Neon", "Neonstad|3|2|Luminosity|2"),
     ("Hacker", "Kod|1|2|Command Center|4"),
-    ("Flytande", "Krom|2|0|OS26 Liquid Glass|2"),
+    ("Drömmar", "Drömträdet|4|1|Rosé|9"),
+    ("Spelrum", "Glastangenter|1|2|Grafit|8"),
 ];
 
 /// Places in the settings of everything in an outfit, the wallpaper counted from 1. None if it is damaged.

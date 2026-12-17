@@ -82,6 +82,35 @@ impl Drop for Graphics {
     }
 }
 
+/// What the clock says in four other places.
+pub fn world() -> [(&'static str, SYSTEMTIME); 4] {
+    const PLACES: [(&str, &str); 4] = [("Los Angeles", "Pacific Standard Time"), ("New York", "Eastern Standard Time"), ("London", "GMT Standard Time"), ("Tokyo", "Tokyo Standard Time")];
+    static ZONES: OnceLock<Vec<DYNAMIC_TIME_ZONE_INFORMATION>> = OnceLock::new();
+    let zones = ZONES.get_or_init(|| {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let all: Vec<_> = (0..1000).map_while(|i| (unsafe { EnumDynamicTimeZoneInformation(i, &mut zone) } == 0).then_some(zone)).collect();
+        PLACES.iter().filter_map(|(_, name)| all.iter().find(|z| String::from_utf16_lossy(&z.TimeZoneKeyName).trim_end_matches('\0') == *name).copied()).collect()
+    });
+    let now = unsafe { GetSystemTime() };
+    std::array::from_fn(|i| {
+        let mut there = now;
+        _ = zones.get(i).map(|zone| unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(zone), &now, &mut there) });
+        (PLACES[i].0, there)
+    })
+}
+
+/// Letter of every disk inside the computer, how full it is from 0 to 1, and how many bytes are free.
+pub fn disks() -> Vec<(char, f32, u64)> {
+    let letters = unsafe { GetLogicalDrives() };
+    (0..26u8).filter(|i| letters >> i & 1 == 1).filter_map(|i| {
+        let (letter, mut all, mut free) = ((b'A' + i) as char, 0, 0);
+        let root = HSTRING::from(format!("{letter}:\\"));
+        unsafe { GetDriveTypeW(&root) == DRIVE_FIXED }.then_some(())?;
+        unsafe { GetDiskFreeSpaceExW(&root, None, Some(&mut all), Some(&mut free)) }.ok()?;
+        (all > 0).then(|| (letter, 1.0 - free as f32 / all as f32, free))
+    }).collect()
+}
+
 pub fn ram() -> f32 {
     let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     _ = unsafe { GlobalMemoryStatusEx(&mut status) };

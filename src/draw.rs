@@ -71,6 +71,8 @@ pub struct Gfx {
     pub origin: (f32, f32),
     /// Where the surface lies on the canvas. Only the test picture uses anything but zero.
     pub offset: (f32, f32),
+    /// See `smaller`: where it is drawn, and how large.
+    small: Cell<(f32, f32, f32)>,
     pub light: Rgb,
     pub side: f32,
     /// How dark the glass is, 1 for the usual look.
@@ -108,6 +110,7 @@ impl Gfx {
                 screen: (1.0, 1.0),
                 origin: (0.0, 0.0),
                 offset: (0.0, 0.0),
+                small: Cell::new((0.0, 0.0, 1.0)),
                 light: [1.0; 3],
                 side: 0.0,
                 tint: 1.0,
@@ -158,7 +161,21 @@ impl Gfx {
     }
 
     fn reset_transform(&self) {
-        unsafe { self.target.SetTransform(&Matrix3x2::translation(self.offset.0, self.offset.1)) }
+        unsafe { self.target.SetTransform(&self.base()) }
+    }
+
+    fn base(&self) -> Matrix3x2 {
+        let (x, y, size) = self.small.get();
+        Matrix3x2::scale(size, size) * Matrix3x2::translation(self.offset.0 + x, self.offset.1 + y)
+    }
+
+    /// Everything that `paint` draws, at another place and size.
+    pub fn smaller(&self, x: f32, y: f32, size: f32, paint: impl FnOnce()) {
+        self.small.set((x, y, size));
+        self.reset_transform();
+        paint();
+        self.small.set((0.0, 0.0, 1.0));
+        self.reset_transform();
     }
 
     // ---------- pictures ----------
@@ -340,7 +357,7 @@ impl Gfx {
 
     /// Turns what `paint` draws around a point.
     pub fn tilted(&self, degrees: f32, x: f32, y: f32, paint: impl FnOnce()) {
-        let turn = Matrix3x2::rotation_around(degrees, Vector2 { x, y }) * Matrix3x2::translation(self.offset.0, self.offset.1);
+        let turn = Matrix3x2::rotation_around(degrees, Vector2 { x, y }) * self.base();
         unsafe { self.target.SetTransform(&turn) };
         paint();
         self.reset_transform();
@@ -431,7 +448,7 @@ impl Gfx {
                 // Dash lengths are measured in stroke widths.
                 let dashes = [part.min(1.0) * std::f32::consts::TAU * radius / STROKE, 1000.0];
                 let style = self.factory.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashCap: D2D1_CAP_STYLE_ROUND, dashStyle: D2D1_DASH_STYLE_CUSTOM, miterLimit: 10.0, ..Default::default() }, Some(&dashes))?;
-                let turn = Matrix3x2::rotation_around(90.0, Vector2 { x: x, y: y }) * Matrix3x2::translation(self.offset.0, self.offset.1);
+                let turn = Matrix3x2::rotation_around(90.0, Vector2 { x: x, y: y }) * self.base();
                 self.target.SetTransform(&turn);
                 self.target.DrawEllipse(&circle, &self.solid(tone(self.light, 1.0))?, STROKE, &style);
                 self.reset_transform();
