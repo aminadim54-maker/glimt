@@ -196,6 +196,12 @@ pub enum Setting {
     Clock(usize),
     /// A ready-made desktop, or past the last one for what the user had before.
     Ready(usize),
+    /// 1 for the desktops that the user has saved, 0 for the ready-made ones.
+    OwnReady(usize),
+    Preset(usize),
+    SavePreset,
+    NamePreset(usize),
+    DropPreset(usize),
     Deep,
     DockSong,
     GameLoad,
@@ -392,6 +398,9 @@ pub struct App {
     pub picture_now: Option<usize>,
     /// The settings show the pictures instead of the live wallpapers.
     pub own_pictures: bool,
+    pub own_ready: bool,
+    /// The saved desktop whose name is being written, and whether the first letter replaces all of it.
+    pub naming: Option<(usize, bool)>,
     pub picture_row: usize,
     pub picture_note: String,
     /// Another wallpaper program is running.
@@ -503,7 +512,7 @@ type PageRow = (usize, &'static str, &'static str, &'static str);
 /// The same in groups, as they stand in the list.
 const PAGES: &[(&str, &[PageRow])] = &[
     ("Utseende", &[
-        (page::READY, "\u{E771}", "Färdiga skrivbord", "Byter bakgrund, färg, dockstil och klocka på en gång"),
+        (page::READY, "\u{E771}", "Färdiga skrivbord", "Hela utseendet med ett klick"),
         (page::COLOUR, "\u{E790}", "Färg och glas", "Färgen som lyser genom hela Glimt"),
         (page::WALLPAPER, "\u{E91B}", "Bakgrund", "Levande som svarar när du rör dem, eller dina egna bilder"),
         (page::SOUND, "\u{E767}", "Ljud", "Det som hörs från bakgrunden"),
@@ -598,6 +607,8 @@ impl App {
             picture_before: None,
             picture_now: None,
             own_pictures: false,
+            own_ready: false,
+            naming: None,
             picture_row: 0,
             picture_note: String::new(),
             other_wallpaper: false,
@@ -754,6 +765,11 @@ impl App {
         self.is_grid() && std::mem::replace(&mut self.search.scroll, scroll) != scroll
     }
 
+    /// The look of the desktop right now, see `State::worn`.
+    pub fn worn(&self) -> String {
+        self.state.worn(self.picture_now.and_then(|i| self.pictures.get(i)).map(|p| p.0.as_str()))
+    }
+
     /// The same for the user's own pictures in the settings.
     pub fn scroll_pictures(&mut self, rows: isize) -> bool {
         let last = (self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE).saturating_sub(PICTURE_ROWS);
@@ -821,7 +837,7 @@ impl App {
             Kind::Focus => card(190.0),
             Kind::Note => card(160.0),
             Kind::Trail => (BARS as f32 * BAR + 40.0 + 2.0 * SIDE, TOP + 108.0 + SIDE),
-            Kind::Clock => [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0)][self.state.clock],
+            Kind::Clock => [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0)][self.state.clock],
         }
     }
 
@@ -1441,15 +1457,56 @@ impl App {
         let on = |kind: Kind| !state.hidden.contains(kind.name());
         match self.tab {
             page::READY => {
-                let now = state.outfit();
-                if !state.mine.is_empty() && state.mine != now {
-                    self.button(g, Kind::Settings, &mut hits, rect(r.right - 190.0, r.top - 4.0, 150.0, 28.0), t("Tillbaka till mitt"), false, Some(Action::Set(Setting::Ready(READY.len()))));
-                }
+                let (now, worn) = (state.outfit(), self.worn());
+                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[t("Färdiga"), t("Egna")], self.own_ready as usize, Setting::OwnReady);
                 let (gap, high) = (8.0, 126.0);
                 let wide = (r.right - left - 2.0 * gap) / 3.0;
+                let place = |i: usize| rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
+                // An empty place with something to do.
+                let offer = |hits: &mut Hits, card: Rect, symbol: &str, text: &str, setting: Setting| {
+                    g.fill(card, 12.0, white(if self.pointed(Kind::Settings, &card) { 0.12 } else { 0.05 }));
+                    g.outline(card, 12.0, white(0.16), 1.0);
+                    g.symbol(symbol, rect(card.left, card.top + 28.0, wide, 30.0), 20.0, tone(g.light, 1.0));
+                    g.text(text, rect(card.left + 6.0, card.top + 66.0, wide - 12.0, 22.0), 13.0, 600, Align::Center, white(0.95));
+                    hits.push((card, Action::Set(setting)));
+                };
+                if self.own_ready {
+                    for (i, (name, saved)) in state.presets.iter().enumerate() {
+                        let ((look, own), card) = (State::from_worn(saved), place(i));
+                        let scene = SCENES.iter().position(|name| *name == look.wallpaper);
+                        let bitmap = scene.map_or_else(|| self.pictures.iter().find(|p| Some(p.0.as_str()) == own).and_then(|p| p.1.as_ref()), |i| self.scenes.get(i));
+                        picture(card, bitmap, "", *saved == worn);
+                        LOOKS[look.look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0), look.look == 0);
+                        let writes = self.naming.filter(|n| n.0 == i);
+                        let label = rect(card.left + 6.0, card.top + 6.0, wide - 37.0, 20.0);
+                        g.fill(label, 10.0, Color { a: if self.pointed(Kind::Settings, &label) || writes.is_some() { 0.85 } else { 0.55 }, ..Default::default() });
+                        if writes.is_some() {
+                            g.outline(label, 10.0, tone(g.light, 1.0), 1.5);
+                        }
+                        let shown = if writes.is_some_and(|n| !n.1) { format!("{name}|") } else { name.clone() };
+                        g.text(&shown, rect(label.left + 9.0, label.top, label.right - label.left - 27.0, 20.0), 11.5, 600, Align::Left, if writes.is_some_and(|n| n.1) { tone(g.light, 1.0) } else { white(1.0) });
+                        g.symbol("\u{E70F}", rect(label.right - 20.0, label.top, 16.0, 20.0), 9.0, white(0.8));
+                        hits.push((label, Action::Set(Setting::NamePreset(i))));
+                        let cross = rect(card.right - 26.0, card.top + 6.0, 20.0, 20.0);
+                        g.fill(cross, 10.0, Color { a: if self.pointed(Kind::Settings, &cross) { 0.9 } else { 0.55 }, ..Default::default() });
+                        g.symbol("\u{E711}", cross, 8.5, white(1.0));
+                        hits.push((cross, Action::Set(Setting::DropPreset(i))));
+                        hits.push((card, Action::Set(Setting::Preset(i))));
+                    }
+                    if state.presets.len() < PRESETS {
+                        offer(&mut hits, place(state.presets.len()), "\u{E710}", t("Spara det jag har nu"), Setting::SavePreset);
+                    }
+                    if state.presets.is_empty() {
+                        g.text(t("Bakgrund, färg, docka, klocka och widgetar sparas tillsammans, och ett klick tar fram dem igen."), rect(left, top.get() + high + 18.0, r.right - left, 40.0), 13.0, 400, Align::Page, white(0.7));
+                    }
+                    return hits;
+                }
+                if !state.mine.is_empty() && state.mine != worn && state.mine != now {
+                    offer(&mut hits, place(READY.len()), "\u{E7A7}", t("Tillbaka till mitt"), Setting::Ready(READY.len()));
+                }
                 for (i, (name, outfit)) in READY.iter().enumerate() {
                     let Some([scene, _, _, look, _]) = pieces(outfit) else { continue };
-                    let card = rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
+                    let card = place(i);
                     picture(card, scene.checked_sub(1).and_then(|i| self.scenes.get(i)), t(name), now == *outfit);
                     LOOKS[look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0), look == 0);
                     hits.push((card, Action::Set(Setting::Ready(i))));
@@ -1626,7 +1683,7 @@ impl App {
             }
             page::PARTS => {
                 let area = row(t("Klocka på skrivbordet"), "");
-                self.choice(g, &mut hits, area, &[t("Ingen"), t("Dag"), t("Staplad"), t("Smal"), t("Prickar")], state.clock, Setting::Clock);
+                self.choice(g, &mut hits, area, &[t("Ingen"), t("Dag"), t("Staplad"), t("Smal"), t("Prickar"), t("Blomma")], state.clock, Setting::Clock);
                 for kind in [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note] {
                     let area = row(t(kind.name()), "");
                     self.switch(g, &mut hits, area, on(kind), Setting::Part(kind));
@@ -2187,41 +2244,33 @@ impl App {
         let mix = |part: f32| tone(g.light.map(|c| c * part + 1.0 - part), 1.0);
         let (large, small) = (mix(0.55), mix(0.2));
         // A soft shadow, so that it can be read on light wallpapers too.
-        let say = |text: &str, r: Rect, size: f32, weight: i32, color: Color| {
+        let line = |text: &str, y: f32, size: f32, weight: i32, gap: f32, color: Color| {
             let far = (size / 60.0).clamp(0.4, 1.0);
-            for (x, y) in [(0.0, 1.0), (1.5, 1.5), (-1.5, 1.5), (0.0, 3.0), (2.5, 3.5), (-2.5, 3.5)].map(|(x, y)| (x * far, y * far)) {
-                g.text(text, Rect { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }, size, weight, Align::Center, Color { r: 0.04, g: 0.05, b: 0.10, a: 0.13 });
-            }
-            g.text(text, r, size, weight, Align::Center, color);
-        };
-        let spaced = |text: &str, y: f32, size: f32, weight: i32, gap: f32, color: Color| {
-            let room = |c: char| size * match c { 'M' | 'W' => 1.0, 'I' | ' ' | ',' | 'Í' => 0.42, _ => 0.72 };
-            let full: f32 = text.chars().map(|c| room(c) + gap * size).sum();
-            let fit = ((wide - 20.0) / full).min(1.0);
-            let mut x = (wide - full * fit) / 2.0;
-            for c in text.chars() {
-                let step = (room(c) + gap * size) * fit;
-                say(&c.to_string(), rect(x - size, y, step + 2.0 * size, size * 1.5), size * fit, weight, color);
-                x += step;
-            }
+            let dark = Color { r: 0.04, g: 0.05, b: 0.10, a: 0.13 };
+            let mut colours = [(0.0, 1.0), (1.5, 1.5), (-1.5, 1.5), (0.0, 3.0), (2.5, 3.5), (-2.5, 3.5)].map(|(x, y)| (x * far, y * far, dark)).to_vec();
+            colours.push((0.0, 0.0, color));
+            _ = g.centred(text, rect(10.0, y, wide - 20.0, size * 1.5), size, weight, gap, &colours);
         };
         let day = t(WEEKDAYS[n.wDayOfWeek as usize % 7]);
         let date = format!("{} {}", n.wDay, t(MONTHS[(n.wMonth as usize + 11) % 12]));
         let time = format!("{:02}:{:02}", n.wHour, n.wMinute);
         match self.state.clock {
             2 => {
-                say(&time[..2], rect(0.0, 0.0, wide, 130.0), 128.0, 700, large);
-                say(&time[3..], rect(0.0, 98.0, wide, 130.0), 128.0, 700, small);
-                spaced(&format!("{day} {}", n.wDay), 232.0, 14.0, 600, 0.15, small);
+                line(&time[..2], -31.0, 128.0, 700, 0.0, large);
+                line(&time[3..], 67.0, 128.0, 700, 0.0, small);
+                line(&format!("{day} {}", n.wDay), 232.0, 14.0, 600, 0.15, small);
             }
             3 => {
-                say(&time, rect(0.0, 0.0, wide, 136.0), 124.0, 200, small);
-                spaced(&format!("{day} {date}"), 138.0, 15.0, 600, 0.12, large);
+                line(&time, -25.0, 124.0, 200, 0.0, small);
+                line(&format!("{day} {date}"), 138.0, 15.0, 600, 0.15, large);
             }
             4 => {
                 const DIGITS: [[u8; 7]; 10] = [[14, 17, 17, 17, 17, 17, 14], [4, 12, 4, 4, 4, 4, 14], [14, 17, 1, 2, 4, 8, 31], [14, 17, 1, 6, 1, 17, 14], [2, 6, 10, 18, 31, 2, 2], [31, 16, 30, 1, 1, 17, 14], [6, 8, 16, 30, 17, 17, 14], [31, 1, 2, 4, 8, 8, 8], [14, 17, 17, 14, 17, 17, 14], [14, 17, 17, 15, 1, 2, 12]];
                 const DOT: f32 = 15.0;
-                let mut x = (wide - 25.0 * DOT) / 2.0;
+                // Some digits are narrower than their place. The dots have their air to the right.
+                let columns = |c: char| DIGITS[c.to_digit(10).unwrap_or(0) as usize].iter().fold(0u8, |all, row| all | row);
+                let (first, last) = (columns(time.chars().next().unwrap_or('0')), columns(time.chars().last().unwrap_or('0')));
+                let mut x = (wide - 25.0 * DOT) / 2.0 + 0.25 - DOT / 2.0 * ((first.leading_zeros() - 3) as f32 - last.trailing_zeros() as f32);
                 let dot = |x: f32, y: usize, color: Color| {
                     let r = rect(x + 1.5, 10.0 + y as f32 * DOT, DOT - 3.5, DOT - 3.5);
                     g.fill(Rect { top: r.top + 2.0, bottom: r.bottom + 2.0, ..r }, 6.0, Color { r: 0.04, g: 0.05, b: 0.10, a: 0.35 });
@@ -2238,12 +2287,34 @@ impl App {
                         x += 2.0 * DOT;
                     }
                 }
-                spaced(&format!("{day} {date}"), 124.0, 14.0, 600, 0.15, small);
+                line(&format!("{day} {date}"), 124.0, 14.0, 600, 0.15, small);
+            }
+            5 => {
+                // A flower with two hands.
+                const LEAVES: usize = 10;
+                let (x, y) = (wide / 2.0, 108.0);
+                let round = |x: f32, y: f32, radius: f32, color: Color| g.fill(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, color);
+                for (down, radius, color) in [(5.0, 2.0, Color { r: 0.02, g: 0.02, b: 0.05, a: 0.10 }), (0.0, 0.0, tone(g.light.map(|c| c * 0.13 + 0.03), 1.0))] {
+                    round(x, y + down, 84.0 + radius, color);
+                    for leaf in 0..LEAVES {
+                        let (sin, cos) = (leaf as f32 / LEAVES as f32 * std::f32::consts::TAU).sin_cos();
+                        round(x + 73.0 * sin, y + down - 73.0 * cos, 25.0 + radius, color);
+                    }
+                }
+                for hour in 0..12 {
+                    let (sin, cos) = (hour as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+                    round(x + 76.0 * sin, y - 76.0 * cos, if hour % 3 == 0 { 3.5 } else { 2.0 }, if hour % 3 == 0 { tone(g.light, 0.95) } else { white(0.35) });
+                }
+                let hand = |turn: f32, long: f32, thick: f32, color: Color| g.tilted(turn * 360.0, x, y, || g.fill(rect(x - thick / 2.0, y - long, thick, long + thick / 2.0), thick / 2.0, color));
+                hand((n.wHour as f32 % 12.0 + n.wMinute as f32 / 60.0) / 12.0, 46.0, 14.0, tone(g.light, 1.0));
+                hand(n.wMinute as f32 / 60.0, 66.0, 10.0, mix(0.25));
+                round(x, y, 3.0, tone(g.light.map(|c| c * 0.13), 1.0));
+                line(&format!("{day} {}", n.wDay), 222.0, 14.0, 600, 0.15, small);
             }
             _ => {
-                spaced(&day.replace('A', "Λ"), 0.0, 62.0, 400, 0.22, large);
-                spaced(&format!("{date}, {}", n.wYear), 92.0, 15.0, 600, 0.22, small);
-                spaced(&format!("- {time} -"), 120.0, 15.0, 600, 0.12, large);
+                line(&day.replace('A', "Λ"), 0.0, 62.0, 400, 0.30, large);
+                line(&format!("{date}, {}", n.wYear), 92.0, 15.0, 600, 0.25, small);
+                line(&format!("- {time} -"), 120.0, 15.0, 600, 0.15, large);
             }
         }
         vec![]
@@ -2497,26 +2568,62 @@ mod tests {
         format!("{}\\{file}", env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// The four clocks on a light and a dark wallpaper.
+    /// Every line of every clock has its middle in the middle, whatever the day and the time.
+    #[test]
+    fn the_clocks_are_centred() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        // Where the bright pixels are between two heights; the shadows are far darker.
+        let middle = |pixels: &[u8], wide: usize, (from, to): (usize, usize)| {
+            let lit = |x: usize| (from..to).any(|y| pixels[(y * wide + x) * 4 + 3] > 128);
+            let (first, last) = ((0..wide).find(|x| lit(*x)).unwrap(), (0..wide).rfind(|x| lit(*x)).unwrap());
+            assert!(first > 5 && last < wide - 6, "nothing is cut");
+            (first + last + 1) as f32 / 2.0
+        };
+        let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)]];
+        let mut app = App::new(State::new(), SYSTEMTIME::default());
+        for day in 0..84 {
+            app.now = SYSTEMTIME { wYear: 2026, wMonth: 1 + day % 12, wDay: 1 + day % 31, wDayOfWeek: day % 7, wHour: day % 24, wMinute: day * 7 % 60, ..Default::default() };
+            for (i, rows) in rows.iter().enumerate() {
+                app.state.clock = i + 1;
+                let (wide, high) = app.size(Kind::Clock);
+                g.canvas(wide as i32, high as i32, 1.0, |g| _ = app.paint(g, Kind::Clock), |_, pixels| {
+                    for row in *rows {
+                        let off = middle(pixels, wide as usize, *row) - wide / 2.0;
+                        assert!(off.abs() <= 1.5, "clock {} row {row:?} on day {day}: {off}", i + 1);
+                    }
+                    Ok(())
+                }).unwrap();
+            }
+        }
+        for long in ["DONNERSTAG 30 SEPTEMBER", "MIÉRCOLES 30 SEPTIEMBRE", "WEDNESDAY"] {
+            g.canvas(230, 40, 1.0, |g| g.centred(long, rect(10.0, 0.0, 210.0, 36.0), 24.0, 600, 0.3, &[(0.0, 0.0, white(1.0))]).unwrap(), |_, pixels| {
+                assert!((middle(pixels, 230, (0, 40)) - 115.0).abs() <= 1.5, "{long}");
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    /// The clocks on light and dark wallpapers.
     #[test]
     fn the_clock_can_be_read_anywhere() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut g = Gfx::new().unwrap();
         (g.screen, g.light) = ((1600.0, 900.0), COLOURS[5]);
         let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 16, wDayOfWeek: 6, wHour: 20, wMinute: 48, ..Default::default() });
-        let walls: Vec<_> = ["pastell", "paradis", "svart-hal", "snostuga"].iter().map(|n| g.bitmap(&g.picture_from_file(&path_of(&format!("bilder\\{n}.jpg")), 640, 360).unwrap()).unwrap()).collect();
-        g.canvas(1280, 720, 1.0, |g| {
+        let walls: Vec<_> = ["pastell", "paradis", "svart-hal", "snostuga", "manet", "sakura"].iter().map(|n| g.bitmap(&g.picture_from_file(&path_of(&format!("bilder\\{n}.jpg")), 640, 360).unwrap()).unwrap()).collect();
+        g.canvas(1280, 1080, 1.0, |g| {
             for (i, wall) in walls.iter().enumerate() {
                 let (x, y) = ((i % 2) as f32 * 640.0, (i / 2) as f32 * 360.0);
                 g.picture(wall, rect(x, y, 640.0, 360.0), 0.0, 1.0);
-                app.state.clock = i + 1;
+                app.state.clock = i % crate::logic::CLOCKS + 1;
                 // Its own canvas, because every part starts in its corner.
                 let (w, h) = app.size(Kind::Clock);
                 let part = Gfx::new().unwrap();
                 let clock = part.canvas(w as i32, h as i32, 1.0, |p| _ = app.paint(p, Kind::Clock), |_, pixels| Ok(Picture { width: w as u32, height: h as u32, pixels: pixels.to_vec() })).unwrap();
                 g.picture(&g.bitmap(&clock).unwrap(), rect(x + 20.0, y + 30.0, w, h), 0.0, 1.0);
             }
-        }, |_, pixels| save_png(&g.images, "glimt-klockor.png", 1280, 720, pixels)).unwrap();
+        }, |_, pixels| save_png(&g.images, "glimt-klockor.png", 1280, 1080, pixels)).unwrap();
     }
 
     /// Writes glimt-*.png of every new panel, with made-up contents.
@@ -2566,6 +2673,18 @@ mod tests {
             assert!(hits.contains(&Action::Close(Kind::Settings)) && hits.len() > 15, "{name}");
         }
         app.state.away.clear();
+        // Saved desktops: one that is worn, one whose name is being written, and one with a picture that is gone.
+        (app.tab, app.own_ready, app.state.presets) = (page::READY, true, vec![]);
+        assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-tomt.png").contains(&Action::Set(Setting::SavePreset)));
+        let evening = State { wallpaper: "Sakura".into(), look: 3, ..State::new() };
+        app.state.presets = vec![("Nu".into(), app.worn()), ("Kväll med te".into(), evening.worn(None)), ("Semester".into(), State::new().worn(Some("borta")))];
+        app.naming = Some((1, false));
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-sparade.png");
+        assert!([Setting::Preset(2), Setting::NamePreset(1), Setting::DropPreset(0), Setting::SavePreset].iter().all(|s| hits.contains(&Action::Set(*s))));
+        let one = app.state.presets[1].clone();
+        app.state.presets.resize(PRESETS, one);
+        assert!(!draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-fullt.png").contains(&Action::Set(Setting::SavePreset)));
+        (app.own_ready, app.naming) = (false, None);
         // More of the user's own pictures than there is room for, one that cannot be read, and then none at all.
         (app.tab, app.own_pictures, app.picture_now, app.picture_before) = (page::WALLPAPER, true, Some(1), Some(app.scenes.get(3).cloned()));
         app.pictures = (0..28).map(|i| (format!("Semester {i}"), app.scenes.get((i * 5) % 23).cloned())).collect();
@@ -2578,7 +2697,7 @@ mod tests {
         draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
         app.own_pictures = false;
 
-        for clock in 1..=4 {
+        for clock in 1..=5 {
             app.state.clock = clock;
             draw(&app, &g, Kind::Clock, &format!("glimt-klocka-{clock}.png"));
         }

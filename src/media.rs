@@ -65,10 +65,25 @@ impl Song {
 
 pub type Shared = Arc<Mutex<Option<Song>>>;
 
-/// Posts `message` to `window` every time the song changes.
 /// The island keeps a paused song this long.
 const PAUSE: Duration = Duration::from_secs(120);
+/// Between two songs a player may say nothing at all for this long.
+const GAP: Duration = Duration::from_secs(3);
+/// The title often changes before the cover does.
+const COVER: Duration = Duration::from_secs(3);
 
+/// What to show: the song before stays while the player only changes songs. `since` is when it went quiet.
+fn bridged(song: Option<Song>, last: Option<&Song>, since: &mut Option<Instant>) -> Option<Song> {
+    let Some(last) = last else { return song };
+    // Meanwhile Windows may point at another program that is paused.
+    if song.as_ref().is_some_and(|s| s.playing || !last.playing || s.source == last.source) {
+        *since = None;
+        return song;
+    }
+    if since.get_or_insert_with(Instant::now).elapsed() < GAP { Some(last.clone()) } else { song }
+}
+
+/// Posts `message` to `window` every time the song changes.
 pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
     let (sender, commands) = channel();
     let shared = Shared::default();
@@ -83,6 +98,8 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
         let mut watched: Option<(String, GlobalSystemMediaTransportControlsSession)> = None;
         // A player needs a moment for a command, so it is watched closely until then.
         let mut settled: Option<Instant> = None;
+        // When the player went quiet, when the title was new, and whether the cover is still the one before.
+        let (mut quiet, mut new, mut borrowed) = (None, Instant::now(), false);
         loop {
             let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
             let source = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|id| id.to_string_lossy());
@@ -104,11 +121,12 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
                     }));
                 }
             }
-            let song = session.as_ref().and_then(|s| read(s, last.as_ref()).ok()).filter(|s| !s.title.is_empty()); // some programs say that they play, but nothing more
+            let song = session.as_ref().and_then(|s| read(s, last.as_ref(), &mut new, &mut borrowed).ok()).filter(|s| !s.title.is_empty()); // some programs say that they play, but nothing more
             if song.as_ref().is_some_and(|s| s.playing) {
                 heard = Some(Instant::now());
             }
             let song = song.filter(|_| heard.is_some_and(|at| at.elapsed() < PAUSE));
+            let song = bridged(song, last.as_ref(), &mut quiet);
             // The island has already shown what was asked for, so afterwards it always hears how it went.
             let answer = settled.take_if(|until| *until <= Instant::now()).is_some();
             let same = match (&song, &last) {
@@ -120,7 +138,7 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
                 *result.lock().unwrap() = song;
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
             }
-            match commands.recv_timeout(Duration::from_millis(if settled.is_some() { 100 } else { 1000 })) {
+            match commands.recv_timeout(Duration::from_millis(if settled.is_some() || quiet.is_some_and(|at: Instant| at.elapsed() < GAP) { 100 } else { 1000 })) {
                 Ok(Some(command)) => {
                     send(session.as_ref(), command);
                     settled = Some(Instant::now() + Duration::from_millis(1500));
@@ -157,14 +175,27 @@ fn send(session: Option<&GlobalSystemMediaTransportControlsSession>, command: Co
     }
 }
 
-fn read(session: &GlobalSystemMediaTransportControlsSession, last: Option<&Song>) -> Result<Song> {
-    let playing = session.GetPlaybackInfo()?.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+fn read(session: &GlobalSystemMediaTransportControlsSession, last: Option<&Song>, new: &mut Instant, borrowed: &mut bool) -> Result<Song> {
+    type Status = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+    let playing = match session.GetPlaybackInfo()?.PlaybackStatus()? {
+        Status::Opened | Status::Changing => last.is_some_and(|l| l.playing),
+        status => status == Status::Playing,
+    };
     let info = session.TryGetMediaPropertiesAsync()?.join()?;
     let (title, artist) = (info.Title()?.to_string_lossy(), info.Artist()?.to_string_lossy());
-    // Covers often arrive a moment after the title, so keep asking until there is one.
-    let cover = match last {
-        Some(l) if l.title == title && l.artist == artist && !l.cover.is_empty() => l.cover.clone(),
-        _ => cover(&info).unwrap_or_default(),
+    let same = last.filter(|l| l.title == title && l.artist == artist);
+    if same.is_none() {
+        *new = Instant::now();
+    }
+    // Covers often arrive a moment after the title, so keep asking until there is one. Until then the one before stays.
+    let young = new.elapsed() < COVER;
+    let cover = match same {
+        Some(same) if !young && !*borrowed && !same.cover.is_empty() => same.cover.clone(),
+        _ => {
+            let cover = cover(&info).unwrap_or_default();
+            *borrowed = young && cover.is_empty();
+            if *borrowed { last.map(|l| l.cover.clone()).unwrap_or_default() } else { cover }
+        }
     };
     Ok(Song { title, artist, playing, cover, source: session.SourceAppUserModelId()?.to_string_lossy(), time: time(session, playing).ok().flatten() })
 }
@@ -253,6 +284,20 @@ mod tests {
         assert_eq!(likeness("Nyheter", "", ""), 0);
         assert!(plays("Chrome", r"C:\x\chrome.exe") && plays("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", r"C:\x\Spotify.exe") && plays("308046B0AF4A39CB", r"C:\x\firefox.exe"));
         assert!(!plays("Chrome", r"C:\x\msedge.exe"));
+    }
+
+    #[test]
+    fn a_song_stays_while_the_player_changes_to_the_next() {
+        let song = |title: &str, source: &str, playing| Some(Song { title: title.into(), artist: String::new(), playing, cover: vec![], source: source.into(), time: None });
+        let title = |song: Option<Song>| song.map(|s| s.title);
+        let (last, mut since) = (song("a", "Spotify", true), None);
+        assert_eq!(title(bridged(None, last.as_ref(), &mut since)).as_deref(), Some("a"));
+        assert_eq!(title(bridged(song("old", "Chrome", false), last.as_ref(), &mut since)).as_deref(), Some("a"), "another program that is paused");
+        assert_eq!(title(bridged(song("b", "Spotify", true), last.as_ref(), &mut since)).as_deref(), Some("b"));
+        assert!(since.is_none());
+        assert!(!bridged(song("a", "Spotify", false), last.as_ref(), &mut since).unwrap().playing, "a pause shows at once");
+        since = Some(Instant::now() - GAP);
+        assert!(bridged(None, last.as_ref(), &mut since).is_none(), "the player was closed");
     }
 
     #[test]

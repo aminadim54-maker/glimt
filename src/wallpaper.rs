@@ -373,6 +373,11 @@ pub fn capture(window: HWND, width: i32, height: i32) -> Option<Picture> {
 pub const SOUND: u32 = WM_APP;
 /// The button goes down (1) or up (0) on the empty desktop.
 pub const HOLD: u32 = WM_APP + 1;
+/// Fade away and end.
+pub const LEAVE: u32 = WM_APP + 2;
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// How long one wallpaper takes to become another.
+const FADE: f32 = 0.9;
 
 /// All that the user has chosen about the sound, in one number.
 pub fn loudness(state: &crate::logic::State) -> usize {
@@ -418,6 +423,10 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
             HELD.store(wparam.0 != 0, Relaxed);
             CLICKED.fetch_or(wparam.0 != 0, Relaxed);
         }
+        if message == LEAVE {
+            LEAVING.store(true, Relaxed);
+            sound::set(0);
+        }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
     unsafe {
@@ -428,7 +437,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtWallpaper"), ..Default::default() });
         let window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT, w!("GlimtWallpaper"), w!(""), WS_POPUP, 0, 0, size.0, size.1, None, None, Some(instance), None)?;
-        SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)?;
+        SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA)?;
 
         let painter = Painter::new(scene)?;
         let pixels = sharpness((size.0 as u32, size.1 as u32), scene);
@@ -438,7 +447,10 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
         SetParent(window, Some(parent))?;
         let mut corner = [POINT::default()]; // the desktop may begin on a screen to the left
         MapWindowPoints(None, Some(parent), &mut corner);
-        SetWindowPos(window, above, corner[0].x, corner[0].y, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW | if above.is_none() { SWP_NOZORDER } else { Default::default() })?;
+        let arrive = |away: i32| SetWindowPos(window, Some(above.unwrap_or(HWND_TOP)), corner[0].x, corner[0].y - away, size.0, size.1, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // Windows may show the first picture of a window solid, so that one is drawn where nobody sees it. After being entirely transparent it does so again, hence the 1 below.
+        arrive(20_000)?;
+        const THERE: u32 = 6;
 
         sound::set(sound);
         sound::start(scene);
@@ -446,12 +458,21 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
         let mut message = MSG::default();
         let (mut frame, mut hidden, mut busy) = (0u32, false, false);
         let (mut touch, mut last) = (Touch::default(), Instant::now());
+        // The wallpapers before this one lie below it until it covers them.
+        let below = |message: u32| {
+            let mut older = Some(window);
+            while let Ok(found) = FindWindowExW(Some(parent), older, w!("GlimtWallpaper"), None) {
+                _ = PostMessageW(Some(found), message, WPARAM(0), LPARAM(0));
+                older = Some(found);
+            }
+        };
+        let (mut seen, mut changed) = (0.0f32, Instant::now());
         while IsWindow(Some(window)).as_bool() && screen() == size {
             if frame.is_multiple_of(15) || hidden {
                 hidden = covered();
                 sound::FOCUS.store(!hidden && in_focus(process), Relaxed);
             }
-            if !hidden || frame == 0 {
+            if !hidden || frame <= THERE {
                 let now = sys::now();
                 let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
                 let passed = last.elapsed().as_secs_f32().min(0.1);
@@ -460,8 +481,34 @@ pub fn run(glimt: u32, scene: usize, sound: usize) -> Result<()> {
                 painter.paint(&chain.GetBuffer(0)?, pixels, began.elapsed().as_secs_f32() % 36000.0, hour, (touch, passed))?;
                 chain.Present(0, DXGI_PRESENT(0)).ok()?;
             }
+            if frame == 0 {
+                SetLayeredWindowAttributes(window, COLORREF(0), 1, LWA_ALPHA)?; // the new parent took it away
+                below(SOUND);
+            }
+            if frame == THERE {
+                arrive(0)?;
+            }
+            if frame <= THERE {
+                changed = Instant::now();
+            }
+            let leaving = LEAVING.load(Relaxed);
+            let goal = if leaving { 0.0 } else { 1.0 };
+            let fading = seen != goal;
+            if fading {
+                let step = changed.elapsed().as_secs_f32() / FADE;
+                seen = if leaving { (seen - step).max(0.0) } else { (seen + step).min(1.0) };
+                SetLayeredWindowAttributes(window, COLORREF(0), ((seen * seen * (3.0 - 2.0 * seen) * 255.0) as u8).max(1), LWA_ALPHA)?;
+                if leaving {
+                    below(LEAVE);
+                } else if seen == 1.0 {
+                    below(WM_CLOSE);
+                }
+            } else if leaving {
+                return Ok(());
+            }
+            changed = Instant::now();
             frame = frame.wrapping_add(1);
-            let next = Instant::now() + if hidden { Duration::from_millis(400) } else if busy { QUICK } else { FRAME };
+            let next = Instant::now() + if fading { QUICK } else if hidden { Duration::from_millis(400) } else if busy { QUICK } else { FRAME };
             // The desktop waits for this window's answers, so messages are handled during the pause as well.
             while let wait = next.saturating_duration_since(Instant::now()) && !wait.is_zero() {
                 if MsgWaitForMultipleObjects(Some(&[glimt]), false, wait.as_millis() as u32 + 1, QS_ALLINPUT) == WAIT_OBJECT_0 {

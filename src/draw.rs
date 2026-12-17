@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::WindowsAndMessaging::{HICON, ULW_ALPHA, UpdateLayeredWindow};
-use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::logic::{Rgb, light_color, light_side};
@@ -454,6 +454,33 @@ impl Gfx {
         #[cfg(test)]
         crate::lang::look_for_swedish(text);
         self.write_text(text, r, size, weight, align, color, false);
+    }
+
+    /// One line with `gap` between its letters, and what is seen of it exactly in the middle of `r`, whatever room the font leaves beside the first and the last one.
+    /// It gets smaller rather than wider than `r`. The colours are painted on top of each other, each with its own offset.
+    pub fn centred(&self, text: &str, r: Rect, size: f32, weight: i32, gap: f32, colours: &[(f32, f32, Color)]) -> Result<()> {
+        #[cfg(test)]
+        crate::lang::look_for_swedish(text);
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let (wide, high) = (r.right - r.left, r.bottom - r.top);
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 };
+        let set = |size: f32| -> Result<(IDWriteTextLayout, f32, f32)> {
+            unsafe {
+                let layout = self.write.CreateTextLayout(&text, &self.font(size, weight, Align::Left, false)?, 4000.0, high)?;
+                layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, gap * size, 0.0, all)?;
+                let ink = layout.GetOverhangMetrics()?; // how far it reaches outside of its box
+                Ok((layout, -ink.left, 4000.0 + ink.right))
+            }
+        };
+        let (mut layout, mut from, mut to) = set(size)?;
+        if to - from > wide {
+            (layout, from, to) = set((size * wide / (to - from) * 10.0).floor() / 10.0)?;
+        }
+        let x = r.left + (wide - from - to) / 2.0;
+        for &(right, down, color) in colours {
+            unsafe { self.target.DrawTextLayout(Vector2 { x: x + right, y: r.top + down }, &layout, &self.solid(color)?, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        }
+        Ok(())
     }
 
     /// Symbols from the icon font that ships with Windows 10 and 11.

@@ -340,7 +340,6 @@ Staplad	Stacked	Gestapelt	Apilado
 Smal	Thin	Schmal	Fino
 Prickar	Dots	Punkte	Puntos
 Färdiga skrivbord	Ready desktops	Fertige Desktops	Escritorios listos
-Byter bakgrund, färg, dockstil och klocka på en gång	Changes background, colour, dock style and clock at once	Ändert Hintergrund, Farbe, Dockstil und Uhr auf einmal	Cambia fondo, color, estilo del dock y reloj a la vez
 Tillbaka till mitt	Back to mine	Zurück zu meinem	Volver al mío
 Lugn	Calm	Ruhe	Calma
 Guldkust	Gold coast	Goldküste	Costa dorada
@@ -428,3 +427,11 @@ Kopieras till Glimt. Växlande bilder från Windows stängs av	Copied to Glimt. 
 Dina bilder hamnar här	Your pictures end up here	Deine Bilder erscheinen hier	Tus imágenes aparecen aquí
 Windows kunde inte använda {} av bilderna	Windows could not use {} of the pictures	Windows konnte {} der Bilder nicht verwenden	Windows no pudo usar {} de las imágenes
 Arbetar…	Working…	Arbeitet…	Trabajando…
+Blomma	Flower	Blume	Flor
+Färdiga	Ready	Fertige	Listos
+Spara det jag har nu	Save what I have now	Jetzigen speichern	Guardar el actual
+Mitt skrivbord	My desktop	Mein Desktop	Mi escritorio
+Hela utseendet med ett klick	The whole look with one click	Das ganze Aussehen mit einem Klick	Todo el aspecto con un clic
+Ta bort {}?	Remove {}?	{} entfernen?	¿Quitar {}?
+Ditt sparade skrivbord försvinner. Det du har framme nu ändras inte.	Your saved desktop disappears. What you see now stays the same.	Dein gespeicherter Desktop verschwindet. Was du jetzt siehst, bleibt.	Tu escritorio guardado desaparece. Lo que ves ahora no cambia.
+Bakgrund, färg, docka, klocka och widgetar sparas tillsammans, och ett klick tar fram dem igen.	Background, colour, dock, clock and widgets are saved together, and one click brings them back.	Hintergrund, Farbe, Dock, Uhr und Widgets werden zusammen gespeichert, und ein Klick holt sie zurück.	Fondo, color, dock, reloj y widgets se guardan juntos, y un clic los trae de vuelta.

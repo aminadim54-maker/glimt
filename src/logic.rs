@@ -1,5 +1,6 @@
 //! Pure logic: the light of the day, Ljusspåret and what is saved. No Windows calls here.
 
+use crate::view::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Rgb = [f32; 3];
@@ -292,8 +293,10 @@ pub struct State {
     pub tiles: bool,
     /// Files on the shelf in the island.
     pub shelf: Vec<String>,
-    /// The look the user had before choosing a ready-made desktop, as in `outfit`.
+    /// The look the user had before choosing a ready-made desktop, as in `worn`. Older versions wrote it as in `outfit`.
     pub mine: String,
+    /// Desktops that the user has saved: name and `worn`.
+    pub presets: Vec<(String, String)>,
     /// Order of all the programs in Start: 0 by name, 1 the latest first, 2 the most used first.
     pub sort: usize,
     /// When each program was last in front, in seconds since 1601 as Windows counts, and how many times. By name, or by its address in Start.
@@ -330,7 +333,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: BTreeSet::new(), paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -376,8 +379,9 @@ impl State {
                     }
                 }
                 "play" => state.play = rest.parse().unwrap_or(0).min(4),
-                "clock" => state.clock = rest.parse().ok().filter(|n| *n <= 4).unwrap_or(1),
+                "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
+                "preset" if state.presets.len() < PRESETS => state.presets.extend(rest.split_once('\t').map(|(name, worn)| (name.into(), worn.into()))),
                 "dock_song" => state.dock_song = true,
                 "game_load" => state.game_load = true,
                 "tiles" => state.tiles = true,
@@ -427,6 +431,25 @@ impl State {
     /// Where along the bottom or the top: 0 to the left, 1 in the middle, 2 to the right. A dock at the side fills it.
     pub fn along(&self) -> usize {
         PLACES[self.place].1
+    }
+
+    /// The whole look of the desktop on one line, with tabs between what would be lines of their own. `picture` is the user's own wallpaper.
+    pub fn worn(&self, picture: Option<&str>) -> String {
+        const KEYS: [&str; 18] = ["wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "full_dock", "square", "deep", "no_sheet", "no_tiles", "no_hover", "keep_dock", "hide_dock", "dock_song"];
+        let part = |name: &str| Kind::WIDGETS.iter().chain(&[Kind::Island]).any(|kind| kind.name() == name);
+        let text = self.to_text();
+        let look = text.lines().filter(|line| match line.split_once(' ').unwrap_or((line, "")) {
+            ("position", rest) => rest.splitn(3, ' ').nth(2).is_some_and(part),
+            ("hidden", name) => part(name),
+            (key, _) => KEYS.contains(&key),
+        });
+        let picture = picture.filter(|_| self.wallpaper.is_empty()).map(|name| format!("picture {name}"));
+        look.map(String::from).chain(picture).collect::<Vec<_>>().join("\t")
+    }
+
+    /// The other way: the look in a state of its own, and the user's own wallpaper.
+    pub fn from_worn(worn: &str) -> (State, Option<&str>) {
+        (State::parse(&worn.replace('\t', "\n")), worn.split('\t').find_map(|line| line.strip_prefix("picture ")))
     }
 
     /// What a ready-made desktop changes: wallpaper, colour, glass, dock style and clock.
@@ -483,6 +506,9 @@ impl State {
         }
         if !self.mine.is_empty() {
             text += &format!("mine {}\n", self.mine);
+        }
+        for (name, worn) in &self.presets {
+            text += &format!("preset {name}\t{worn}\n");
         }
         for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume)] {
             text += &format!("{word} {value}\n");
@@ -545,6 +571,12 @@ pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
     place_at(edge, (x * 3 / wide.max(1)).clamp(0, 2) as usize)
 }
 
+/// As many saved desktops as the settings have room for.
+pub const PRESETS: usize = 9;
+
+/// How many clocks there are for the desktop.
+pub const CLOCKS: usize = 5;
+
 /// Ready-made desktops, written like `State::outfit`.
 pub const READY: [(&str, &str); 8] = [
     ("Lugn", "Pastell|6|0|SimplyTransparent|3"),
@@ -565,7 +597,7 @@ pub fn pieces(outfit: &str) -> Option<[usize; 5]> {
     let mut number = |most: usize| parts.next()?.parse().ok().filter(|n| *n <= most);
     let (colour, glass) = (number(COLOURS.len())?, number(2)?);
     let look = parts.next()?;
-    Some([scene, colour, glass, crate::look::LOOKS.iter().position(|l| l.name == look)?, parts.next()?.parse().ok().filter(|n| *n <= 4)?])
+    Some([scene, colour, glass, crate::look::LOOKS.iter().position(|l| l.name == look)?, parts.next()?.parse().ok().filter(|n| *n <= CLOCKS)?])
 }
 
 // ---------- settings of Windows ----------
@@ -662,6 +694,12 @@ mod tests {
         (state.no_sheet, state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, true, 3, true, true, ["Klocka".into()].into());
         (state.dock_song, state.game_load, state.tiles, state.shelf) = (true, true, true, vec![r"C:\en fil.txt".into()]);
         state.use_program("Google Chrome", 77);
+        let worn = state.worn(Some("Semester"));
+        state.presets.push(("Kväll med te".into(), worn.clone()));
+        let (saved, picture) = State::from_worn(&worn);
+        assert!(saved.worn(None) == worn && picture.is_none() && worn.contains("place 2") && worn.contains("position -5 40 Ljusspåret"));
+        assert!(!worn.contains("chrome") && !worn.contains("app ") && !worn.contains(".txt"), "only the look is saved");
+        assert_eq!(State::from_worn(&State::new().worn(Some("Semester 1"))).1, Some("Semester 1"));
         let text = state.to_text();
         assert_eq!(State::parse(&text).to_text(), text);
         assert_eq!(State::parse(&text).used["google chrome"], (77, 1));

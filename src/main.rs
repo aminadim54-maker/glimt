@@ -111,6 +111,7 @@ struct Surface {
 enum Question {
     Remove(Vec<clean::Package>),
     ClearTrail,
+    DropPreset(usize),
     Power(Power),
     LockPicture,
     Pin(String),
@@ -239,6 +240,8 @@ struct Glimt {
     themed: HashMap<isize, logic::Rgb>,
     /// The process that draws the moving wallpaper.
     wallpaper: Option<std::process::Child>,
+    /// The ones before it, and when they are ended if they have not done so themselves.
+    leaving: Vec<(std::process::Child, Instant)>,
     /// The same as in `app.pictures`, with their places on the disk.
     picture_files: Vec<PathBuf>,
     /// Wallpaper window of any program that the glass shows, and when to copy it next.
@@ -279,6 +282,11 @@ thread_local! {
 /// None while Glimt is already busy with another message.
 fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
     GLIMT.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(run))
+}
+
+fn end(mut process: std::process::Child) {
+    _ = process.kill();
+    _ = process.wait();
 }
 
 fn pointer_now() -> POINT {
@@ -555,6 +563,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             own_front: false,
             themed: HashMap::new(),
             wallpaper: None,
+            leaving: vec![],
             picture_files: vec![],
             behind: None,
             copy_at: Instant::now(),
@@ -971,6 +980,7 @@ impl Glimt {
                 (self.app.page, self.app.joining) = (None, None);
             }
             Kind::Ask => (self.question, self.pinning) = (None, None),
+            Kind::Settings => self.app.naming = None,
             _ => {}
         }
         self.app.keyboard = None;
@@ -1308,6 +1318,16 @@ impl Glimt {
                 self.app.trail_bar = None;
                 self.trail_changed();
             }
+            Some(Question::DropPreset(i)) => {
+                if i < self.app.state.presets.len() {
+                    self.app.state.presets.remove(i);
+                }
+                self.app.naming = None;
+                self.unsaved = true;
+                self.save();
+                self.stale(Kind::Settings);
+                self.draw();
+            }
             Some(Question::Power(power)) => return After::Power(power),
             Some(Question::LockPicture) => {
                 let scene = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper).unwrap_or(0);
@@ -1608,8 +1628,24 @@ impl Glimt {
         }
         let wanted = scene.filter(|_| other.is_none() && !self.full_screen);
         let running = self.wallpaper.as_mut().is_some_and(|process| matches!(process.try_wait(), Ok(None)));
+        for (process, _) in self.leaving.extract_if(.., |(process, until)| !matches!(process.try_wait(), Ok(None)) || *until < Instant::now()) {
+            end(process);
+        }
         match wanted {
-            None => self.stop_wallpaper(),
+            None if scene.is_some() => self.stop_wallpaper(),
+            None => {
+                if let Some(process) = &self.wallpaper {
+                    let mut owner = 0;
+                    if let Some(window) = own {
+                        unsafe {
+                            GetWindowThreadProcessId(window, Some(&mut owner));
+                            _ = PostMessageW(Some(window), wallpaper::LEAVE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    // One that has not come yet does not have to.
+                    if owner == process.id() { self.leave_wallpaper() } else { self.wallpaper.take().into_iter().for_each(end) }
+                }
+            }
             // After a failure it waits a while before the next attempt.
             Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state)).ok(),
             Some(_) => {}
@@ -1624,7 +1660,7 @@ impl Glimt {
         let behind = other.or(own);
         if behind != self.behind {
             self.behind = behind;
-            self.copy_at = Instant::now() + Duration::from_secs(2); // it has hardly drawn anything yet
+            self.copy_at = Instant::now() + Duration::from_millis(1000); // when it has covered the one before
             if behind.is_none() {
                 self.g.load_wallpaper(&sys::wallpaper_path());
                 self.all_stale();
@@ -1644,11 +1680,19 @@ impl Glimt {
         desktop::listen(!self.app.state.plain_desktop && !self.full_screen, self.surfaces[0].window, DESKTOP, wallpaper);
     }
 
-    fn stop_wallpaper(&mut self) {
-        if let Some(mut process) = self.wallpaper.take() {
-            _ = process.kill();
-            _ = process.wait();
+    /// The wallpaper stays until the next one has covered it.
+    fn leave_wallpaper(&mut self) {
+        let Some(process) = self.wallpaper.take() else { return };
+        // It compiles for a second or two and then closes the ones below, but if it never comes they are ended anyway.
+        self.leaving.push((process, Instant::now() + Duration::from_secs(8)));
+        // Somebody who goes through them quickly does not need all of them.
+        if self.leaving.len() > 2 {
+            end(self.leaving.remove(1).0);
         }
+    }
+
+    fn stop_wallpaper(&mut self) {
+        self.wallpaper.take().into_iter().chain(self.leaving.drain(..).map(|l| l.0)).for_each(end);
     }
 
     // ---------- other programs ----------
@@ -1983,6 +2027,15 @@ impl Glimt {
             // A space presses the button that the keyboard has reached.
             (Some(Kind::Mixer), Some(_)) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
             (Some(Kind::Mixer), Some((_, password))) => password,
+            (Some(Kind::Settings), _) => {
+                let Some((i, all)) = self.app.naming else { return After::Nothing };
+                let Some((name, _)) = self.app.state.presets.get_mut(i) else { return After::Nothing };
+                if all && (code == BACKSPACE || code == PASTE || char::from_u32(code).is_some_and(|c| !c.is_control())) {
+                    name.clear();
+                    self.app.naming = Some((i, false));
+                }
+                name
+            }
             _ => return After::Nothing,
         };
         match code {
@@ -1994,7 +2047,13 @@ impl Glimt {
                 _ => return After::Nothing,
             },
         }
-        *query = query.chars().take(200).collect();
+        *query = query.chars().take(if kind == Some(Kind::Settings) { 18 } else { 200 }).collect();
+        if kind == Some(Kind::Settings) {
+            self.unsaved = true;
+            self.stale(Kind::Settings);
+            self.draw();
+            return After::Nothing;
+        }
         self.app.caret = true;
         self.stale(Kind::Dock); // its field shows the same words
         if kind == Some(Kind::Mixer) {
@@ -2208,7 +2267,6 @@ impl Glimt {
         // The picture takes the place of the live wallpaper.
         if shown {
             self.app.state.wallpaper.clear();
-            self.stop_wallpaper();
             self.update_wallpaper();
             self.unsaved = true;
             self.save();
@@ -2221,10 +2279,92 @@ impl Glimt {
         After::Nothing
     }
 
+    /// The name has been written. Without one the desktop gets a name of its own.
+    fn named(&mut self) {
+        let Some((i, _)) = self.app.naming.take() else { return };
+        if self.app.state.presets.get(i).is_some_and(|p| p.0.trim().is_empty()) {
+            self.app.state.presets[i].0 = self.new_name();
+        }
+        self.stale(Kind::Settings);
+        self.unsaved = true;
+        self.save();
+    }
+
+    /// After the wallpaper, with a number if there is one already.
+    fn new_name(&self) -> String {
+        let state = &self.app.state;
+        let own = self.app.picture_now.and_then(|i| self.app.pictures.get(i)).map(|p| p.0.as_str());
+        let name = wallpaper::SCENES.iter().find(|name| **name == state.wallpaper).map(|name| t(name)).or(own).unwrap_or(t("Mitt skrivbord"));
+        let name: String = name.chars().take(14).collect();
+        (1..).map(|n| if n == 1 { name.clone() } else { format!("{name} {n}") }).find(|name| state.presets.iter().all(|p| p.0 != *name)).unwrap_or(name)
+    }
+
+    /// Remembers the look, unless it can be found among the desktops anyway.
+    fn keep_mine(&mut self) {
+        let (now, state) = (self.app.worn(), &mut self.app.state);
+        if !logic::READY.iter().any(|r| r.1 == state.outfit()) && !state.presets.iter().any(|p| p.1 == now) {
+            state.mine = now;
+        }
+    }
+
+    /// Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
+    fn dress(&mut self, wanted: &str) {
+        let (Some(wanted), Some(now)) = (logic::pieces(wanted), logic::pieces(&self.app.state.outfit())) else { return };
+        for (i, setting) in [Setting::Wallpaper, Setting::Colour, Setting::Glass, Setting::Look, Setting::Clock].into_iter().enumerate() {
+            if wanted[i] != now[i] {
+                self.set(setting(wanted[i]));
+            }
+        }
+    }
+
+    /// The same for everything that is saved with a desktop.
+    fn wear(&mut self, worn: &str) {
+        let (wanted, picture) = logic::State::from_worn(worn);
+        let picture = picture.and_then(|name| self.app.pictures.iter().position(|p| p.0 == name));
+        let mut steps = vec![];
+        {
+            let now = &self.app.state;
+            let mut step = |differs: bool, setting: Setting| steps.extend(differs.then_some(setting));
+            // The live wallpaper leaves by itself when Windows shows the picture.
+            step(picture.is_some() && (picture != self.app.picture_now || !now.wallpaper.is_empty()), Setting::Picture(picture.map_or(0, |i| i + 1)));
+            step(wanted.dock != now.dock, Setting::Dock(wanted.dock));
+            step(wanted.place != now.place, Setting::Place(wanted.place));
+            step(wanted.play != now.play, Setting::Play(wanted.play));
+            step(wanted.no_sheet != now.no_sheet, Setting::Sheet);
+            step(wanted.no_tiles != now.no_tiles, Setting::IconTiles);
+            step(wanted.no_field != now.no_field, Setting::Field);
+            step(wanted.full_dock != now.full_dock, Setting::FullDock);
+            step(wanted.deep != now.deep, Setting::Deep);
+            step(wanted.dock_song != now.dock_song, Setting::DockSong);
+            step((wanted.square, wanted.no_hover) != (now.square, now.no_hover), Setting::Shape(if wanted.square { 1 } else if wanted.no_hover { 2 } else { 0 }));
+            step((wanted.hide_dock, wanted.keep_dock) != (now.hide_dock, now.keep_dock), Setting::Aside(if wanted.hide_dock { 0 } else if wanted.keep_dock { 2 } else { 1 }));
+            for kind in Kind::WIDGETS.into_iter().chain([Kind::Island]).filter(|kind| *kind != Kind::Clock) {
+                step(wanted.hidden.contains(kind.name()) != now.hidden.contains(kind.name()), Setting::Part(kind));
+            }
+        }
+        for setting in steps {
+            self.set(setting);
+        }
+        let mut outfit = wanted.outfit();
+        if picture.is_some() {
+            outfit = format!("{}{outfit}", self.app.state.wallpaper);
+        }
+        self.dress(&outfit);
+        for kind in Kind::WIDGETS {
+            match wanted.positions.get(kind.name()) {
+                Some(at) => _ = self.app.state.positions.insert(kind.name().into(), *at),
+                None => _ = self.app.state.positions.remove(kind.name()),
+            }
+        }
+    }
+
     fn set(&mut self, setting: Setting) -> After {
+        if !matches!(setting, Setting::NamePreset(_)) {
+            self.named();
+        }
         let state = &mut self.app.state;
         match setting {
-            Setting::Tab(tab) => self.app.tab = tab,
+            Setting::Tab(tab) => (self.app.tab, self.app.naming) = (tab, None),
             Setting::OwnPictures(own) => self.app.own_pictures = own == 1,
             Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
             Setting::Picture(i) => return self.picture_files.get(i - 1).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Use(file))),
@@ -2285,7 +2425,9 @@ impl Glimt {
             }
             Setting::Wallpaper(scene) => {
                 state.wallpaper = scene.checked_sub(1).map_or("", |i| wallpaper::SCENES[i]).into();
-                self.stop_wallpaper(); // the new one starts at once
+                if scene > 0 {
+                    self.leave_wallpaper(); // the new one starts at once
+                }
                 self.update_wallpaper();
                 // The lock screen of Windows shows the same scene, once it has been asked to.
                 if let Some(scene) = scene.checked_sub(1).filter(|_| self.app.lock_back) {
@@ -2309,23 +2451,45 @@ impl Glimt {
                 self.load_icons();
             }
             Setting::Clock(clock) => {
-                state.clock = clock;
+                // Every clock has its own width, and all of them keep the same middle.
+                let before = self.pixels(Kind::Clock).0;
+                self.app.state.clock = clock;
+                let wider = self.pixels(Kind::Clock).0 - before;
+                if let Some(at) = self.app.state.positions.get_mut(Kind::Clock.name()) {
+                    at.0 -= wider / 2;
+                }
                 self.surface(Kind::Clock).visible = clock > 0;
             }
-            Setting::Ready(i) => {
-                let now = state.outfit();
-                let worn = logic::READY.iter().any(|r| r.1 == now);
-                if !worn {
-                    state.mine = now;
+            Setting::Ready(i) => match logic::READY.get(i) {
+                Some((_, outfit)) => {
+                    self.keep_mine();
+                    self.dress(outfit);
                 }
-                let wanted = logic::READY.get(i).map_or(state.mine.clone(), |r| r.1.into());
-                let (Some(wanted), Some(now)) = (logic::pieces(&wanted), logic::pieces(&state.outfit())) else { return After::Nothing };
-                // Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
-                for (i, setting) in [Setting::Wallpaper, Setting::Colour, Setting::Glass, Setting::Look, Setting::Clock].into_iter().enumerate() {
-                    if wanted[i] != now[i] {
-                        self.set(setting(wanted[i]));
-                    }
+                None => {
+                    let mine = state.mine.clone();
+                    if logic::pieces(&mine).is_some() { self.dress(&mine) } else { self.wear(&mine) }
                 }
+            },
+            Setting::OwnReady(own) => self.app.own_ready = own == 1,
+            Setting::Preset(i) => {
+                let Some((_, worn)) = state.presets.get(i).cloned() else { return After::Nothing };
+                self.keep_mine();
+                self.wear(&worn);
+            }
+            Setting::SavePreset => {
+                if state.presets.len() < logic::PRESETS {
+                    let saved = (self.new_name(), self.app.worn());
+                    self.app.naming = Some((self.app.state.presets.len(), true));
+                    self.app.state.presets.push(saved);
+                }
+            }
+            Setting::NamePreset(i) => {
+                self.named();
+                self.app.naming = Some((i, true));
+            }
+            Setting::DropPreset(i) => {
+                let Some((name, _)) = state.presets.get(i).cloned() else { return After::Nothing };
+                return self.ask(fill("Ta bort {}?", &name), t("Ditt sparade skrivbord försvinner. Det du har framme nu ändras inte.").into(), t("Ta bort"), Some(Question::DropPreset(i)));
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
@@ -2636,7 +2800,7 @@ impl Glimt {
                 // Kept on screen, because the screen may have become smaller since.
                 (_, Some((x, y))) => (x.min(area.right - w).max(area.left), y.min(area.bottom - h).max(area.top)),
                 (Kind::Trail, None) => (middle(w), above_dock - h),
-                (Kind::Clock, None) => (area.left + (50.0 * self.scale) as i32, area.top + (110.0 * self.scale) as i32),
+                (Kind::Clock, None) => (middle(w), area.top + (110.0 * self.scale) as i32),
                 _ => {
                     if top > area.top && top + h > area.bottom {
                         (right, top) = (right - w + shadow, area.top);
@@ -2698,8 +2862,13 @@ impl Glimt {
         let Some(kind) = self.kind_of(window) else { return After::Nothing };
         if let Some((dragged, dx, dy)) = self.drag {
             let at = pointer_now();
+            let (middle, near) = ((self.screen.0 - self.pixels(dragged).0) / 2, (14.0 * self.scale) as i32);
             let surface = self.surface(dragged);
             surface.at = (at.x - dx, at.y - dy);
+            // The clock finds the middle of the screen by itself.
+            if dragged == Kind::Clock && (surface.at.0 - middle).abs() < near {
+                surface.at.0 = middle;
+            }
             // The larger ones only get new glass when they are let go.
             if matches!(dragged, Kind::Settings | Kind::Dock) { surface.moved = true } else { surface.stale = true }
             if dragged == Kind::Dock {
@@ -3139,6 +3308,13 @@ impl Glimt {
             }
             self.stale(Kind::Search);
             self.draw();
+            return After::Nothing;
+        }
+        if self.kind_of(window) == Some(Kind::Settings) && self.app.naming.is_some() {
+            if matches!(key, VK_RETURN | VK_ESCAPE) {
+                self.named();
+                self.draw();
+            }
             return After::Nothing;
         }
         if self.kind_of(window) == Some(Kind::Mixer) && self.app.joining.is_some() {
