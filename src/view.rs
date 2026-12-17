@@ -494,6 +494,8 @@ pub struct App {
     /// How loud it has played lately, the newest last.
     pub wave: VecDeque<f32>,
     pub bin_full: bool,
+    /// Small icons of the programs in the screen time and the top apps, by file.
+    pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
     /// When the friend was clicked.
     pub poked: Option<Instant>,
     /// Moves the dots.
@@ -735,6 +737,7 @@ impl App {
             hogs: vec![],
             wave: VecDeque::new(),
             bin_full: false,
+            small_icons: HashMap::new(),
             poked: None,
             work_since: None,
             work_done: None,
@@ -1027,7 +1030,7 @@ impl App {
             Kind::Buddy => (BUDDY.0, BUDDY.1),
             Kind::Countdown => card(150.0),
             Kind::Moon => card(196.0),
-            Kind::Screen => card(176.0),
+            Kind::Screen => (CARD + 60.0 + 2.0 * SIDE, TOP + 176.0 + SIDE),
             Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
             Kind::Wave => card(120.0),
         }
@@ -3036,7 +3039,10 @@ impl App {
             let y = r.top + 26.0 + i as f32 * 29.0;
             let path = &self.state.trail.apps[*app];
             let (name, color) = self.looks.get(path).map_or((path.as_str(), white(0.7)), |l| (l.0.as_str(), l.1));
-            g.text(name, rect(r.left, y, r.right - r.left - 80.0, 16.0), 12.0, 500, Align::Left, white(0.95));
+            if let Some(Some(icon)) = self.small_icons.get(path) {
+                g.picture(icon, rect(r.left, y, 16.0, 16.0), 3.0, 1.0);
+            }
+            g.text(name, rect(r.left + 22.0, y, r.right - r.left - 102.0, 16.0), 12.0, 500, Align::Left, white(0.95));
             g.text(&time(*minutes), rect(r.right - 80.0, y, 80.0, 16.0), 11.5, 400, Align::Right, white(0.7));
             g.fill(rect(r.left, y + 18.0, r.right - r.left, 5.0), 2.5, white(0.1));
             g.fill(rect(r.left, y + 18.0, ((r.right - r.left) * *minutes as f32 / most).max(5.0), 5.0), 2.5, color);
@@ -3058,12 +3064,17 @@ impl App {
             if self.pointed(Kind::Hogs, &line) {
                 g.fill(line, 8.0, white(0.08));
             }
+            match self.small_icons.get(&hog.path) {
+                Some(Some(icon)) => g.picture(icon, rect(line.left + 4.0, line.top + 4.0, 18.0, 18.0), 4.0, 1.0),
+                _ => g.symbol("\u{E7C3}", rect(line.left + 4.0, line.top + 4.0, 18.0, 18.0), 12.0, white(0.6)),
+            }
             let heat = (hog.cpu / 50.0).min(1.0);
-            g.fill(rect(line.left + 6.0, line.top + 9.0, 8.0, 8.0), 4.0, Color { r: 0.5 + 0.5 * heat, g: 0.85 - 0.45 * heat, b: 0.55 - 0.3 * heat, a: 1.0 });
-            g.text(&hog.name, rect(line.left + 20.0, line.top, line.right - line.left - 156.0, 26.0), 12.0, 500, Align::Left, white(0.95));
+            let hot = Color { r: 1.0, g: 0.95 - 0.5 * heat, b: 0.9 - 0.6 * heat, a: 1.0 };
+            g.text(&hog.name, rect(line.left + 30.0, line.top, line.right - line.left - 166.0, 26.0), 12.0, 500, Align::Left, white(0.95));
             let ram = hog.ram as f32 / (1u64 << 20) as f32;
             let ram = if ram >= 1024.0 { format!("{:.1} GB", ram / 1024.0) } else { format!("{ram:.0} MB") };
-            g.text(&format!("{:.0}%   {ram}", hog.cpu), rect(line.right - 150.0, line.top, 118.0, 26.0), 11.5, 500, Align::Right, white(0.8));
+            g.text(&format!("{:.0}%", hog.cpu), rect(line.right - 150.0, line.top, 52.0, 26.0), 11.5, 600, Align::Right, hot);
+            g.text(&ram, rect(line.right - 98.0, line.top, 66.0, 26.0), 11.5, 500, Align::Right, white(0.8));
             if hog.windowed {
                 let close = rect(line.right - 28.0, line.top + 2.0, 22.0, 22.0);
                 if self.pointed(Kind::Hogs, &close) {
@@ -3620,13 +3631,17 @@ mod tests {
         draw(&app, &g, Kind::Countdown, "glimt-widget-Countdown-juni.png");
         let (day, _) = app.day_and_minute();
         app.state.trail = Trail::new(day);
-        app.state.trail.apps = vec!["code.exe".into(), "chrome.exe".into(), "spotify.exe".into()];
-        app.looks = [("code.exe", "Visual Studio Code", 0x3b9cff), ("chrome.exe", "Google Chrome", 0xf4c430), ("spotify.exe", "Spotify", 0x1ed760)].iter().map(|(p, n, c)| (p.to_string(), (n.to_string(), hex(*c)))).collect();
+        app.state.trail.apps = vec![r"C:\Windows\explorer.exe".into(), r"C:\Windows\System32\notepad.exe".into(), r"C:\Windows\System32\Taskmgr.exe".into()];
+        for path in app.state.trail.apps.clone() {
+            let icon = app.icon(&g, &path, 18.0);
+            app.small_icons.insert(path, icon);
+        }
+        app.looks = [(r"C:\Windows\explorer.exe", "Utforskaren", 0x3b9cff), (r"C:\Windows\System32\notepad.exe", "Anteckningar", 0xf4c430), (r"C:\Windows\System32\Taskmgr.exe", "Aktivitetshanteraren", 0x1ed760)].iter().map(|(p, n, c)| (p.to_string(), (n.to_string(), hex(*c)))).collect();
         app.state.trail.minutes[480..700].fill(1);
         app.state.trail.minutes[700..790].fill(2);
         app.state.trail.minutes[790..820].fill(3);
         draw(&app, &g, Kind::Screen, "glimt-widget-Screen.png");
-        app.hogs = [("chrome", 23.4, 2900, true), ("Code", 8.1, 1300, true), ("MsMpEng", 4.0, 300, false), ("steamwebhelper", 1.2, 700, true), ("Spotify", 0.4, 400, true)].iter().map(|(n, c, r, w)| shell::Hog { name: n.to_string(), cpu: *c, ram: r << 20, ids: vec![], windowed: *w }).collect();
+        app.hogs = [("chrome", 23.4, 2900, true), ("Code", 8.1, 1300, true), ("MsMpEng", 4.0, 300, false), ("steamwebhelper", 1.2, 700, true), ("Spotify", 0.4, 400, true)].iter().map(|(n, c, r, w)| shell::Hog { name: n.to_string(), cpu: *c, ram: r << 20, ids: vec![], path: if *n == "chrome" { r"C:\Windows\explorer.exe".into() } else { String::new() }, windowed: *w }).collect();
         (app.pointer, app.poked) = (Some((Kind::Hogs, 300.0, 80.0)), None);
         draw(&app, &g, Kind::Hogs, "glimt-widget-Hogs.png");
         app.wave = (0..2 * WAVE).map(|i| ((i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.6).collect();

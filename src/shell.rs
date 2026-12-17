@@ -213,6 +213,8 @@ pub struct Hog {
     pub cpu: f32,
     pub ram: u64,
     pub ids: Vec<u32>,
+    /// The program file, for its icon.
+    pub path: String,
     /// It has a window, so it can be closed like from the dock.
     pub windowed: bool,
 }
@@ -250,6 +252,9 @@ pub fn hogs(before: &mut HashMap<u32, u64>, seconds: f32) -> Vec<Hog> {
     let mut all: Vec<Hog> = groups.into_values().filter(|h| !KEPT.contains(&format!("{}.exe", h.name.to_lowercase()).as_str())).collect();
     all.sort_by(|a, b| (b.cpu, b.ram).partial_cmp(&(a.cpu, a.ram)).unwrap_or(std::cmp::Ordering::Equal));
     all.truncate(8);
+    for hog in &mut all {
+        hog.path = hog.ids.iter().find_map(|id| crate::sys::path_of_process(*id)).unwrap_or_default();
+    }
     all
 }
 
@@ -876,7 +881,8 @@ mod tests {
         let started = std::time::Instant::now();
         let found = hogs(&mut before, 2.0);
         println!("hogs took {:?}", started.elapsed());
-        found.iter().for_each(|h| println!("{:>6.1}% {:>6} MB {:>3} {} {}", h.cpu, h.ram >> 20, h.ids.len(), h.windowed, h.name));
+        found.iter().for_each(|h| println!("{:>6.1}% {:>6} MB {:>3} {} {} {}", h.cpu, h.ram >> 20, h.ids.len(), h.windowed, h.name, !h.path.is_empty()));
+        assert!(found.iter().filter(|h| !h.path.is_empty()).count() >= found.len() / 2, "most have a file for the icon");
         assert!(found.iter().any(|h| h.ram > 0) && found.iter().all(|h| (0.0..=101.0).contains(&h.cpu)));
         let started = std::time::Instant::now();
         println!("bin full {} took {:?}", bin_full(), started.elapsed());

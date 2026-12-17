@@ -703,6 +703,8 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         HOGS_DONE => with(|g| {
             let found = g.hogs.lock().unwrap().2.take();
             if let Some(found) = found {
+                let paths: Vec<String> = found.iter().take(5).map(|h| h.path.clone()).collect();
+                g.load_small_icons(paths);
                 g.app.hogs = found;
                 g.stale(Kind::Hogs);
                 g.draw();
@@ -1707,6 +1709,11 @@ impl Glimt {
                 self.stale(Kind::Screen);
             }
         }
+        if self.surface(Kind::Screen).visible {
+            let (day, _) = self.app.day_and_minute();
+            let paths = self.app.state.trail.totals(day).iter().take(4).map(|t| self.app.state.trail.apps[t.0].clone()).collect();
+            self.load_small_icons(paths);
+        }
         if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
             self.app.state.use_program(&sys::display_name(&program), sys::seconds());
             self.in_use = program;
@@ -2512,6 +2519,17 @@ impl Glimt {
         self.stale(Kind::Wave);
         self.draw();
         After::Nothing
+    }
+
+    /// Icons that are not loaded yet, once each.
+    fn load_small_icons(&mut self, paths: Vec<String>) {
+        let size = (18.0 * self.scale).round();
+        for path in paths.into_iter().filter(|p| !p.is_empty()) {
+            if !self.app.small_icons.contains_key(&path) {
+                let icon = self.app.icon(&self.g, &path, size);
+                self.app.small_icons.insert(path, icon);
+            }
+        }
     }
 
     /// Looks at what the programs take, away from the window so that nothing waits for it.
