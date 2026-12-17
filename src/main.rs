@@ -652,7 +652,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         PROGRAMS_DONE => with(|g| g.programs_done()),
         WORK_CHANGED => with(|g| g.work_changed()),
         TRUST_DONE => with(|g| g.trust_done()),
-        PICTURES_DONE => with(|g| g.pictures_done(wparam.0)),
+        PICTURES_DONE => with(|g| g.pictures_done(wparam.0, lparam.0 == 1)),
         LOCK_DONE => with(|g| g.lock_done(wparam.0 == 1)),
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => with(|g| {
             g.rearrange = true; // done at the next second, when the change is complete
@@ -2197,22 +2197,22 @@ impl Glimt {
     }
 
     fn work_with_pictures(&mut self, job: pictures::Job) -> After {
-        // One of the pictures takes the place of the live wallpaper.
-        if matches!(&job, pictures::Job::Use(_) | pictures::Job::Back) || matches!(&job, pictures::Job::Add(files) if files.len() == 1) {
-            self.app.state.wallpaper.clear();
-            self.stop_wallpaper();
-            self.update_wallpaper();
-        }
         self.app.picture_note = t("Arbetar…").into();
         pictures::start(self.surfaces[0].window, PICTURES_DONE, self.folder.clone(), job);
-        self.unsaved = true;
-        self.save();
         self.stale(Kind::Settings);
         self.draw();
         After::Nothing
     }
 
-    fn pictures_done(&mut self, failed: usize) -> After {
+    fn pictures_done(&mut self, failed: usize, shown: bool) -> After {
+        // The picture takes the place of the live wallpaper.
+        if shown {
+            self.app.state.wallpaper.clear();
+            self.stop_wallpaper();
+            self.update_wallpaper();
+            self.unsaved = true;
+            self.save();
+        }
         self.app.picture_note = if failed > 0 { fill("Windows kunde inte använda {} av bilderna", &failed.to_string()) } else { String::new() };
         self.load_pictures();
         self.rearrange = true; // the glass shows the new wallpaper
@@ -3310,7 +3310,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Picture(_) | Setting::DropPicture(_) | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Picture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
             Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }

@@ -362,7 +362,7 @@ pub fn remove(folder: &Path, changed: &BTreeMap<String, Vec<Option<u32>>>) -> Re
         }
     }
     announce();
-    crate::pictures::leave(folder)?;
+    _ = crate::pictures::leave(folder); // must not stand in the way of the rest
     if folder.join(LOCK_BEFORE).exists() {
         let process = std::process::Command::new(std::env::current_exe().map_err(|_| E_FAIL)?).arg("--lock-picture").arg(folder).arg("back").creation_flags(CREATE_NO_WINDOW.0).status();
         process.ok().filter(|code| code.success()).ok_or(E_FAIL)?;

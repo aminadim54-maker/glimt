@@ -63,29 +63,30 @@ pub fn small_before(g: &Gfx, folder: &Path) -> Option<Picture> {
     g.picture_from_file(&picture, THUMB.0, THUMB.1).ok()
 }
 
-/// Does the job on a thread of its own and then posts `message` to `window`. WPARAM is how many pictures Windows could not read or use.
+/// Does the job on a thread of its own and then posts `message` to `window`. WPARAM is how many pictures Windows could not read or use, LPARAM is 1 if Windows shows another wallpaper now.
 pub fn start(window: HWND, message: u32, folder: PathBuf, job: Job) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let window = window.0 as isize;
     std::thread::spawn(move || {
         let _turn = ONE_AT_A_TIME.lock();
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let failed = match job {
+        let one = |result: Result<()>| (result.is_err() as usize, result.is_ok());
+        let (failed, shown) = match job {
             Job::Add(files) => add(&folder, &files),
-            Job::Use(picture) => show(&folder, &picture).is_err() as usize,
-            Job::Back => back(&folder).is_err() as usize,
-            Job::Remove(picture) => remove(&folder, &picture).is_err() as usize,
+            Job::Use(picture) => one(show(&folder, &picture)),
+            Job::Back => one(back(&folder)),
+            Job::Remove(picture) => (remove(&folder, &picture).is_err() as usize, false),
         };
-        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(failed), LPARAM(0)) };
+        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(failed), LPARAM(shown as isize)) };
     });
 }
 
 /// A single picture becomes the wallpaper at once.
-fn add(folder: &Path, files: &[PathBuf]) -> usize {
-    let Ok(g) = Gfx::new() else { return files.len() };
+fn add(folder: &Path, files: &[PathBuf]) -> (usize, bool) {
+    let Ok(g) = Gfx::new() else { return (files.len(), false) };
     let added: Vec<PathBuf> = files.iter().filter_map(|file| import(&g, folder, file).ok()).collect();
-    let refused = files.len() == 1 && added.first().is_some_and(|picture| show(folder, picture).is_err());
-    files.len() - added.len() + refused as usize
+    let shown = files.len() == 1 && added.first().is_some_and(|picture| show(folder, picture).is_ok());
+    (if files.len() == 1 { !shown as usize } else { files.len() - added.len() }, shown)
 }
 
 /// Copies what every Windows can show as it is. The rest, and photos that lie on their side, are written as PNG.
@@ -324,7 +325,7 @@ mod tests {
 
         // Only looks at what Windows has now.
         let (_, found) = read(&desktop().unwrap()).unwrap();
-        println!("{} screens, {} with a picture", found.len(), found.iter().filter(|s| !s.1.is_empty()).count());
+        println!("screens: {:?}, the same as Windows says otherwise: {}", found.iter().map(|s| Path::new(&s.1).is_file()).collect::<Vec<_>>(), found.iter().any(|s| s.1.eq_ignore_ascii_case(&sys::wallpaper_path())));
         assert!(!found.is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
