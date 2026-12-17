@@ -2934,6 +2934,7 @@ mod tests {
             ("black-hole", "Svart hål", 1, "Matter", 4, false), ("planet", "Planeten", 2, "", 5, true), ("sakura", "Sakura", 3, "", 4, false), ("jellyfish", "Manet", 1, "Matter", 2, false),
             ("lighthouse", "Fyren", 4, "", 1, true), ("neon", "Neonstad", 2, "Matter", 4, true), ("forest", "Dimskog", 3, "", 1, false), ("meadow", "Sommaräng", 4, "", 5, false),
             ("eye", "Ögat", 1, "Matter", 2, false), ("flower", "Blomman", 5, "", 4, true),
+            ("dream-tree", "Drömträdet", 10, "Rosé", 4, true), ("glass-keys", "Glastangenter", 9, "Graphite", 5, false), ("city", "Stad från ovan", 11, "Midnight", 1, false), ("sword", "Svärdet", 6, "Carbon", 3, false),
         ] {
             let number = SCENES.iter().position(|s| *s == scene).unwrap();
             let wall = crate::wallpaper::Painter::new(number).unwrap().still((SIZE.0 as u32, SIZE.1 as u32), 60.0, 18.0).unwrap();
@@ -3095,7 +3096,8 @@ mod tests {
         assert!(app.scroll_page(0));
         draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
         // The stills, the last live wallpapers and the last styles.
-        app.stills = (0..wallpaper::stills().len()).filter_map(|i| app.scenes.get(i % 30).cloned()).collect();
+        let sheet = g.picture_from_bytes(wallpaper::STILL_SHEET, 1920, 810).unwrap();
+        app.stills = (0..wallpaper::stills().len() as u32).map(|i| g.bitmap(&sheet.part(i % 8 * 240, i / 8 * 135, 240, 135)).unwrap()).collect();
         (app.gallery, app.still_now, app.row) = (1, Some(3), 1);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-stilla.png");
         assert!([Setting::StillPicture(5), Setting::Scroll(false), Setting::Scroll(true), Setting::Change(2)].iter().all(|s| hits.contains(&Action::Set(*s))) && !hits.contains(&Action::Set(Setting::StillPicture(4))));

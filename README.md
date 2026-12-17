@@ -8,16 +8,18 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 
 ## What is in it
 
-- **The dock** with Start, search, your apps, sound and notifications. Drag it to any edge of the screen, or pick a place in the settings. It can hide, move aside for windows, or always stay as a blurred bar, also in full screen if you like. There are 41 styles, 3D icons and different movements when you point at the icons, and you can hide the background of the dock, of the icons, or both. You also choose which apps it shows. The styles are my own interpretations of the pictures and names in [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler). No code from it is used.
+- **The dock** with Start, search, your apps, sound and notifications. Drag it to any edge of the screen, or pick a place in the settings. It can hide, move aside for windows, or always stay as a blurred bar, also in full screen if you like. There are 56 styles, 3D icons and different movements when you point at the icons, and you can hide the background of the dock, of the icons, or both. You also choose which apps it shows. Most of them are my own interpretations of the pictures and names in [Windows 11 Taskbar Styler](https://windhawk.net/mods/windows-11-taskbar-styler). No code from it is used; fifteen styles are Glimt's own. Turn the mouse wheel over the dock or the island to change the volume.
 - **The island** at the top with the clock, your music and what Claude or Codex is working on. It opens for a moment when a new song starts or a notification arrives, also in games and full screen, where everything else goes away. Point at it to control the music, click the song for a larger player, and click a notification to open it.
 - **The shelf in the island:** drag files to the island and they wait there until you drag them on. Glimt only remembers where they are. It never moves or copies them by itself.
-- **24 live wallpapers** that answer the mouse and fade softly into each other, among them a shark, a black hole, a neon city, cherry blossom by Mount Fuji, jellyfish, a lighthouse in a storm, an eye that follows the pointer and a flower made of letters. Pull with the left button and the picture follows along. In the rain you lead the water down the window.
-- **Your own still pictures** as wallpapers, from JPG and PNG to WebP and whatever else your Windows can read. Windows shows them by itself, so they use no power at all. Glimt works on copies and never touches the originals.
+- **36 live wallpapers** that answer the mouse and fade softly into each other, among them a shark, a black hole, a neon city, cherry blossom by Mount Fuji, jellyfish, a lighthouse in a storm, an eye that follows the pointer, a flower made of letters, glass keys, a rainy road, a tree of dreams, liquid gold and a sword. Pull with the left button and the picture follows along. In the rain you lead the water down the window.
+- **48 still wallpapers** that Glimt paints in exactly the size of your screen: folded ribbons, mountains, dunes, planets, ribbed glass, paper, cubes and more. After that they use no power at all.
+- **Wallpapers that change by themselves** every 10 or 30 minutes or every hour, if you want.
+- **Your own pictures** as wallpapers, from JPG and PNG to WebP and whatever else your Windows can read. Windows shows them by itself. Glimt works on copies and never touches the originals.
 - **Sound for every wallpaper**, with its own volume and effects when you click and pull. Off from the start, and only heard while you are at the desktop.
 - **Its own desktop mouse:** pulling with the right button marks icons in Glimt's style, and a right click on the empty desktop opens Glimt's menu. The menu of Windows is one click away, and Shift + right click opens it directly. One switch turns all of this off.
-- **A large clock** on the desktop in five styles, and **eight ready-made desktops** that change wallpaper, colours, dock and clock with one click. You can always go back to your own.
+- **A large clock** on the desktop in twelve styles, and **ten ready-made desktops** that change wallpaper, colours, dock and clock with one click. Surprise me mixes one that nobody has seen before. You can always go back to your own.
 - **Your own saved desktops:** save up to nine with names of your choice. Wallpaper, colours, dock, clock and widgets with their places come back with one click.
-- **Widgets** for the computer, calendar, focus and notes. Drag them where you want and lock them there. Notes open and save ordinary txt files.
+- **Widgets** for the computer, calendar, focus, notes, music, the load of the last minute, storage, the time in four cities, the days of the year, your most used apps and your own photos. Drag them where you want and lock them there. Notes open and save ordinary txt files.
 - **Quick settings** for Bluetooth devices and Wi-Fi, a panel for the sound of each program, and the icons of programs in the background.
 - **If you want:** music in the dock in the colour of the cover, the load of the computer in the island when something covers the screen, and windows that share the screen by themselves.
 - **Four languages:** English, Swedish, German and Spanish. Change it in Settings → General.
@@ -27,11 +29,14 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 
 | | |
 |---|---|
+| ![The dream tree](visa/dream-tree.jpg) | ![Glass keys](visa/glass-keys.jpg) |
 | ![Sakura](visa/sakura.jpg) | ![The planet](visa/planet.jpg) |
+| ![City from above](visa/city.jpg) | ![The sword](visa/sword.jpg) |
 | ![Neon city](visa/neon.jpg) | ![Jellyfish](visa/jellyfish.jpg) |
 | ![Lighthouse](visa/lighthouse.jpg) | ![Misty forest](visa/forest.jpg) |
 | ![The eye](visa/eye.jpg) | ![The flower](visa/flower.jpg) |
-| ![Summer meadow](visa/meadow.jpg) | ![The wallpaper page in the settings](visa/settings.jpg) |
+| ![Summer meadow](visa/meadow.jpg) | ![Clocks in the settings](visa/clocks.jpg) |
+| ![Live wallpapers in the settings](visa/settings.jpg) | ![Still wallpapers in the settings](visa/stills.jpg) |
 
 ## Get started
 

@@ -598,7 +598,7 @@ pub const READY: [(&str, &str); 10] = [
     ("Hacker", "Kod|1|2|Command Center|4"),
     ("Flytande", "Krom|2|0|OS26 Liquid Glass|2"),
     ("Drömmar", "Drömträdet|4|1|Rosé|9"),
-    ("Spelrum", "Glastangenter|1|2|Graphite|8"),
+    ("Spelrum", "Glastangenter|1|2|Graphite|9"),
 ];
 
 /// Places in the settings of everything in an outfit, the wallpaper counted from 1. None if it is damaged.
