@@ -219,6 +219,11 @@ impl Look {
         g.fill(place, high / 2.0, if front { color } else { Color { a: color.a * 0.7, ..color } });
     }
 
+    /// Whether Start and the other panels can wear this style: a sheet that shows, and that white text can be read on.
+    pub fn for_panels(&self) -> bool {
+        self.parts != Parts::Loose && self.top.a.min(self.bottom.a) > 0.3 && self.ink == WHITE
+    }
+
     /// A small picture of the style for the settings.
     pub fn sample(&self, g: &Gfx, r: Rect, own: bool) {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);

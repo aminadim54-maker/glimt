@@ -28,6 +28,22 @@ pub fn light_color(hour: f32) -> Rgb {
 
 /// Colours to choose instead of the light of the day.
 pub const COLOURS: [Rgb; 6] = [[0.62, 0.91, 0.82], [0.55, 0.76, 1.0], [0.79, 0.68, 1.0], [1.0, 0.66, 0.80], [1.0, 0.78, 0.48], [0.93, 0.95, 1.0]];
+/// More colours, in the advanced settings. In `State::colour` they come after `COLOURS`.
+pub const MORE: [Rgb; 12] = [[1.0, 0.55, 0.55], [1.0, 0.70, 0.45], [1.0, 0.90, 0.45], [0.80, 0.95, 0.45], [0.55, 0.92, 0.55], [0.45, 0.90, 0.75], [0.45, 0.88, 0.95], [0.50, 0.70, 1.0], [0.62, 0.60, 1.0], [0.75, 0.55, 1.0], [0.95, 0.55, 0.95], [1.0, 0.55, 0.75]];
+
+/// The colour chosen in `State::colour`, or none to follow the light of the day.
+pub fn colour(i: usize) -> Option<Rgb> {
+    COLOURS.iter().chain(&MORE).nth(i.checked_sub(1)?).copied()
+}
+
+/// How fast everything moves, see `State::pace`.
+pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
+/// The size of the panels, see `State::panels`.
+pub const PANEL_SIZES: [f32; 3] = [0.9, 1.0, 1.1];
+/// How round the corners of the panels are, see `State::corners`.
+pub const CORNERS: [f32; 3] = [8.0, 20.0, 30.0];
+/// How many ways an icon can move, see `State::play`.
+pub const PLAYS: usize = 9;
 
 /// -1 = light from the left (06:00), 0 = from above, 1 = from the right (18:00).
 pub fn light_side(hour: f32) -> f32 {
@@ -340,6 +356,14 @@ pub struct State {
     pub look: usize,
     /// What an icon does when the pointer comes to it: grow, bounce, swing, rise like in macOS, or nothing.
     pub play: usize,
+    /// How fast everything moves: calm, normal or quick.
+    pub pace: usize,
+    /// The size of Start, the settings and the other panels: smaller, normal or larger.
+    pub panels: usize,
+    /// The corners of the panels: sharp, soft or round.
+    pub corners: usize,
+    /// Start, the settings and the other panels wear the style of the dock.
+    pub style_all: bool,
     /// The large clock on the desktop: 0 for none, otherwise its style.
     pub clock: usize,
     /// The song shows in the dock while there is one.
@@ -400,7 +424,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, panels: 1, corners: 1, style_all: false, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -423,7 +447,7 @@ impl State {
                 "windows_taskbar" => state.windows_taskbar = true,
                 "plain_windows" => state.plain_windows = true,
                 "wallpaper" => state.wallpaper = rest.into(),
-                "colour" => state.colour = rest.parse().ok().filter(|n| *n <= COLOURS.len()).unwrap_or(0),
+                "colour" => state.colour = rest.parse().ok().filter(|n| *n <= COLOURS.len() + MORE.len()).unwrap_or(0),
                 "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "still" => state.still = true,
@@ -447,7 +471,11 @@ impl State {
                         state.used.insert(name.into(), (time, times));
                     }
                 }
-                "play" => state.play = rest.parse().unwrap_or(0).min(4),
+                "play" => state.play = rest.parse().unwrap_or(0).min(PLAYS - 1),
+                "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "style_all" => state.style_all = true,
                 "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
                 "preset" if state.presets.len() < PRESETS => state.presets.extend(rest.split_once('\t').map(|(name, worn)| (name.into(), worn.into()))),
@@ -587,7 +615,7 @@ impl State {
         for name in &self.locked {
             text += &format!("locked {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (self.style_all, "style_all"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -601,7 +629,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("panels", self.panels), ("corners", self.corners)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -696,7 +724,7 @@ pub fn pieces(outfit: &str) -> Option<[usize; 5]> {
     let scene = parts.next()?;
     let scene = if scene.is_empty() { 0 } else { crate::wallpaper::SCENES.iter().position(|name| *name == scene)? + 1 };
     let mut number = |most: usize| parts.next()?.parse().ok().filter(|n| *n <= most);
-    let (colour, glass) = (number(COLOURS.len())?, number(2)?);
+    let (colour, glass) = (number(COLOURS.len() + MORE.len())?, number(2)?);
     let look = parts.next()?;
     Some([scene, colour, glass, crate::look::LOOKS.iter().position(|l| l.name == look)?, parts.next()?.parse().ok().filter(|n| *n <= CLOCKS)?])
 }
@@ -763,6 +791,9 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
+        let changed = State::parse(&State { pace: 2, panels: 0, corners: 2, style_all: true, play: 8, colour: 18, ..State::new() }.to_text());
+        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, true, 8, 18));
+        assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
     }
 
     #[test]
@@ -884,7 +915,7 @@ mod tests {
     fn ready_made_desktops_can_be_worn() {
         assert!(READY.iter().all(|(_, outfit)| pieces(outfit).is_some_and(|p| p[0] > 0 && p[4] > 0)));
         assert_eq!(pieces(&State::new().outfit()), Some([0, 0, 1, 0, 1]), "the way back");
-        assert!(["", "x", "Kod|9|1|Glimt|1", "Kod|1|1|Glimt"].iter().all(|o| pieces(o).is_none()));
+        assert!(["", "x", "Kod|99|1|Glimt|1", "Kod|1|1|Glimt"].iter().all(|o| pieces(o).is_none()));
     }
 
     #[test]

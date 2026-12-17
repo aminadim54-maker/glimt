@@ -16,7 +16,7 @@ use windows::core::{Result, w};
 
 use crate::draw::{Align, Color, Gfx, Picture, rect, white};
 use crate::lang::{self, t};
-use crate::logic::{COLOURS, SOFT, Spring, State};
+use crate::logic::{SOFT, Spring, State};
 use crate::{sys, view, wallpaper};
 
 const WIDE: f32 = 760.0;
@@ -94,8 +94,8 @@ fn show(folder: &Path) -> Result<()> {
         let hour = || { let now = sys::now(); now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0 };
         let mut g = Gfx::new()?;
         g.set_hour(hour());
-        if let Some(i) = state.colour.checked_sub(1) {
-            g.light = COLOURS[i];
+        if let Some(light) = crate::logic::colour(state.colour) {
+            g.light = light;
         }
         g.tint = view::TINTS[state.glass];
         g.screen = (width as f32 / zoom, height as f32 / zoom);

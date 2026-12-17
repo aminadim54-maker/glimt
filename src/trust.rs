@@ -38,6 +38,10 @@ pub fn start(window: HWND, message: u32, shared: Shared, launches: Vec<String>) 
 }
 
 pub fn check(launch: &str) -> Verdict {
+    // An app from the Microsoft Store, which Windows checked when it was installed.
+    if let Some(id) = launch.strip_prefix(r"shell:AppsFolder\") && id.contains('!') && !id.contains('\\') {
+        return Verdict::Trusted;
+    }
     let program = if launch.to_lowercase().ends_with(".lnk") {
         match shell::shortcut_target(launch) {
             Some(target) if target.contains(r":\") => target,

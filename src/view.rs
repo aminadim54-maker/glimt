@@ -229,6 +229,14 @@ pub enum Setting {
     /// The next size of a widget.
     Size(Kind),
     Bin,
+    /// Opens or closes the list of the ways an icon can move, with its moving picture.
+    PlayMenu,
+    /// Opens one part of the advanced settings, and closes the others.
+    Section(usize),
+    Pace(usize),
+    Panels(usize),
+    Corners(usize),
+    StyleAll,
     /// 0 for the earlier wallpaper, then the user's own pictures.
     Picture(usize),
     DropPicture(usize),
@@ -430,6 +438,12 @@ pub const WAVE_STEP: u32 = 40;
 
 pub struct App {
     pub state: State,
+    /// The list of the ways an icon can move is open in the settings, see `Setting::PlayMenu`.
+    pub play_open: bool,
+    /// The moving icon in that list: how much it is lifted, how much it swings, and seconds since it started.
+    pub preview: (Spring, Spring, f32),
+    /// The open part of the advanced settings.
+    pub section: Option<usize>,
     pub now: SYSTEMTIME,
     pub items: Vec<Item>,
     /// The window the user is working in.
@@ -618,6 +632,7 @@ pub mod page {
     pub const LOCK: usize = 11;
     pub const REMOVE: usize = 12;
     pub const CLOCK: usize = 13;
+    pub const ADVANCED: usize = 14;
 }
 
 /// Page, symbol, name and what it is about.
@@ -634,6 +649,7 @@ const PAGES: &[(&str, &[PageRow])] = &[
         (page::DOCK, "\u{E75B}", "Plats och storlek", "Var dockan ligger och vad som finns i den"),
         (page::LOOK, "\u{E80A}", "Dockstil", "Hur dockan ser ut"),
         (page::ICONS, "\u{E8B9}", "Ikoner", "Hur ikonerna ser ut och rör sig"),
+        (page::ADVANCED, "\u{E9E9}", "Avancerat", "Fler färger, storlek, hörn och fart"),
     ]),
     ("På skärmen", &[
         (page::ISLAND, "\u{E7F4}", "Ön", "Det lilla fältet längst upp"),
@@ -651,6 +667,54 @@ const PAGES: &[(&str, &[PageRow])] = &[
 #[cfg(test)]
 pub fn page_words() -> impl Iterator<Item = &'static str> {
     PAGES.iter().flat_map(|(group, pages)| pages.iter().flat_map(|p| [p.2, p.3]).chain([*group]))
+}
+
+/// The ways an icon can move, by their number in `State::play`, and the order in the list, with nothing last.
+pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
+const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
+/// The height of that list.
+const PICKER: f32 = 134.0;
+
+/// How an icon of the dock lies: its size along the dock and away from it, how far it is lifted from its place and moved along the dock, and how far it is turned around a point this part of its height from the top.
+#[derive(Debug, PartialEq)]
+pub struct Pose {
+    pub wide: f32,
+    pub high: f32,
+    pub away: f32,
+    pub along: f32,
+    pub turn: f32,
+    pub pivot: f32,
+}
+
+/// The pose for the animation `play`, see `State::play`, when the pointer is `lift` near (above 1 it hops) and `swing` is how far it swings.
+pub fn pose(play: usize, round: bool, lift: f32, swing: f32) -> Pose {
+    let largest = if play == 3 { RISEN } else if play == 4 { ICON } else if round { 29.0 } else { LIFTED };
+    let wide = ICON + (largest - ICON) * lift.clamp(0.0, 1.0);
+    let away = if round { (ICON - wide) / 2.0 } else if play == 4 { 0.0 } else { 2.0 * lift } + 26.0 * (lift - 1.0).max(0.0);
+    let pose = Pose { wide, high: wide, away, along: 0.0, turn: 0.0, pivot: 0.5 };
+    match play {
+        1 => Pose { away: away + 11.0 * swing.abs(), ..pose },
+        2 => Pose { turn: swing * 16.0, pivot: 0.2, ..pose },
+        5 => Pose { wide: wide + 9.0 * swing.abs(), high: wide + 9.0 * swing.abs(), away: away - 4.5 * swing.abs(), ..pose },
+        6 => Pose { along: 7.0 * swing, ..pose },
+        7 => Pose { turn: swing * 360.0, ..pose },
+        8 => Pose { wide: wide + 10.0 * swing, high: wide - 10.0 * swing, ..pose },
+        _ => pose,
+    }
+}
+
+/// Starts the swing of an icon that the pointer has just come to.
+pub fn kick(play: usize, swing: &mut Spring) {
+    match play {
+        7 => *swing = Spring::resting(1.0), // turns once, back to where it was
+        1 | 2 | 5 | 6 | 8 => swing.speed = 14.0,
+        _ => {}
+    }
+}
+
+/// How the swing settles: a turn once and calmly, the others for a while.
+pub fn swing_feel(play: usize) -> Feel {
+    if play == 7 { SOFT } else { LOOSE }
 }
 
 /// Columns of small icons, and room for each.
@@ -736,6 +800,9 @@ impl App {
             naming: None,
             last_scene: 1,
             row: 0,
+            play_open: false,
+            preview: (Spring::default(), Spring::default(), 0.0),
+            section: None,
             picture_note: String::new(),
             other_wallpaper: false,
             used: HWND::default(),
@@ -1128,7 +1195,12 @@ impl App {
 
     fn card(&self, g: &Gfx, kind: Kind) -> Rect {
         let (width, height) = self.size(kind);
-        g.glass(rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE), 20.0);
+        let (sheet, radius, look) = (rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE), CORNERS[self.state.corners], &LOOKS[self.state.look]);
+        if self.state.style_all && self.state.look != 0 && look.for_panels() {
+            Look { radius, ..*look }.back(g, sheet);
+        } else {
+            g.glass(sheet, radius);
+        }
         rect(SIDE + 18.0, TOP + 14.0, width - 2.0 * SIDE - 36.0, height - TOP - SIDE - 28.0)
     }
 
@@ -1288,27 +1360,24 @@ impl App {
             let active = item.windows.contains(&self.front);
             let middle = along(&area);
             // Grows away from the edge of the screen under the pointer. Above 1 it is hopping, because its program has just been started.
-            let lift = item.lift.at;
-            let (play, rise) = (item.play.at, self.state.play == 3);
+            let (lift, play) = (item.lift.at, item.play.at);
             // In a circle or on a tile it stays in the middle, and only a little larger so that it fits.
-            let round = !rise && (!own || !self.state.square);
-            let largest = if rise { RISEN } else if self.state.play == 4 { ICON } else if round { 29.0 } else { LIFTED };
-            let wide = ICON + (largest - ICON) * lift.clamp(0.0, 1.0);
-            let away = if round { (ICON - wide) / 2.0 } else if self.state.play == 4 { 0.0 } else { 2.0 * lift } + 26.0 * (lift - 1.0).max(0.0) + if self.state.play == 1 { 11.0 * play.abs() } else { 0.0 };
+            let round = self.state.play != 3 && (!own || !self.state.square);
             let still = lift == 0.0 && play == 0.0;
-            let side = if still { (middle - ICON / 2.0).round() } else { middle - wide / 2.0 };
-            let (wide, away) = if still { (ICON, 0.0) } else { (wide, away) };
+            let pose = if still { Pose { wide: ICON, high: ICON, away: 0.0, along: 0.0, turn: 0.0, pivot: 0.5 } } else { pose(self.state.play, round, lift, play) };
+            let (wide, high, away) = (pose.wide, pose.high, pose.away);
+            let side = if still { (middle - ICON / 2.0).round() } else { middle - wide / 2.0 + pose.along };
             let place = match edge {
-                0 => rect(side, area.top + 4.0 + ICON - wide - away, wide, wide),
-                1 => rect(side, area.bottom - 4.0 - ICON + away, wide, wide),
-                2 => rect(area.right - 4.0 - ICON + away, side, wide, wide),
-                _ => rect(area.left + 4.0 + ICON - wide - away, side, wide, wide),
+                0 => rect(side, area.top + 4.0 + ICON - high - away, wide, high),
+                1 => rect(side, area.bottom - 4.0 - ICON + away, wide, high),
+                2 => rect(area.right - 4.0 - ICON + away, side, high, wide),
+                _ => rect(area.left + 4.0 + ICON - high - away, side, high, wide),
             };
             let paint = || match if still { &item.icon } else { &item.big } {
                 Some(icon) => g.icon(icon, place),
                 None => g.symbol("\u{E7C3}", place, 18.0, look.on_tile(0.9)),
             };
-            if self.state.play == 2 && play != 0.0 { g.tilted(play * 16.0, (place.left + place.right) / 2.0, place.top + wide * 0.2, paint) } else { paint() }
+            if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
             if !item.windows.is_empty() && !own {
                 look.mark(g, area, edge, active, 1.0, tone(g.light, 1.0));
             } else if !item.windows.is_empty() {
@@ -1388,7 +1457,8 @@ impl App {
                 label = Some((along(area), &self.items[*i].name));
             }
         }
-        if let Some((middle, name)) = label {
+        // The dock lies above a menu, so its name would cover the menu.
+        if let Some((middle, name)) = label.filter(|_| self.menu.is_empty()) {
             let wide = name.chars().count() as f32 * 7.2 + 24.0;
             let r = if stands {
                 let wide = wide.min(NAME - 14.0);
@@ -1513,8 +1583,17 @@ impl App {
             g.fill(rect(r.right + 8.0, all_top + 4.0 + step * search.scroll as f32, 3.0, high), 1.5, white(0.35));
         }
         let foot = r.bottom - 32.0;
-        self.button(g, Kind::Search, &mut hits, rect(r.left, foot, 40.0, 32.0), "\u{E713}", false, Some(Action::Settings));
-        self.button(g, Kind::Search, &mut hits, rect(r.right - 40.0, foot, 40.0, 32.0), "\u{E7E8}", search.power, Some(Action::PowerMenu));
+        // Only the symbols, larger, with a light circle under the pointer.
+        for (place, symbol, open, action) in [(rect(r.left - 6.0, foot - 6.0, 44.0, 40.0), "\u{E713}", false, Action::Settings), (rect(r.right - 38.0, foot - 6.0, 44.0, 40.0), "\u{E7E8}", search.power, Action::PowerMenu)] {
+            if open || self.pointed(Kind::Search, &place) {
+                g.fill(place, 20.0, white(0.10));
+            }
+            g.symbol(symbol, place, 19.0, if open { tone(g.light, 1.0) } else { white(0.95) });
+            hits.push((place, action));
+        }
+        if search.query.is_empty() {
+            g.text(t("Högerklicka på en app för att lägga den i dockan"), rect(r.left + 50.0, foot, r.right - r.left - 100.0, 28.0), 11.5, 400, Align::Center, white(0.5));
+        }
         if search.power {
             let choices = [("\u{E72E}", t("Lås"), Power::Lock), ("\u{E708}", t("Vila"), Power::Sleep), ("\u{E72C}", t("Starta om"), Power::Restart), ("\u{E7E8}", t("Stäng av"), Power::Off)];
             let list = rect(r.right - 190.0, foot - 20.0 - choices.len() as f32 * LINE, 190.0, choices.len() as f32 * LINE + 12.0);
@@ -1924,8 +2003,20 @@ impl App {
                 self.switch(g, &mut hits, area, state.no_tiles, Setting::IconTiles);
                 let area = row(t("Bakom ikonen du pekar på"), "");
                 self.choice(g, &mut hits, area, &[t("Cirkel"), t("Fyrkant"), t("Inget")], if state.no_hover { 2 } else { state.square as usize }, Setting::Shape);
-                let area = row(t("När du pekar på en ikon"), "");
-                self.choice(g, &mut hits, area, &[t("Växer"), t("Studsar"), t("Gungar"), "Mac", t("Inget")], state.play, Setting::Play);
+                let area = row(t("När du pekar på en ikon"), t("Klicka för att se alla och prova dem"));
+                let open = rect(area.right - 160.0, area.top + 10.0, 160.0, 32.0);
+                self.button(g, Kind::Settings, &mut hits, open, t(PLAY_NAMES[state.play]), self.play_open, Some(Action::Set(Setting::PlayMenu)));
+                g.symbol(if self.play_open { "\u{E70E}" } else { "\u{E70D}" }, rect(open.right - 26.0, open.top, 20.0, 32.0), 10.0, if self.play_open { INK } else { white(0.8) });
+                if self.play_open {
+                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                    g.fill(plate, 11.0, white(0.05));
+                    self.play_picture(g, rect(plate.left + 12.0, plate.top + 12.0, PICKER - 24.0, PICKER - 24.0));
+                    let (names, wide) = (plate.left + PICKER, (r.right - left - PICKER - 12.0) / 3.0);
+                    for (n, play) in PLAY_ORDER.into_iter().enumerate() {
+                        let place = rect(names + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
+                        self.button(g, Kind::Settings, &mut hits, place, t(PLAY_NAMES[play]), state.play == play, Some(Action::Set(Setting::Play(play))));
+                    }
+                }
                 let area = row(t("3D-ikoner"), t("Tjockare ikoner med ljus och skugga"));
                 self.switch(g, &mut hits, area, state.deep, Setting::Deep);
                 let area = row(t("Appar i dockan"), t("Göm alla för en ren docka. Du når dem från Start"));
@@ -2037,6 +2128,47 @@ impl App {
                     self.switch(g, &mut hits, area, self.tweaks[i], Setting::Tweak(i));
                 }
             }
+            page::ADVANCED => {
+                const SECTIONS: [(&str, &str); 3] = [("Färger", "Fler färger, och dockans stil på allt"), ("Storlek och hörn", "Start, inställningarna och panelerna"), ("Rörelse", "Hur fort allt rör sig")];
+                for (i, (name, detail)) in SECTIONS.into_iter().enumerate() {
+                    let area = row(t(name), t(detail));
+                    let open = self.section == Some(i);
+                    if self.pointed(Kind::Settings, &area) {
+                        g.fill(rect(area.left - 14.0, area.top, area.right - area.left + 28.0, SETTING), 11.0, white(0.04));
+                    }
+                    g.symbol(if open { "\u{E70E}" } else { "\u{E70D}" }, rect(area.right - 24.0, area.top, 24.0, SETTING), 11.0, white(0.8));
+                    hits.push((area, Action::Set(Setting::Section(i))));
+                    if !open {
+                        continue;
+                    }
+                    match i {
+                        0 => {
+                            let area = row(t("Fler färger"), t("Färgen som lyser genom hela Glimt"));
+                            for (n, color) in MORE.into_iter().enumerate() {
+                                let dot = rect(area.right - 30.0 * (MORE.len() - n) as f32, area.top + 12.0, 28.0, 28.0);
+                                g.fill(rect(dot.left + 4.0, dot.top + 4.0, 20.0, 20.0), 10.0, tone(color, 1.0));
+                                let chosen = state.colour == COLOURS.len() + 1 + n;
+                                if chosen || self.pointed(Kind::Settings, &dot) {
+                                    g.outline(dot, 14.0, white(if chosen { 1.0 } else { 0.4 }), 2.0);
+                                }
+                                hits.push((dot, Action::Set(Setting::Colour(COLOURS.len() + 1 + n))));
+                            }
+                            let area = row(t("Dockans stil på allt"), t("Start, inställningarna och panelerna ser ut som dockan"));
+                            self.switch(g, &mut hits, area, state.style_all, Setting::StyleAll);
+                        }
+                        1 => {
+                            let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
+                            self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
+                            let area = row(t("Hörn"), "");
+                            self.choice(g, &mut hits, area, &[t("Raka"), t("Mjuka"), t("Runda")], state.corners, Setting::Corners);
+                        }
+                        _ => {
+                            let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
+                            self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
+                        }
+                    }
+                }
+            }
             page::LOCK => {
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 152.0, area.top + 10.0, 96.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
@@ -2055,6 +2187,22 @@ impl App {
             }
         }
         hits
+    }
+
+    /// An icon on a small dock that the pointer comes to again and again, with the chosen way to move.
+    fn play_picture(&self, g: &Gfx, stage: Rect) {
+        g.fill(stage, 12.0, Color { a: 0.25, ..Default::default() });
+        let size = (stage.right - stage.left) / (3.4 * ICON);
+        let (middle, base) = ((stage.left + stage.right) / 2.0, stage.bottom - 14.0);
+        g.fill(rect(middle - 1.6 * ICON * size, base - (ICON + 8.0) * size, 3.2 * ICON * size, (ICON + 12.0) * size), 9.0 * size, white(0.10));
+        let (lift, swing) = (self.preview.0.at, self.preview.1.at);
+        let pose = pose(self.state.play, self.state.play != 3, lift, swing);
+        let place = rect(middle + (pose.along - pose.wide / 2.0) * size, base - 4.0 * size - (pose.high + pose.away) * size, pose.wide * size, pose.high * size);
+        let paint = || match self.items.first().and_then(|i| i.big.as_ref()) {
+            Some(icon) => g.icon(icon, place),
+            None => g.symbol("\u{E7C3}", place, 18.0 * size, tone(g.light, 1.0)),
+        };
+        if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
     }
 
     fn switch(&self, g: &Gfx, hits: &mut Hits, area: Rect, on: bool, setting: Setting) {
@@ -3519,6 +3667,27 @@ mod tests {
         }
     }
 
+    /// Every way to move lies still at rest, the old ones as before, and the new ones move.
+    #[test]
+    fn icons_move_in_their_own_ways() {
+        for play in 0..PLAYS {
+            assert_eq!(pose(play, false, 0.0, 0.0), Pose { wide: ICON, high: ICON, away: 0.0, along: 0.0, turn: 0.0, pivot: if play == 2 { 0.2 } else { 0.5 } }, "{play}");
+        }
+        assert_eq!(pose(0, false, 1.0, 0.0).wide, LIFTED);
+        assert_eq!(pose(3, false, 1.0, 0.0).wide, RISEN);
+        assert_eq!(pose(1, false, 1.0, 0.5).away, 2.0 + 5.5);
+        assert_eq!(pose(2, false, 1.0, 0.5).turn, 8.0);
+        assert!(pose(5, false, 1.0, 0.5).wide > LIFTED && pose(6, false, 1.0, 0.5).along > 0.0 && pose(7, false, 1.0, 0.5).turn == 180.0);
+        let jelly = pose(8, false, 1.0, 0.5);
+        assert!(jelly.wide > jelly.high);
+        let mut swing = Spring::default();
+        kick(7, &mut swing);
+        assert_eq!(swing, Spring::resting(1.0));
+        kick(4, &mut swing);
+        assert_eq!(swing, Spring::resting(1.0), "nothing moves");
+        assert!(PLAY_ORDER.iter().copied().collect::<BTreeSet<_>>().len() == PLAYS && PLAY_ORDER[PLAYS - 1] == 4);
+    }
+
     /// Writes glimt-*.png of every new panel, with made-up contents.
     #[test]
     fn panels() {
@@ -3567,7 +3736,7 @@ mod tests {
         app.find(&g, &programs);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
-        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "las", "avinstallera", "klocka"].into_iter().enumerate() {
+        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "las", "avinstallera", "klocka", "avancerat"].into_iter().enumerate() {
             app.tab = tab;
             app.tweaks[0] = true;
             app.state.away.extend(app.items.get(1).map(|i| i.program.clone()));
@@ -3575,6 +3744,17 @@ mod tests {
             assert!(hits.contains(&Action::Close(Kind::Settings)) && hits.len() > 15, "{name}");
         }
         app.state.away.clear();
+        // The list of the ways to move, and the advanced settings, open, in the style of the dock.
+        (app.tab, app.play_open, app.state.play, app.preview.0) = (page::ICONS, true, 7, Spring::resting(1.0));
+        app.preview.1 = Spring::resting(0.12);
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-rorelser.png");
+        assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Play(_)))).count(), PLAYS);
+        (app.play_open, app.state.play, app.tab, app.section) = (false, 0, page::ADVANCED, Some(0));
+        (app.state.style_all, app.state.look, app.state.corners) = (true, LOOKS.iter().position(|l| l.for_panels() && l.top.a == 1.0).unwrap(), 2);
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-avancerat-oppet.png");
+        assert!(hits.contains(&Action::Set(Setting::Colour(COLOURS.len() + MORE.len()))) && hits.contains(&Action::Set(Setting::StyleAll)));
+        draw(&app, &g, Kind::Search, "glimt-start-dockstil.png");
+        (app.state.style_all, app.state.look, app.state.corners, app.section) = (false, 0, 1, None);
         // Saved desktops: one that is worn, one whose name is being written, and one with a picture that is gone.
         (app.tab, app.own_ready, app.state.presets) = (page::READY, true, vec![]);
         assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-tomt.png").contains(&Action::Set(Setting::SavePreset)));

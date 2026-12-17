@@ -22,6 +22,9 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Widgets** for the computer, calendar, focus, notes, music, the load of the last minute, storage, the time in four cities of your choice, the days of the year, a countdown to a day you choose, the moon tonight, your screen time today, the apps that take the most right now (with a button to close them), a sound wave that moves to what plays, your most used apps and your own photos. Drag them where you want, lock them there and make each one small, normal or large with a right click. Notes open and save ordinary txt files.
 - **An AI buddy:** a little pixel friend that dances while Claude Code or Codex works and says what it does, such as writing code or running commands. It reads only the names of their tools in their own logs, never what was said, and sleeps when nobody works.
 - **The mouse wheel over the dock or the island** changes the volume. One switch turns it off.
+- **Advanced settings:** twelve more colours, the size of the panels, round or sharp corners, the speed of every animation, and the dock's style on Start and the settings.
+- **Nine ways for icons to move,** chosen in a list with an icon that shows each one.
+- **Put an app in the dock** by right-clicking it in Start.
 - **Start in groups:** all apps sorted into Games, Internet, Creative, Office, Code, Media and Tools, by their names and folders, with one click to show only one group.
 - **Timer in the island:** right-click the island for a timer of 5, 15 or 25 minutes, or a pomodoro of 25 minutes work and 5 minutes break. The island counts down instead of showing the clock and says when time is up.
 - **Recycle bin in the dock:** at the far end, with a dot when something is in it. Right-click to empty it, Windows asks first.

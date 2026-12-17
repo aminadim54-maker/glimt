@@ -931,6 +931,8 @@ impl Glimt {
             view::DOCK_SIZES[self.app.state.dock]
         } else if Kind::WIDGETS.contains(&kind) {
             view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2)]
+        } else if kind.is_panel() && kind != Kind::Splash {
+            logic::PANEL_SIZES[self.app.state.panels]
         } else {
             1.0
         }
@@ -1121,6 +1123,10 @@ impl Glimt {
             }
             Kind::Ask => (self.question, self.pinning) = (None, None),
             Kind::Settings => self.app.naming = None,
+            Kind::Menu => {
+                self.app.menu.clear();
+                self.stale(Kind::Dock);
+            }
             _ => {}
         }
         self.app.keyboard = None;
@@ -1518,6 +1524,18 @@ impl Glimt {
             }
             return After::Nothing;
         }
+        if self.kind_of(window) == Some(Kind::Search) {
+            let zoom = self.zoom(Kind::Search);
+            let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
+            let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
+            let pinned = self.app.items.iter().any(|item| item.pinned && item.launch == target);
+            self.app.menu = vec![if pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", fill("Lägg {} i dockan", &name), Action::Pin(true)) }];
+            self.menu_program = target;
+            let at = self.surface(Kind::Search).at;
+            self.menu_at = (at.0 + x, at.1 + y);
+            self.stale(Kind::Menu);
+            return self.open(Kind::Menu);
+        }
         let Some(kind) = self.kind_of(window).filter(|k| !k.is_panel()) else { return After::Nothing };
         let mut menu = vec![];
         if let Some(item) = self.item_at(window, (x, y)).and_then(|i| self.app.items.get(i)) {
@@ -1567,6 +1585,7 @@ impl Glimt {
         let at = self.surface(kind).at;
         self.menu_at = (at.0 + x, at.1 + y);
         self.stale(Kind::Menu);
+        self.stale(Kind::Dock);
         self.open(Kind::Menu)
     }
 
@@ -2155,9 +2174,18 @@ impl Glimt {
         for item in self.app.items.iter_mut().filter(|i| i.launch == program) {
             item.pinned = pinned;
         }
-        self.app.state.pins = Some(self.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect());
+        let mut pins: Vec<String> = self.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect();
+        // From Start it may not be in the dock yet.
+        if pinned && !pins.iter().any(|p| p == program) {
+            pins.push(program.into());
+            self.reload = true;
+        }
+        self.app.state.pins = Some(pins);
         self.unsaved = true;
         self.save();
+        if self.reload {
+            self.place_everything();
+        }
         self.windows_changed();
     }
 
@@ -2754,7 +2782,7 @@ impl Glimt {
         let state = &mut self.app.state;
         match setting {
             Setting::Tab(tab) => {
-                (self.app.tab, self.app.naming) = (tab, None);
+                (self.app.tab, self.app.naming, self.app.play_open, self.app.section) = (tab, None, false, None);
                 self.app.show_chosen();
             }
             Setting::Gallery(gallery) => {
@@ -2820,6 +2848,22 @@ impl Glimt {
                 self.tell_wallpaper();
             }
             Setting::Wheel => state.no_wheel ^= true,
+            Setting::PlayMenu => {
+                self.app.play_open ^= true;
+                self.app.preview = (Spring::default(), Spring::default(), 0.0);
+                self.start_moving();
+            }
+            Setting::Section(i) => self.app.section = (self.app.section != Some(i)).then_some(i),
+            Setting::Pace(pace) => state.pace = pace,
+            Setting::Panels(size) => {
+                state.panels = size;
+                self.rearrange = true;
+                for kind in Kind::ALL.into_iter().filter(|k| k.is_panel()) {
+                    self.stale(kind);
+                }
+            }
+            Setting::Corners(corners) => state.corners = corners,
+            Setting::StyleAll => state.style_all ^= true,
             Setting::Bin => {
                 state.no_bin ^= true;
                 self.stale(Kind::Dock);
@@ -2878,6 +2922,7 @@ impl Glimt {
             }
             Setting::Play(play) => {
                 state.play = play;
+                self.app.preview = (Spring::default(), Spring::default(), 0.0);
                 self.load_icons();
             }
             Setting::Clock(clock) => {
@@ -3074,8 +3119,8 @@ impl Glimt {
     fn set_light(&mut self) {
         self.reflection = None; // paints the bar again
         self.g.set_hour(self.app.now.wHour as f32 + self.app.now.wMinute as f32 / 60.0);
-        if let Some(i) = self.app.state.colour.checked_sub(1) {
-            self.g.light = logic::COLOURS[i];
+        if let Some(light) = logic::colour(self.app.state.colour) {
+            self.g.light = light;
         }
         self.g.tint = view::TINTS[self.app.state.glass];
     }
@@ -3848,6 +3893,7 @@ impl Glimt {
 
     /// Moves everything one step. True while something is still on its way.
     fn step(&mut self, time: f32) -> bool {
+        let time = time * logic::PACES[self.app.state.pace];
         let animated = self.animated();
         let go = |spring: &mut Spring, goal: f32, feel: logic::Feel| {
             if animated { spring.step(goal, feel, time) } else { std::mem::replace(spring, Spring::resting(goal)) != Spring::resting(goal) }
@@ -3888,12 +3934,28 @@ impl Glimt {
             lifted |= go(&mut item.lift, pointer.map_or(0.0, |x| logic::wave((x - middle) / view::STEP)), LIVELY);
         }
         let over = pointer.and_then(|x| middles.iter().find(|m| (x - m.1).abs() <= view::STEP / 2.0).map(|m| m.0));
-        if let Some(item) = over.filter(|_| over != self.over_item).and_then(|i| self.app.items.get_mut(i)) && animated && matches!(self.app.state.play, 1 | 2) {
-            item.play.speed = 14.0;
+        let play = self.app.state.play;
+        if let Some(item) = over.filter(|_| over != self.over_item).and_then(|i| self.app.items.get_mut(i)) && animated {
+            view::kick(play, &mut item.play);
         }
         self.over_item = over;
         for item in &mut self.app.items {
-            lifted |= go(&mut item.play, 0.0, logic::LOOSE);
+            lifted |= go(&mut item.play, 0.0, view::swing_feel(play));
+        }
+        // The moving icon in the settings: the pointer comes to it every 2.2 seconds.
+        if self.app.play_open && self.surface(Kind::Settings).visible {
+            let preview = &mut self.app.preview;
+            if preview.2 == 0.0 {
+                view::kick(play, &mut preview.1);
+            }
+            preview.2 += time;
+            go(&mut preview.0, if preview.2 < 1.3 { 1.0 } else { 0.0 }, LIVELY);
+            go(&mut preview.1, 0.0, view::swing_feel(play));
+            if preview.2 >= 2.2 {
+                preview.2 = 0.0;
+            }
+            moving = true;
+            self.stale(Kind::Settings);
         }
         if lifted {
             moving = true;
@@ -4031,7 +4093,7 @@ mod tests {
     fn everything_once(g: &mut Glimt) {
         _ = g.act(Action::SettingsAt(None));
         assert!(g.app.scenes.len() == wallpaper::SCENES.len() && g.app.stills.len() == wallpaper::stills().len());
-        for tab in 0..14 {
+        for tab in 0..15 {
             for gallery in 0..3 {
                 g.set(Setting::Tab(tab));
                 g.set(Setting::Gallery(gallery));
@@ -4046,6 +4108,40 @@ mod tests {
                 }
             }
         }
+        g.set(Setting::Tab(view::page::ICONS));
+        g.set(Setting::PlayMenu);
+        for play in (0..logic::PLAYS).chain([0]) {
+            g.set(Setting::Play(play));
+            for _ in 0..30 {
+                g.step(0.03);
+                g.draw();
+            }
+            for item in &mut g.app.items {
+                view::kick(play, &mut item.play);
+            }
+            g.stale(Kind::Dock);
+            g.draw();
+        }
+        g.set(Setting::PlayMenu);
+        assert!(!g.app.play_open);
+        g.set(Setting::Tab(view::page::ADVANCED));
+        for section in [0, 1, 2, 2] {
+            g.set(Setting::Section(section));
+            g.draw();
+        }
+        assert_eq!(g.app.section, None);
+        for (pace, size) in [(0, 0), (2, 2), (1, 1)] {
+            g.set(Setting::Pace(pace));
+            g.set(Setting::Panels(size));
+            g.set(Setting::Corners(size));
+            g.draw();
+        }
+        for _ in 0..2 {
+            g.set(Setting::StyleAll);
+            g.set(Setting::Look(5));
+            g.draw();
+        }
+        g.set(Setting::Look(0));
         for kind in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).chain(Kind::WIDGETS).filter(|kind| *kind != Kind::Clock) {
             g.set(Setting::Part(kind));
             g.draw();
