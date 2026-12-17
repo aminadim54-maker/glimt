@@ -294,7 +294,7 @@ pub fn running() -> (Option<HWND>, Option<HWND>) {
         if process != look.explorer && unsafe { IsWindowVisible(window) }.as_bool() && covers_screen(window) {
             let mut name = [0u16; 32];
             let length = unsafe { GetClassNameW(window, &mut name) } as usize;
-            if String::from_utf16_lossy(&name[..length]) == "GlimtWallpaper" { look.own = Some(window) } else { _ = look.other.get_or_insert(window) }
+            if String::from_utf16_lossy(&name[..length]) == "GlimtWallpaper" { _ = look.own.get_or_insert(window) /* the topmost, while two of them change places */ } else { _ = look.other.get_or_insert(window) }
         }
         true.into()
     }

@@ -71,6 +71,8 @@ const TRUST_DONE: u32 = WM_APP + 6;
 const LOCK_DONE: u32 = WM_APP + 7;
 /// The work with the user's own pictures is done.
 const PICTURES_DONE: u32 = WM_APP + 13;
+/// A panel that has just been opened wants the keyboard once more.
+const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const REFLECTED: u32 = WM_APP + 9;
 const NEARBY_DONE: u32 = WM_APP + 10;
@@ -605,6 +607,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             with(|g| g.start_keyboard());
             Some(After::ShowParts)
         }
+        AGAIN => with(|g| if g.kind_of(window).is_some_and(|kind| g.surface(kind).visible) { After::Focus(window) } else { After::Nothing }),
         WM_KILLFOCUS => with(|g| g.focus_lost(window, HWND(wparam.0 as _))),
         WM_TIMER if wparam.0 == SECOND => with(|g| g.second()),
         WM_TIMER if wparam.0 == BEAT => with(|g| g.beat()),
@@ -3280,6 +3283,12 @@ impl Glimt {
 
     fn focus_lost(&mut self, window: HWND, to: HWND) -> After {
         if let Some(kind) = self.kind_of(window).filter(|k| k.is_popup()) {
+            // Windows may still be busy with a window that was just minimised, and takes the keyboard back. Nobody has clicked beside the panel then.
+            let clicked = || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|button| unsafe { GetAsyncKeyState(button.0 as i32) } < 0);
+            if self.surface(kind).visible && self.kind_of(to).is_none() && self.popup_since.elapsed() < Duration::from_millis(300) && !clicked() {
+                _ = unsafe { PostMessageW(Some(window), AGAIN, WPARAM(0), LPARAM(0)) };
+                return After::Nothing;
+            }
             self.close(kind);
         }
         if self.kind_of(to).is_none() && self.app.keyboard.take().is_some() {
