@@ -142,6 +142,8 @@ struct Glimt {
     rearrange: bool,
     /// How warm the night light has made the screens.
     warm: f32,
+    /// The dock that is held has been moved further than a click, so it is being carried.
+    dock_carried: bool,
     /// Read by the thread that orders the frames.
     moving: Arc<AtomicBool>,
     pacer: std::thread::Thread,
@@ -561,6 +563,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             lock_at: None,
             rearrange: true,
             warm: 0.0,
+            dock_carried: false,
             moving,
             pacer: pacer.thread().clone(),
             last_frame: Instant::now(),
@@ -1256,7 +1259,7 @@ impl Glimt {
 
     /// Decides whether the bar should be there, and where. A standing dock already fills its side.
     fn place_bar(&mut self) {
-        let carried = self.drag.is_some_and(|d| d.0 == Kind::Dock);
+        let carried = self.dock_carried && self.drag.is_some_and(|d| d.0 == Kind::Dock);
         self.bar_wanted = !self.app.stands() && !carried && self.replaces_taskbar() && (if self.full_screen { self.app.state.full_dock } else { self.app.state.keep_dock }) && self.surface(Kind::Dock).visible;
         if self.bar_wanted {
             let dock = self.dock_area();
@@ -3429,6 +3432,15 @@ impl Glimt {
         let Some(kind) = self.kind_of(window) else { return After::Nothing };
         if let Some((dragged, dx, dy)) = self.drag {
             let at = pointer_now();
+            // A click on the dock beside its icons is no move, so the bar stays.
+            if dragged == Kind::Dock && !self.dock_carried {
+                let held = self.surface(Kind::Dock).at;
+                let far = (at.x - held.0 - dx).abs().max((at.y - held.1 - dy).abs());
+                if far < (12.0 * self.scale) as i32 {
+                    return After::Nothing;
+                }
+                self.dock_carried = true;
+            }
             let (middle, near) = ((self.screen.0 - self.pixels(dragged).0) / 2, (14.0 * self.scale) as i32);
             let surface = self.surface(dragged);
             surface.at = (at.x - dx, at.y - dy);
@@ -3536,6 +3548,9 @@ impl Glimt {
         }
         if let Some((kind, dx, dy)) = self.drag.take() {
             _ = unsafe { ReleaseCapture() };
+            if kind == Kind::Dock && !std::mem::take(&mut self.dock_carried) {
+                return After::Nothing;
+            }
             if kind == Kind::Dock {
                 let (pointer, at) = (pointer_now(), self.surface(Kind::Dock).at);
                 self.arrange();
