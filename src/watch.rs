@@ -251,6 +251,8 @@ pub struct Read {
     pub time: String,
     pub program: String,
     pub file: String,
+    /// The process that read, while it may still run.
+    pub process: u32,
 }
 
 /// The reads in the notes that the task copied, of the watched files only.
@@ -304,7 +306,22 @@ fn parse(xml: &str, watched: &[String]) -> Option<Read> {
     }
     let start = xml.find("SystemTime='")? + 12;
     let time = xml[start..start + xml[start..].find('\'')?].to_string();
-    Some(Read { time, program: data("ProcessName")?, file })
+    let process = u32::from_str_radix(data("ProcessId")?.trim_start_matches("0x"), 16).ok()?;
+    Some(Read { time, program: data("ProcessName")?, file, process })
+}
+
+/// Ends the process that read, if it is still that program. Not one that runs as administrator, which Glimt cannot end.
+pub fn end(process: u32, program: &str) -> bool {
+    // shortcut: Explorer is never ended, since the desktop would go with it; it reads for thumbnails and search.
+    if crate::sys::path_of_process(process).is_none_or(|p| !p.eq_ignore_ascii_case(program)) || program.to_lowercase().ends_with(r"\explorer.exe") || process == std::process::id() {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, process) else { return false };
+        let ended = TerminateProcess(handle, 1).is_ok();
+        _ = CloseHandle(handle);
+        ended
+    }
 }
 
 /// Whether the program is Discord itself: signed, and where Discord puts itself.
@@ -332,9 +349,17 @@ mod tests {
         assert_eq!(run(&["on".into(), "S-1-5-18".into(), r"C:\Windows".into()]), 2, "nothing is done for what is not allowed");
 
         let watched = vec![r"c:\users\a\appdata\roaming\discord\local storage\leveldb".to_string(), r"c:\users\a\appdata\roaming\discord\local state".to_string()];
-        let note = |object: &str| format!("<Event><System><EventID>4663</EventID><TimeCreated SystemTime='2026-12-17T18:30:00.1234567Z'/></System><EventData><Data Name='SubjectUserSid'>S-1-5-21-1</Data><Data Name='ObjectName'>{object}</Data><Data Name='ProcessName'>C:\\Users\\a\\Downloads\\Free Nitro &amp; more.exe</Data></EventData></Event>");
+        let note = |object: &str| format!("<Event><System><EventID>4663</EventID><TimeCreated SystemTime='2026-12-17T18:30:00.1234567Z'/></System><EventData><Data Name='SubjectUserSid'>S-1-5-21-1</Data><Data Name='ObjectName'>{object}</Data><Data Name='ProcessId'>0x1a2c</Data><Data Name='ProcessName'>C:\\Users\\a\\Downloads\\Free Nitro &amp; more.exe</Data></EventData></Event>");
         let read = parse(&note(r"C:\Users\a\AppData\Roaming\discord\Local Storage\leveldb\000005.ldb"), &watched).unwrap();
-        assert_eq!(read, Read { time: "2026-12-17T18:30:00.1234567Z".into(), program: r"C:\Users\a\Downloads\Free Nitro & more.exe".into(), file: r"C:\Users\a\AppData\Roaming\discord\Local Storage\leveldb\000005.ldb".into() });
+        assert_eq!(read.process, 0x1a2c);
+        // Only the program that read is ended, and only while it runs.
+        let mut child = std::process::Command::new("cmd.exe").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        let cmd = crate::sys::path_of_process(child.id()).unwrap();
+        assert!(!end(child.id(), r"C:\Users\a\Downloads\FreeNitro.exe"), "another program with the same number is left alone");
+        assert!(end(child.id(), &cmd));
+        assert!(!child.wait().unwrap().success());
+        assert!(!end(child.id(), &cmd), "it has ended");
+        assert_eq!(read, Read { time: "2026-12-17T18:30:00.1234567Z".into(), program: r"C:\Users\a\Downloads\Free Nitro & more.exe".into(), file: r"C:\Users\a\AppData\Roaming\discord\Local Storage\leveldb\000005.ldb".into() , process: 0x1a2c });
         assert!(parse(&note(r"C:\Users\a\AppData\Roaming\discord\Local State"), &watched).is_some());
         assert!(parse(&note(r"C:\Users\a\AppData\Roaming\discord\Local State Old"), &watched).is_none());
         assert!(parse(&note(r"C:\Users\a\Documents\x.txt"), &watched).is_none());

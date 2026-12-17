@@ -570,7 +570,6 @@ Inte Discord	Not Discord	Nicht Discord	No es Discord
 Discord-vakten	Discord watch	Discord-Wache	Vigilancia de Discord
 Det gick inte, fel {}.	That did not work, error {}.	Das hat nicht geklappt, Fehler {}.	No funcionó, error {}.
 Ett program läste Discords inloggning	A program read Discord's login	Ein Programm hat Discords Anmeldung gelesen	Un programa leyó el inicio de sesión de Discord
-{} är inte Discord. Känner du inte igen det: avsluta programmet, byt lösenord i Discord och logga ut alla enheter där.	{} is not Discord. If you do not know it: quit the program, change your Discord password and log out all devices there.	{} ist nicht Discord. Wenn du es nicht kennst: beende das Programm, ändere dein Discord-Passwort und melde dort alle Geräte ab.	{} no es Discord. Si no lo reconoces: cierra el programa, cambia tu contraseña de Discord y cierra la sesión en todos los dispositivos.
 Discord finns inte på den här datorn, eller har aldrig startats.	Discord is not on this computer, or has never been started.	Discord ist nicht auf diesem Computer oder wurde nie gestartet.	Discord no está en este equipo o nunca se ha iniciado.
 en gång	once	einmal	una vez
 Som Windows	Like Windows	Wie Windows	Como Windows
@@ -689,3 +688,6 @@ Välj en av bakgrunderna här nedanför	Choose one of the wallpapers below	Wähl
 Sluta visa	Turn off	Ausschalten	Desactivar
 Klicka för att använda den	Click to use it	Klicke, um ihn zu benutzen	Haz clic para usarlo
 Klicka för att använda den. Finns i {} färger	Click to use it. Comes in {} colours	Klicke, um ihn zu benutzen. Gibt es in {} Farben	Haz clic para usarlo. Disponible en {} colores
+stängdes	ended	beendet	cerrado
+körs kanske fortfarande	may still be running	läuft vielleicht noch	puede seguir en marcha
+{}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.	{}\n\nIt is not Discord. If you do not know it: remove the program, change your Discord password and log out all devices there.	{}\n\nDas ist nicht Discord. Kennst du es nicht: entferne das Programm, ändere dein Discord-Passwort und melde dort alle Geräte ab.	{}\n\nNo es Discord. Si no lo conoces: elimina el programa, cambia tu contraseña de Discord y cierra la sesión en todos los dispositivos.

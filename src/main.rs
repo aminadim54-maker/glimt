@@ -1819,9 +1819,14 @@ impl Glimt {
             return After::Nothing;
         }
         self.watch_seen = changed;
-        let mut readers: Vec<view::Reader> = vec![];
+        let since = self.watch_since.clone().unwrap_or_else(watch::now);
+        let (mut readers, mut stopped): (Vec<view::Reader>, Vec<String>) = (vec![], vec![]);
         for read in watch::reads(&watch::watched()) {
             let discord = *self.discord.entry(read.program.to_lowercase()).or_insert_with(|| watch::is_discord(&read.program));
+            // Ended at once, before it can send away what it read.
+            if !discord && read.time > since && watch::end(read.process, &read.program) && !stopped.contains(&read.program) {
+                stopped.push(read.program.clone());
+            }
             match readers.iter_mut().find(|r| r.program.eq_ignore_ascii_case(&read.program)) {
                 Some(reader) => {
                     reader.count += 1;
@@ -1831,16 +1836,20 @@ impl Glimt {
             }
         }
         readers.sort_by(|a, b| a.discord.cmp(&b.discord).then(b.time.cmp(&a.time))); // strangers first, the latest first
-        let since = self.watch_since.clone().unwrap_or_else(watch::now);
-        let strangers: Vec<String> = readers.iter().filter(|r| !r.discord && r.time > since).map(|r| r.name()).collect();
+        let strangers: Vec<&view::Reader> = readers.iter().filter(|r| !r.discord && r.time > since).collect();
+        let told = strangers.iter().map(|r| {
+            let what = if stopped.contains(&r.program) { t("stängdes") } else { t("körs kanske fortfarande") };
+            format!("{} ({what})\n{}", r.name(), r.program)
+        }).collect::<Vec<_>>().join("\n\n");
+        let none = strangers.is_empty();
         let newest = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default();
         self.saw_reads(newest.max(since));
         self.app.readers = readers;
         self.stale(Kind::Settings);
-        if strangers.is_empty() {
+        if none {
             return After::Nothing;
         }
-        self.ask(t("Ett program läste Discords inloggning").into(), fill("{} är inte Discord. Känner du inte igen det: avsluta programmet, byt lösenord i Discord och logga ut alla enheter där.", strangers.join(", ")), "", None)
+        self.ask(t("Ett program läste Discords inloggning").into(), fill("{}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.", told), "", None)
     }
 
     /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
