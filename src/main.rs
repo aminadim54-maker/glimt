@@ -1628,9 +1628,11 @@ impl Glimt {
         }
         let wanted = scene.filter(|_| other.is_none() && !self.full_screen);
         let running = self.wallpaper.as_mut().is_some_and(|process| matches!(process.try_wait(), Ok(None)));
-        for (process, _) in self.leaving.extract_if(.., |(process, until)| !matches!(process.try_wait(), Ok(None)) || *until < Instant::now()) {
-            end(process);
+        let gone: Vec<_> = self.leaving.extract_if(.., |(process, until)| !matches!(process.try_wait(), Ok(None)) || *until < Instant::now()).collect();
+        if !gone.is_empty() && self.leaving.is_empty() {
+            self.copy_at = Instant::now(); // the new one is all there is, so the glass can show it
         }
+        gone.into_iter().for_each(|(process, _)| end(process));
         match wanted {
             None if scene.is_some() => self.stop_wallpaper(),
             None => {
@@ -1683,7 +1685,7 @@ impl Glimt {
     /// The wallpaper stays until the next one has covered it.
     fn leave_wallpaper(&mut self) {
         let Some(process) = self.wallpaper.take() else { return };
-        // It compiles for a second or two and then closes the ones below, but if it never comes they are ended anyway.
+        // The new one closes it when it lies on top, but if it never comes this one is ended anyway.
         self.leaving.push((process, Instant::now() + Duration::from_secs(8)));
         // Somebody who goes through them quickly does not need all of them.
         if self.leaving.len() > 2 {

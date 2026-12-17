@@ -6,7 +6,6 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct3D::Fxc::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -18,7 +17,7 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Interface, PCSTR, Result, s, w};
+use windows::core::{BOOL, Interface, Result, w};
 
 use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
@@ -120,16 +119,17 @@ const CALM: f32 = 9.0;
 impl Painter {
     pub fn new(scene: usize) -> Result<Self> {
         unsafe {
+            let code = COMPILED[scene];
             let (mut device, mut context) = (None, None);
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let (device, context): (ID3D11Device, ID3D11DeviceContext) = (device.unwrap(), context.unwrap());
             let (mut corners, mut picture, mut now) = (None, None, None);
-            device.CreateVertexShader(&compile(scene, s!("corners"), s!("vs_4_0"))?, None, Some(&mut corners))?;
-            device.CreatePixelShader(&compile(scene, s!("picture"), s!("ps_4_0"))?, None, Some(&mut picture))?;
+            device.CreateVertexShader(code[0], None, Some(&mut corners))?;
+            device.CreatePixelShader(code[1], None, Some(&mut picture))?;
             let about = D3D11_BUFFER_DESC { ByteWidth: size_of::<Now>() as u32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             device.CreateBuffer(&about, None, Some(&mut now))?;
             let mut stir = None;
-            device.CreatePixelShader(&compile(scene, s!("stir"), s!("ps_4_0"))?, None, Some(&mut stir))?;
+            device.CreatePixelShader(code[2], None, Some(&mut stir))?;
             let small = D3D11_TEXTURE2D_DESC { Width: TRAIL.0, Height: TRAIL.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R16G16B16A16_FLOAT, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, ..Default::default() };
             let layer = || -> Result<_> {
                 let (mut texture, mut onto, mut from) = (None, None, None);
@@ -251,22 +251,8 @@ pub fn save_picture(scene: usize, file: &str) -> Result<()> {
     save_png(&Gfx::new()?.images, file, size.0, size.1, &pixels)
 }
 
-/// Only the wanted scene is compiled, because all of them together take seconds.
-fn compile(scene: usize, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
-    let source = include_str!("wallpaper.hlsl");
-    let number = format!("{scene}\0");
-    let names = [D3D_SHADER_MACRO { Name: s!("SCENE"), Definition: PCSTR(number.as_ptr()) }, D3D_SHADER_MACRO::default()];
-    unsafe {
-        let (mut code, mut errors) = (None, None);
-        let result = D3DCompile(source.as_ptr() as *const c_void, source.len(), None, Some(names.as_ptr()), None, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors));
-        let bytes = |blob: &ID3DBlob| std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()).to_vec();
-        if let Some(errors) = &errors && result.is_err() {
-            eprintln!("{}", String::from_utf8_lossy(&bytes(errors)));
-        }
-        result?;
-        Ok(bytes(&code.unwrap()))
-    }
-}
+/// Every scene as build.rs compiled it: the corners, the picture and the trail.
+const COMPILED: [[&[u8]; 3]; SCENES.len()] = include!(concat!(env!("OUT_DIR"), "/scenes.rs"));
 
 // ---------- the layer behind the icons ----------
 
