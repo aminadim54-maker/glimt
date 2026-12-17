@@ -1,6 +1,6 @@
 //! Drawing with Direct2D in software mode: no graphics driver is loaded, which keeps memory low.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use windows::Win32::Foundation::*;
@@ -75,6 +75,8 @@ pub struct Gfx {
     pub side: f32,
     /// How dark the glass is, 1 for the usual look.
     pub tint: f32,
+    /// Words and symbols get a soft shadow, because nothing lies between them and the wallpaper.
+    pub floating: Cell<bool>,
 }
 
 impl Gfx {
@@ -109,6 +111,7 @@ impl Gfx {
                 light: [1.0; 3],
                 side: 0.0,
                 tint: 1.0,
+                floating: Cell::new(false),
             })
         }
     }
@@ -461,6 +464,14 @@ impl Gfx {
     #[allow(clippy::too_many_arguments)]
     fn write_text(&self, text: &str, r: Rect, size: f32, weight: i32, align: Align, color: Color, symbol: bool) {
         let text: Vec<u16> = text.encode_utf16().collect();
+        if self.floating.get() && color.r + color.g + color.b > 1.5
+            && let (Ok(font), Ok(brush)) = (self.font(size, weight, align, symbol), self.solid(Color { r: 0.0, g: 0.0, b: 0.04, a: 0.22 * color.a }))
+        {
+            for (x, y) in [(0.0, 1.0), (-0.8, 0.4), (0.8, 0.4), (0.0, 2.0)] {
+                let r = Rect { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
+                unsafe { self.target.DrawText(&text, &font, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) }
+            }
+        }
         if let (Ok(font), Ok(brush)) = (self.font(size, weight, align, symbol), self.solid(color)) {
             unsafe { self.target.DrawText(&text, &font, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL) }
         }

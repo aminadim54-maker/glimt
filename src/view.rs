@@ -132,6 +132,12 @@ pub enum Action {
     /// Shows the choices for turning off the computer, or hides them.
     PowerMenu,
     Settings,
+    /// The settings from the menu of the desktop, on one of the pages.
+    SettingsAt(Option<usize>),
+    /// What Windows has about the screen.
+    Screen,
+    /// The menu that Windows itself has for the desktop.
+    WindowsMenu,
     Clean,
     Quit,
     /// The program that the menu was opened for.
@@ -813,6 +819,7 @@ impl App {
     // ---------- parts ----------
 
     pub fn paint(&self, g: &Gfx, kind: Kind) -> Hits {
+        g.floating.set(kind == Kind::Dock && self.state.no_sheet);
         let mut hits = match kind {
             Kind::Dock => self.dock(g),
             Kind::Island => self.island(g),
