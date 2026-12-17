@@ -1,4 +1,4 @@
-//! Gives the program its icon, and compiles every wallpaper while Glimt is built. Some take four seconds, and nobody should wait for that when they choose one.
+//! Gives the program its icon and version, and compiles every wallpaper while Glimt is built. Some take four seconds, and nobody should wait for that when they choose one.
 use std::ffi::c_void;
 use windows::Win32::Graphics::Direct3D::{D3D_SHADER_MACRO, Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile}, ID3DBlob};
 use windows::core::{PCSTR, s};
@@ -39,7 +39,50 @@ fn icon(ico: &[u8]) -> Vec<u8> {
         group.extend(name.to_le_bytes());
     }
     file.extend(resource(GROUP, 1, &group));
+    file.extend(resource(16, 1, &version(env!("CARGO_PKG_VERSION"))));
     file
+}
+
+/// Who made the program and which version it is, as Windows shows it in the file's properties.
+/// A program without it looks like something thrown together, which makes virus scanners wary.
+fn version(version: &str) -> Vec<u8> {
+    // A block of the resource: its length, the length of its value, whether that is text, its name, the value and the blocks in it, each on four bytes.
+    fn block(name: &str, value: &[u8], text: bool, inner: &[Vec<u8>]) -> Vec<u8> {
+        let pad = |out: &mut Vec<u8>| out.resize(out.len().next_multiple_of(4), 0);
+        let mut out = vec![0; 6];
+        out.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        pad(&mut out);
+        out.extend(value);
+        for block in inner {
+            pad(&mut out);
+            out.extend(block);
+        }
+        let size = if text { value.len() / 2 } else { value.len() };
+        let head = [out.len() as u16, size as u16, text as u16].map(u16::to_le_bytes).concat();
+        out[..6].copy_from_slice(&head);
+        out
+    }
+    let text = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let parts: Vec<u32> = version.split('.').map(|n| n.parse().unwrap()).collect();
+    let (high, low) = (parts[0] << 16 | parts[1], parts[2] << 16);
+    // VS_FIXEDFILEINFO: signature, structure version, file and product version, flags mask and flags, for Windows NT, an application.
+    let fixed: Vec<u8> = [0xFEEF04BD, 0x10000, high, low, high, low, 0x3F, 0, 0x40004, 1, 0, 0, 0].iter().flat_map(|n: &u32| n.to_le_bytes()).collect();
+    let strings: Vec<Vec<u8>> = [
+        ("CompanyName", "Glimt"),
+        ("FileDescription", "Glimt desktop for Windows"),
+        ("FileVersion", version),
+        ("InternalName", "glimt"),
+        ("LegalCopyright", "PolyForm Noncommercial License 1.0.0"),
+        ("OriginalFilename", "Glimt.exe"),
+        ("ProductName", "Glimt"),
+        ("ProductVersion", version),
+    ]
+    .iter()
+    .map(|(name, value)| block(name, &text(value), true, &[]))
+    .collect();
+    let table = block("040904B0", &[], true, &strings); // English, Unicode
+    let translation = block("Translation", &[0x09, 0x04, 0xB0, 0x04], false, &[]);
+    block("VS_VERSION_INFO", &fixed, false, &[block("StringFileInfo", &[], true, &[table]), block("VarFileInfo", &[], true, &[translation])])
 }
 
 fn main() {
