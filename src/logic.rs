@@ -106,6 +106,18 @@ impl Trail {
     }
 
     /// The last twelve hours. The last bar contains the current minute.
+    /// Minutes in front for each program today, the most first.
+    pub fn totals(&self, day: u32) -> Vec<(usize, usize)> {
+        if day != self.day {
+            return vec![];
+        }
+        let mut minutes = vec![0; self.apps.len()];
+        self.minutes.iter().filter(|m| **m > 0).for_each(|m| minutes[*m as usize - 1] += 1);
+        let mut all: Vec<_> = minutes.into_iter().enumerate().filter(|m| m.1 > 0).collect();
+        all.sort_by_key(|m| std::cmp::Reverse(m.1));
+        all
+    }
+
     pub fn bars(&self, day: u32, minute: usize) -> Vec<Bar> {
         (0..BARS)
             .map(|bar| {
@@ -327,6 +339,8 @@ pub struct State {
     pub deep: bool,
     /// The wheel over the dock or the island leaves the volume alone.
     pub no_wheel: bool,
+    /// No recycle bin at the end of the dock.
+    pub no_bin: bool,
     /// Places in `sys::CITIES` for the world clock.
     pub cities: [usize; 4],
     /// Month and day that the countdown counts to.
@@ -361,7 +375,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -418,6 +432,7 @@ impl State {
                 "shelf" if state.shelf.len() < crate::shelf::MOST => state.shelf.push(rest.into()),
                 "deep" => state.deep = true,
                 "no_wheel" => state.no_wheel = true,
+                "no_bin" => state.no_bin = true,
                 "countdown" => {
                     let mut parts = rest.split(' ').filter_map(|n| n.parse::<u16>().ok());
                     if let (Some(month @ 1..=12), Some(day @ 1..=31)) = (parts.next(), parts.next()) {
@@ -547,7 +562,7 @@ impl State {
         for name in &self.locked {
             text += &format!("locked {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -690,6 +705,17 @@ pub const TWEAKS: [Tweak; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_time_counts_minutes_of_today() {
+        let mut trail = Trail::new(20261217);
+        trail.apps = vec!["a".into(), "b".into()];
+        trail.minutes[60..70].fill(2);
+        trail.minutes[100..103].fill(1);
+        assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
+        assert!(trail.totals(20261218).is_empty());
+        assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
+    }
 
     #[test]
     fn days_and_the_moon_are_counted() {

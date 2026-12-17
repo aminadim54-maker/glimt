@@ -183,12 +183,15 @@ const KEPT: [&str; 6] = ["explorer.exe", "applicationframehost.exe", "glimt.exe"
 
 /// Closes the windows, and a moment later ends what is left of their programs with everything that they started, unless one of them still shows a window, such as a question about unsaved work.
 pub fn quit(windows: Vec<HWND>) {
+    if cfg!(test) {
+        return; // the monkey clicks Close too, and the programs on this computer are real
+    }
     windows.iter().for_each(|window| close(*window));
     let ids: Vec<u32> = windows.iter().map(|window| { let mut id = 0; unsafe { GetWindowThreadProcessId(*window, Some(&mut id)) }; id }).filter(|id| *id != 0).collect();
     let windows: Vec<isize> = windows.iter().map(|w| w.0 as isize).collect();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(2500));
-        let all = processes();
+        let all = processes(true);
         let still = windows.iter().any(|w| unsafe { IsWindow(Some(HWND(*w as _))).as_bool() && IsWindowVisible(HWND(*w as _)).as_bool() });
         // A program that asked about unsaved work is left alone.
         if still {
@@ -203,11 +206,111 @@ pub fn quit(windows: Vec<HWND>) {
     });
 }
 
+/// A program and what it takes: processor in percent of the whole computer, memory in bytes.
+#[derive(Clone, Debug, Default)]
+pub struct Hog {
+    pub name: String,
+    pub cpu: f32,
+    pub ram: u64,
+    pub ids: Vec<u32>,
+    /// It has a window, so it can be closed like from the dock.
+    pub windowed: bool,
+}
+
+/// The programs that take the most right now. `before` keeps the processor time of each process until the next look.
+pub fn hogs(before: &mut HashMap<u32, u64>, seconds: f32) -> Vec<Hog> {
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+    let windowed = windowed_ids();
+    let mut groups: HashMap<String, Hog> = HashMap::new();
+    let mut now = HashMap::new();
+    for ((id, _), name, _) in processes(false).into_iter().filter(|p| p.0 .0 > 4) {
+        let (mut time, mut ram) = (0, 0);
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { continue };
+            let mut times = [FILETIME::default(); 4];
+            if windows::Win32::System::Threading::GetProcessTimes(process, &mut times[0], &mut times[1], &mut times[2], &mut times[3]).is_ok() {
+                time = [times[2], times[3]].iter().map(|t| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64).sum();
+            }
+            let mut memory = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+            if K32GetProcessMemoryInfo(process, &mut memory as *mut _ as *mut PROCESS_MEMORY_COUNTERS, memory.cb).as_bool() {
+                ram = memory.PrivateUsage as u64;
+            }
+            _ = CloseHandle(process);
+        }
+        let used = before.get(&id).map_or(0, |t| time.saturating_sub(*t));
+        now.insert(id, time);
+        let hog = groups.entry(name.to_lowercase()).or_insert_with(|| Hog { name: name.trim_end_matches(".exe").trim_end_matches(".EXE").into(), ..Default::default() });
+        hog.cpu += used as f32 / (seconds * 10_000_000.0 * cores) * 100.0;
+        hog.ram += ram;
+        hog.ids.push(id);
+        hog.windowed |= windowed.contains(&id);
+    }
+    *before = now;
+    let mut all: Vec<Hog> = groups.into_values().filter(|h| !KEPT.contains(&format!("{}.exe", h.name.to_lowercase()).as_str())).collect();
+    all.sort_by(|a, b| (b.cpu, b.ram).partial_cmp(&(a.cpu, a.ram)).unwrap_or(std::cmp::Ordering::Equal));
+    all.truncate(8);
+    all
+}
+
+/// Processes with a window that can be seen.
+fn windowed_ids() -> std::collections::HashSet<u32> {
+    unsafe extern "system" fn look(window: HWND, data: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(data.0 as *mut std::collections::HashSet<u32>) };
+        let mut r = RECT::default();
+        if unsafe { IsWindowVisible(window) }.as_bool() && unsafe { GetWindowRect(window, &mut r) }.is_ok() && r.right - r.left > 40 && r.bottom - r.top > 40 {
+            let mut id = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
+            found.insert(id);
+        }
+        true.into()
+    }
+    let mut found = std::collections::HashSet::new();
+    _ = unsafe { EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize)) };
+    found
+}
+
+/// Closes a program by its processes, the same way as Close in the dock.
+pub fn end_program(ids: &[u32]) {
+    unsafe extern "system" fn look(window: HWND, data: LPARAM) -> BOOL {
+        let (ids, found) = unsafe { &mut *(data.0 as *mut (&[u32], Vec<HWND>)) };
+        let mut id = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
+        if ids.contains(&id) && unsafe { IsWindowVisible(window) }.as_bool() {
+            found.push(window);
+        }
+        true.into()
+    }
+    let mut data: (&[u32], Vec<HWND>) = (ids, vec![]);
+    _ = unsafe { EnumWindows(Some(look), LPARAM(&mut data as *mut _ as isize)) };
+    if !data.1.is_empty() {
+        quit(data.1);
+    }
+}
+
+/// Whether there is something in the recycle bin.
+pub fn bin_full() -> bool {
+    let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    unsafe { SHQueryRecycleBinW(None, &mut info) }.is_ok() && info.i64NumItems > 0
+}
+
+/// Empties the recycle bin after Windows has asked.
+pub fn empty_bin(owner: HWND) {
+    if !cfg!(test) {
+        _ = unsafe { SHEmptyRecycleBinW(Some(owner), None, 0) };
+    }
+}
+
+/// What tells how loud the computer plays right now.
+pub fn meter() -> Option<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation> {
+    sound_part().ok()
+}
+
 /// Id and parent, name and when it started, of every process.
 type Process = ((u32, u32), String, u64);
 
 /// Id, parent, name and start of every process.
-fn processes() -> Vec<Process> {
+fn processes(started: bool) -> Vec<Process> {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     let mut all = vec![];
     unsafe {
@@ -217,7 +320,7 @@ fn processes() -> Vec<Process> {
         while more {
             let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
             let mut start = 0;
-            if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID) {
+            if started && let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID) {
                 let mut times = [FILETIME::default(); 4];
                 if windows::Win32::System::Threading::GetProcessTimes(process, &mut times[0], &mut times[1], &mut times[2], &mut times[3]).is_ok() {
                     start = (times[0].dwHighDateTime as u64) << 32 | times[0].dwLowDateTime as u64;
@@ -759,7 +862,37 @@ mod tests {
         assert_eq!(ids(10, &|id| id == 14), [12, 11, 10], "a game that is played stays");
         // The window of Steam belongs to a steamwebhelper: closing it closes Steam. A game started by Steam closes alone.
         assert_eq!([top(&all, 12), top(&all, 11), top(&all, 14), top(&all, 20)], [10, 10, 14, 20]);
-        assert!(processes().iter().any(|p| p.1.eq_ignore_ascii_case("explorer.exe") && p.2 > 0) && !shows_window(0));
+        assert!(processes(true).iter().any(|p| p.1.eq_ignore_ascii_case("explorer.exe") && p.2 > 0) && !shows_window(0));
+    }
+
+    /// Measures the real programs, the bin and the sound, and ends a tree of processes started here.
+    #[test]
+    #[ignore]
+    fn real_programs_are_measured_and_ended() {
+        let mut before = HashMap::new();
+        hogs(&mut before, 1.0);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let found = hogs(&mut before, 2.0);
+        println!("hogs took {:?}", started.elapsed());
+        found.iter().for_each(|h| println!("{:>6.1}% {:>6} MB {:>3} {} {}", h.cpu, h.ram >> 20, h.ids.len(), h.windowed, h.name));
+        assert!(found.iter().any(|h| h.ram > 0) && found.iter().all(|h| (0.0..=101.0).contains(&h.cpu)));
+        let started = std::time::Instant::now();
+        println!("bin full {} took {:?}", bin_full(), started.elapsed());
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        println!("sound {:?}", sound_part::<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>().map(|m| unsafe { m.GetPeakValue() }));
+        // A cmd that started a ping: the whole tree ends, and nothing else.
+        let mut cmd = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let all = processes(true);
+        let tree = family(&all, cmd.id(), &|_| false);
+        println!("tree {tree:?}");
+        assert!(tree.len() >= 2 && tree.iter().any(|p| p.1.eq_ignore_ascii_case("ping.exe")));
+        tree.iter().for_each(|p| end(p.0));
+        assert!(cmd.wait().is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let now = processes(true);
+        assert!(tree.iter().all(|p| !now.iter().any(|q| q.0 .0 == p.0 && q.2 == all.iter().find(|a| a.0 .0 == p.0).unwrap().2)), "all of it ended");
     }
 
     /// Opens Notepad for a moment, to see that Explorer started it.
@@ -767,10 +900,10 @@ mod tests {
     #[ignore]
     fn explorer_starts_programs() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let before: Vec<u32> = processes().iter().filter(|p| p.1.eq_ignore_ascii_case("notepad.exe")).map(|p| p.0 .0).collect();
+        let before: Vec<u32> = processes(true).iter().filter(|p| p.1.eq_ignore_ascii_case("notepad.exe")).map(|p| p.0 .0).collect();
         launch_by_explorer("notepad.exe").unwrap();
         std::thread::sleep(std::time::Duration::from_secs(3));
-        let all = processes();
+        let all = processes(true);
         let new: Vec<_> = all.iter().filter(|p| p.1.eq_ignore_ascii_case("notepad.exe") && !before.contains(&p.0 .0)).collect();
         new.iter().for_each(|p| end(p.0 .0));
         let parent = all.iter().find(|p| new.first().is_some_and(|n| p.0 .0 == n.0 .1)).map(|p| p.1.clone());

@@ -60,6 +60,9 @@ const BEAT: usize = 3;
 const BAR: usize = 4;
 const CARET: usize = 5;
 const DANCE: usize = 6;
+const WAVE: usize = 7;
+const HOGS_DONE: u32 = WM_APP + 16;
+const BIN_DONE: u32 = WM_APP + 17;
 const KEYBOARD: i32 = 1;
 const SEARCH: i32 = 2;
 const START: i32 = 3;
@@ -213,6 +216,15 @@ struct Glimt {
     work_wanted: Arc<AtomicBool>,
     beating: bool,
     dancing: bool,
+    /// The sound wave moves while something plays.
+    waving: bool,
+    quiet: u32,
+    meter: Option<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>,
+    /// Processor time of each process at the last look, when that was, and what was found.
+    hogs: Arc<Mutex<(HashMap<u32, u64>, Instant, Option<Vec<shell::Hog>>)>>,
+    measuring: Arc<AtomicBool>,
+    /// Asking Windows about the recycle bin can take a tenth of a second.
+    binning: Arc<AtomicBool>,
     trust: trust::Shared,
     /// The program that waits for a check before it goes into the dock.
     pinning: Option<String>,
@@ -585,6 +597,12 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             work_wanted,
             beating: false,
             dancing: false,
+            waving: false,
+            quiet: 0,
+            meter: None,
+            hogs: Arc::new(Mutex::new((HashMap::new(), Instant::now(), None))),
+            measuring: Arc::new(AtomicBool::new(false)),
+            binning: Arc::new(AtomicBool::new(false)),
             trust: Default::default(),
             pinning: None,
             blocked: HashSet::new(),
@@ -669,6 +687,26 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == SECOND => with(|g| g.second()),
         WM_TIMER if wparam.0 == BEAT => with(|g| g.beat()),
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
+        WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
+        BIN_DONE => with(|g| {
+            g.binning.store(false, Ordering::Release);
+            let full = wparam.0 == 1;
+            if full != g.app.bin_full {
+                g.app.bin_full = full;
+                g.stale(Kind::Dock);
+                g.draw();
+            }
+            After::Nothing
+        }),
+        HOGS_DONE => with(|g| {
+            let found = g.hogs.lock().unwrap().2.take();
+            if let Some(found) = found {
+                g.app.hogs = found;
+                g.stale(Kind::Hogs);
+                g.draw();
+            }
+            After::Nothing
+        }),
         WM_TIMER if wparam.0 == DANCE => with(|g| {
             g.app.dance = g.app.dance.wrapping_add(1);
             g.stale(Kind::Buddy);
@@ -1492,6 +1530,20 @@ impl Glimt {
             let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2);
             menu.push(("\u{E740}", fill("Storlek: {}", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind))));
         }
+        if kind == Kind::Island {
+            if self.app.timer.is_some() {
+                menu.push(("\u{E71A}", t("Stoppa timern").into(), Action::Timer(0)));
+            }
+            for minutes in [5, 15, 25] {
+                menu.push(("\u{E916}", fill("Timer {} min", &minutes.to_string()), Action::Timer(minutes)));
+            }
+            menu.push(("\u{E823}", t("Pomodoro 25 + 5").into(), Action::Timer(view::POMODORO)));
+        }
+        let zoom = self.zoom(kind);
+        if kind == Kind::Dock && matches!(self.hit(kind, x as f32 / zoom, y as f32 / zoom), Some((_, Action::Bin))) {
+            menu.push(("\u{E8B7}", t("Öppna papperskorgen").into(), Action::Bin));
+            menu.push(("\u{E74D}", t("Töm papperskorgen").into(), Action::EmptyBin));
+        }
         if kind == Kind::Trail {
             menu.push(("\u{E769}", if self.app.state.paused { t("Fortsätt spåra") } else { t("Pausa Ljusspåret") }.into(), Action::Set(Setting::PauseTrail)));
         }
@@ -1600,6 +1652,8 @@ impl Glimt {
 
     fn second(&mut self) -> After {
         self.update_dance(); // the friend may have been shown, hidden or covered
+        self.update_wave();
+        self.tick_timer();
         // Windows changes the wallpaper a moment after it has been asked to, so the still that is marked can be an old one.
         if self.surface(Kind::Settings).visible && self.app.tab == view::page::WALLPAPER && self.app.gallery == 1 {
             let now = pictures::still_now(&self.folder);
@@ -1637,13 +1691,14 @@ impl Glimt {
             self.change_by_itself();
         }
 
-        // A hidden Ljusspåret records nothing.
-        let trail_visible = self.surface(Kind::Trail).visible;
+        // Nothing is recorded while neither Ljusspåret nor the screen time is shown.
+        let trail_visible = self.surface(Kind::Trail).visible || self.surface(Kind::Screen).visible;
         if trail_visible && !self.app.state.paused && let Some(program) = sys::program_in_use() {
             let (day, minute) = self.app.day_and_minute();
             if self.app.state.trail.record(day, minute, &program) {
                 self.unsaved = true;
                 self.stale(Kind::Trail);
+                self.stale(Kind::Screen);
             }
         }
         if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
@@ -1712,6 +1767,13 @@ impl Glimt {
         }
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
+        }
+        if now.wSecond.is_multiple_of(3) {
+            self.measure_hogs();
+        }
+        if now.wSecond.is_multiple_of(5) && !self.app.state.no_bin && !cfg!(test) && !self.binning.swap(true, Ordering::AcqRel) {
+            let window = self.surfaces[0].window.0 as isize;
+            std::thread::spawn(move || _ = unsafe { PostMessageW(Some(HWND(window as _)), BIN_DONE, WPARAM(shell::bin_full() as usize), LPARAM(0)) });
         }
         if now.wSecond.is_multiple_of(4) && (self.surface(Kind::Mixer).visible || self.surface(Kind::Notices).visible) {
             self.ask_windows(Job::Look);
@@ -2401,6 +2463,89 @@ impl Glimt {
 
     /// The dots only move while somebody works and the island is on screen.
     /// The friend dances only while it can be seen and someone works.
+    /// Starts the wave when something plays and the wave can be seen.
+    fn update_wave(&mut self) {
+        let shown = self.surface(Kind::Wave).visible && self.animated() && !cfg!(test);
+        if shown && !self.waving {
+            if self.meter.is_none() {
+                self.meter = shell::meter();
+            }
+            let level = self.meter.as_ref().map(|m| unsafe { m.GetPeakValue() });
+            if level.as_ref().is_some_and(|l| l.is_err()) {
+                self.meter = None; // another speaker, found again next second
+            }
+            if level.and_then(|l| l.ok()).is_some_and(|l| l > 0.001) {
+                (self.waving, self.quiet) = (true, 0);
+                unsafe { SetTimer(Some(self.surfaces[0].window), WAVE, view::WAVE_STEP, None) };
+            }
+        } else if !shown && self.waving {
+            self.stop_wave();
+        }
+    }
+
+    fn stop_wave(&mut self) {
+        self.waving = false;
+        _ = unsafe { KillTimer(Some(self.surfaces[0].window), WAVE) };
+        self.app.wave.clear();
+        self.stale(Kind::Wave);
+        self.draw();
+    }
+
+    fn wave_step(&mut self) -> After {
+        let level = self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok()).unwrap_or(0.0);
+        self.quiet = if level > 0.001 { 0 } else { self.quiet + 1 };
+        if self.quiet > 50 || !self.surface(Kind::Wave).visible {
+            self.stop_wave(); // two seconds of silence
+            return After::Nothing;
+        }
+        self.app.wave.push_back(level);
+        if self.app.wave.len() > 2 * view::WAVE {
+            self.app.wave.pop_front();
+        }
+        self.stale(Kind::Wave);
+        self.draw();
+        After::Nothing
+    }
+
+    /// Looks at what the programs take, away from the window so that nothing waits for it.
+    fn measure_hogs(&mut self) {
+        if !self.surface(Kind::Hogs).visible || self.measuring.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (hogs, measuring, window) = (self.hogs.clone(), self.measuring.clone(), self.surfaces[0].window.0 as isize);
+        std::thread::spawn(move || {
+            let mut shared = hogs.lock().unwrap();
+            let seconds = shared.1.elapsed().as_secs_f32().max(0.5);
+            let found = shell::hogs(&mut shared.0, seconds);
+            shared.2 = Some(found); // the processor of the first look is 0, there is nothing to compare with
+            shared.1 = Instant::now();
+            drop(shared);
+            measuring.store(false, Ordering::Release);
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), HOGS_DONE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    /// Counts down the timer of the island, and says when it is over.
+    fn tick_timer(&mut self) {
+        let Some((until, work, pause, minutes)) = self.app.timer.as_ref().map(|t| (t.until, t.work, t.pause, t.total.as_secs() / 60)) else { return };
+        self.stale(Kind::Island);
+        if until > Instant::now() {
+            return;
+        }
+        let (title, text) = if work {
+            (t("Dags för paus"), t("Fem minuter, sedan säger jag till").to_string())
+        } else if pause {
+            (t("Pausen är slut"), t("Dags att köra igen").to_string())
+        } else {
+            (t("Tiden är ute"), fill("Timer {} min", &minutes.to_string()))
+        };
+        self.app.timer = work.then(|| view::Timer { until: Instant::now() + Duration::from_secs(5 * 60), total: Duration::from_secs(5 * 60), work: false, pause: true });
+        _ = unsafe { MessageBeep(MB_ICONASTERISK) };
+        let mut notice = settings::Notice::own(t("Timer"), title.into());
+        notice.text = text;
+        self.peek(Some(notice));
+    }
+
     fn update_dance(&mut self) {
         let awake = matches!(self.app.pointer, Some((Kind::Buddy, ..))) || self.app.poked.is_some_and(|at| at.elapsed().as_secs_f32() < view::POKE);
         let wanted = (self.app.working().is_some_and(|w| w.1) || awake) && self.animated() && self.surface(Kind::Buddy).visible;
@@ -2650,6 +2795,11 @@ impl Glimt {
                 self.tell_wallpaper();
             }
             Setting::Wheel => state.no_wheel ^= true,
+            Setting::Bin => {
+                state.no_bin ^= true;
+                self.stale(Kind::Dock);
+                self.rearrange = true;
+            }
             Setting::Countdown(i) => {
                 let (month, day) = &mut state.countdown;
                 match i {
@@ -3437,6 +3587,27 @@ impl Glimt {
                 self.draw();
                 return open.map_or(After::Launch(target), After::Show);
             }
+            Action::Timer(minutes) => {
+                let (work, minutes) = if minutes == view::POMODORO { (true, 25) } else { (false, minutes) };
+                let total = Duration::from_secs(minutes as u64 * 60);
+                self.app.timer = (minutes > 0).then(|| view::Timer { until: Instant::now() + total, total, work, pause: false });
+                self.stale(Kind::Island);
+                self.draw();
+            }
+            Action::EndHog(i) => {
+                if i < self.app.hogs.len() {
+                    shell::end_program(&self.app.hogs.remove(i).ids);
+                    self.stale(Kind::Hogs);
+                    self.draw();
+                }
+            }
+            Action::Bin => return After::Launch("shell:RecycleBinFolder".into()),
+            Action::EmptyBin => {
+                shell::empty_bin(self.surfaces[0].window);
+                self.app.bin_full = false; // the next look says if Windows did not empty it
+                self.stale(Kind::Dock);
+                self.draw();
+            }
             Action::Mute(i) => {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
                 self.change_sound(&program, |sound| sound.muted ^= true);
@@ -3889,6 +4060,15 @@ mod tests {
         g.set(Setting::Wheel);
         (0..40).for_each(|_| _ = g.set(Setting::City(1)));
         (0..30).for_each(|i| _ = g.set(Setting::Countdown(i % 4)));
+        for action in [Action::Timer(5), Action::Timer(view::POMODORO), Action::Timer(0), Action::EndHog(3), Action::EmptyBin] {
+            _ = g.act(action);
+        }
+        g.app.timer = Some(view::Timer { until: Instant::now(), total: Duration::from_secs(1500), work: true, pause: false });
+        g.tick_timer();
+        assert!(g.app.timer.as_ref().is_some_and(|t| t.pause) && g.app.peek.as_ref().is_some_and(|p| p.notice.is_some()), "a pause follows the work");
+        g.app.timer = None;
+        (0..2).for_each(|_| _ = g.set(Setting::Bin));
+        assert!(!g.app.state.no_bin);
         for kind in [Kind::Moon, Kind::Countdown, Kind::Buddy, Kind::Clock] {
             (0..4).for_each(|_| _ = g.set(Setting::Size(kind)));
         }

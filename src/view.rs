@@ -38,6 +38,9 @@ pub enum Kind {
     Buddy,
     Countdown,
     Moon,
+    Screen,
+    Hogs,
+    Wave,
     Search,
     Clean,
     Mixer,
@@ -50,7 +53,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 27] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 30] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
@@ -61,9 +64,9 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 16] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon];
+    pub const WIDGETS: [Kind; 19] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
-    pub const ASKED_FOR: [Kind; 10] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon];
+    pub const ASKED_FOR: [Kind; 13] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -85,6 +88,9 @@ impl Kind {
             Kind::Buddy => "AI-kompis",
             Kind::Countdown => "Nedräkning",
             Kind::Moon => "Månen",
+            Kind::Screen => "Skärmtid",
+            Kind::Hogs => "Toppappar",
+            Kind::Wave => "Ljudvåg",
             Kind::Search => "Sök",
             Kind::Clean => "Rensa appar",
             Kind::Mixer => "Ljud",
@@ -109,6 +115,12 @@ pub enum Action {
     Result(usize),
     /// One of the programs in `App::often`.
     Often(usize),
+    /// Starts a timer of so many minutes in the island, `POMODORO` for work and a pause, 0 stops it.
+    Timer(u16),
+    /// Closes one of `App::hogs`.
+    EndHog(usize),
+    Bin,
+    EmptyBin,
     Sort(usize),
     Mixer,
     Quick,
@@ -214,6 +226,7 @@ pub enum Setting {
     Countdown(usize),
     /// The next size of a widget.
     Size(Kind),
+    Bin,
     /// 0 for the earlier wallpaper, then the user's own pictures.
     Picture(usize),
     DropPicture(usize),
@@ -394,6 +407,21 @@ pub struct FocusTimer {
     pub end: Option<Instant>,
 }
 
+/// A countdown in the island.
+pub struct Timer {
+    pub until: Instant,
+    pub total: Duration,
+    /// Work of a pomodoro, which a pause follows.
+    pub work: bool,
+    /// The pause of a pomodoro.
+    pub pause: bool,
+}
+
+pub const POMODORO: u16 = 999;
+/// Bars in the sound wave.
+pub const WAVE: usize = 40;
+pub const WAVE_STEP: u32 = 40;
+
 pub struct App {
     pub state: State,
     pub now: SYSTEMTIME,
@@ -460,6 +488,12 @@ pub struct App {
     pub work_done: Option<(&'static str, Instant)>,
     /// Steps of the dance of `Kind::Buddy`, one every `DANCE_STEP`.
     pub dance: u32,
+    pub timer: Option<Timer>,
+    /// The programs that take the most, while their widget is shown.
+    pub hogs: Vec<shell::Hog>,
+    /// How loud it has played lately, the newest last.
+    pub wave: VecDeque<f32>,
+    pub bin_full: bool,
     /// When the friend was clicked.
     pub poked: Option<Instant>,
     /// Moves the dots.
@@ -697,6 +731,10 @@ impl App {
             used: HWND::default(),
             work: Work::default(),
             dance: 0,
+            timer: None,
+            hogs: vec![],
+            wave: VecDeque::new(),
+            bin_full: false,
             poked: None,
             work_since: None,
             work_done: None,
@@ -989,6 +1027,9 @@ impl App {
             Kind::Buddy => (BUDDY.0, BUDDY.1),
             Kind::Countdown => card(150.0),
             Kind::Moon => card(196.0),
+            Kind::Screen => card(176.0),
+            Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
+            Kind::Wave => card(120.0),
         }
     }
 
@@ -1041,6 +1082,9 @@ impl App {
             Kind::Buddy => self.buddy(g),
             Kind::Countdown => self.countdown(g),
             Kind::Moon => self.moon(g),
+            Kind::Screen => self.screen_time(g),
+            Kind::Hogs => self.hogs(g),
+            Kind::Wave => self.wave(g),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
             Kind::Mixer => self.mixer_panel(g),
@@ -1095,6 +1139,10 @@ impl App {
         if self.status.battery.is_some() { 112.0 } else { 68.0 }
     }
 
+    fn bin_button(&self) -> f32 {
+        if self.state.no_bin { 0.0 } else { 34.0 }
+    }
+
     fn tray_button(&self) -> f32 {
         if self.tray.is_empty() { 0.0 } else { 30.0 }
     }
@@ -1129,7 +1177,7 @@ impl App {
     }
 
     fn dock_width(&self) -> f32 {
-        6.0 + 38.0 + self.field() + 12.0 + self.shown_items().len() as f32 * STEP + 12.0 + self.song_room() + self.tray_button() + self.status_width() + 34.0 + 6.0
+        6.0 + 38.0 + self.field() + 12.0 + self.shown_items().len() as f32 * STEP + 12.0 + self.song_room() + self.tray_button() + self.status_width() + 34.0 + self.bin_button() + 6.0
     }
 
     fn dock(&self, g: &Gfx) -> Hits {
@@ -1148,7 +1196,7 @@ impl App {
         if look.parts == Parts::Whole && !self.on_bar && !own {
             look.back(g, whole);
         } else if look.parts == Parts::Two {
-            let split = if stands { height } else { width - SIDE } - 46.0 - self.song_room() - self.status_width() - self.tray_button();
+            let split = if stands { height } else { width - SIDE } - 46.0 - self.song_room() - self.status_width() - self.tray_button() - self.bin_button();
             let (first, last) = if stands { (Rect { bottom: split, ..whole }, Rect { top: split + 6.0, ..whole }) } else { (Rect { right: split, ..whole }, Rect { left: split + 6.0, ..whole }) };
             look.back(g, first);
             look.back(g, last);
@@ -1259,7 +1307,7 @@ impl App {
         }
         x += 12.0;
         if stands {
-            x = x.max(height - 6.0 - 34.0 - self.status_width() - self.tray_button()); // at the far end, like the taskbar has it
+            x = x.max(height - 6.0 - 34.0 - self.status_width() - self.tray_button() - self.bin_button()); // at the far end, like the taskbar has it
         }
 
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
@@ -1306,6 +1354,14 @@ impl App {
         }
         let bell = button(&mut x, 34.0, Action::Notices, Some(t("Aviseringar")));
         g.symbol("\u{EA8F}", bell, 15.0, ink(0.9));
+        if !self.state.no_bin {
+            let bin = button(&mut x, 34.0, Action::Bin, Some(t("Papperskorg")));
+            g.symbol("\u{E74D}", bin, 15.0, ink(0.9));
+            if self.bin_full {
+                let (cx, cy) = ((bin.left + bin.right) / 2.0 + 6.0, (bin.top + bin.bottom) / 2.0 - 7.0);
+                g.fill(rect(cx - 3.0, cy - 3.0, 6.0, 6.0), 3.0, tone(g.light, 1.0));
+            }
+        }
 
         // Names of programs, looked up here because they live as long as the list itself.
         for (area, action) in &hits {
@@ -1808,6 +1864,8 @@ impl App {
                 self.switch(g, &mut hits, area, !state.no_field, Setting::Field);
                 let area = row(t("Musik i dockan"), t("Låten med omslagets färg när något spelas, inte i dockan på sidan"));
                 self.switch(g, &mut hits, area, state.dock_song, Setting::DockSong);
+                let area = row(t("Papperskorg i dockan"), t("Högerklicka för att tömma den"));
+                self.switch(g, &mut hits, area, !state.no_bin, Setting::Bin);
             }
             page::LOOK => {
                 let gap = 8.0;
@@ -2258,7 +2316,16 @@ impl App {
         let (used, working) = (self.used_icon(), self.working().filter(|_| news.is_none() || shown < 0.3));
         let edge = middle - self.pill / 2.0;
         let clock = rect(mix(edge + if used.is_some() { 24.0 } else { 0.0 }, if news.is_some() || self.song.is_none() { middle + wide / 2.0 - 80.0 } else { middle - ISLAND.0 / 2.0 }), pill.top, ISLAND.0, 38.0);
-        g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, white(1.0));
+        match &self.timer {
+            Some(timer) => {
+                let left = timer.until.saturating_duration_since(Instant::now()).as_secs();
+                let color = if timer.pause { hex(0x7fd88f) } else { tone(g.light, 1.0) };
+                g.text(&format!("{:02}:{:02}", left / 60, left % 60), clock, 15.0, 700, Align::Center, color);
+                let gone = 1.0 - left as f32 / timer.total.as_secs_f32().max(1.0);
+                g.clipped(pill, || g.fill(rect(pill.left, pill.bottom - 3.0, (pill.right - pill.left) * gone, 3.0), 0.0, color));
+            }
+            None => g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, white(1.0)),
+        }
         hits.push((clock, Action::ShowParts));
         if let Some(icon) = used.filter(|_| shown < 0.98) {
             g.picture(icon, rect(edge + 11.0, pill.top + 9.0, 20.0, 20.0), 0.0, 1.0 - shown);
@@ -2951,6 +3018,81 @@ impl App {
         vec![]
     }
 
+    /// How long each program has been in front today.
+    fn screen_time(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Screen);
+        let (day, _) = self.day_and_minute();
+        let totals = self.state.trail.totals(day);
+        let all: usize = totals.iter().map(|t| t.1).sum();
+        let time = |minutes: usize| if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{minutes} min") };
+        self.heading(g, r, t("Skärmtid"));
+        g.text(&time(all), rect(r.left, r.top, r.right - r.left, 18.0), 13.0, 700, Align::Right, tone(g.light, 1.0));
+        if totals.is_empty() {
+            let text = if self.state.paused { t("Pausat") } else { t("Inget än idag") };
+            g.text(text, rect(r.left, r.top + 30.0, r.right - r.left, 40.0), 12.0, 400, Align::Center, white(0.6));
+        }
+        let most = totals.first().map_or(1, |t| t.1) as f32;
+        for (i, (app, minutes)) in totals.iter().take(4).enumerate() {
+            let y = r.top + 26.0 + i as f32 * 29.0;
+            let path = &self.state.trail.apps[*app];
+            let (name, color) = self.looks.get(path).map_or((path.as_str(), white(0.7)), |l| (l.0.as_str(), l.1));
+            g.text(name, rect(r.left, y, r.right - r.left - 80.0, 16.0), 12.0, 500, Align::Left, white(0.95));
+            g.text(&time(*minutes), rect(r.right - 80.0, y, 80.0, 16.0), 11.5, 400, Align::Right, white(0.7));
+            g.fill(rect(r.left, y + 18.0, r.right - r.left, 5.0), 2.5, white(0.1));
+            g.fill(rect(r.left, y + 18.0, ((r.right - r.left) * *minutes as f32 / most).max(5.0), 5.0), 2.5, color);
+        }
+        vec![]
+    }
+
+    /// The programs that take the most of the computer right now, with a way to close them.
+    fn hogs(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Hogs);
+        self.heading(g, r, t("Toppappar"));
+        g.text(t("CPU   RAM"), rect(r.left, r.top, r.right - r.left - 26.0, 18.0), 11.0, 600, Align::Right, white(0.55));
+        let mut hits = vec![];
+        if self.hogs.is_empty() {
+            g.text(t("Mäter…"), rect(r.left, r.top + 30.0, r.right - r.left, 40.0), 12.0, 400, Align::Center, white(0.6));
+        }
+        for (i, hog) in self.hogs.iter().take(5).enumerate() {
+            let line = rect(r.left - 6.0, r.top + 22.0 + i as f32 * 28.0, r.right - r.left + 12.0, 26.0);
+            if self.pointed(Kind::Hogs, &line) {
+                g.fill(line, 8.0, white(0.08));
+            }
+            let heat = (hog.cpu / 50.0).min(1.0);
+            g.fill(rect(line.left + 6.0, line.top + 9.0, 8.0, 8.0), 4.0, Color { r: 0.5 + 0.5 * heat, g: 0.85 - 0.45 * heat, b: 0.55 - 0.3 * heat, a: 1.0 });
+            g.text(&hog.name, rect(line.left + 20.0, line.top, line.right - line.left - 156.0, 26.0), 12.0, 500, Align::Left, white(0.95));
+            let ram = hog.ram as f32 / (1u64 << 20) as f32;
+            let ram = if ram >= 1024.0 { format!("{:.1} GB", ram / 1024.0) } else { format!("{ram:.0} MB") };
+            g.text(&format!("{:.0}%   {ram}", hog.cpu), rect(line.right - 150.0, line.top, 118.0, 26.0), 11.5, 500, Align::Right, white(0.8));
+            if hog.windowed {
+                let close = rect(line.right - 28.0, line.top + 2.0, 22.0, 22.0);
+                if self.pointed(Kind::Hogs, &close) {
+                    g.fill(close, 11.0, Color { r: 0.9, g: 0.3, b: 0.3, a: 0.8 });
+                }
+                g.symbol("\u{E711}", close, 10.0, white(0.85));
+                hits.push((close, Action::EndHog(i)));
+            }
+        }
+        hits
+    }
+
+    /// Bars that dance to what the computer plays.
+    fn wave(&self, g: &Gfx) -> Hits {
+        let r = self.card(g, Kind::Wave);
+        self.heading(g, r, &self.song.as_ref().map_or(t("Ljudvåg").to_string(), |s| s.title.clone()));
+        let area = rect(r.left, r.top + 24.0, r.right - r.left, r.bottom - r.top - 24.0);
+        let (step, middle) = ((area.right - area.left) / WAVE as f32, (area.top + area.bottom) / 2.0);
+        for i in 0..WAVE {
+            // The newest in the middle, older outwards on both sides.
+            let back = (i as i32 - WAVE as i32 / 2).unsigned_abs() as usize * 2;
+            let level = self.wave.iter().rev().nth(back).copied().unwrap_or(0.0).sqrt();
+            let high = (level * (area.bottom - area.top)).max(3.0);
+            let fade = 1.0 - back as f32 / WAVE as f32 * 0.7;
+            g.fill(rect(area.left + i as f32 * step + 1.0, middle - high / 2.0, step - 2.0, high), (step - 2.0) / 2.0, tone(g.light, fade));
+        }
+        vec![]
+    }
+
     /// The days until a day that the user has chosen.
     fn countdown(&self, g: &Gfx) -> Hits {
         let (r, n) = (self.card(g, Kind::Countdown), &self.now);
@@ -3476,6 +3618,23 @@ mod tests {
         }
         app.state.countdown = (6, 20);
         draw(&app, &g, Kind::Countdown, "glimt-widget-Countdown-juni.png");
+        let (day, _) = app.day_and_minute();
+        app.state.trail = Trail::new(day);
+        app.state.trail.apps = vec!["code.exe".into(), "chrome.exe".into(), "spotify.exe".into()];
+        app.looks = [("code.exe", "Visual Studio Code", 0x3b9cff), ("chrome.exe", "Google Chrome", 0xf4c430), ("spotify.exe", "Spotify", 0x1ed760)].iter().map(|(p, n, c)| (p.to_string(), (n.to_string(), hex(*c)))).collect();
+        app.state.trail.minutes[480..700].fill(1);
+        app.state.trail.minutes[700..790].fill(2);
+        app.state.trail.minutes[790..820].fill(3);
+        draw(&app, &g, Kind::Screen, "glimt-widget-Screen.png");
+        app.hogs = [("chrome", 23.4, 2900, true), ("Code", 8.1, 1300, true), ("MsMpEng", 4.0, 300, false), ("steamwebhelper", 1.2, 700, true), ("Spotify", 0.4, 400, true)].iter().map(|(n, c, r, w)| shell::Hog { name: n.to_string(), cpu: *c, ram: r << 20, ids: vec![], windowed: *w }).collect();
+        (app.pointer, app.poked) = (Some((Kind::Hogs, 300.0, 80.0)), None);
+        draw(&app, &g, Kind::Hogs, "glimt-widget-Hogs.png");
+        app.wave = (0..2 * WAVE).map(|i| ((i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.6).collect();
+        draw(&app, &g, Kind::Wave, "glimt-widget-Wave.png");
+        app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(14 * 60 + 32), total: Duration::from_secs(25 * 60), work: true, pause: false });
+        app.pointer = None;
+        draw(&app, &g, Kind::Island, "glimt-on-timer.png");
+        app.timer = None;
         app.work = Work::default();
         (app.pointer, app.poked) = (Some((Kind::Buddy, 100.0, 100.0)), Some(Instant::now()));
         draw(&app, &g, Kind::Buddy, "glimt-kompis-vaken.png");
