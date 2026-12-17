@@ -104,6 +104,11 @@ fn protected(program: &str) -> bool {
     right_in(r"c:\windows\") || right_in(r"c:\windows\system32\") || program.starts_with(r"c:\program files\windowsapps\")
 }
 
+/// Whether the program has a valid signature, of any publisher.
+pub fn signed(program: &str) -> bool {
+    signature(program) == S_OK
+}
+
 /// Never asks the network.
 fn signature(program: &str) -> HRESULT {
     let path = HSTRING::from(program);

@@ -244,6 +244,8 @@ pub enum Setting {
     Opening(usize),
     Tap(usize),
     Wide(usize),
+    /// Turns the Discord watch on or off, which Windows asks an administrator about.
+    Watch,
     Night(usize),
     NightStrength(usize),
     Panels(usize),
@@ -404,6 +406,31 @@ pub struct Ask {
     pub other: &'static str,
 }
 
+/// A program that read Discord's login, see `watch`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reader {
+    pub program: String,
+    /// The latest read, in UTC as Windows notes it: 2026-12-17T18:30:00.1234567Z.
+    pub time: String,
+    pub count: usize,
+    pub discord: bool,
+}
+
+impl Reader {
+    pub fn name(&self) -> String {
+        self.program.rsplit('\\').next().unwrap_or(&self.program).to_string()
+    }
+
+    /// The latest read in the time of this computer, as 17/12 19:30.
+    pub fn when(&self) -> String {
+        let number = |at: usize, length: usize| self.time.get(at..at + length).and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
+        let utc = SYSTEMTIME { wYear: number(0, 4), wMonth: number(5, 2), wDay: number(8, 2), wHour: number(11, 2), wMinute: number(14, 2), ..Default::default() };
+        let mut here = utc;
+        _ = unsafe { windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime(None, &utc, &mut here) };
+        format!("{}/{} {:02}:{:02}", here.wDay, here.wMonth, here.wHour, here.wMinute)
+    }
+}
+
 /// A click in the dock, for the effect in `State::tap`.
 #[derive(Clone, Copy)]
 pub struct Tap {
@@ -558,6 +585,11 @@ pub struct App {
     pub bin_full: bool,
     /// Small icons of the programs in the screen time and the top apps, by file.
     pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
+    /// The Discord watch is on, and is being turned on or off while Windows asks.
+    pub watch_on: bool,
+    pub watch_busy: bool,
+    /// The programs that read Discord's login, strangers first.
+    pub readers: Vec<Reader>,
     /// When the friend was clicked.
     pub poked: Option<Instant>,
     /// Moves the dots.
@@ -675,6 +707,7 @@ pub mod page {
     pub const REMOVE: usize = 12;
     pub const CLOCK: usize = 13;
     pub const ADVANCED: usize = 14;
+    pub const DISCORD: usize = 15;
 }
 
 /// Page, symbol, name and what it is about.
@@ -702,6 +735,7 @@ const PAGES: &[(&str, &[PageRow])] = &[
         (page::GENERAL, "\u{E713}", "Allmänt", "Språk och hur Glimt startar"),
         (page::WINDOWS, "\u{E770}", "Windows", "Det Glimt ändrar i Windows"),
         (page::LOCK, "\u{E72E}", "Låsskärm", "Det som syns när datorn är låst"),
+        (page::DISCORD, "\u{EA18}", "Discord-vakt", "Vem som läser Discords inloggning"),
         (page::REMOVE, "\u{E74D}", "Avinstallera", "Ta bort appar, eller Glimt"),
     ]),
 ];
@@ -877,6 +911,9 @@ impl App {
             wave: VecDeque::new(),
             bin_full: false,
             small_icons: HashMap::new(),
+            watch_on: false,
+            watch_busy: false,
+            readers: vec![],
             poked: None,
             work_since: None,
             work_done: None,
@@ -1889,11 +1926,13 @@ impl App {
         let mut hits = vec![];
         g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
         let (mut y, mut title) = (r.top + 34.0, ("", ""));
+        // Every page fits, also the last one.
+        debug_assert!(r.top + 34.0 + PAGES.iter().map(|(_, p)| 29.0 + 31.0 * p.len() as f32).sum::<f32>() <= r.bottom);
         for (group, pages) in PAGES {
             g.text(t(group), rect(r.left + 6.0, y, SIDEBAR, 20.0), 11.0, 600, Align::Left, white(0.55));
             y += 22.0;
             for (page, symbol, name, detail) in *pages {
-                let row = rect(r.left - 4.0, y, SIDEBAR - 18.0, 32.0);
+                let row = rect(r.left - 4.0, y, SIDEBAR - 18.0, 30.0);
                 if self.tab == *page {
                     g.fill(row, 9.0, tone(g.light, 0.20));
                     g.fill(rect(row.left, row.top + 8.0, 3.0, 16.0), 1.5, tone(g.light, 1.0));
@@ -1901,10 +1940,10 @@ impl App {
                 } else if self.pointed(Kind::Settings, &row) {
                     g.fill(row, 9.0, white(0.06));
                 }
-                g.symbol(symbol, rect(row.left + 8.0, row.top, 26.0, 32.0), 14.0, tone(g.light, 1.0));
-                g.text(t(name), rect(row.left + 42.0, row.top, SIDEBAR - 64.0, 32.0), 13.5, if self.tab == *page { 600 } else { 400 }, Align::Left, white(0.97));
+                g.symbol(symbol, rect(row.left + 8.0, row.top, 26.0, 30.0), 14.0, tone(g.light, 1.0));
+                g.text(t(name), rect(row.left + 42.0, row.top, SIDEBAR - 64.0, 30.0), 13.5, if self.tab == *page { 600 } else { 400 }, Align::Left, white(0.97));
                 hits.push((row, Action::Set(Setting::Tab(*page))));
-                y += 33.0;
+                y += 31.0;
             }
             y += 7.0;
         }
@@ -2407,6 +2446,23 @@ impl App {
                             self.choice(g, &mut hits, area, &TAP_NAMES.map(t), state.tap, Setting::Tap);
                         }
                     }
+                }
+            }
+            page::DISCORD => {
+                let area = row(t("Vakta Discords inloggning"), t("Windows antecknar varje program som läser den. Du godkänner en gång som administratör"));
+                self.switch(g, &mut hits, area, self.watch_on != self.watch_busy, Setting::Watch);
+                if self.watch_on && self.readers.is_empty() {
+                    row(t("Inget program har läst den än"), t("Discord själv visas också här"));
+                }
+                // Not with `row`, so that the programs never turn up when the settings are searched.
+                for reader in self.readers.iter().take(8).filter(|_| self.watch_on) {
+                    let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
+                    g.fill(plate, 11.0, if reader.discord { white(0.05) } else { Color { r: 1.0, g: 0.3, b: 0.25, a: 0.16 } });
+                    let who = if reader.discord { t("Discord själv") } else { t("Inte Discord") };
+                    g.text(&reader.name(), rect(plate.left + 14.0, plate.top + 7.0, 400.0, 20.0), 14.0, 500, Align::Left, white(0.97));
+                    let detail = format!("{who} · {} · {}", reader.when(), fill("{} gånger", reader.count));
+                    g.text(&detail, rect(plate.left + 14.0, plate.top + 27.0, 440.0, 17.0), 11.5, 400, Align::Left, white(0.65));
+                    g.text(&reader.program, rect(plate.left + 460.0, plate.top, plate.right - plate.left - 474.0, SETTING), 11.0, 400, Align::Right, white(0.5));
                 }
             }
             page::LOCK => {
@@ -4288,6 +4344,21 @@ mod tests {
         draw(&app, &g, Kind::Dock, "glimt-klick-glas-ljus.png");
         (app.state.look, app.state.tap) = (LOOKS.iter().position(|l| l.name == "Maximal").unwrap(), SPOT);
         draw(&app, &g, Kind::Dock, "glimt-klick-ljus-maximal.png");
+        // The Discord watch, with a stranger and Discord itself.
+        let (tab, look) = (app.tab, app.state.look);
+        (app.tab, app.state.look, app.watch_on) = (page::DISCORD, 0, true);
+        app.readers = vec![
+            Reader { program: r"C:\Users\a\Downloads\FreeNitro.exe".into(), time: "2026-12-17T18:30:00.1234567Z".into(), count: 3, discord: false },
+            Reader { program: r"C:\Users\a\AppData\Local\Discord\app-1.0.9200\Discord.exe".into(), time: "2026-12-17T18:31:00.1234567Z".into(), count: 41, discord: true },
+        ];
+        assert_eq!(app.readers[0].name(), "FreeNitro.exe");
+        assert!(app.readers[0].when().ends_with(":30"), "{}", app.readers[0].when());
+        let shown = draw(&app, &g, Kind::Settings, "glimt-discord-vakt.png");
+        assert!(shown.iter().any(|h| matches!(h, Action::Set(Setting::Watch))));
+        app.finding = "nitro".into();
+        assert!(app.found_settings().is_empty(), "the programs are no settings");
+        app.finding.clear();
+        (app.tab, app.state.look, app.watch_on, app.readers) = (tab, look, false, vec![]);
         app.state.look = look;
         (app.state.tap, app.tap) = (0, None);
         // From edge to edge: as wide as the screen, the apps at the left or in the middle, search at the right.
