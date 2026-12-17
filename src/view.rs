@@ -238,6 +238,8 @@ pub enum Setting {
     /// Opens one part of the advanced settings, and closes the others.
     Section(usize),
     Pace(usize),
+    /// Only the icon, the icon and its name, or a tile, while a program starts.
+    Opening(usize),
     Night(usize),
     NightStrength(usize),
     Panels(usize),
@@ -885,6 +887,12 @@ impl App {
         }
     }
 
+    /// The icon the dock shows, thick when the icons are 3D.
+    pub fn dock_icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
+        let picture = self.icon_picture(g, path, size)?;
+        g.bitmap(&if self.state.deep { g.deep(&picture).unwrap_or(picture) } else { picture }).ok()
+    }
+
     pub fn icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
         g.bitmap(&self.icon_picture(g, path, size)?).ok()
     }
@@ -913,8 +921,7 @@ impl App {
         let program = if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
         let name = if shortcut { std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { sys::display_name(&launch) };
         let picture = |size: f32| {
-            let picture = self.icon_picture(g, &launch, (size * scale).round())?;
-            g.bitmap(&if self.state.deep { g.deep(&picture).unwrap_or(picture) } else { picture }).ok()
+            self.dock_icon(g, &launch, (size * scale).round())
         };
         Item { icon: picture(ICON), big: picture(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }), launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() }
     }
@@ -1742,16 +1749,19 @@ impl App {
         let Some(splash) = &self.splash else { return vec![] };
         let t = splash.t.at;
         let (middle_x, middle_y) = (SIDE + SPLASH / 2.0, TOP + SPLASH / 2.0);
-        let wide = ICON + 8.0 + (SPLASH - ICON - 8.0) * t;
-        g.glass(rect(middle_x - wide / 2.0, middle_y - wide / 2.0, wide, wide), 9.0 + 19.0 * t);
-        let icon = ICON + (72.0 - ICON) * t;
-        let place = rect(middle_x - icon / 2.0, middle_y - icon / 2.0 - 10.0 * t, icon, icon);
+        let (tile, named) = (self.state.opening == 2, self.state.opening >= 1);
+        if tile {
+            let wide = ICON + 8.0 + (SPLASH - ICON - 8.0) * t;
+            g.glass(rect(middle_x - wide / 2.0, middle_y - wide / 2.0, wide, wide), 9.0 + 19.0 * t);
+        }
+        let icon = ICON + (if tile { 72.0 } else { 96.0 } - ICON) * t;
+        let place = rect(middle_x - icon / 2.0, middle_y - icon / 2.0 - if named { 10.0 * t } else { 0.0 }, icon, icon);
         match &splash.icon {
             Some(picture) => g.picture(picture, place, 0.0, 1.0),
             None => g.symbol("\u{E7C3}", place, icon * 0.6, white(0.9)),
         }
         let alpha = ((t - 0.7) / 0.3).clamp(0.0, 1.0);
-        if alpha > 0.0 {
+        if alpha > 0.0 && named {
             g.text(&splash.name, rect(SIDE + 10.0, TOP + SPLASH - 32.0, SPLASH - 20.0, 20.0), 12.5, 500, Align::Center, white(0.95 * alpha));
         }
         vec![]
@@ -1790,7 +1800,8 @@ impl App {
         let left = r.left + SIDEBAR;
         // Write anywhere in the settings to search them.
         // On the backgrounds page its choice of kind is there, so the field is only a button until something is written.
-        let small = self.tab == page::WALLPAPER && self.finding.is_empty();
+        // Pages with tabs in the header have only a button there until something is typed.
+        let small = matches!(self.tab, page::WALLPAPER | page::READY) && self.finding.is_empty();
         let field = if small { rect(r.right - 76.0, r.top - 6.0, 30.0, 30.0) } else { rect(r.right - 290.0, r.top - 6.0, 250.0, 30.0) };
         g.fill(field, 15.0, white(if self.pointed(Kind::Settings, &field) { 0.11 } else { 0.07 }));
         g.symbol(if self.finding.is_empty() { "\u{E721}" } else { "\u{E711}" }, rect(field.left + 3.0, field.top, 24.0, 30.0), 11.0, white(0.75));
@@ -1873,7 +1884,7 @@ impl App {
         match self.tab {
             page::READY => {
                 let (now, worn) = (state.outfit(), self.worn());
-                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[t("Färdiga"), t("Egna")], self.own_ready as usize, Setting::OwnReady);
+                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 84.0, bottom: r.top + 38.0 }, &[t("Färdiga"), t("Egna")], self.own_ready as usize, Setting::OwnReady);
                 let (gap, high) = (8.0, 126.0);
                 let wide = (r.right - left - 2.0 * gap) / 3.0;
                 let place = |i: usize| rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
@@ -2005,10 +2016,8 @@ impl App {
                 }
                 let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
-                if self.gallery == 0 {
-                    let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
-                    self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
-                }
+                let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
+                self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
                 let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
                 self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
                 let (gap, high) = (6.0, 54.0);
@@ -2277,6 +2286,8 @@ impl App {
                         _ => {
                             let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
                             self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
+                            let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
+                            self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
                         }
                     }
                 }
@@ -4015,6 +4026,9 @@ mod tests {
 
         app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
         draw(&app, &g, Kind::Splash, "glimt-oppnar.png");
+        app.state.opening = 2;
+        draw(&app, &g, Kind::Splash, "glimt-oppnar-ruta.png");
+        app.state.opening = 0;
 
         app.set_windows(&g, 1.0, &[(HWND(7 as _), r"C:\Windows\explorer.exe".into())], HWND(7 as _));
         app.work = Work { claude: 1, codex: 0, doing: "{} skriver kod" };

@@ -67,7 +67,9 @@ pub fn show_window(window: HWND) {
 pub fn is_passing(window: HWND) -> bool {
     let mut name = [0u16; 64];
     let length = unsafe { GetClassNameW(window, &mut name) } as usize;
-    length == 0 || matches!(String::from_utf16_lossy(&name[..length]).as_str(), "ForegroundStaging" | "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame" | "TaskSwitcherWnd")
+    let name = String::from_utf16_lossy(&name[..length]);
+    // Newer Windows 11 adds _WASDK to the window behind Alt+Tab and Task view.
+    length == 0 || name.starts_with("XamlExplorerHostIslandWindow") || matches!(name.as_str(), "ForegroundStaging" | "MultitaskingViewFrame" | "TaskSwitcherWnd")
 }
 
 /// Gives one of Glimt's own windows the keyboard, also when Windows would rather leave it with the program in front.

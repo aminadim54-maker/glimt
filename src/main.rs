@@ -1044,9 +1044,10 @@ impl Glimt {
     /// In a game everything except the island goes away.
     fn update_shown(&mut self) {
         let (game, animated) = (self.full_screen, self.animated());
-        let (island, own_front) = (!self.app.state.no_game_island, self.own_front);
-        let (tucked, aside, full_dock) = (self.tucked, self.aside, self.app.state.full_dock);
         let searching = self.surface(Kind::Search).visible;
+        // Search opened over a game brings the dock with it, before Windows has given Glimt the keyboard.
+        let (island, own_front) = (!self.app.state.no_game_island, self.own_front || searching);
+        let (tucked, aside, full_dock) = (self.tucked, self.aside, self.app.state.full_dock);
         if searching != self.app.searching {
             self.app.searching = searching;
             self.stale(Kind::Dock);
@@ -1673,7 +1674,7 @@ impl Glimt {
         let Some((area, _)) = self.surface(kind).hits.iter().find(|h| h.1 == action).copied().filter(|_| self.animated() && !self.full_screen) else { return };
         let (at, zoom) = (self.surface(kind).at, self.zoom(kind));
         let from = (at.0 as f32 + (area.left + area.right) / 2.0 * zoom, at.1 as f32 + (area.top + area.bottom) / 2.0 * zoom);
-        let icon = self.app.icon(&self.g, path, (72.0 * self.scale).round());
+        let icon = self.app.dock_icon(&self.g, path, (96.0 * self.scale).round());
         self.app.splash = Some(Splash { icon, name, from, t: Spring::default(), since: Instant::now(), front: self.last_front });
         self.surface(Kind::Splash).visible = true;
         self.stale(Kind::Splash);
@@ -2753,6 +2754,9 @@ impl Glimt {
         if shown {
             self.app.state.wallpaper.clear();
             self.update_wallpaper();
+            if self.app.state.match_style {
+                self.wear_suiting(self.g.picture_from_file(&sys::wallpaper_path(), 48, 27).ok()); // a still, or one of the user's own
+            }
             self.unsaved = true;
             self.save();
         }
@@ -2798,8 +2802,8 @@ impl Glimt {
     /// Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
     /// A colour, glass and dock style that suit a live wallpaper: its own colour, dark glass on a dark one,
     /// and one of the three styles nearest to it, so that it is never the same but always fits.
-    fn suiting(&self, scene: usize) -> (usize, usize, usize) {
-        let Ok(picture) = self.g.picture_from_bytes(wallpaper::PICTURES[scene], 48, 27) else { return (0, 1, 0) };
+    fn suiting(&self, picture: Option<Picture>) -> (usize, usize, usize) {
+        let Some(picture) = picture else { return (0, 1, 0) };
         let (mean, accent) = logic::picture_colours(&picture.pixels);
         let light = mean.iter().sum::<f32>() / 3.0;
         let sheet = |l: &look::Look| if l.top.a.max(l.bottom.a) < 0.1 { [0.1, 0.1, 0.12] } else { [(l.top.r + l.bottom.r) / 2.0, (l.top.g + l.bottom.g) / 2.0, (l.top.b + l.bottom.b) / 2.0] };
@@ -2812,8 +2816,12 @@ impl Glimt {
         (logic::nearest_colour(accent), if light < 0.22 { 2 } else { 1 }, near[any(3.min(near.len()))].1)
     }
 
-    fn wear_suiting(&mut self, scene: usize) {
-        let (colour, glass, look) = self.suiting(scene);
+    fn scene_picture(&self, scene: usize) -> Option<Picture> {
+        self.g.picture_from_bytes(wallpaper::PICTURES[scene], 48, 27).ok()
+    }
+
+    fn wear_suiting(&mut self, picture: Option<Picture>) {
+        let (colour, glass, look) = self.suiting(picture);
         for setting in [Setting::Colour(colour), Setting::Glass(glass), Setting::Look(look)] {
             self.set(setting);
         }
@@ -2843,14 +2851,11 @@ impl Glimt {
             step(wanted.dock != now.dock, Setting::Dock(wanted.dock));
             step(wanted.place != now.place, Setting::Place(wanted.place));
             step(wanted.play != now.play, Setting::Play(wanted.play));
-            step(wanted.no_sheet != now.no_sheet, Setting::Sheet);
-            step(wanted.no_tiles != now.no_tiles, Setting::IconTiles);
             step(wanted.no_field != now.no_field, Setting::Field);
-            step(wanted.full_dock != now.full_dock, Setting::FullDock);
             step(wanted.deep != now.deep, Setting::Deep);
             step(wanted.dock_song != now.dock_song, Setting::DockSong);
             step((wanted.square, wanted.no_hover) != (now.square, now.no_hover), Setting::Shape(if wanted.square { 1 } else if wanted.no_hover { 2 } else { 0 }));
-            step((wanted.hide_dock, wanted.keep_dock) != (now.hide_dock, now.keep_dock), Setting::Aside(if wanted.hide_dock { 0 } else if wanted.keep_dock { 2 } else { 1 }));
+            // When the dock shows, in a game or always, and whether tiles and sheet show, stay as the user set them: a desktop is only a look.
             for kind in Kind::WIDGETS.into_iter().chain([Kind::Island]).filter(|kind| *kind != Kind::Clock) {
                 step(wanted.hidden.contains(kind.name()) != now.hidden.contains(kind.name()), Setting::Part(kind));
             }
@@ -2892,7 +2897,7 @@ impl Glimt {
             Setting::Surprise => {
                 self.keep_mine();
                 let scene = any(wallpaper::SCENES.len());
-                let (colour, glass, look) = self.suiting(scene);
+                let (colour, glass, look) = self.suiting(self.scene_picture(scene));
                 self.dress(&format!("{}|{colour}|{glass}|{}|{}", wallpaper::SCENES[scene], look::LOOKS[look].name, 1 + any(logic::CLOCKS)));
             }
             Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
@@ -2952,6 +2957,7 @@ impl Glimt {
             }
             Setting::Section(i) => self.app.section = (self.app.section != Some(i)).then_some(i),
             Setting::Pace(pace) => state.pace = pace,
+            Setting::Opening(opening) => state.opening = opening,
             Setting::Night(night) => state.night = night,
             Setting::NightStrength(strength) => state.night_strength = strength,
             Setting::Panels(size) => {
@@ -2965,8 +2971,12 @@ impl Glimt {
             Setting::StyleAll => state.style_all ^= true,
             Setting::MatchStyle => {
                 state.match_style ^= true;
-                if let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper).filter(|_| self.app.state.match_style) {
-                    self.wear_suiting(scene);
+                if self.app.state.match_style {
+                    let picture = match wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper) {
+                        Some(scene) => self.scene_picture(scene),
+                        None => self.g.picture_from_file(&sys::wallpaper_path(), 48, 27).ok(),
+                    };
+                    self.wear_suiting(picture);
                 }
             }
             Setting::Bin => {
@@ -3011,7 +3021,7 @@ impl Glimt {
                 }
                 self.update_wallpaper();
                 if scene > 0 && self.app.state.match_style {
-                    self.wear_suiting(scene - 1);
+                    self.wear_suiting(self.scene_picture(scene - 1));
                 }
                 // The lock screen of Windows shows the same scene, once it has been asked to and the user has stopped looking through them.
                 self.lock_at = (scene > 0 && self.app.lock_back).then(|| Instant::now() + Duration::from_secs(3));
@@ -4204,7 +4214,7 @@ mod tests {
         g.key(settings, VK_RETURN);
         assert_eq!(g.app.state.presets, [("Te kl 8".to_string(), saved.clone())]);
         assert!(g.app.naming.is_none());
-        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(2), Setting::Sheet, Setting::IconTiles, Setting::Shape(1), Setting::FullDock, Setting::Field, Setting::Deep, Setting::DockSong, Setting::Play(3), Setting::Aside(0), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
+        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(2), Setting::Shape(1), Setting::Field, Setting::Deep, Setting::DockSong, Setting::Play(3), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
         let changed = g.app.worn();
         assert!(changed != saved);
         set(g, &[Setting::Preset(0)]);
@@ -4212,6 +4222,13 @@ mod tests {
         // The way back is the look that was not saved, also after a ready-made one and a change.
         set(g, &[Setting::Ready(2), Setting::Ready(logic::READY.len())]);
         assert_eq!(g.app.worn(), changed);
+        // A desktop does not take away the dock in games, Always or hidden tiles.
+        let kept = |g: &Glimt| (g.app.state.full_dock, g.app.state.keep_dock, g.app.state.no_tiles, g.app.state.no_sheet);
+        set(g, &[Setting::FullDock, Setting::Aside(2), Setting::IconTiles, Setting::Sheet]);
+        let mine = kept(g);
+        set(g, &[Setting::Preset(0), Setting::Ready(1)]);
+        assert_eq!(kept(g), mine);
+        set(g, &[Setting::FullDock, Setting::Aside(1), Setting::IconTiles, Setting::Sheet, Setting::Preset(0)]);
         // The switch for live wallpapers brings back the same one.
         set(g, &[Setting::Wallpaper(7), Setting::Wallpaper(0)]);
         assert_eq!(g.app.last_scene, 7);
@@ -4292,6 +4309,17 @@ mod tests {
             g.draw();
         }
         assert!(g.app.finding.is_empty() && g.app.tab == view::page::GENERAL && g.app.seen_rows.borrow().len() > 40);
+        // A game in full screen keeps the dock and its bar when that is chosen, with a style of loose tiles too.
+        let (before, look) = ((g.app.state.full_dock, g.app.state.keep_dock), g.app.state.look);
+        (g.app.state.full_dock, g.app.state.keep_dock, g.app.state.look) = (true, true, look::LOOKS.iter().position(|l| l.parts != look::Parts::Whole).unwrap());
+        (g.full_screen, g.own_front) = (true, false);
+        g.update_shown();
+        let tucked = g.tucked;
+        let dock = g.surface(Kind::Dock);
+        assert!(dock.wanted, "the dock stays over a game: visible {} tucked {tucked}", dock.visible);
+        g.full_screen = false;
+        ((g.app.state.full_dock, g.app.state.keep_dock), g.app.state.look) = (before, look);
+        g.update_shown();
         g.set(Setting::MatchStyle);
         g.set(Setting::Wallpaper(8));
         assert!(g.app.state.colour > 0, "the colour follows the wallpaper");
