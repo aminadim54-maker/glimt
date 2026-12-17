@@ -240,6 +240,7 @@ pub enum Setting {
     Pace(usize),
     /// Only the icon, the icon and its name, or a tile, while a program starts.
     Opening(usize),
+    Tap(usize),
     Night(usize),
     NightStrength(usize),
     Panels(usize),
@@ -400,6 +401,16 @@ pub struct Ask {
     pub other: &'static str,
 }
 
+/// A click in the dock, for the effect in `State::tap`.
+#[derive(Clone, Copy)]
+pub struct Tap {
+    pub x: f32,
+    pub y: f32,
+    pub item: Option<usize>,
+    /// From 0 at the click to 1 when it is over.
+    pub t: f32,
+}
+
 /// The tile that shows that a program is on its way.
 pub struct Splash {
     pub icon: Option<ID2D1Bitmap>,
@@ -488,6 +499,7 @@ pub struct App {
     pub menu: Vec<(&'static str, String, Action)>,
     pub ask: Option<Ask>,
     pub splash: Option<Splash>,
+    pub tap: Option<Tap>,
     pub tab: usize,
     pub tweaks: [bool; TWEAKS.len()],
     pub lock_note: &'static str,
@@ -692,6 +704,10 @@ pub fn page_words() -> impl Iterator<Item = &'static str> {
 }
 
 /// The ways an icon can move, by their number in `State::play`, and the order in the list, with nothing last.
+/// What a click in the dock does, see `State::tap`. The ideas come from bottom bars that feel different only by how they answer a tap.
+pub const TAP_NAMES: [&str; crate::logic::TAPS] = ["Inget", "Glas", "Neon", "Studs", "Våg", "Ljus", "Svävar"];
+/// A light that follows the pointer over the dock and flares at a click.
+pub const SPOT: usize = 5;
 pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
 const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
 /// The height of that list.
@@ -814,6 +830,7 @@ impl App {
             menu: vec![],
             ask: None,
             splash: None,
+            tap: None,
             tab: 0,
             tweaks: Default::default(),
             lock_note: "",
@@ -1331,6 +1348,36 @@ impl App {
             look.back(g, first);
             look.back(g, last);
         }
+        // What a click does, behind the icons.
+        let tap = self.tap.filter(|_| self.state.tap > 0);
+        let light = tone(g.light, 1.0);
+        g.clipped(whole, || {
+            if self.state.tap == SPOT && let Some((Kind::Dock, x, y)) = self.pointer {
+                g.glow(x, y, 64.0, Color { a: 0.22 + 0.3 * tap.map_or(0.0, |t| 1.0 - t.t), ..light });
+            }
+            let Some(Tap { x, y, t, .. }) = tap else { return };
+            let (fade, circle) = (1.0 - t, |r: f32| rect(x - r, y - r, 2.0 * r, 2.0 * r));
+            match self.state.tap {
+                1 => {
+                    let r = 8.0 + 22.0 * t.sqrt(); // a drop of glass that spreads
+                    g.fill(circle(r), r, white(0.16 * fade));
+                    g.outline(circle(r), r, white(0.4 * fade), 1.0);
+                }
+                2 => {
+                    g.glow(x, y, 30.0 + 24.0 * t, Color { a: fade, ..light });
+                    g.glow(x, y, 12.0, white(0.55 * fade)); // the hot middle
+                }
+                4 => {
+                    for ring in [0.0, 0.2] {
+                        let r = (t - ring).max(0.0) * 130.0;
+                        if r > 0.0 {
+                            g.outline(circle(r), r, Color { a: 0.6 * fade, ..light }, 2.0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
         let mut hits = vec![];
         let mut label: Option<(f32, &str)> = None;
         // `x` and `wide` go along the dock, so from top to bottom when it stands.
@@ -1413,6 +1460,28 @@ impl App {
                 1 => rect(side, area.bottom - 4.0 - ICON + away, wide, high),
                 2 => rect(area.right - 4.0 - ICON + away, side, high, wide),
                 _ => rect(area.left + 4.0 + ICON - high - away, side, high, wide),
+            };
+            // A click bounces the icon, or lifts it while the ones beside it step aside.
+            let (rise, aside, squash) = match tap {
+                Some(tap) if self.state.tap == 3 && tap.item == Some(i) => (0.0, 0.0, 1.0 - 0.24 * (1.0 - tap.t).powi(2) * (tap.t * 10.0).cos()),
+                Some(tap) if self.state.tap == 6 => {
+                    let (wave, from) = ((tap.t * std::f32::consts::PI).sin(), if stands { tap.y } else { tap.x });
+                    let d = middle - from;
+                    if tap.item == Some(i) { (10.0 * wave, 0.0, 1.0) } else if d.abs() < STEP * 1.6 { (0.0, d.signum() * 6.0 * wave, 1.0) } else { (0.0, 0.0, 1.0) }
+                }
+                _ => (0.0, 0.0, 1.0),
+            };
+            let place = if (rise, aside, squash) == (0.0, 0.0, 1.0) {
+                place
+            } else {
+                let (dx, dy) = match edge {
+                    0 => (aside, -rise),
+                    1 => (aside, rise),
+                    2 => (rise, aside),
+                    _ => (-rise, aside),
+                };
+                let (w, h) = ((place.right - place.left) * squash, (place.bottom - place.top) * squash);
+                rect((place.left + place.right - w) / 2.0 + dx, (place.top + place.bottom - h) / 2.0 + dy, w, h)
             };
             let paint = || match if still { &item.icon } else { &item.big } {
                 Some(icon) => g.icon(icon, place),
@@ -2288,6 +2357,8 @@ impl App {
                             self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
                             let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
                             self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
+                            let area = row(t("När du klickar i dockan"), "");
+                            self.choice(g, &mut hits, area, &TAP_NAMES.map(t), state.tap, Setting::Tap);
                         }
                     }
                 }
@@ -2356,11 +2427,11 @@ impl App {
     }
 
     fn choice(&self, g: &Gfx, hits: &mut Hits, area: Rect, names: &[&str], chosen: usize, setting: fn(usize) -> Setting) {
-        const WIDE: f32 = 78.0;
-        let left = area.right - names.len() as f32 * WIDE;
+        let wide = if names.len() > 4 { 60.0 } else { 78.0 };
+        let left = area.right - names.len() as f32 * wide;
         g.fill(rect(left, area.top + 9.0, area.right - left, 34.0), 11.0, white(0.07));
         for (i, name) in names.iter().enumerate() {
-            let place = rect(left + i as f32 * WIDE + 2.0, area.top + 11.0, WIDE - 4.0, 30.0);
+            let place = rect(left + i as f32 * wide + 2.0, area.top + 11.0, wide - 4.0, 30.0);
             if i == chosen {
                 g.fill(place, 9.0, tone(g.light, 1.0));
             } else if self.pointed(Kind::Settings, &place) {
@@ -4098,6 +4169,17 @@ mod tests {
         (app.state.no_tiles, app.state.look, app.state.dock_song) = (false, 0, false);
         (app.state.place, app.room, app.pointer) = (4, 1600.0, Some((Kind::Dock, 260.0, 20.0)));
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-docka-uppe.png").len(), hits.len(), "the same buttons at the top");
+        // Every click effect a moment after a click on the second app.
+        let (mut top, (w, h)) = (vec![], app.size(Kind::Dock));
+        g.canvas(w as i32, h as i32, 1.0, |g| top = app.paint(g, Kind::Dock), |_, _| Ok(())).unwrap();
+        let (area, item) = top.iter().filter_map(|h| if let Action::Item(i) = h.1 { Some((h.0, i)) } else { None }).nth(1).unwrap();
+        let (x, y) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+        for tap in 1..crate::logic::TAPS {
+            (app.state.tap, app.pointer) = (tap, Some((Kind::Dock, x, y)));
+            app.tap = Some(Tap { x, y, item: Some(item), t: 0.3 });
+            assert_eq!(draw(&app, &g, Kind::Dock, &format!("glimt-klick-{tap}.png")).len(), hits.len());
+        }
+        (app.state.tap, app.tap) = (0, None);
         app.state.no_sheet = true;
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-docka-utan-bakgrund.png").len(), hits.len());
         (app.state.no_sheet, app.state.dock_song, app.pointer) = (false, true, None);

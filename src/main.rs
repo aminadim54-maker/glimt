@@ -3016,6 +3016,7 @@ impl Glimt {
             Setting::Section(i) => self.app.section = (self.app.section != Some(i)).then_some(i),
             Setting::Pace(pace) => state.pace = pace,
             Setting::Opening(opening) => state.opening = opening,
+            Setting::Tap(tap) => state.tap = tap,
             Setting::Night(night) => state.night = night,
             Setting::NightStrength(strength) => state.night_strength = strength,
             Setting::Panels(size) => {
@@ -3604,7 +3605,8 @@ impl Glimt {
         let changed = spot(old) != spot(pointer);
         self.app.pointer = pointer;
         for (kind, ..) in old.into_iter().chain(pointer) {
-            if changed && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island | Kind::Focus)) {
+            let spot = kind == Kind::Dock && self.app.state.tap == view::SPOT; // the light follows every move
+            if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island | Kind::Focus)) {
                 self.stale(kind);
             }
         }
@@ -3640,6 +3642,11 @@ impl Glimt {
                 unsafe { SetCapture(window) };
                 self.slide(at.0);
                 return After::Nothing;
+            }
+            if kind == Kind::Dock && self.app.state.tap > 0 && self.animated() {
+                self.app.tap = Some(view::Tap { x: at.0, y: at.1, item: if let Action::Item(i) = action { Some(i) } else { None }, t: 0.0 });
+                self.stale(Kind::Dock);
+                self.start_moving();
             }
             return self.act(action);
         }
@@ -4174,6 +4181,13 @@ impl Glimt {
             }
             moving = true;
             self.stale(Kind::Settings);
+        }
+        if let Some(tap) = &mut self.app.tap {
+            tap.t += time / 0.7;
+            if tap.t >= 1.0 || !animated {
+                self.app.tap = None;
+            }
+            lifted = true;
         }
         if lifted {
             moving = true;

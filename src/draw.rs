@@ -370,6 +370,16 @@ impl Gfx {
         })();
     }
 
+    /// A round light that fades out towards its edge.
+    pub fn glow(&self, x: f32, y: f32, radius: f32, color: Color) {
+        let ends = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2 { x, y }, gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 }, radiusX: radius, radiusY: radius };
+        _ = (|| unsafe {
+            let brush = self.target.CreateRadialGradientBrush(&ends, None, &self.stops(color, Color { a: 0.0, ..color })?)?;
+            self.target.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius }, &brush);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
     /// Turns what `paint` draws around a point.
     pub fn tilted(&self, degrees: f32, x: f32, y: f32, paint: impl FnOnce()) {
         let turn = Matrix3x2::rotation_around(degrees, Vector2 { x, y }) * self.base();

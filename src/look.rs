@@ -35,6 +35,8 @@ pub struct Look {
     pub bottom: Color,
     /// The upper half shines, like in Windows Vista.
     pub gloss: bool,
+    /// The tiles stand out of the sheet like soft plastic or clay, lit from the top left.
+    pub raised: bool,
     pub edge: Color,
     pub radius: f32,
     pub tile: Color,
@@ -61,6 +63,7 @@ const BASE: Look = Look {
     top: NONE,
     bottom: NONE,
     gloss: false,
+    raised: false,
     edge: NONE,
     radius: 8.0,
     tile: NONE,
@@ -85,7 +88,7 @@ const fn shade(name: &'static str, top: Color, bottom: Color, radius: f32) -> Lo
 }
 
 /// The first is Glimt's own glass, which is drawn in another way.
-pub const LOOKS: [Look; 56] = [
+pub const LOOKS: [Look; 61] = [
     BASE,
     sheet("TranslucentTaskbar", NONE, 0.0),
     Look { parts: Parts::Two, edge: c(0xffffff, 0.08), ..sheet("DockLike", c(0x1b2032, 0.90), 8.0) },
@@ -143,6 +146,12 @@ pub const LOOKS: [Look; 56] = [
     Look { parts: Parts::Two, gloss: true, edge: c(0xffb0b8, 0.50), front: c(0xffffff, 0.24), tile_radius: 12.0, mark_color: c(0xffffff, 0.95), ..shade("Cherry", c(0xc81e3c, 0.92), c(0x6c0a1e, 0.95), 20.0) },
     Look { gloss: true, ink: DARK, edge: c(0xffffff, 0.95), front: c(0xffffff, 0.60), tile_radius: 12.0, mark_color: c(0x2a6f9c, 1.0), ..shade("Ice", c(0xeafaff, 0.78), c(0xa9d9f2, 0.74), 18.0) },
     Look { ink: [0.35, 1.0, 0.50], edge: c(0x35ff70, 0.55), front: c(0x35ff70, 0.16), front_edge: c(0x35ff70, 0.9), tile_radius: 0.0, mark: Mark::Line, mark_color: c(0x35ff70, 1.0), ..sheet("Terminal", c(0x010602, 0.96), 0.0) },
+    // Kinds of design: soft plastic, clay, cards in a grid, glass that floats in the room and loud colours.
+    Look { ink: DARK, raised: true, tile: c(0xe3e8ef, 1.0), tile_radius: 12.0, only_apps: true, front: c(0xd5dce7, 1.0), mark_color: c(0x6a7bff, 1.0), ..sheet("Neumorphism", c(0xe3e8ef, 0.97), 20.0) },
+    Look { parts: Parts::Loose, ink: DARK, raised: true, tile: c(0xd9c8ff, 1.0), tile_radius: 16.0, front: c(0xffc4dd, 1.0), mark_color: c(0x7a4cff, 1.0), ..sheet("Clay", NONE, 16.0) },
+    Look { parts: Parts::Two, tile: c(0x23232b, 1.0), tile_edge: c(0xffffff, 0.06), tile_radius: 10.0, front: c(0x34343f, 1.0), front_edge: c(0xb4a0ff, 0.9), mark: Mark::Line, mark_color: c(0xb4a0ff, 1.0), edge: c(0xffffff, 0.07), ..sheet("Bento", c(0x111116, 0.96), 16.0) },
+    Look { edge: c(0xffffff, 0.45), tile: c(0xffffff, 0.10), tile_radius: 20.0, front: c(0xffffff, 0.26), front_edge: c(0xffffff, 0.55), ..shade("Spatial", c(0xffffff, 0.22), c(0xffffff, 0.08), 26.0) },
+    Look { ink: DARK, tile: c(0xfff04a, 1.0), tile_edge: c(0x161616, 1.0), tile_radius: 10.0, only_apps: true, front: c(0x5ef2c2, 1.0), front_edge: c(0x161616, 1.0), edge: c(0x161616, 1.0), mark: Mark::Wide, mark_color: c(0x161616, 1.0), ..shade("Maximal", c(0xff3d8b, 0.98), c(0xff9a3d, 0.98), 14.0) },
 ];
 
 impl Look {
@@ -193,8 +202,19 @@ impl Look {
     pub fn tile(&self, g: &Gfx, r: Rect, front: bool, size: f32) {
         let radius = (self.tile_radius * size).min((r.bottom - r.top).min(r.right - r.left) / 2.0);
         let color = if front && self.front.a > 0.0 { self.front } else { self.tile };
+        let (wide, high) = (r.right - r.left, r.bottom - r.top);
+        if self.raised && color.a > 0.0 {
+            for i in 1..=4 {
+                let s = i as f32 * size;
+                g.fill(rect(r.left + s, r.top + 1.5 * s, wide, high), radius + s, c(0x1a2040, 0.05)); // a soft shadow below
+                g.fill(rect(r.left - 0.6 * s, r.top - 0.6 * s, wide, high), radius, c(0xffffff, 0.10)); // light on the upper edge
+            }
+        }
         if color.a > 0.0 {
             g.fill(r, radius, color);
+        }
+        if self.raised && color.a > 0.0 {
+            g.clipped(r, || g.glow(r.left + wide * 0.3, r.top + high * 0.25, wide * 0.6, white(0.35)));
         }
         let edge = if front && self.front_edge.a > 0.0 { self.front_edge } else { self.tile_edge };
         frame(g, r, radius, edge, if front { 2.0 } else { 1.0 } * size);
