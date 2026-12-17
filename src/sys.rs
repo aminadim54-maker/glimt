@@ -86,20 +86,23 @@ impl Drop for Graphics {
     }
 }
 
-/// What the clock says in four other places.
-pub fn world() -> [(&'static str, SYSTEMTIME); 4] {
-    const PLACES: [(&str, &str); 4] = [("Los Angeles", "Pacific Standard Time"), ("New York", "Eastern Standard Time"), ("London", "GMT Standard Time"), ("Tokyo", "Tokyo Standard Time")];
-    static ZONES: OnceLock<[Option<DYNAMIC_TIME_ZONE_INFORMATION>; 4]> = OnceLock::new();
+/// The cities that the world clock can show, with the name of their time in Windows.
+pub const CITIES: [(&str, &str); 16] = [("Los Angeles", "Pacific Standard Time"), ("New York", "Eastern Standard Time"), ("London", "GMT Standard Time"), ("Tokyo", "Tokyo Standard Time"), ("Stockholm", "W. Europe Standard Time"), ("Paris", "Romance Standard Time"), ("Chicago", "Central Standard Time"), ("São Paulo", "E. South America Standard Time"), ("Istanbul", "Turkey Standard Time"), ("Dubai", "Arabian Standard Time"), ("Mumbai", "India Standard Time"), ("Bangkok", "SE Asia Standard Time"), ("Seoul", "Korea Standard Time"), ("Sydney", "AUS Eastern Standard Time"), ("Honolulu", "Hawaiian Standard Time"), ("Johannesburg", "South Africa Standard Time")];
+
+/// What the clock says in four places of `CITIES`.
+pub fn world(cities: [usize; 4]) -> [(&'static str, SYSTEMTIME); 4] {
+    static ZONES: OnceLock<Vec<Option<DYNAMIC_TIME_ZONE_INFORMATION>>> = OnceLock::new();
     let zones = ZONES.get_or_init(|| {
         let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
         let all: Vec<_> = (0..1000).map_while(|i| (unsafe { EnumDynamicTimeZoneInformation(i, &mut zone) } == 0).then_some(zone)).collect();
-        PLACES.map(|(_, name)| all.iter().find(|z| String::from_utf16_lossy(&z.TimeZoneKeyName).split('\0').next() == Some(name)).copied()) // after the name there can be a piece of a longer one
+        CITIES.iter().map(|(_, name)| all.iter().find(|z| String::from_utf16_lossy(&z.TimeZoneKeyName).split('\0').next() == Some(name)).copied()).collect() // after the name there can be a piece of a longer one
     });
     let now = unsafe { GetSystemTime() };
-    std::array::from_fn(|i| {
+    cities.map(|city| {
+        let city = city % CITIES.len();
         let mut there = now;
-        _ = zones[i].map(|zone| unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&zone), &now, &mut there) });
-        (PLACES[i].0, there)
+        _ = zones[city].map(|zone| unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&zone), &now, &mut there) });
+        (CITIES[city].0, there)
     })
 }
 
@@ -335,15 +338,24 @@ pub fn press_key(key: VIRTUAL_KEY) {
 }
 
 #[cfg(test)]
+fn zones_found(city: usize) -> bool {
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    (0..1000).map_while(|i| (unsafe { EnumDynamicTimeZoneInformation(i, &mut zone) } == 0).then_some(zone)).any(|z| String::from_utf16_lossy(&z.TimeZoneKeyName).split('\0').next() == Some(CITIES[city].1))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_clocks_of_the_world_are_not_the_same() {
-        let minutes = world().map(|(_, t)| t.wDay as i32 * 1440 + t.wHour as i32 * 60 + t.wMinute as i32);
+        let minutes = world([0, 1, 2, 3]).map(|(_, t)| t.wDay as i32 * 1440 + t.wHour as i32 * 60 + t.wMinute as i32);
         let now = unsafe { GetSystemTime() };
         assert_eq!((now.wHour as i32 * 60 + now.wMinute as i32 + 540 - minutes[3]).rem_euclid(1440) / 2, 0, "Tokyo is always nine hours ahead");
         assert!((120..=240).contains(&(minutes[1] - minutes[0]).rem_euclid(1440)) && (minutes[2] - minutes[1]).rem_euclid(1440) >= 240);
+        let stockholm = world([4, 4, 9, 15]).map(|(_, t)| t.wHour as i32 * 60 + t.wMinute as i32);
+        assert_eq!((stockholm[2] - stockholm[0]).rem_euclid(1440) / 60, 3, "Dubai is three hours ahead of Stockholm in winter");
+        assert!(world([99, 0, 0, 0])[0].0 == CITIES[99 % 16].0 && CITIES.iter().enumerate().all(|(i, _)| zones_found(i)));
         assert!(disks().iter().all(|(_, used, _)| (0.0..=1.0).contains(used)) && !disks().is_empty());
     }
 

@@ -307,6 +307,10 @@ pub struct State {
     pub sound: bool,
     /// Icons with thickness and light.
     pub deep: bool,
+    /// The wheel over the dock or the island leaves the volume alone.
+    pub no_wheel: bool,
+    /// Places in `sys::CITIES` for the world clock.
+    pub cities: [usize; 4],
     /// Place in `lang::LANGUAGES`.
     pub language: usize,
     pub no_game_island: bool,
@@ -335,7 +339,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_sheet: false, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, clock: 1, dock_song: false, game_load: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], sort: 0, used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, cities: [0, 1, 2, 3], language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: false, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -391,6 +395,13 @@ impl State {
                 "tiles" => state.tiles = true,
                 "shelf" if state.shelf.len() < crate::shelf::MOST => state.shelf.push(rest.into()),
                 "deep" => state.deep = true,
+                "no_wheel" => state.no_wheel = true,
+                "cities" => {
+                    let found: Vec<usize> = rest.split(' ').filter_map(|n| n.parse().ok()).filter(|n| *n < crate::sys::CITIES.len()).collect();
+                    if let Ok(cities) = found.try_into() {
+                        state.cities = cities;
+                    }
+                }
                 "square" => state.square = true,
                 "no_game_island" => state.no_game_island = true,
                 "no_news" => state.no_news = true,
@@ -503,7 +514,7 @@ impl State {
         for name in &self.locked {
             text += &format!("locked {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_sheet, "no_sheet"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -520,6 +531,7 @@ impl State {
         for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change)] {
             text += &format!("{word} {value}\n");
         }
+        text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
         text += &format!("look {}\nplay {}\n", crate::look::LOOKS[self.look].name, self.play);
         text += &format!("language {}\n", crate::lang::LANGUAGES[self.language].0);
         for (id, values) in &self.before {
@@ -582,7 +594,7 @@ pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
 pub const PRESETS: usize = 9;
 
 /// How many clocks there are for the desktop.
-pub const CLOCKS: usize = 12;
+pub const CLOCKS: usize = 18;
 
 /// Minutes until the next wallpaper, for those who want it to change.
 pub const CHANGES: [u16; 3] = [10, 30, 60];

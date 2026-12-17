@@ -35,6 +35,7 @@ pub enum Kind {
     Year,
     Often,
     Frame,
+    Buddy,
     Search,
     Clean,
     Mixer,
@@ -47,7 +48,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 24] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 25] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
@@ -58,9 +59,9 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 13] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame];
+    pub const WIDGETS: [Kind; 14] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
-    pub const ASKED_FOR: [Kind; 7] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame];
+    pub const ASKED_FOR: [Kind; 8] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -79,6 +80,7 @@ impl Kind {
             Kind::Year => "Året",
             Kind::Often => "Mest använda",
             Kind::Frame => "Fotoram",
+            Kind::Buddy => "AI-kompis",
             Kind::Search => "Sök",
             Kind::Clean => "Rensa appar",
             Kind::Mixer => "Ljud",
@@ -200,6 +202,10 @@ pub enum Setting {
     Scroll(bool),
     /// A desktop that nobody has thought of.
     Surprise,
+    /// The volume follows the wheel over the dock and the island.
+    Wheel,
+    /// The next city at this place of the world clock.
+    City(usize),
     /// 0 for the earlier wallpaper, then the user's own pictures.
     Picture(usize),
     DropPicture(usize),
@@ -444,6 +450,8 @@ pub struct App {
     pub work_since: Option<Instant>,
     /// Shows for a moment that the work is done.
     pub work_done: Option<(&'static str, Instant)>,
+    /// Steps of the dance of `Kind::Buddy`, one every `DANCE_STEP`.
+    pub dance: u32,
     /// Moves the dots.
     pub beat: usize,
     /// Claude and Codex.
@@ -507,8 +515,8 @@ const DISKS: usize = 5;
 pub const LOADS: usize = 60;
 pub const OFTEN: usize = 8;
 /// Every clock on the desktop. The first is no clock at all.
-const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0)];
-const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär"];
+const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0)];
+const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad"];
 /// Room above the dock for the name of the program under the pointer.
 pub const DOCK_TOP: f32 = 38.0;
 pub const DOCK: f32 = 44.0;
@@ -595,9 +603,11 @@ const SMALL: f32 = 46.0;
 /// Room beside a standing dock for the name of what the pointer is at.
 pub const NAME: f32 = 220.0;
 const SETTING: f32 = 52.0;
+const BUDDY: (f32, f32) = (260.0, 250.0);
+pub const DANCE_STEP: u32 = 60;
 /// How many wallpapers there are beside and below each other in the settings.
-const PICTURES_WIDE: usize = 5;
-const PICTURE_ROWS: usize = 5;
+const PICTURES_WIDE: usize = 6;
+const PICTURE_ROWS: usize = 6;
 const LOOKS_WIDE: usize = 5;
 const LOOK_ROWS: usize = 9;
 pub const SPLASH: f32 = 150.0;
@@ -669,6 +679,7 @@ impl App {
             other_wallpaper: false,
             used: HWND::default(),
             work: Work::default(),
+            dance: 0,
             work_since: None,
             work_done: None,
             beat: 0,
@@ -948,6 +959,7 @@ impl App {
             Kind::Year => card(186.0),
             Kind::Often => card(142.0),
             Kind::Frame => (FRAME.0 + 2.0 * SIDE, TOP + FRAME.1 + SIDE),
+            Kind::Buddy => (BUDDY.0, BUDDY.1),
         }
     }
 
@@ -997,6 +1009,7 @@ impl App {
             Kind::Year => self.year(g),
             Kind::Often => self.often(g),
             Kind::Frame => self.frame(g),
+            Kind::Buddy => self.buddy(g),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
             Kind::Mixer => self.mixer_panel(g),
@@ -1672,7 +1685,7 @@ impl App {
             page::WALLPAPER => {
                 const ROW_OF: usize = PICTURES_WIDE;
                 let scene = SCENES.iter().position(|name| *name == state.wallpaper);
-                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[t("Levande"), t("Stilla"), t("Egna")], self.gallery, Setting::Gallery);
+                self.choice(g, &mut hits, Rect { left, top: r.top - 14.0, right: r.right - 42.0, bottom: r.top + 38.0 }, &[&format!("{} {}", t("Levande"), SCENES.len()), &format!("{} {}", t("Stilla"), self.stills.len()), t("Egna")], self.gallery, Setting::Gallery);
                 if self.gallery == 1 {
                     let note = if self.picture_note.is_empty() { t("Målas i din skärms storlek. Drar ingen ström") } else { &self.picture_note };
                     let area = row(t("Stilla bakgrund"), note);
@@ -1689,7 +1702,7 @@ impl App {
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
                 let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
                 self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
-                let (gap, high) = (8.0, 76.0);
+                let (gap, high) = (6.0, 54.0);
                 let wide = (r.right - left - (ROW_OF - 1) as f32 * gap) / ROW_OF as f32;
                 let place = |n: usize| rect(left + (n % ROW_OF) as f32 * (wide + gap), top.get() + 3.0 + (n / ROW_OF) as f32 * (high + gap), wide, high);
                 scroll(&mut hits, high + gap);
@@ -1741,6 +1754,8 @@ impl App {
                 hits.extend((0..=10).map(|i| (rect(track.left + i as f32 * step, track.top, step, 32.0), Action::Set(Setting::Volume(i)))));
                 let area = row(t("Ljud när du rör bakgrunden"), t("Klicka eller dra på skrivbordet, så svarar den"));
                 self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
+                let area = row(t("Volym med mushjulet"), t("Rulla över dockan eller ön"));
+                self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);
             }
             page::DOCK => {
                 let area = row(t("Dockans storlek"), "");
@@ -1827,8 +1842,8 @@ impl App {
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
             }
             page::CLOCK => {
-                let (gap, across) = (8.0, 3);
-                let (wide, high) = ((r.right - left - (across - 1) as f32 * gap) / across as f32, 108.0);
+                let (gap, across) = (8.0, 4);
+                let (wide, high) = ((r.right - left - (across - 1) as f32 * gap) / across as f32, 96.0);
                 for (i, (name, (clock_wide, clock_high))) in CLOCK_NAMES.iter().zip(CLOCK_SIZES).enumerate() {
                     let card = rect(left + (i % across) as f32 * (wide + gap), top.get() + (i / across) as f32 * (high + gap), wide, high);
                     g.fill(card, 12.0, Color { r: 0.05, g: 0.06, b: 0.10, a: 0.45 });
@@ -1853,6 +1868,11 @@ impl App {
                     g.text(t(kind.name()), rect(area.left, area.top, wide - 90.0, SETTING), 14.0, 500, Align::Left, white(0.97));
                     self.switch(g, &mut hits, area, on(kind), Setting::Part(kind));
                     top.set(plate.bottom + GAP);
+                }
+                let area = row(t("Städer i världsklockan"), t("Klicka för nästa stad"));
+                for (i, city) in state.cities.iter().enumerate() {
+                    let place = rect(area.right - (4 - i) as f32 * 104.0, area.top + 10.0, 98.0, 32.0);
+                    self.button(g, Kind::Settings, &mut hits, place, sys::CITIES[city % sys::CITIES.len()].0, false, Some(Action::Set(Setting::City(i))));
                 }
                 let area = row(t("Pausa Ljusspåret"), t("Det visar vilka program du använt idag"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Rensa…"), false, Some(Action::Set(Setting::ClearTrail)));
@@ -2561,6 +2581,75 @@ impl App {
                 }
                 line(&format!("{day} {}", n.wDay), 178.0, 14.0, 600, 0.15, small);
             }
+            13 => {
+                line(&time, -40.0, 190.0, 100, 0.0, small);
+                line(&format!("{day} {date}"), 212.0, 15.0, 600, 0.3, large);
+            }
+            14 => {
+                // Seven bars for every digit, as on an old radio clock. The dark ones can be seen too.
+                const SEGMENTS: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
+                let (w, h, thick) = (62.0, 116.0, 11.0);
+                let digits: Vec<u32> = time.chars().filter_map(|c| c.to_digit(10)).collect();
+                for (i, digit) in digits.iter().enumerate() {
+                    let left = wide / 2.0 - 2.0 * w - 34.0 + i as f32 * (w + 14.0) + if i > 1 { 40.0 } else { 0.0 };
+                    let bars = [rect(left + thick, 10.0, w - 2.0 * thick, thick), rect(left + w - thick, 10.0 + thick, thick, h / 2.0 - 1.5 * thick), rect(left + w - thick, 10.0 + h / 2.0 + thick / 2.0, thick, h / 2.0 - 1.5 * thick),
+                        rect(left + thick, 10.0 + h - thick, w - 2.0 * thick, thick), rect(left, 10.0 + h / 2.0 + thick / 2.0, thick, h / 2.0 - 1.5 * thick), rect(left, 10.0 + thick, thick, h / 2.0 - 1.5 * thick), rect(left + thick, 10.0 + h / 2.0 - thick / 2.0, w - 2.0 * thick, thick)];
+                    for (bit, bar) in bars.into_iter().enumerate() {
+                        g.fill(bar, thick / 2.0, if SEGMENTS[*digit as usize] >> bit & 1 == 1 { tone(g.light, 1.0) } else { shade(0.30) });
+                    }
+                }
+                circle(wide / 2.0, 48.0, 6.0, mix(0.4));
+                circle(wide / 2.0, 92.0, 6.0, mix(0.4));
+                line(&format!("{day} {date}"), 150.0, 15.0, 600, 0.2, small);
+            }
+            15 => {
+                let pill = rect(10.0, 14.0, wide - 20.0, 68.0);
+                g.fill(Rect { top: pill.top + 3.0, bottom: pill.bottom + 3.0, ..pill }, 34.0, shade(0.25));
+                g.fill(pill, 34.0, shade(0.62));
+                g.outline(pill, 34.0, white(0.22), 1.5);
+                circle(pill.left + 34.0, 48.0, 10.0, tone(g.light, 1.0));
+                g.text(&time, rect(pill.left + 56.0, pill.top, 150.0, 68.0), 38.0, 600, Align::Left, white(0.98));
+                g.text(&format!("{day}
+{date}"), rect(pill.right - 170.0, pill.top, 146.0, 68.0), 13.5, 600, Align::Right, white(0.8));
+            }
+            16 => {
+                // Only the edge of the digits has the colour.
+                let around: Vec<_> = (0..16).map(|i| {
+                    let (sin, cos) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                    (2.5 * cos, 2.5 * sin, tone(g.light, 1.0))
+                }).chain([(0.0, 0.0, shade(0.92))]).collect();
+                _ = g.centred(&time, rect(14.0, -18.0, wide - 28.0, 190.0), 128.0, 800, 0.02, &around);
+                line(&format!("{day} {date}"), 152.0, 16.0, 600, 0.25, large);
+            }
+            17 => {
+                // No face, only twelve dots and the hands.
+                let (x, y) = (wide / 2.0, 118.0);
+                for hour in 0..12 {
+                    let (sin, cos) = (hour as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+                    circle(x + 100.0 * sin, y - 100.0 * cos + 2.0, if hour % 3 == 0 { 7.0 } else { 4.5 }, shade(0.3));
+                    circle(x + 100.0 * sin, y - 100.0 * cos, if hour % 3 == 0 { 6.0 } else { 3.5 }, if hour % 3 == 0 { tone(g.light, 1.0) } else { white(0.8) });
+                }
+                let hand = |turn: f32, long: f32, thick: f32, color: Color| g.tilted(turn * 360.0, x, y, || {
+                    g.fill(rect(x - thick / 2.0 + 1.0, y - long + 2.0, thick, long + thick / 2.0), thick / 2.0, shade(0.3));
+                    g.fill(rect(x - thick / 2.0, y - long, thick, long + thick / 2.0), thick / 2.0, color);
+                });
+                hand((n.wHour as f32 % 12.0 + n.wMinute as f32 / 60.0) / 12.0, 52.0, 9.0, white(0.97));
+                hand(n.wMinute as f32 / 60.0, 80.0, 6.0, tone(g.light, 1.0));
+                circle(x, y, 6.0, white(1.0));
+                line(&format!("{day} {}", n.wDay), 236.0, 14.0, 600, 0.15, small);
+            }
+            18 => {
+                // A leaf of a calendar on the wall.
+                let leaf = rect(wide / 2.0 - 90.0, 10.0, 180.0, 186.0);
+                g.fill(Rect { top: leaf.top + 4.0, bottom: leaf.bottom + 4.0, ..leaf }, 18.0, shade(0.25));
+                g.fill(leaf, 18.0, white(0.96));
+                g.fill(Rect { bottom: leaf.top + 44.0, ..leaf }, 18.0, tone(g.light, 1.0));
+                g.fill(rect(leaf.left, leaf.top + 26.0, 180.0, 18.0), 0.0, tone(g.light, 1.0));
+                g.text(&t(MONTHS[(n.wMonth as usize + 11) % 12]).to_uppercase(), rect(leaf.left, leaf.top, 180.0, 44.0), 15.0, 700, Align::Center, INK);
+                g.text(&n.wDay.to_string(), rect(leaf.left, leaf.top + 40.0, 180.0, 104.0), 80.0, 700, Align::Center, shade(0.92));
+                g.text(day, rect(leaf.left, leaf.top + 140.0, 180.0, 30.0), 14.0, 600, Align::Center, shade(0.6));
+                line(&time, 204.0, 22.0, 600, 0.1, small);
+            }
             _ => {
                 line(&day.replace('A', "Λ"), 0.0, 62.0, 400, 0.30, large);
                 line(&format!("{date}, {}", n.wYear), 92.0, 15.0, 600, 0.25, small);
@@ -2692,7 +2781,7 @@ impl App {
     fn world(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::World);
         self.heading(g, r, t("Världsklocka"));
-        for (i, (place, time)) in sys::world().into_iter().enumerate() {
+        for (i, (place, time)) in sys::world(self.state.cities).into_iter().enumerate() {
             let y = r.top + 24.0 + i as f32 * 33.0;
             let day = match (time.wDayOfWeek + 7 - self.now.wDayOfWeek) % 7 {
                 0 => t("Idag"),
@@ -2704,6 +2793,80 @@ impl App {
             // The sun or the moon there.
             g.symbol(if (6..19).contains(&time.wHour) { "\u{E706}" } else { "\u{E708}" }, rect(r.right - 70.0, y + 2.0, 16.0, 26.0), 10.0, tone(g.light, 0.9));
             g.text(&format!("{:02}:{:02}", time.wHour, time.wMinute), rect(r.right - 60.0, y + 2.0, 60.0, 26.0), 16.0, 600, Align::Right, white(1.0));
+        }
+        vec![]
+    }
+
+    /// A plush friend of Glimt's own that dances while an AI works and sleeps otherwise, with what it does above.
+    fn buddy(&self, g: &Gfx) -> Hits {
+        use std::f32::consts::TAU;
+        let (wide, high) = BUDDY;
+        g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
+        let working = self.working();
+        let busy = working.is_some_and(|w| w.1);
+        let say = match working {
+            Some((name, true)) => fill(t(if self.work.doing.is_empty() { crate::ai::THINKING } else { self.work.doing }), name),
+            Some((name, false)) => fill(t("{} är klar"), name),
+            None => t("Ingen AI arbetar").to_string(),
+        };
+        let shade = |alpha: f32| Color { r: 0.03, g: 0.035, b: 0.06, a: alpha };
+        // The bubble.
+        let bubble = rect(14.0, 6.0, wide - 28.0, 40.0);
+        g.fill(Rect { top: bubble.top + 3.0, bottom: bubble.bottom + 3.0, ..bubble }, 14.0, shade(0.18));
+        g.fill(bubble, 14.0, white(0.94));
+        g.tilted(45.0, wide / 2.0, bubble.bottom, || g.fill(rect(wide / 2.0 - 7.0, bubble.bottom - 7.0, 14.0, 14.0), 3.0, white(0.94)));
+        g.text(&say, bubble, 13.0, 600, Align::Center, shade(0.92));
+        // Each beat of the song is a bounce, and every other one leans the other way.
+        let beat = self.dance as f32 * DANCE_STEP as f32 / 1000.0 * 2.2;
+        let (bounce, lean, arms) = if busy { ((beat * TAU / 2.0).sin().abs() * 16.0, (beat * TAU / 4.0).sin() * 9.0, (beat * TAU / 2.0).sin()) } else { (0.0, 0.0, -1.0) };
+        let colour = match working {
+            Some(("Codex", _)) => Color { r: 0.36, g: 0.72, b: 0.66, a: 1.0 },
+            Some(_) => Color { r: 0.87, g: 0.52, b: 0.40, a: 1.0 },
+            None => Color { r: 0.62, g: 0.60, b: 0.72, a: 1.0 },
+        };
+        let darker = Color { r: colour.r * 0.72, g: colour.g * 0.72, b: colour.b * 0.72, a: 1.0 };
+        let (x, floor) = (wide / 2.0, high - 18.0);
+        let round = |x: f32, y: f32, rx: f32, ry: f32, color: Color| g.fill(rect(x - rx, y - ry, 2.0 * rx, 2.0 * ry), rx.min(ry), color);
+        round(x, floor, 58.0 - bounce * 1.2, 9.0, shade(0.22)); // the shadow shrinks in the air
+        let y = floor - 78.0 - bounce;
+        g.tilted(lean, x, floor - bounce, || {
+            // Feet, arms, ears, then the body over them.
+            for side in [-1.0, 1.0] {
+                round(x + side * 30.0, y + 70.0, 17.0, 11.0, darker);
+                g.tilted(side * (40.0 + 50.0 * arms), x + side * 52.0, y + 14.0, || round(x + side * 60.0, y + 14.0, 19.0, 11.0, darker));
+                round(x + side * 34.0, y - 58.0, 15.0, 15.0, darker);
+                round(x + side * 34.0, y - 58.0, 8.0, 8.0, Color { r: 1.0, g: 0.80, b: 0.80, a: 0.8 });
+            }
+            g.fill(rect(x - 58.0, y - 66.0, 116.0, 142.0), 54.0, colour);
+            g.fill(rect(x - 38.0, y - 58.0, 50.0, 28.0), 14.0, white(0.22)); // the sheen of the fur
+            g.fill(rect(x - 30.0, y + 18.0, 60.0, 42.0), 21.0, white(0.25)); // the belly
+            // The face.
+            for side in [-1.0, 1.0] {
+                if busy || working.is_some() {
+                    round(x + side * 20.0, y - 14.0, 9.0, 11.0, shade(0.95));
+                    round(x + side * 20.0 - 3.0, y - 18.0, 3.2, 3.2, white(1.0));
+                } else {
+                    g.fill(rect(x + side * 20.0 - 9.0, y - 13.0, 18.0, 3.5), 1.75, shade(0.85));
+                }
+                round(x + side * 36.0, y + 2.0, 9.0, 5.5, Color { r: 1.0, g: 0.45, b: 0.50, a: 0.45 });
+            }
+            if busy {
+                round(x, y + 6.0, 8.0, 6.0 + 3.0 * arms.abs(), shade(0.85));
+            } else {
+                g.fill(rect(x - 6.0, y + 5.0, 12.0, 3.0), 1.5, shade(0.8));
+            }
+        });
+        if !busy && working.is_none() {
+            for (i, size) in [11.0_f32, 14.0, 17.0].iter().enumerate() {
+                g.text("z", rect(x + 50.0 + i as f32 * 12.0, y - 52.0 - i as f32 * 16.0, 24.0, 24.0), *size, 700, Align::Center, white(0.85));
+            }
+        } else if busy {
+            // Notes that float up.
+            for i in 0..2 {
+                let rise = (beat * 0.5 + i as f32 * 0.5).fract();
+                let note = rect(if i == 0 { x - 92.0 } else { x + 70.0 }, y - 10.0 - rise * 60.0, 24.0, 24.0);
+                g.text(if i == 0 { "\u{266A}" } else { "\u{266B}" }, note, 18.0, 600, Align::Center, white(0.9 * (1.0 - rise)));
+            }
         }
         vec![]
     }
@@ -2980,7 +3143,8 @@ mod tests {
             (first + last + 1) as f32 / 2.0
         };
         let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)],
-            &[(0, 216), (224, 250)], &[(0, 250)], &[(0, 165), (174, 206)], &[(0, 50)], &[(10, 145), (150, 182)], &[(4, 36), (86, 115)], &[(0, 168), (176, 204)]];
+            &[(0, 216), (224, 250)], &[(0, 250)], &[(0, 165), (174, 206)], &[(0, 50)], &[(10, 145), (150, 182)], &[(4, 36), (86, 115)], &[(0, 168), (176, 204)],
+            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)]];
         let mut app = App::new(State::new(), SYSTEMTIME::default());
         for day in 0..84 {
             app.now = SYSTEMTIME { wYear: 2026, wMonth: 1 + day % 12, wDay: 1 + day % 31, wDayOfWeek: day % 7, wHour: day % 24, wMinute: day * 7 % 60, ..Default::default() };
@@ -3087,11 +3251,11 @@ mod tests {
         (app.own_ready, app.naming) = (false, None);
         // More of the user's own pictures than there is room for, one that cannot be read, and then none at all.
         (app.tab, app.gallery, app.row, app.picture_now, app.picture_before) = (page::WALLPAPER, 2, 0, Some(1), Some(app.scenes.get(3).cloned()));
-        app.pictures = (0..28).map(|i| (format!("Semester {i}"), app.scenes.get((i * 5) % 23).cloned())).collect();
+        app.pictures = (0..40).map(|i| (format!("Semester {i}"), app.scenes.get((i * 5) % 23).cloned())).collect();
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-egna.png");
-        assert!(hits.contains(&Action::Set(Setting::Picture(0))) && hits.contains(&Action::Set(Setting::DropPicture(0))) && !hits.contains(&Action::Set(Setting::Picture(28))));
+        assert!(hits.contains(&Action::Set(Setting::Picture(0))) && hits.contains(&Action::Set(Setting::DropPicture(0))) && !hits.contains(&Action::Set(Setting::Picture(40))));
         assert!(app.scroll_page(9) && !app.scroll_page(1));
-        assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-egna-sist.png").contains(&Action::Set(Setting::Picture(28))));
+        assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-egna-sist.png").contains(&Action::Set(Setting::Picture(40))));
         (app.pictures, app.picture_before) = (vec![], None);
         assert!(app.scroll_page(0));
         draw(&app, &g, Kind::Settings, "glimt-installningar-egna-tomt.png");
@@ -3100,13 +3264,13 @@ mod tests {
         app.stills = (0..wallpaper::stills().len() as u32).map(|i| g.bitmap(&sheet.part(i % 8 * 240, i / 8 * 135, 240, 135)).unwrap()).collect();
         (app.gallery, app.still_now, app.row) = (1, Some(3), 1);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-stilla.png");
-        assert!([Setting::StillPicture(5), Setting::Scroll(false), Setting::Scroll(true), Setting::Change(2)].iter().all(|s| hits.contains(&Action::Set(*s))) && !hits.contains(&Action::Set(Setting::StillPicture(4))));
+        assert!([Setting::StillPicture(6), Setting::Scroll(false), Setting::Scroll(true), Setting::Change(2)].iter().all(|s| hits.contains(&Action::Set(*s))) && !hits.contains(&Action::Set(Setting::StillPicture(5))));
         assert!(App::still_named(":4-0").is_some() && App::still_named("4-0").is_none() && App::still_named(":99-0").is_none());
         let worn = app.worn();
         assert_eq!(State::from_worn(&worn).1.and_then(App::still_named), Some(3), "a saved desktop remembers its still");
         for (tab, last, file) in [(page::WALLPAPER, Setting::Wallpaper(SCENES.len()), "glimt-installningar-levande-sist.png"), (page::LOOK, Setting::Look(LOOKS.len() - 1), "glimt-installningar-stil-sist.png")] {
             (app.tab, app.gallery, app.still_now, app.row) = (tab, 0, None, 0);
-            assert!(app.scroll_page(99));
+            assert_eq!(app.scroll_page(99), tab == page::LOOK, "every live wallpaper fits at once");
             assert!(draw(&app, &g, Kind::Settings, file).contains(&Action::Set(last)));
         }
         app.row = 0;
@@ -3176,7 +3340,14 @@ mod tests {
         draw(&app, &g, Kind::Splash, "glimt-oppnar.png");
 
         app.set_windows(&g, 1.0, &[(HWND(7 as _), r"C:\Windows\explorer.exe".into())], HWND(7 as _));
-        app.work = Work { claude: 1, codex: 0 };
+        app.work = Work { claude: 1, codex: 0, doing: "{} skriver kod" };
+        for (step, file) in [(0, "glimt-kompis-0.png"), (5, "glimt-kompis-5.png"), (11, "glimt-kompis-11.png")] {
+            app.dance = step;
+            draw(&app, &g, Kind::Buddy, file);
+        }
+        app.work = Work { claude: 0, codex: 2, doing: "{} kör kommandon" };
+        draw(&app, &g, Kind::Buddy, "glimt-kompis-codex.png");
+        app.work = Work { claude: 1, codex: 0, doing: "{} skriver kod" };
         for (open, file) in [(0.0, "glimt-o.png"), (1.0, "glimt-o-oppen.png")] {
             (app.open, app.pill, app.beat) = (open, app.closed_pill(), 2);
             draw(&app, &g, Kind::Island, file);

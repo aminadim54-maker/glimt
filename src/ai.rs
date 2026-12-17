@@ -1,4 +1,4 @@
-//! Tells whether Claude Code or Codex is working, from the kind of the last entry in their own logs. What was said is never kept or shown.
+//! Tells whether Claude Code or Codex is working, and with what kind of tool, from the kind of the last entry in their own logs. What was said is never kept or shown.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -19,7 +19,13 @@ const FORGOTTEN: Duration = Duration::from_secs(300);
 pub struct Work {
     pub claude: usize,
     pub codex: usize,
+    /// What the one that is shown does, as a text of `DOING` with {} for its name.
+    pub doing: &'static str,
 }
+
+/// From the name of a tool to what it does. The first that the name starts with counts.
+const DOING: [(&str, &str); 14] = [("Read", "{} läser filer"), ("Grep", "{} letar i filer"), ("Glob", "{} letar i filer"), ("Edit", "{} skriver kod"), ("MultiEdit", "{} skriver kod"), ("Write", "{} skriver kod"), ("apply_patch", "{} skriver kod"), ("NotebookEdit", "{} skriver kod"), ("Bash", "{} kör kommandon"), ("PowerShell", "{} kör kommandon"), ("shell", "{} kör kommandon"), ("Web", "{} söker på nätet"), ("Agent", "{} tar hjälp av fler"), ("Task", "{} tar hjälp av fler")];
+pub const THINKING: &str = "{} tänker";
 
 pub type Shared = Arc<Mutex<Work>>;
 
@@ -32,8 +38,10 @@ pub fn start(window: HWND, message: u32, wanted: Arc<AtomicBool>) -> Shared {
     std::thread::spawn(move || {
         let mut known = HashMap::new();
         loop {
-            let count = |folder: PathBuf, depth, known: &mut HashMap<PathBuf, (SystemTime, Option<bool>)>| if wanted.load(Ordering::Relaxed) { working(&folder, depth, known) } else { 0 };
-            let work = Work { claude: count(home.join(r".claude\projects"), 1, &mut known), codex: count(home.join(r".codex\sessions"), 3, &mut known) };
+            let count = |folder: PathBuf, depth, known: &mut Known| if wanted.load(Ordering::Relaxed) { working(&folder, depth, known) } else { (0, THINKING) };
+            let (claude, doing) = count(home.join(r".claude\projects"), 1, &mut known);
+            let (codex, codex_doing) = count(home.join(r".codex\sessions"), 3, &mut known);
+            let work = Work { claude, codex, doing: if claude > 0 { doing } else { codex_doing } };
             if std::mem::replace(&mut *result.lock().unwrap(), work) != work {
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
             }
@@ -43,14 +51,21 @@ pub fn start(window: HWND, message: u32, wanted: Arc<AtomicBool>) -> Shared {
     shared
 }
 
-/// Number of logs, exactly `depth` folders down, whose owner is at work.
-fn working(folder: &Path, depth: u32, known: &mut HashMap<PathBuf, (SystemTime, Option<bool>)>) -> usize {
-    let mut count = 0;
+/// When each log changed last, whether its owner is at work, and with what.
+type Known = HashMap<PathBuf, (SystemTime, Option<bool>, &'static str)>;
+
+/// Number of logs, exactly `depth` folders down, whose owner is at work, and what the latest of them does.
+fn working(folder: &Path, depth: u32, known: &mut Known) -> (usize, &'static str) {
+    let (mut count, mut latest) = (0, (SystemTime::UNIX_EPOCH, THINKING));
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let Ok(about) = entry.metadata() else { continue };
         if depth > 0 {
             if about.is_dir() {
-                count += working(&entry.path(), depth - 1, known);
+                let (more, doing) = working(&entry.path(), depth - 1, known);
+                count += more;
+                if more > 0 && about.modified().is_ok_and(|changed| changed >= latest.0) {
+                    latest = (about.modified().unwrap_or(latest.0), doing);
+                }
             }
             continue;
         }
@@ -60,17 +75,34 @@ fn working(folder: &Path, depth: u32, known: &mut HashMap<PathBuf, (SystemTime, 
             known.remove(&path);
             continue;
         }
-        let busy = match known.get(&path) {
-            Some((time, busy)) if *time == changed => *busy,
+        let (busy, doing) = match known.get(&path) {
+            Some((time, busy, doing)) if *time == changed => (*busy, *doing),
             _ => {
-                let busy = tail(&path).ok().and_then(|text| busy(&text));
-                known.insert(path, (changed, busy));
-                busy
+                let text = tail(&path).unwrap_or_default();
+                let (busy, doing) = (busy(&text), doing(&text));
+                known.insert(path, (changed, busy, doing));
+                (busy, doing)
             }
         };
-        count += busy.unwrap_or(age < Duration::from_secs(10)) as usize; // one huge entry fills the tail
+        let busy = busy.unwrap_or(age < Duration::from_secs(10)); // one huge entry fills the tail
+        count += busy as usize;
+        if busy && changed >= latest.0 {
+            latest = (changed, doing);
+        }
     }
-    count
+    (count, latest.1)
+}
+
+/// The last tool that was asked for, by its name only. Its name comes right after where the call begins.
+fn doing(log: &str) -> &'static str {
+    log.lines().rev().filter(|line| !line.contains(r#""isSidechain":true"#)).take(40).find_map(|line| {
+        let call = [r#""type":"tool_use""#, r#""type":"function_call""#, r#""type":"custom_tool_call""#].iter().find_map(|mark| line.find(mark).map(|at| at + mark.len()));
+        let Some(at) = call else {
+            return (line.contains(r#""type":"assistant""#) || line.contains(r#""type":"task_started""#)).then_some(THINKING);
+        };
+        let name = line[at..].split(r#""name":""#).nth(1)?.split('"').next()?;
+        Some(DOING.iter().find(|(start, _)| name.starts_with(start)).map_or("{} använder verktyg", |(_, doing)| doing))
+    }).unwrap_or(THINKING)
 }
 
 fn tail(path: &Path) -> std::io::Result<String> {
@@ -116,6 +148,10 @@ mod tests {
         assert_eq!(log(&[end, r#"{"isSidechain":true,"type":"user"}"#]), Some(false), "helpers do not count");
         let (began, done) = (r#"{"type":"event_msg","payload":{"type":"task_started"}}"#, r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#);
         assert_eq!((log(&[done, began, r#"{"type":"response_item"}"#]), log(&[began, done])), (Some(true), Some(false)));
+        let bash = r#"{"isSidechain":false,"message":{"content":[{"type":"text","text":"run \"name\":\"Edit\""},{"type":"tool_use","id":"t1","name":"Bash","input":{"name":"Read"}}]},"type":"assistant"}"#;
+        let result = r#"{"isSidechain":false,"type":"user","message":{"content":[{"type":"tool_result","content":"\"type\":\"tool_use\",\"name\":\"Edit\""}]}}"#;
+        let patch = r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"x"}}"#;
+        assert_eq!([doing(&[bash, result].join("\n")), doing(tool), doing(patch), doing(""), doing(r#"{"type":"tool_use","name":"mcp__x__y"}"#)], ["{} kör kommandon", THINKING, "{} skriver kod", THINKING, "{} använder verktyg"]);
     }
 
     #[test]
@@ -129,7 +165,7 @@ mod tests {
         let old = std::fs::File::options().write(true).open(project.join("b.jsonl")).unwrap();
         old.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
         let mut known = HashMap::new();
-        assert_eq!((working(&folder, 1, &mut known), working(&folder, 1, &mut known), working(&folder.join("none"), 1, &mut known)), (1, 1, 0));
+        assert_eq!((working(&folder, 1, &mut known).0, working(&folder, 1, &mut known).0, working(&folder.join("none"), 1, &mut known).0), (1, 1, 0));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

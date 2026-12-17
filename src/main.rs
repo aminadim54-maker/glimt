@@ -59,6 +59,7 @@ const TUCK: usize = 2;
 const BEAT: usize = 3;
 const BAR: usize = 4;
 const CARET: usize = 5;
+const DANCE: usize = 6;
 const KEYBOARD: i32 = 1;
 const SEARCH: i32 = 2;
 const START: i32 = 3;
@@ -208,6 +209,7 @@ struct Glimt {
     work: ai::Shared,
     work_wanted: Arc<AtomicBool>,
     beating: bool,
+    dancing: bool,
     trust: trust::Shared,
     /// The program that waits for a check before it goes into the dock.
     pinning: Option<String>,
@@ -288,8 +290,25 @@ thread_local! {
 }
 
 /// None while Glimt is already busy with another message.
+#[track_caller]
 fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
-    GLIMT.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(run))
+    let (began, line) = (Instant::now(), std::panic::Location::caller().line());
+    let result = GLIMT.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(run));
+    slow(line, began.elapsed());
+    result
+}
+
+/// Every moment the dock could not answer, by the line in this file that asked, so that a lag can be found afterwards.
+fn slow(line: u32, took: Duration) {
+    const MOST: u64 = 64 * 1024;
+    if cfg!(test) || took < Duration::from_millis(40) {
+        return;
+    }
+    let file = data_folder().join("slow.txt");
+    if std::fs::metadata(&file).map_or(true, |m| m.len() < MOST) {
+        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {line} {}\n", took.as_millis()).as_bytes()));
+    }
 }
 
 fn end(mut process: std::process::Child) {
@@ -561,6 +580,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             work,
             work_wanted,
             beating: false,
+            dancing: false,
             trust: Default::default(),
             pinning: None,
             blocked: HashSet::new(),
@@ -632,6 +652,12 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == SECOND => with(|g| g.second()),
         WM_TIMER if wparam.0 == BEAT => with(|g| g.beat()),
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
+        WM_TIMER if wparam.0 == DANCE => with(|g| {
+            g.app.dance = g.app.dance.wrapping_add(1);
+            g.stale(Kind::Buddy);
+            g.draw();
+            After::Nothing
+        }),
         WM_TIMER if wparam.0 == BAR => with(|g| {
             g.reflect();
             After::Nothing
@@ -1539,6 +1565,15 @@ impl Glimt {
     // ---------- time ----------
 
     fn second(&mut self) -> After {
+        self.update_dance(); // the friend may have been shown, hidden or covered
+        // Windows changes the wallpaper a moment after it has been asked to, so the still that is marked can be an old one.
+        if self.surface(Kind::Settings).visible && self.app.tab == view::page::WALLPAPER && self.app.gallery == 1 {
+            let now = pictures::still_now(&self.folder);
+            if now != self.app.still_now {
+                self.app.still_now = now;
+                self.stale(Kind::Settings);
+            }
+        }
         let before = std::mem::replace(&mut self.app.now, sys::now());
         let now = self.app.now;
         if self.lock_at.take_if(|at| *at <= Instant::now()).is_some() && let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper) {
@@ -2104,7 +2139,7 @@ impl Glimt {
         self.wheel += turn;
         let rows = self.wheel / NOTCH;
         self.wheel %= NOTCH;
-        if rows != 0 && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
+        if rows != 0 && !self.app.state.no_wheel && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
             self.turn_volume(rows);
             return After::Nothing;
         }
@@ -2304,7 +2339,9 @@ impl Glimt {
         }
         self.load_work_icons();
         self.stale(Kind::Island);
+        self.stale(Kind::Buddy);
         self.update_beat();
+        self.update_dance();
         self.start_moving();
         self.draw();
         After::Nothing
@@ -2322,6 +2359,16 @@ impl Glimt {
     }
 
     /// The dots only move while somebody works and the island is on screen.
+    /// The friend dances only while it can be seen and someone works.
+    fn update_dance(&mut self) {
+        let wanted = self.app.working().is_some_and(|w| w.1) && self.animated() && self.surface(Kind::Buddy).visible;
+        if wanted != self.dancing {
+            self.dancing = wanted;
+            let window = Some(self.surfaces[0].window);
+            unsafe { if wanted { SetTimer(window, DANCE, view::DANCE_STEP, None); } else { _ = KillTimer(window, DANCE); } }
+        }
+    }
+
     fn update_beat(&mut self) {
         let wanted = self.app.working().is_some_and(|w| w.1) && self.animated() && self.surface(Kind::Island).shown;
         if wanted != self.beating {
@@ -2558,6 +2605,8 @@ impl Glimt {
                 state.volume = volume;
                 self.tell_wallpaper();
             }
+            Setting::Wheel => state.no_wheel ^= true,
+            Setting::City(i) => state.cities[i % 4] = (state.cities[i % 4] + 1) % sys::CITIES.len(),
             Setting::Effects => {
                 state.no_effects ^= true;
                 self.tell_wallpaper();
@@ -3764,6 +3813,14 @@ mod tests {
         g.set(Setting::Change(0));
         g.app.pointer = Some((Kind::Island, 100.0, 10.0));
         (0..40).for_each(|i| _ = g.wheel_turned(if i < 20 { 240 } else { -360 }));
+        g.app.status.volume = None;
+        g.set(Setting::Wheel);
+        g.wheel_turned(240);
+        assert!(g.app.status.volume.is_none(), "the wheel was switched off");
+        g.set(Setting::Wheel);
+        (0..40).for_each(|_| _ = g.set(Setting::City(1)));
+        assert_eq!(g.app.state.cities, [0, 9, 2, 3]);
+        assert!(logic::State::parse(&g.app.state.to_text()).cities == [0, 9, 2, 3] && !logic::State::parse(&g.app.state.to_text()).no_wheel);
         g.app.pointer = None;
         g.close(Kind::Settings);
         g.forget(Kind::Settings);
