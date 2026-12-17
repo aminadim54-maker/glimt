@@ -189,21 +189,25 @@ pub fn quit(windows: Vec<HWND>) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let all = processes();
-        for id in ids.iter().copied().collect::<std::collections::BTreeSet<_>>() {
-            let Some((_, name)) = all.iter().find(|p| p.0 .0 == id).map(|p| (p.0, p.1.clone())) else { continue };
-            let still = windows.iter().any(|w| unsafe { IsWindow(Some(HWND(*w as _))).as_bool() && IsWindowVisible(HWND(*w as _)).as_bool() });
-            if still || KEPT.contains(&name.to_lowercase().as_str()) || shows_window(id) {
-                continue;
-            }
-            for (child, _) in family(&all, id) {
+        let still = windows.iter().any(|w| unsafe { IsWindow(Some(HWND(*w as _))).as_bool() && IsWindowVisible(HWND(*w as _)).as_bool() });
+        // A program that asked about unsaved work is left alone.
+        if still {
+            return;
+        }
+        let tops: std::collections::BTreeSet<u32> = ids.iter().map(|id| top(&all, *id)).collect();
+        for id in tops {
+            for (child, _) in family(&all, id, &shows_window) {
                 end(child);
             }
         }
     });
 }
 
-/// Id, parent and name of every process.
-fn processes() -> Vec<((u32, u32), String)> {
+/// Id and parent, name and when it started, of every process.
+type Process = ((u32, u32), String, u64);
+
+/// Id, parent, name and start of every process.
+fn processes() -> Vec<Process> {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     let mut all = vec![];
     unsafe {
@@ -212,7 +216,15 @@ fn processes() -> Vec<((u32, u32), String)> {
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
             let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
-            all.push(((entry.th32ProcessID, entry.th32ParentProcessID), String::from_utf16_lossy(&entry.szExeFile[..length])));
+            let mut start = 0;
+            if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID) {
+                let mut times = [FILETIME::default(); 4];
+                if windows::Win32::System::Threading::GetProcessTimes(process, &mut times[0], &mut times[1], &mut times[2], &mut times[3]).is_ok() {
+                    start = (times[0].dwHighDateTime as u64) << 32 | times[0].dwLowDateTime as u64;
+                }
+                _ = CloseHandle(process);
+            }
+            all.push(((entry.th32ProcessID, entry.th32ParentProcessID), String::from_utf16_lossy(&entry.szExeFile[..length]), start));
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         _ = CloseHandle(snapshot);
@@ -220,15 +232,33 @@ fn processes() -> Vec<((u32, u32), String)> {
     all
 }
 
-/// The process and all that it has started, children first.
-fn family(all: &[((u32, u32), String)], root: u32) -> Vec<(u32, String)> {
-    let mut found = vec![];
-    for ((id, parent), name) in all {
-        if *parent == root && *id != root && !KEPT.contains(&name.to_lowercase().as_str()) {
-            found.extend(family(all, *id));
+/// Whether `child` was started by `parent`: Windows gives a dead parent's id to new processes.
+fn started_by(child: &Process, parent: &Process) -> bool {
+    child.0 .1 == parent.0 .0 && child.0 .0 != parent.0 .0 && (child.2 == 0 || parent.2 == 0 || child.2 >= parent.2)
+}
+
+/// The program that a helper belongs to: Steam for steamwebhelper, Chrome for the other chrome. A game that Steam started is its own.
+fn top(all: &[Process], id: u32) -> u32 {
+    let stem = |p: &Process| p.1.to_lowercase().trim_end_matches(".exe").to_string();
+    let mut at = id;
+    for _ in 0..16 {
+        let Some(me) = all.iter().find(|p| p.0 .0 == at) else { break };
+        match all.iter().find(|p| started_by(me, p) && !KEPT.contains(&p.1.to_lowercase().as_str()) && stem(me).starts_with(&stem(p))) {
+            Some(parent) => at = parent.0 .0,
+            None => break,
         }
     }
-    found.extend(all.iter().find(|p| p.0 .0 == root).map(|p| (root, p.1.clone())));
+    at
+}
+
+/// The process and all that it has started, children first. What still shows a window, such as a game that a launcher started, is spared with all it started.
+fn family(all: &[Process], root: u32, shows: &dyn Fn(u32) -> bool) -> Vec<(u32, String)> {
+    let Some(me) = all.iter().find(|p| p.0 .0 == root) else { return vec![] };
+    if KEPT.contains(&me.1.to_lowercase().as_str()) || shows(root) {
+        return vec![];
+    }
+    let mut found: Vec<_> = all.iter().filter(|p| started_by(p, me)).flat_map(|p| family(all, p.0 .0, shows)).collect();
+    found.push((root, me.1.clone()));
     found
 }
 
@@ -722,10 +752,14 @@ mod tests {
 
     #[test]
     fn a_program_ends_with_all_that_it_started_but_never_windows_itself() {
-        let all = [((1, 0), "explorer.exe"), ((10, 1), "steam.exe"), ((11, 10), "steamwebhelper.exe"), ((12, 11), "steamwebhelper.exe"), ((13, 10), "explorer.exe"), ((20, 1), "other.exe")].map(|(ids, name)| (ids, name.to_string()));
-        let ids: Vec<u32> = family(&all, 10).iter().map(|p| p.0).collect();
-        assert_eq!(ids, [12, 11, 10], "children first, and never Explorer");
-        assert!(processes().iter().any(|p| p.1.eq_ignore_ascii_case("explorer.exe")) && !shows_window(0));
+        let all = [((1, 0), "explorer.exe", 1), ((10, 1), "steam.exe", 5), ((11, 10), "steamwebhelper.exe", 6), ((12, 11), "steamwebhelper.exe", 7), ((13, 10), "explorer.exe", 7), ((14, 10), "game.exe", 8), ((15, 14), "crashhandler.exe", 9), ((20, 1), "other.exe", 2), ((21, 10), "old.exe", 3)].map(|(ids, name, start)| (ids, name.to_string(), start));
+        let ids = |root, shows: &dyn Fn(u32) -> bool| family(&all, root, shows).iter().map(|p| p.0).collect::<Vec<u32>>();
+        // 21 had the id of a parent that was gone before Steam got it.
+        assert_eq!(ids(10, &|_| false), [12, 11, 15, 14, 10], "children first, never Explorer, never a stranger");
+        assert_eq!(ids(10, &|id| id == 14), [12, 11, 10], "a game that is played stays");
+        // The window of Steam belongs to a steamwebhelper: closing it closes Steam. A game started by Steam closes alone.
+        assert_eq!([top(&all, 12), top(&all, 11), top(&all, 14), top(&all, 20)], [10, 10, 14, 20]);
+        assert!(processes().iter().any(|p| p.1.eq_ignore_ascii_case("explorer.exe") && p.2 > 0) && !shows_window(0));
     }
 
     /// Opens Notepad for a moment, to see that Explorer started it.
