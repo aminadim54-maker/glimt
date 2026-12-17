@@ -44,8 +44,10 @@ static OWED: AtomicU8 = AtomicU8::new(0);
 static START: Mutex<POINT> = Mutex::new(POINT { x: 0, y: 0 });
 /// A move that Glimt has not looked at yet.
 static MOVED: AtomicBool = AtomicBool::new(false);
-/// When the button that is held went down.
-static PRESSED: Mutex<Option<Instant>> = Mutex::new(None);
+/// When the hook last heard from the mouse.
+static HEARD: Mutex<Option<Instant>> = Mutex::new(None);
+/// The right button was held through a silence, so it may have been let go unheard: it no longer marks.
+static DOUBT: AtomicBool = AtomicBool::new(false);
 
 /// Marks the clicks that Glimt itself sends.
 const OWN: usize = 0x676C_696D;
@@ -189,13 +191,15 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 /// Whether Windows should never hear about this.
 fn answer(message: u32, at: POINT) -> bool {
+    // Silence while a button is held: nothing reaches the hook behind a question of Windows or the lock screen, where it may be let go.
+    let silent = HEARD.lock().unwrap().replace(Instant::now()).is_some_and(|at| at.elapsed() > Duration::from_secs(3));
     match message {
         WM_MOUSEMOVE => {
-            // A right button let go where Glimt could not hear it, such as behind a question of Windows, must not mark or click much later.
-            if HELD.load(Relaxed) == RIGHT && PRESSED.lock().unwrap().is_some_and(|at| at.elapsed() > Duration::from_secs(2)) {
-                let_go();
+            // A right button let go where Glimt could not hear it must not mark much later. Its release still opens the menu.
+            if HELD.load(Relaxed) == RIGHT && silent {
+                DOUBT.store(true, Relaxed);
             }
-            if matches!(HELD.load(Relaxed), RIGHT | MARKING) {
+            if matches!(HELD.load(Relaxed), RIGHT | MARKING) && !DOUBT.load(Relaxed) {
                 let from = start();
                 if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 && HELD.swap(MARKING, Relaxed) == RIGHT {
                     later(Later::LeftClick); // gives the desktop the keyboard, so that Delete and the like work on the icons
@@ -213,6 +217,7 @@ fn answer(message: u32, at: POINT) -> bool {
             // Whatever was held is over: either the other button is down too, or Windows never told that it was let go.
             OWED.fetch_and(!button, Relaxed);
             let_go();
+            DOUBT.store(false, Relaxed);
             if !is_empty(at) || button == LEFT && (WALLPAPER.load(Relaxed) == 0 || !on_main_screen(at)) {
                 return false;
             }
@@ -225,7 +230,6 @@ fn answer(message: u32, at: POINT) -> bool {
                 _ = jobs.send(Job::Clear);
             }
             *START.lock().unwrap() = at;
-            *PRESSED.lock().unwrap() = Some(Instant::now());
             MOVED.store(false, Relaxed);
             OWED.fetch_or(button, Relaxed);
             HELD.store(button, Relaxed);
@@ -466,6 +470,12 @@ mod tests {
         assert!(answer(WM_RBUTTONDOWN, desktop));
         SEEN.store(RIGHT, Relaxed);
         assert!(!answer(WM_RBUTTONUP, desktop) && HELD.load(Relaxed) == NONE);
+        // Held still through a silence: no marking, but the release is still a right-click.
+        SEEN.store(0, Relaxed);
+        assert!(answer(WM_RBUTTONDOWN, desktop));
+        *HEARD.lock().unwrap() = Some(Instant::now() - Duration::from_secs(4));
+        assert!(!answer(WM_MOUSEMOVE, program) && !marking() && HELD.load(Relaxed) == RIGHT);
+        assert!(answer(WM_RBUTTONUP, program) && HELD.load(Relaxed) == NONE);
         SEEN.store(0, Relaxed);
     }
 

@@ -144,8 +144,8 @@ struct Glimt {
     warm: f32,
     /// The dock that is held has been moved further than a click, so it is being carried.
     dock_carried: bool,
-    /// An app in the dock that is held: its place in the list, where it was pressed, and whether it has been pulled.
-    holding: Option<(usize, (i32, i32), bool)>,
+    /// An app in the dock that is held: its program, since the list can change meanwhile, where it was pressed, and whether it has been pulled.
+    holding: Option<(String, (i32, i32), bool)>,
     /// A desktop is being put on, so its own colour and dock style win over those that suit the wallpaper.
     dressing: bool,
     /// Read by the thread that orders the frames.
@@ -847,7 +847,11 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
-    if after.is_none() && matches!(message, BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE) {
+    static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let busy = after.is_none() && matches!(message, BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
+    if !busy {
+        RESENT.store(0, Ordering::Relaxed);
+    } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
         let window = window.0 as isize;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -3488,7 +3492,7 @@ impl Glimt {
                 (Kind::Dock, _) => (dock_left, dock_top),
                 (Kind::Island, _) => (middle(w), island_top),
                 (Kind::Search, _) if stands => (if edge == 2 { first } else { last - w }, area.top),
-                (Kind::Search, _) => ([first, middle(w), last - w][along], if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
+                (Kind::Search, _) => (if self.app.wide() { last - w } else { [first, middle(w), last - w][along] }, if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) if stands => (if edge == 2 { first } else { last - w }, (above_dock - h).max(area.top)),
                 // Beside their buttons, at the right end of the dock.
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
@@ -3566,7 +3570,8 @@ impl Glimt {
             return self.reach();
         }
         let Some(kind) = self.kind_of(window) else { return After::Nothing };
-        if let Some((mut item, from, pulled)) = self.holding {
+        if let Some((launch, from, pulled)) = self.holding.clone() {
+            let Some(mut item) = self.app.items.iter().position(|i| i.launch == launch) else { return After::Nothing };
             if !pulled && (x - from.0).abs().max((y - from.1).abs()) < (8.0 * self.scale) as i32 {
                 return After::Nothing; // still a click
             }
@@ -3582,7 +3587,7 @@ impl Glimt {
                 self.app.items.insert(to, moved);
                 item = to;
             }
-            (self.holding, self.app.carried) = (Some((item, from, true)), Some(item));
+            (self.holding, self.app.carried) = (Some((launch, from, true)), Some(item));
             self.stale(Kind::Dock);
             self.draw();
             return After::Nothing;
@@ -3699,7 +3704,7 @@ impl Glimt {
             }
             // An app starts when it is let go, so that it can be pulled to another place first.
             if kind == Kind::Dock && let Action::Item(i) = action {
-                self.holding = Some((i, (x, y), false));
+                self.holding = Some((self.app.items[i].launch.clone(), (x, y), false));
                 unsafe { SetCapture(window) };
                 return After::Nothing;
             }
@@ -3716,10 +3721,11 @@ impl Glimt {
         if self.sliding.take().is_some() {
             _ = unsafe { ReleaseCapture() };
         }
-        if let Some((item, _, pulled)) = self.holding.take() {
+        if let Some((launch, _, pulled)) = self.holding.take() {
             _ = unsafe { ReleaseCapture() };
             self.app.carried = None;
             if !pulled {
+                let Some(item) = self.app.items.iter().position(|i| i.launch == launch) else { return After::Nothing };
                 return self.act(Action::Item(item));
             }
             // The pinned ones keep their new order, also after a restart.
@@ -4330,7 +4336,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
             Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Sort(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }

@@ -1426,9 +1426,12 @@ impl App {
             area
         };
 
-        let start = button(&mut x, 38.0, Action::Search, Some("Start"));
-        g.windows_logo(rect((start.left + start.right) / 2.0 - 10.0, (start.top + start.bottom) / 2.0 - 10.0, 20.0, 20.0));
-        x += 4.0;
+        // In a wide dock Start is at the right end, together with search and the other buttons.
+        let logo = |start: Rect| g.windows_logo(rect((start.left + start.right) / 2.0 - 10.0, (start.top + start.bottom) / 2.0 - 10.0, 20.0, 20.0));
+        if !wide {
+            logo(button(&mut x, 38.0, Action::Search, Some("Start")));
+            x += 4.0;
+        }
         let paint_field = |field: Rect| {
             if stands {
                 g.symbol("\u{E721}", field, 15.0, ink(0.9));
@@ -1456,7 +1459,7 @@ impl App {
             paint_field(field);
         }
         x += 8.0;
-        let right = width - SIDE - 6.0 - if self.state.no_field { 0.0 } else { FIELD + 8.0 } - self.song_room() - self.tray_button() - self.status_width() - 34.0 - self.bin_button();
+        let right = width - SIDE - 6.0 - 42.0 - if self.state.no_field { 0.0 } else { FIELD + 8.0 } - self.song_room() - self.tray_button() - self.status_width() - 34.0 - self.bin_button();
         if wide && self.state.wide == 2 {
             let apps = self.shown_items().len() as f32 * STEP;
             x = x.max(((width - apps) / 2.0).min(right - 12.0 - apps));
@@ -1530,6 +1533,8 @@ impl App {
         }
         if wide {
             x = x.max(right);
+            logo(button(&mut x, 38.0, Action::Search, Some("Start")));
+            x += 4.0;
             if !self.state.no_field {
                 let field = button(&mut x, FIELD, Action::Search, None);
                 paint_field(field);
@@ -3944,6 +3949,41 @@ mod tests {
     }
 
     /// Writes glimt-*.png of every new panel, with made-up contents.
+    /// The wide dock in other styles and on the bar, and the new settings in German and Spanish.
+    #[test]
+    #[ignore = "only for looking at, it changes the language of every test"]
+    fn wide_looks() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        let mut app = App::new(State::new(), sys::now());
+        app.room = 1600.0;
+        app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
+        app.load_pins(&g, 1.0);
+        let draw = |app: &App, g: &Gfx, kind: Kind, file: &str| {
+            let (w, h) = app.size(kind);
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, kind), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+        };
+        app.state.wide = 2;
+        let two = LOOKS.iter().position(|l| l.parts == Parts::Two).unwrap();
+        let loose = LOOKS.iter().position(|l| l.parts == Parts::Loose).unwrap();
+        for (look, bar, file) in [(0, true, "glimt-bred-list.png"), (two, false, "glimt-bred-tva.png"), (loose, false, "glimt-bred-losa.png")] {
+            (app.state.look, app.on_bar) = (look, bar);
+            draw(&app, &g, Kind::Dock, file);
+        }
+        (app.state.look, app.on_bar) = (0, false);
+        app.tab = page::ADVANCED;
+        for (language, name) in [(2, "de"), (3, "es")] {
+            lang::choose(language);
+            for section in [1, 2] {
+                app.section = Some(section);
+                draw(&app, &g, Kind::Settings, &format!("glimt-avancerat-{name}-{section}.png"));
+            }
+        }
+        lang::choose(1);
+    }
+
     #[test]
     fn panels() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
