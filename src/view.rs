@@ -1377,9 +1377,9 @@ impl App {
             let (fade, circle) = (1.0 - t, |r: f32| rect(x - r, y - r, 2.0 * r, 2.0 * r));
             match self.state.tap {
                 1 => {
-                    let r = 8.0 + 22.0 * t.sqrt(); // a drop of glass that spreads
-                    g.fill(circle(r), r, white(0.16 * fade));
-                    g.outline(circle(r), r, white(0.4 * fade), 1.0);
+                    let r = 8.0 + 22.0 * t.sqrt(); // a drop of glass that spreads, in the ink of the style so that it shows on light docks too
+                    g.fill(circle(r), r, ink(0.16 * fade));
+                    g.outline(circle(r), r, ink(0.4 * fade), 1.0);
                 }
                 2 => {
                     g.glow(x, y, 30.0 + 24.0 * t, Color { a: fade, ..light });
@@ -4282,6 +4282,11 @@ mod tests {
             app.tap = Some(Tap { x, y, item: Some(item), t: 0.3 });
             assert_eq!(draw(&app, &g, Kind::Dock, &format!("glimt-klick-{tap}.png")).len(), hits.len());
         }
+        // Glass on a light style, where white would not show.
+        let look = app.state.look;
+        (app.state.look, app.state.tap) = (LOOKS.iter().position(|l| l.name == "Neumorphism").unwrap(), 1);
+        draw(&app, &g, Kind::Dock, "glimt-klick-glas-ljus.png");
+        app.state.look = look;
         (app.state.tap, app.tap) = (0, None);
         // From edge to edge: as wide as the screen, the apps at the left or in the middle, search at the right.
         for (wide, file) in [(1, "glimt-bred-vanster.png"), (2, "glimt-bred-mitten.png")] {
