@@ -1021,14 +1021,17 @@ impl App {
             if stands {
                 g.symbol("\u{E721}", field, 15.0, ink(0.9));
             } else {
-                if look.parts == Parts::Loose {
-                    look.tile(g, rect(field.left + 2.0, field.top, FIELD - 4.0, 36.0), false, 1.0);
-                }
+                // Among loose tiles it is one of them. Otherwise it is a lighter field in the dock.
+                let loose = look.parts == Parts::Loose;
                 let round = if own { 14.0 } else { look.tile_radius.min(14.0) };
-                let pill = rect(field.left, field.top + 4.0, FIELD, 28.0);
-                g.fill(pill, round, ink(if self.pointed(Kind::Dock, &field) || self.searching { 0.13 } else { 0.08 }));
+                let pill = if loose { rect(field.left, field.top + 1.0, FIELD, 34.0) } else { rect(field.left, field.top + 4.0, FIELD, 28.0) };
+                if loose {
+                    look.tile(g, pill, false, 1.0);
+                }
+                let light = if self.pointed(Kind::Dock, &field) || self.searching { 0.13 } else { 0.08 };
+                g.fill(pill, round, ink(if loose { light - 0.08 } else { light }));
                 if self.searching {
-                    g.outline(rect(pill.left + 0.75, pill.top + 0.75, FIELD - 1.5, 26.5), (round - 0.75).max(0.0), tone(g.light, 0.85), 1.5);
+                    g.outline(rect(pill.left + 0.75, pill.top + 0.75, FIELD - 1.5, pill.bottom - pill.top - 1.5), (round - 0.75).max(0.0), tone(g.light, 0.85), 1.5);
                 }
                 g.symbol("\u{E721}", rect(field.left + 8.0, field.top, 20.0, 36.0), 12.0, if self.searching { tone(g.light, 1.0) } else { ink(0.7) });
                 let query = Some(self.search.query.as_str()).filter(|q| self.searching && !q.is_empty());
