@@ -20,6 +20,25 @@ use crate::sys::top_down_bitmap;
 
 pub type Rect = D2D_RECT_F;
 
+/// Below this alpha a pixel is not seen, but it would still catch the pointer.
+const FAINT: u8 = 20;
+
+/// Makes faint pixels fully clear, except inside `keep`, given in the units of `scale`. Some places catch clicks with one step of alpha on purpose.
+pub fn clear_faint(pixels: &mut [u8], width: usize, keep: &[Rect], scale: f32) {
+    if width == 0 {
+        return;
+    }
+    let keep: Vec<[usize; 4]> = keep.iter().map(|r| [r.left, r.top, r.right, r.bottom].map(|v| (v * scale).max(0.0).round() as usize)).collect();
+    for (y, line) in pixels.chunks_exact_mut(width * 4).enumerate() {
+        let inside: Vec<(usize, usize)> = keep.iter().filter(|k| k[1] <= y && y < k[3]).map(|k| (k[0], k[2])).collect();
+        for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+            if pixel[3] != 0 && pixel[3] < FAINT && !inside.iter().any(|&(left, right)| left <= x && x < right) {
+                pixel.fill(0);
+            }
+        }
+    }
+}
+
 pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { left: x, top: y, right: x + w, bottom: y + h }
 }
@@ -99,6 +118,8 @@ pub struct Gfx {
     pub origin: (f32, f32),
     /// Where the surface lies on the canvas. Only the test picture uses anything but zero.
     pub offset: (f32, f32),
+    /// Places drawn almost clear on purpose, so that the user can drag by them. See `catch`.
+    catches: RefCell<Vec<Rect>>,
     /// See `smaller`: where it is drawn, and how large.
     small: Cell<(f32, f32, f32)>,
     pub light: Rgb,
@@ -143,6 +164,7 @@ impl Gfx {
                 screen: (1.0, 1.0),
                 origin: (0.0, 0.0),
                 offset: (0.0, 0.0),
+                catches: RefCell::new(vec![]),
                 small: Cell::new((0.0, 0.0, 1.0)),
                 light: [1.0; 3],
                 side: 0.0,
@@ -162,7 +184,7 @@ impl Gfx {
     // ---------- canvases ----------
 
     /// Runs `paint` on a new canvas of the given pixel size, then hands over the finished bitmap.
-    pub fn canvas<R>(&self, width: i32, height: i32, scale: f32, paint: impl FnOnce(&Self), finish: impl FnOnce(HDC, &[u8]) -> Result<R>) -> Result<R> {
+    pub fn canvas<R>(&self, width: i32, height: i32, scale: f32, paint: impl FnOnce(&Self), finish: impl FnOnce(HDC, &mut [u8]) -> Result<R>) -> Result<R> {
         unsafe {
             let mut bits: *mut c_void = std::ptr::null_mut();
             let bitmap = CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?;
@@ -177,7 +199,7 @@ impl Gfx {
                 self.target.EndDraw(None, None)?;
                 _ = GdiFlush();
                 // SAFETY: the bitmap is width * height * 4 bytes and lives until DeleteObject below.
-                finish(self.dc, std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize))
+                finish(self.dc, std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize))
             })();
             SelectObject(self.dc, old);
             _ = DeleteObject(bitmap.into());
@@ -189,6 +211,29 @@ impl Gfx {
         self.canvas(size.0, size.1, scale, paint, |dc, _| unsafe {
             UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA)
         })
+    }
+
+    /// As `show`, for a window with places that answer clicks, which `paint` gives back.
+    /// Windows lets a click through a layered window only where nothing at all is drawn, so faint shadows and glows
+    /// outside those places would catch clicks that belong to the window behind. They are made fully clear.
+    pub fn show_clear(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self) -> Vec<Rect>) -> Result<()> {
+        let keep = RefCell::new(vec![]);
+        self.catches.borrow_mut().clear();
+        self.canvas(size.0, size.1, scale, |g| *keep.borrow_mut() = [paint(g), g.catches.take()].concat(), |dc, pixels| unsafe {
+            clear_faint(pixels, size.0 as usize, &keep.borrow(), scale);
+            UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA)
+        })
+    }
+
+    /// A place that is not seen but catches the pointer, to drag by.
+    pub fn catch(&self, r: Rect) {
+        self.fill(r, 0.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.006 });
+        self.keep(r);
+    }
+
+    /// Keeps what is drawn in `r` catching the pointer, however faint: a card of very clear glass, for example.
+    pub fn keep(&self, r: Rect) {
+        self.catches.borrow_mut().push(r);
     }
 
     /// Moves and fades what the window already shows, which is far cheaper than painting it again.
@@ -786,6 +831,14 @@ pub fn save_png(images: &IWICImagingFactory, path: &str, width: u32, height: u32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_faint_shadow_does_not_catch_the_pointer() {
+        // Two pixels a line, two lines: a faint one and a clear one, then the same inside a place that catches clicks.
+        let mut pixels = vec![9, 9, 9, 8, 50, 50, 50, 200, 9, 9, 9, 1, 0, 0, 0, 0];
+        clear_faint(&mut pixels, 2, &[super::rect(0.0, 1.0, 1.0, 1.0)], 1.0);
+        assert_eq!(pixels, [0, 0, 0, 0, 50, 50, 50, 200, 9, 9, 9, 1, 0, 0, 0, 0]);
+    }
+
     use super::*;
 
     #[test]

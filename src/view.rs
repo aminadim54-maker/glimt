@@ -41,6 +41,8 @@ pub enum Kind {
     Screen,
     Hogs,
     Wave,
+    /// A box on the desktop with some of the files that lie there, by kind: see `logic::box_of`.
+    Box(usize),
     Search,
     Clean,
     Mixer,
@@ -53,7 +55,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 30] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 34] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
@@ -64,9 +66,9 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 19] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave];
+    pub const WIDGETS: [Kind; 23] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
-    pub const ASKED_FOR: [Kind; 13] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave];
+    pub const ASKED_FOR: [Kind; 17] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -91,6 +93,10 @@ impl Kind {
             Kind::Screen => "Skärmtid",
             Kind::Hogs => "Toppappar",
             Kind::Wave => "Ljudvåg",
+            Kind::Box(0) => "Låda: Appar",
+            Kind::Box(1) => "Låda: Mappar",
+            Kind::Box(2) => "Låda: Filer",
+            Kind::Box(_) => "Låda: Bilder",
             Kind::Search => "Sök",
             Kind::Clean => "Rensa appar",
             Kind::Mixer => "Ljud",
@@ -118,6 +124,10 @@ pub enum Action {
     Result(usize),
     /// One of the programs in `App::often`.
     Often(usize),
+    /// A file in one of the boxes on the desktop: the box and the file.
+    Boxed(usize, usize),
+    /// The desktop folder, for the files that do not fit in a box.
+    DesktopFolder,
     /// Starts a timer of so many minutes in the island, `POMODORO` for work and a pause, 0 stops it.
     Timer(u16),
     /// Closes one of `App::hogs`.
@@ -237,7 +247,10 @@ pub enum Setting {
     /// 0 and 1 move the month of the countdown back and forth, 2 and 3 its day.
     Countdown(usize),
     /// The next size of a widget.
-    Size(Kind),
+    /// A widget one size larger, or with false smaller.
+    Size(Kind, bool),
+    /// The next look for a widget's card.
+    WidgetLook(Kind),
     Bin,
     /// Opens or closes the list of the ways an icon can move, with its moving picture.
     PlayMenu,
@@ -661,6 +674,8 @@ pub struct App {
     pub disks: Vec<(char, f32, u64)>,
     /// The programs that have been in front the most.
     pub often: Vec<Found>,
+    /// The files in each box on the desktop: the name, the path and the icon.
+    pub boxes: [Vec<Found>; BOXES],
     /// Icons of Start made ready for the graphics card once, by what they open.
     pub bitmaps: HashMap<String, ID2D1Bitmap>,
     pub photo: Option<ID2D1Bitmap>,
@@ -675,6 +690,12 @@ pub struct App {
 pub const SIDE: f32 = 24.0;
 pub const TOP: f32 = 12.0;
 const CARD: f32 = 200.0;
+/// How many boxes there are on the desktop, how many files each shows, and how they are laid out.
+pub const BOXES: usize = 4;
+pub const BOXED: usize = 12;
+const BOX_COLUMNS: usize = 4;
+const BOX_ROW: f32 = 66.0;
+const BOX_WIDTH: f32 = 300.0;
 /// The frame with a photo, and how many disks there is room for.
 const FRAME: (f32, f32) = (280.0, 168.0);
 const DISKS: usize = 5;
@@ -870,8 +891,13 @@ const SETTING: f32 = 52.0;
 const BUDDY: (f32, f32) = (280.0, 220.0);
 pub const DANCE_STEP: u32 = 60;
 /// Small, normal and large.
-pub const WIDGET_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
-pub const SIZE_NAMES: [&str; 3] = ["Liten", "Normal", "Stor"];
+/// By the number that is saved. The first three were there before, so the two new ones come after them.
+pub const WIDGET_SIZES: [f32; 5] = [0.8, 1.0, 1.25, 1.5, 0.65];
+/// The saved numbers from the smallest size to the largest.
+pub const SIZE_LADDER: [usize; 5] = [4, 0, 1, 2, 3];
+/// How a widget's card looks, by the number that is saved.
+pub const WIDGET_LOOKS: [&str; 4] = ["Stilens", "Glas", "Mörk", "Utan ruta"];
+pub const SIZE_NAMES: [&str; 5] = ["Liten", "Normal", "Stor", "Störst", "Minst"];
 /// Seconds that a click wakes the friend.
 pub const POKE: f32 = 1.2;
 /// How many of the user's own pictures there are beside and below each other in the settings.
@@ -999,6 +1025,7 @@ impl App {
             loads: VecDeque::new(),
             disks: vec![],
             often: vec![],
+            boxes: Default::default(),
             bitmaps: HashMap::new(),
             photo: None,
             pointer: None,
@@ -1312,6 +1339,7 @@ impl App {
             Kind::Screen => (CARD + 60.0 + 2.0 * SIDE, TOP + 176.0 + SIDE),
             Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
             Kind::Wave => card(120.0),
+            Kind::Box(b) => (BOX_WIDTH + 2.0 * SIDE, TOP + 34.0 + self.boxes[b].len().clamp(1, BOXED).div_ceil(BOX_COLUMNS) as f32 * BOX_ROW + SIDE),
         }
     }
 
@@ -1378,6 +1406,7 @@ impl App {
             Kind::Screen => self.screen_time(g),
             Kind::Hogs => self.hogs(g),
             Kind::Wave => self.wave(g),
+            Kind::Box(b) => self.desktop_box(g, b),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
             Kind::Mixer => self.mixer_panel(g),
@@ -1412,14 +1441,29 @@ impl App {
 
     /// The sheet of a panel in the style of the dock. `part` makes the corners of a small one smaller.
     fn sheet(&self, g: &Gfx, r: Rect, part: f32) {
+        g.keep(r);
         let (radius, look) = (self.round() * part, &LOOKS[self.state.look]);
         let theme = g.theme.get().map(|theme| Theme { ink: [1.0; 3], ..theme });
         g.plain(theme, 1.0, || if self.state.style_all && self.state.look != 0 { look.panel(g, r, radius) } else { g.glass(r, radius) });
     }
 
+    /// The card behind a widget, in the look the user chose for it. Panels always have the style's.
+    fn widget_sheet(&self, g: &Gfx, kind: Kind, r: Rect) {
+        g.keep(r);
+        match self.state.widget_looks.get(kind.name()).copied().filter(|_| Kind::WIDGETS.contains(&kind)).unwrap_or(0) {
+            1 => g.plain(None, 1.0, || g.glass(r, self.round())),
+            2 => {
+                g.fill(r, self.round(), Color { r: 0.05, g: 0.055, b: 0.07, a: 0.88 });
+                g.outline(r, self.round(), white(0.10), 1.0);
+            }
+            3 => g.fill(r, self.round(), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.12 }), // barely seen, but it can be dragged and read on light pictures
+            _ => self.sheet(g, r, 1.0),
+        }
+    }
+
     fn card(&self, g: &Gfx, kind: Kind) -> Rect {
         let (width, height) = self.size(kind);
-        self.sheet(g, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE), 1.0);
+        self.widget_sheet(g, kind, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE));
         rect(SIDE + 18.0, TOP + 14.0, width - 2.0 * SIDE - 36.0, height - TOP - SIDE - 28.0)
     }
 
@@ -2784,10 +2828,10 @@ impl App {
                 }
             }
             page::PARTS => {
-                // Three beside each other. The clock has a page of its own.
-                let (start, wide) = (top.get(), (r.right - left - 2.0 * GAP) / 3.0);
+                // Four beside each other. The clock has a page of its own.
+                let (start, wide) = (top.get(), (r.right - left - 3.0 * GAP) / 4.0);
                 for (i, kind) in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).enumerate() {
-                    let plate = rect(left + (i % 3) as f32 * (wide + GAP), start + (i / 3) as f32 * (SETTING + GAP), wide, SETTING);
+                    let plate = rect(left + (i % 4) as f32 * (wide + GAP), start + (i / 4) as f32 * (SETTING + GAP), wide, SETTING);
                     g.fill(plate, 11.0, white(0.05));
                     let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
                     g.text(t(kind.name()), rect(area.left, area.top, wide - 80.0, SETTING), 13.5, 500, Align::Left, white(0.97));
@@ -2799,7 +2843,7 @@ impl App {
                     let place = rect(area.right - (4 - i) as f32 * 104.0, area.top + 10.0, 98.0, 32.0);
                     self.button(g, Kind::Settings, &mut hits, place, sys::CITIES[city % sys::CITIES.len()].0, false, Some(Action::Set(Setting::City(i))));
                 }
-                let area = row(t("Nedräkning till"), t("Högerklicka på en widget för att ändra storleken"));
+                let area = row(t("Nedräkning till"), t("Högerklicka på en widget för storlek och utseende"));
                 let (month, day) = state.countdown;
                 let label = format!("{day} {}", capitalised(MONTHS[month as usize - 1]));
                 g.text(&label, rect(area.right - 300.0, area.top, 150.0, SETTING), 14.0, 600, Align::Center, white(0.95));
@@ -2948,7 +2992,9 @@ impl App {
             // A switch goes back when it is pressed once more.
             Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
-            Size(kind) => Some(Back { settings: vec![Size(kind); 2], worn: None }), // there are three sizes
+            // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
+            Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
+            WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
@@ -3630,7 +3676,7 @@ impl App {
     /// The day and the time in large letters, right on the wallpaper.
     fn clock(&self, g: &Gfx, style: usize) -> Hits {
         let (n, (wide, high)) = (&self.now, CLOCK_SIZES[style]);
-        g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
+        g.catch(rect(0.0, 0.0, wide, high)); // something to drag it by
         let mix = |part: f32| tone(g.light.map(|c| c * part + 1.0 - part), 1.0);
         let (large, small) = (mix(0.55), mix(0.2));
         // A soft shadow, so that it can be read on light wallpapers too.
@@ -4008,7 +4054,7 @@ impl App {
         use std::f32::consts::TAU;
         enum Act { Sleep, Awake, Think, Type, Run, Look, Dance }
         let (wide, high) = BUDDY;
-        g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
+        g.catch(rect(0.0, 0.0, wide, high)); // something to drag it by
         let working = self.working();
         let busy = working.is_some_and(|w| w.1);
         let time = self.dance as f32 * DANCE_STEP as f32 / 1000.0;
@@ -4278,6 +4324,48 @@ impl App {
             }
             (place, Action::Often(i))
         }).collect()
+    }
+
+    /// The files of one kind from the desktop, as icons with their names. What does not fit is in the desktop folder.
+    fn desktop_box(&self, g: &Gfx, b: usize) -> Hits {
+        let kind = Kind::Box(b);
+        let (width, height) = self.size(kind);
+        self.widget_sheet(g, kind, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE));
+        let r = rect(SIDE + 12.0, TOP + 10.0, width - 2.0 * SIDE - 24.0, height - TOP - SIDE - 16.0);
+        let files = &self.boxes[b];
+        let name = t(kind.name());
+        self.heading(g, rect(r.left + 4.0, r.top, r.right - r.left - 40.0, 18.0), name.split_once(": ").map_or(name, |n| n.1));
+        g.text(&files.len().to_string(), rect(r.right - 40.0, r.top, 36.0, 18.0), 12.0, 500, Align::Right, white(0.5));
+        if files.is_empty() {
+            g.text(t("Inget här på skrivbordet"), rect(r.left, r.top + 34.0, r.right - r.left, BOX_ROW - 10.0), 12.5, 400, Align::Center, white(0.6));
+            return vec![];
+        }
+        let step = (r.right - r.left) / BOX_COLUMNS as f32;
+        let full = files.len() > BOXED;
+        let mut hits: Hits = files.iter().take(if full { BOXED - 1 } else { BOXED }).enumerate().map(|(i, file)| {
+            let place = rect(r.left + (i % BOX_COLUMNS) as f32 * step, r.top + 24.0 + (i / BOX_COLUMNS) as f32 * BOX_ROW, step, BOX_ROW);
+            let pointed = self.pointed(kind, &place);
+            if pointed {
+                g.fill(place, 10.0, white(0.14));
+            }
+            let half = if pointed { 18.0 } else { 16.0 };
+            let icon = rect((place.left + place.right) / 2.0 - half, place.top + 22.0 - half, 2.0 * half, 2.0 * half);
+            match &file.icon {
+                Some(picture) => g.picture(picture, icon, if b == 3 { 4.0 } else { 0.0 }, 1.0),
+                None => g.symbol(file.symbol, icon, 20.0, white(0.9)),
+            }
+            g.text(&file.name, rect(place.left + 3.0, place.top + 42.0, step - 6.0, 16.0), 11.0, 500, Align::Center, white(0.92));
+            (place, Action::Boxed(b, i))
+        }).collect();
+        if full {
+            let i = BOXED - 1;
+            let place = rect(r.left + (i % BOX_COLUMNS) as f32 * step, r.top + 24.0 + (i / BOX_COLUMNS) as f32 * BOX_ROW, step, BOX_ROW);
+            g.fill(place, 10.0, white(if self.pointed(kind, &place) { 0.16 } else { 0.07 }));
+            g.text(&format!("+{}", files.len() - i), rect(place.left, place.top + 8.0, step, 26.0), 17.0, 600, Align::Center, white(0.95));
+            g.text(t("Visa alla"), rect(place.left + 3.0, place.top + 42.0, step - 6.0, 16.0), 11.0, 500, Align::Center, white(0.75));
+            hits.push((place, Action::DesktopFolder));
+        }
+        hits
     }
 
     /// One of the user's pictures, changed every hour.
@@ -5137,6 +5225,21 @@ mod tests {
         draw(&app, &g, Kind::Hogs, "glimt-widget-Hogs.png");
         app.wave = (0..2 * WAVE).map(|i| ((i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.6).collect();
         draw(&app, &g, Kind::Wave, "glimt-widget-Wave.png");
+        // Boxes on the desktop: apps, a full one with a way to the rest, and an empty one.
+        let found = |name: &str, path: &str| Found { name: name.into(), target: path.into(), icon: g.bitmap(&sys::icon(path, 32).unwrap()).ok(), symbol: "\u{E7C3}" };
+        app.boxes[0] = [("Utforskaren", r"C:\Windows\explorer.exe"), ("Anteckningar", r"C:\Windows\System32\notepad.exe"), ("Aktivitetshanteraren", r"C:\Windows\System32\Taskmgr.exe"), ("Kontrollpanelen", r"C:\Windows\System32\control.exe"), ("Registret", r"C:\Windows\regedit.exe")].map(|(n, p)| found(n, p)).into();
+        (app.pointer, app.poked) = (Some((Kind::Box(0), 60.0, 60.0)), None);
+        assert_eq!(draw(&app, &g, Kind::Box(0), "glimt-widget-Box-0.png").len(), 5);
+        app.boxes[2] = (0..20).map(|i| found(&format!("Rapport {i}.pdf"), r"C:\Windows\System32\notepad.exe")).collect();
+        let hits = draw(&app, &g, Kind::Box(2), "glimt-widget-Box-2.png");
+        assert!(hits.len() == BOXED && hits.last() == Some(&Action::DesktopFolder), "the last place leads to the rest");
+        assert!(draw(&app, &g, Kind::Box(1), "glimt-widget-Box-1.png").is_empty());
+        for look in 1..WIDGET_LOOKS.len() {
+            app.state.widget_looks.insert(Kind::Box(0).name().into(), look);
+            draw(&app, &g, Kind::Box(0), &format!("glimt-widget-Box-0-look{look}.png"));
+        }
+        app.state.widget_looks.clear();
+        app.pointer = None;
         app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(14 * 60 + 32), total: Duration::from_secs(25 * 60), work: true, pause: false });
         app.pointer = None;
         draw(&app, &g, Kind::Island, "glimt-on-timer.png");

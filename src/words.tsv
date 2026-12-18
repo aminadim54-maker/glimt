@@ -458,7 +458,7 @@ Till	To	Bis	Hasta
 dagar kvar	days to go	Tage noch	días restantes
 Idag!	Today!	Heute!	¡Hoy!
 Nedräkning till	Count down to	Countdown bis	Cuenta atrás hasta
-Högerklicka på en widget för att ändra storleken	Right-click a widget to change its size	Rechtsklick auf ein Widget ändert seine Größe	Haz clic derecho en un widget para cambiar su tamaño
+Högerklicka på en widget för storlek och utseende	Right-click a widget for its size and look	Rechtsklick auf ein Widget für Größe und Aussehen	Clic derecho en un widget para tamaño y aspecto
 Storlek: {}	Size: {}	Größe: {}	Tamaño: {}
 Nymåne	New moon	Neumond	Luna nueva
 Tilltagande skära	Waxing crescent	Zunehmende Sichel	Luna creciente
@@ -708,3 +708,16 @@ Klicka för att se vad som är nytt	Click to see what is new	Klicke, um zu sehen
 Öppna ett delat	Open a shared one	Geteiltes öffnen	Abrir uno compartido
 Det är inget skrivbord från Glimt.	That is not a desktop from Glimt.	Das ist kein Desktop von Glimt.	No es un escritorio de Glimt.
 Ta bort ett sparat skrivbord först. Det får plats nio.	Remove a saved desktop first. There is room for nine.	Entferne zuerst einen gespeicherten Desktop. Es passen neun hinein.	Quita primero un escritorio guardado. Caben nueve.
+Låda: Appar	Box: Apps	Box: Apps	Caja: Apps
+Låda: Mappar	Box: Folders	Box: Ordner	Caja: Carpetas
+Låda: Filer	Box: Files	Box: Dateien	Caja: Archivos
+Låda: Bilder	Box: Pictures	Box: Bilder	Caja: Imágenes
+Inget här på skrivbordet	Nothing of this kind on the desktop	Nichts davon auf dem Desktop	Nada de esto en el escritorio
+Visa alla	Show all	Alle zeigen	Ver todo
+Större ({})	Larger ({})	Größer ({})	Más grande ({})
+Mindre ({})	Smaller ({})	Kleiner ({})	Más pequeño ({})
+Utseende: {}	Look: {}	Aussehen: {}	Aspecto: {}
+Mörk	Dark	Dunkel	Oscuro
+Utan ruta	No card	Ohne Karte	Sin fondo
+Störst	Largest	Am größten	Enorme
+Minst	Smallest	Am kleinsten	Mínimo

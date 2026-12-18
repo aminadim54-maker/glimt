@@ -463,6 +463,8 @@ pub struct State {
     pub countdown: (u16, u16),
     /// Size of each widget that is not normal, as a place in `view::WIDGET_SIZES`.
     pub sizes: BTreeMap<String, usize>,
+    /// The look of each widget's card that is not the style's, a place in `view::WIDGET_LOOKS`.
+    pub widget_looks: BTreeMap<String, usize>,
     /// For a live wallpaper by its name: its speed, its light, the turn of its colours, if it is mirrored and if it is drawn in letters, see `wallpaper::look_of`.
     pub scene_looks: BTreeMap<String, [usize; 5]>,
     /// Place in `lang::LANGUAGES`.
@@ -493,7 +495,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -579,8 +581,13 @@ impl State {
                     }
                 }
                 "size" => {
-                    if let Some((size @ 0..=2, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
+                    if let Some((size @ 0..=4, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
                         state.sizes.insert(name.into(), size);
+                    }
+                }
+                "widget_look" => {
+                    if let Some((look @ 1..=3, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
+                        state.widget_looks.insert(name.into(), look);
                     }
                 }
                 "cities" => {
@@ -664,7 +671,7 @@ impl State {
         let look = text.lines().filter(|line| match line.split_once(' ').unwrap_or((line, "")) {
             ("position", rest) => rest.splitn(3, ' ').nth(2).is_some_and(part),
             ("hidden" | "shown" | "locked", name) => part(name),
-            ("size", rest) => rest.split_once(' ').is_some_and(|(_, name)| part(name)),
+            ("size" | "widget_look", rest) => rest.split_once(' ').is_some_and(|(_, name)| part(name)),
             ("scene_look", rest) => rest.splitn(6, ' ').nth(5) == Some(self.wallpaper.as_str()),
             (key, _) => KEYS.contains(&key),
         });
@@ -754,6 +761,9 @@ impl State {
         text += &format!("countdown {} {}\n", self.countdown.0, self.countdown.1);
         for (name, size) in &self.sizes {
             text += &format!("size {size} {name}\n");
+        }
+        for (name, look) in &self.widget_looks {
+            text += &format!("widget_look {look} {name}\n");
         }
         for (name, [speed, light, hue, mirror, letters]) in &self.scene_looks {
             text += &format!("scene_look {speed} {light} {hue} {mirror} {letters} {name}\n");
@@ -874,6 +884,19 @@ pub const TWEAKS: [Tweak; 4] = [
     Tweak { id: "adid", name: "Stäng av reklam-ID", detail: "Appar kan inte följa dig med Windows reklamnummer", values: &[(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0)] },
     Tweak { id: "capture", name: "Stoppa spelinspelning i bakgrunden", detail: "Mer kraft till spelet, men Xbox Game Bar kan inte spela in", values: &[(r"System\GameConfigStore", "GameDVR_Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)] },
 ];
+
+/// Which box on the desktop a file belongs in: 0 apps, 1 folders, 2 documents and everything else, 3 pictures and video.
+pub fn box_of(name: &str, folder: bool) -> usize {
+    if folder {
+        return 1;
+    }
+    let end = name.rsplit_once('.').map_or(String::new(), |(_, end)| end.to_lowercase());
+    match end.as_str() {
+        "lnk" | "url" | "exe" | "appref-ms" => 0,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "avif" | "svg" | "tif" | "tiff" | "mp4" | "mov" | "mkv" | "avi" | "webm" | "wmv" => 3,
+        _ => 2,
+    }
+}
 
 /// The first line of a desktop shared as a file, so that other files are not taken for one.
 const SHARED: &str = "Glimt desktop 1";
@@ -1060,6 +1083,11 @@ mod tests {
             assert!(many[..i].iter().all(|b| a[0] >= b[2] || a[2] <= b[0] || a[1] >= b[3] || a[3] <= b[1]), "never on top of each other");
         }
         assert!(tiles([0, 0, 9, 9], 0, 1).is_empty());
+    }
+
+    #[test]
+    fn every_file_on_the_desktop_has_a_box() {
+        assert_eq!([box_of("Steam.lnk", false), box_of("Spel", true), box_of("cv.pdf", false), box_of("Semester.JPG", false), box_of("klipp.mp4", false), box_of("README", false), box_of("a.b.url", false)], [0, 1, 2, 3, 3, 2, 0]);
     }
 
     #[test]

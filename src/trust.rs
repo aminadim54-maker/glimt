@@ -88,7 +88,7 @@ pub fn start_file(launch: &str) -> Option<String> {
 }
 
 /// The path of a known folder such as Program Files, from its GUID in braces.
-fn known_folder(guid: &str) -> Option<String> {
+pub fn known_folder(guid: &str) -> Option<String> {
     let id = windows::core::GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
     let path = unsafe { windows::Win32::UI::Shell::SHGetKnownFolderPath(&id, windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG(0), None) }.ok()?;
     let text = unsafe { path.to_string() }.ok();

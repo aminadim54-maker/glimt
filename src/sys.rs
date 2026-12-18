@@ -240,6 +240,23 @@ pub fn bring_to_front(path: &str) -> bool {
 }
 
 /// Started by Explorer rather than by Glimt, so that Windows counts the program as one of its own and not as a part of Glimt.
+/// The user's desktop folder and the one every user shares.
+pub fn desktop_folders() -> [Option<String>; 2] {
+    ["{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "{C4AA340D-F20F-4863-AFEF-F87EF2E6BA25}"].map(crate::trust::known_folder)
+}
+
+/// What lies on the desktop, as paths and whether each is a folder, by name. Hidden and system files such as desktop.ini are left out.
+pub fn desktop_files() -> Vec<(String, bool)> {
+    use std::os::windows::fs::MetadataExt;
+    let mut files: Vec<(String, bool)> = desktop_folders().into_iter().flatten().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten()
+        .filter_map(|entry| {
+            let data = entry.metadata().ok()?;
+            (data.file_attributes() & 0x6 == 0).then(|| (entry.path().to_string_lossy().into_owned(), data.is_dir()))
+        }).collect();
+    files.sort_by_key(|(path, _)| display_name(path).to_lowercase());
+    files
+}
+
 pub fn launch(path: &str) {
     let path = path.to_string();
     std::thread::spawn(move || {

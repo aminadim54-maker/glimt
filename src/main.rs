@@ -1060,7 +1060,7 @@ impl Glimt {
         self.scale * if kind == Kind::Dock {
             view::DOCK_SIZES[self.app.state.dock]
         } else if Kind::WIDGETS.contains(&kind) {
-            view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2)]
+            view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1)]
         } else if kind.is_panel() && kind != Kind::Splash {
             logic::PANEL_SIZES[self.app.state.panels]
         } else {
@@ -1114,7 +1114,10 @@ impl Glimt {
                 if stale && wanted {
                     self.sheet_at(at, zoom);
                     let mut hits = vec![];
-                    let drawn = self.g.show(window, place, size, zoom, opacity, |g| hits = self.app.paint(g, kind));
+                    let drawn = self.g.show_clear(window, place, size, zoom, opacity, |g| {
+                        hits = self.app.paint(g, kind);
+                        hits.iter().map(|hit| hit.0).collect()
+                    });
                     self.surfaces[i].hits = hits;
                     self.surfaces[i].stale = drawn.is_err(); // for example while the screen is locked: try again next time
                 } else if moved {
@@ -1580,8 +1583,18 @@ impl Glimt {
         if Kind::WIDGETS.contains(&kind) {
             let locked = self.app.state.locked.contains(kind.name());
             menu.push(if locked { ("\u{E785}", t("Lås upp platsen").into(), Action::Set(Setting::Lock(kind))) } else { ("\u{E72E}", t("Lås platsen").into(), Action::Set(Setting::Lock(kind))) });
-            let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2);
-            menu.push(("\u{E740}", fill("Storlek: {}", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind))));
+            let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1);
+            let step = view::SIZE_LADDER.iter().position(|s| *s == size).unwrap_or(2);
+            if step + 1 < view::SIZE_LADDER.len() {
+                menu.push(("\u{E740}", fill("Större ({})", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind, true))));
+            }
+            if step > 0 {
+                menu.push(("\u{E73F}", fill("Mindre ({})", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind, false))));
+            }
+            if !matches!(kind, Kind::Clock | Kind::Buddy | Kind::Frame) {
+                let look = self.app.state.widget_looks.get(kind.name()).copied().unwrap_or(0);
+                menu.push(("\u{E790}", fill("Utseende: {}", t(view::WIDGET_LOOKS[look % view::WIDGET_LOOKS.len()])), Action::Set(Setting::WidgetLook(kind))));
+            }
         }
         if kind == Kind::Island {
             if self.app.timer.is_some() {
@@ -1735,6 +1748,9 @@ impl Glimt {
 
     fn second(&mut self) -> After {
         self.skip_ads();
+        if self.app.now.wSecond.is_multiple_of(3) {
+            self.fill_boxes(); // files come and go on the desktop all the time
+        }
         self.look_for_update();
         self.update_dance(); // the friend may have been shown, hidden or covered
         self.update_wave();
@@ -1944,7 +1960,36 @@ impl Glimt {
     }
 
     /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
+    /// Puts what lies on the desktop in the boxes that are shown. Only a box that has changed is drawn again.
+    fn fill_boxes(&mut self) {
+        let shown: Vec<usize> = (0..view::BOXES).filter(|b| self.surface(Kind::Box(*b)).visible).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let files = sys::desktop_files();
+        let size = (32.0 * self.scale).round();
+        for b in shown {
+            let paths: Vec<&(String, bool)> = files.iter().filter(|(path, folder)| logic::box_of(path, *folder) == b).collect();
+            if paths.iter().map(|p| &p.0).eq(self.app.boxes[b].iter().map(|f| &f.target)) {
+                continue;
+            }
+            let rows = |n: usize| n.clamp(1, view::BOXED).div_ceil(4);
+            self.rearrange |= rows(paths.len()) != rows(self.app.boxes[b].len());
+            let mut before = std::mem::take(&mut self.app.boxes[b]);
+            // Icons only for what is shown; the shell is slow with large pictures.
+            self.app.boxes[b] = paths.into_iter().enumerate().map(|(i, (path, folder))| {
+                let icon = before.iter_mut().find(|old| old.target == *path).and_then(|old| old.icon.take()).or_else(|| (i < view::BOXED).then(|| {
+                    if b == 3 { sys::preview(path, size as i32).ok().and_then(|p| self.g.bitmap(&p).ok()) } else { self.app.icon(&self.g, path, size) }
+                }).flatten());
+                let name = if *folder || b == 2 { sys::display_name(path) } else { Path::new(path).file_stem().map_or_else(|| sys::display_name(path), |s| s.to_string_lossy().into_owned()) };
+                view::Found { name, target: path.clone(), icon, symbol: if *folder { "\u{E8B7}" } else { "\u{E7C3}" } }
+            }).collect();
+            self.stale(Kind::Box(b));
+        }
+    }
+
     fn fill_widgets(&mut self) {
+        self.fill_boxes();
         if self.surface(Kind::Disks).visible {
             let disks = sys::disks();
             if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
@@ -3021,6 +3066,7 @@ impl Glimt {
             state.match_style = wanted.match_style;
             (state.no_tiles, state.square, state.no_hover) = (wanted.no_tiles, wanted.square, wanted.no_hover);
             state.sizes = wanted.sizes;
+            state.widget_looks = wanted.widget_looks;
             state.locked = wanted.locked;
             if !wanted.wallpaper.is_empty() {
                 if let Some(tuning) = wanted.scene_looks.get(&wanted.wallpaper) {
@@ -3211,8 +3257,15 @@ impl Glimt {
                 *day = (*day).min(logic::days_in_month(2024, *month));
                 self.stale(Kind::Countdown);
             }
-            Setting::Size(kind) => {
-                let size = (state.sizes.get(kind.name()).copied().unwrap_or(1) + 1) % 3;
+            Setting::WidgetLook(kind) => {
+                let look = (state.widget_looks.get(kind.name()).copied().unwrap_or(0) + 1) % view::WIDGET_LOOKS.len();
+                if look == 0 { state.widget_looks.remove(kind.name()) } else { state.widget_looks.insert(kind.name().into(), look) };
+                self.stale(kind);
+            }
+            Setting::Size(kind, larger) => {
+                let now = state.sizes.get(kind.name()).copied().unwrap_or(1);
+                let step = view::SIZE_LADDER.iter().position(|s| *s == now).unwrap_or(2);
+                let size = view::SIZE_LADDER[if larger { (step + 1).min(view::SIZE_LADDER.len() - 1) } else { step.saturating_sub(1) }];
                 if size == 1 { state.sizes.remove(kind.name()) } else { state.sizes.insert(kind.name().into(), size) };
                 self.rearrange = true; // the window gets its new size at the next second
                 self.stale(kind);
@@ -4227,6 +4280,14 @@ impl Glimt {
                 self.draw();
                 return open.map_or(After::Launch(target), After::Show);
             }
+            Action::Boxed(b, i) => {
+                let Some(path) = self.app.boxes.get(b).and_then(|files| files.get(i)).map(|file| file.target.clone()) else { return After::Nothing };
+                self.app.pointer = None; // what opens comes over it, and Windows does not say that the pointer left
+                self.stale(Kind::Box(b));
+                self.draw();
+                return After::Launch(path);
+            }
+            Action::DesktopFolder => return sys::desktop_folders()[0].clone().map_or(After::Nothing, After::Launch),
             Action::Often(i) => {
                 let Some((target, name)) = self.app.often.get(i).map(|program| (program.target.clone(), program.name.clone())) else { return After::Nothing };
                 // The dock can know the same program by its shortcut, its file or its name; an open one comes forward instead of starting again.
@@ -4695,7 +4756,7 @@ mod tests {
         let mine = kept(g);
         g.wear(&legacy);
         assert_eq!(kept(g), mine);
-        set(g, &[Setting::Corners(0), Setting::StyleAll, Setting::Tap(2), Setting::Bin, Setting::Size(Kind::Month)]);
+        set(g, &[Setting::Corners(0), Setting::StyleAll, Setting::Tap(2), Setting::Bin, Setting::Size(Kind::Month, true)]);
         assert_ne!(g.app.worn(), saved);
         assert_eq!(g.app.state.presets[0].1, saved);
         set(g, &[Setting::Preset(0)]);
@@ -4900,9 +4961,11 @@ mod tests {
         (0..2).for_each(|_| _ = g.set(Setting::Bin));
         assert!(!g.app.state.no_bin);
         for kind in [Kind::Moon, Kind::Countdown, Kind::Buddy, Kind::Clock] {
-            (0..4).for_each(|_| _ = g.set(Setting::Size(kind)));
+            (0..6).for_each(|_| _ = g.set(Setting::Size(kind, true)));
+            _ = g.set(Setting::Size(kind, false));
+            (0..3).for_each(|_| _ = g.set(Setting::WidgetLook(kind)));
         }
-        assert!(g.app.state.sizes.values().all(|s| *s == 2) && (1..=12).contains(&g.app.state.countdown.0));
+        assert!(g.app.state.sizes.values().all(|s| *s == 2) && g.app.state.widget_looks.values().all(|l| *l == 3) && (1..=12).contains(&g.app.state.countdown.0));
         assert_eq!(g.app.state.cities, [0, 9, 2, 3]);
         assert!(logic::State::parse(&g.app.state.to_text()).cities == [0, 9, 2, 3] && !logic::State::parse(&g.app.state.to_text()).no_wheel);
         g.app.pointer = None;
