@@ -23,6 +23,8 @@ mod view;
 mod ocr;
 mod wallpaper;
 mod pictures;
+mod watch;
+mod ads;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -63,6 +65,10 @@ const DANCE: usize = 6;
 const WAVE: usize = 7;
 const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
+/// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
+const WATCH_DONE: u32 = WM_APP + 19;
+/// The time of the latest read of Discord's login that Glimt has told about.
+const WATCH_SEEN: &str = "discord-seen.txt";
 const KEYBOARD: i32 = 1;
 const SEARCH: i32 = 2;
 const START: i32 = 3;
@@ -129,6 +135,13 @@ enum Question {
 struct Glimt {
     g: Gfx,
     app: App,
+    /// When the notes of the Discord watch were last changed, as read.
+    watch_seen: Option<SystemTime>,
+    /// The latest read already told about, so that only new ones are, also those while Glimt was not running.
+    watch_since: Option<String>,
+    ads: ads::Skipper,
+    /// Whether a program that read Discord's login is Discord itself.
+    discord: HashMap<String, bool>,
     scale: f32,
     surfaces: Vec<Surface>,
     folder: PathBuf,
@@ -398,6 +411,9 @@ fn main() -> Result<()> {
         Some(flag) if flag.starts_with("/p") || flag.starts_with("/c") => return Ok(()),
         _ => {}
     }
+    if arguments.get(1).is_some_and(|a| a == "--discord-watch") {
+        std::process::exit(watch::run(&arguments[2..]));
+    }
     let file = arguments.get(1).filter(|a| !a.starts_with("--")).and_then(|a| std::path::absolute(a).ok());
     if let [_, flag, process] = &arguments[..]
         && (flag == "--guard" || flag == "--guarding")
@@ -456,6 +472,8 @@ fn main() -> Result<()> {
         lang::choose(state.language);
 
         let mut glimt = build(state, folder)?;
+        glimt.app.watch_on = watch::on();
+        glimt.watch_since = std::fs::read_to_string(glimt.folder.join(WATCH_SEEN)).ok().map(|t| t.trim().to_string());
         let main_window = glimt.surfaces[0].window;
         glimt.load_programs(true); // in the background, so that Start has its icons when it first opens
         glimt.cpu.read(); // the first reading is the average since start-up, so it is thrown away
@@ -505,6 +523,9 @@ fn main() -> Result<()> {
         shell::restore_windows();
         if message.wParam.0 == 1 {
             let (folder, changed) = with(|g| { g.stop_wallpaper(); (g.folder.clone(), g.app.state.before.clone()) }).unwrap_or_default();
+            if watch::on() {
+                _ = watch::elevate(false); // asks for an administrator once more, to take the audit away
+            }
             match settings::remove(&folder, &changed) {
                 Ok(()) => {
                     let exe = std::env::current_exe().unwrap_or_default();
@@ -567,6 +588,10 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         Ok(Glimt {
             g: Gfx::new()?,
             app: App::new(state, sys::now()),
+            watch_seen: None,
+            watch_since: None,
+            ads: ads::Skipper::default(),
+            discord: HashMap::new(),
             scale: 1.0,
             surfaces,
             folder,
@@ -716,6 +741,24 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         AGAIN => with(|g| if g.kind_of(window).is_some_and(|kind| g.surface(kind).visible) { After::Focus(window) } else { After::Nothing }),
         WM_KILLFOCUS => with(|g| g.focus_lost(window, HWND(wparam.0 as _))),
         WM_TIMER if wparam.0 == SECOND => with(|g| g.second()),
+        WATCH_DONE => with(|g| {
+            g.app.watch_busy = false;
+            g.app.watch_on = watch::on();
+            g.watch_seen = None;
+            if g.app.watch_on && wparam.0 == 0 {
+                g.saw_reads(watch::now()); // from now on
+            }
+            if !g.app.watch_on {
+                g.app.readers.clear();
+            }
+            g.stale(Kind::Settings);
+            g.draw();
+            const SAID_NO: usize = 1223;
+            match wparam.0 {
+                0 | SAID_NO => After::Nothing,
+                code => g.ask(t("Discord-vakten").into(), fill("Det gick inte, fel {}.", code), "", None),
+            }
+        }),
         WM_TIMER if wparam.0 == BEAT => with(|g| g.beat()),
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
@@ -1620,6 +1663,7 @@ impl Glimt {
     // ---------- time ----------
 
     fn second(&mut self) -> After {
+        self.skip_ads();
         self.update_dance(); // the friend may have been shown, hidden or covered
         self.update_wave();
         self.tick_timer();
@@ -1776,7 +1820,55 @@ impl Glimt {
         }
         self.windows_changed();
         self.update_wallpaper();
-        After::Nothing
+        self.read_watch()
+    }
+
+    /// Remembers the latest read told about, also for the next start of Glimt.
+    fn saw_reads(&mut self, time: String) {
+        if self.watch_since.as_ref() != Some(&time) {
+            _ = std::fs::write(self.folder.join(WATCH_SEEN), &time);
+            self.watch_since = Some(time);
+        }
+    }
+
+    /// Reads the notes of the Discord watch when they have changed, and tells about a program that is not Discord.
+    fn read_watch(&mut self) -> After {
+        let changed = std::fs::metadata(watch::log()).and_then(|m| m.modified()).ok();
+        if !self.app.watch_on || changed.is_none() || changed == self.watch_seen {
+            return After::Nothing;
+        }
+        self.watch_seen = changed;
+        let since = self.watch_since.clone().unwrap_or_else(watch::now);
+        let (mut readers, mut stopped): (Vec<view::Reader>, Vec<String>) = (vec![], vec![]);
+        for read in watch::reads(&watch::watched()) {
+            let discord = *self.discord.entry(read.program.to_lowercase()).or_insert_with(|| watch::is_discord(&read.program));
+            // Ended at once, before it can send away what it read.
+            if !discord && read.time > since && watch::end(read.process, &read.program) && !stopped.contains(&read.program) {
+                stopped.push(read.program.clone());
+            }
+            match readers.iter_mut().find(|r| r.program.eq_ignore_ascii_case(&read.program)) {
+                Some(reader) => {
+                    reader.count += 1;
+                    reader.time = reader.time.clone().max(read.time);
+                }
+                None => readers.push(view::Reader { program: read.program, time: read.time, count: 1, discord }),
+            }
+        }
+        readers.sort_by(|a, b| a.discord.cmp(&b.discord).then(b.time.cmp(&a.time))); // strangers first, the latest first
+        let strangers: Vec<&view::Reader> = readers.iter().filter(|r| !r.discord && r.time > since).collect();
+        let told = strangers.iter().map(|r| {
+            let what = if stopped.contains(&r.program) { t("stängdes") } else { t("körs kanske fortfarande") };
+            format!("{} ({what})\n{}", r.name(), r.program)
+        }).collect::<Vec<_>>().join("\n\n");
+        let none = strangers.is_empty();
+        let newest = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default();
+        self.saw_reads(newest.max(since));
+        self.app.readers = readers;
+        self.stale(Kind::Settings);
+        if none {
+            return After::Nothing;
+        }
+        self.ask(t("Ett program läste Discords inloggning").into(), fill("{}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.", told), "", None)
     }
 
     /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
@@ -2970,6 +3062,25 @@ impl Glimt {
             Setting::Pace(pace) => state.pace = pace,
             Setting::Opening(opening) => state.opening = opening,
             Setting::Tap(tap) => state.tap = tap,
+            Setting::Watch => {
+                if self.app.watch_busy {
+                    return After::Nothing;
+                }
+                let on = !self.app.watch_on;
+                if on && watch::targets().is_empty() {
+                    return self.ask(t("Discord-vakten").into(), t("Discord finns inte på den här datorn, eller har aldrig startats.").into(), "", None);
+                }
+                self.app.watch_busy = true;
+                let window = self.surfaces[0].window.0 as isize;
+                // The question of Windows waits for the user, so not here.
+                std::thread::spawn(move || {
+                    let code = watch::elevate(on).err().unwrap_or(0) as usize;
+                    _ = unsafe { PostMessageW(Some(HWND(window as _)), WATCH_DONE, WPARAM(code), LPARAM(0)) };
+                });
+                self.stale(Kind::Settings);
+                self.draw();
+                return After::Nothing;
+            }
             Setting::Wide(wide) => {
                 state.wide = wide;
                 if wide > 0 && state.edge() >= 2 {
@@ -3119,6 +3230,7 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
+            Setting::SkipAds => state.skip_ads ^= true,
             Setting::Tiles => {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
@@ -3325,7 +3437,29 @@ impl Glimt {
         self.start_moving();
     }
 
+    /// Spotify's ads: quiet at once, started again if one goes on, and playing again afterwards.
+    fn skip_ads(&mut self) {
+        if !self.app.state.skip_ads || cfg!(test) {
+            return;
+        }
+        let song = self.song.lock().unwrap().clone();
+        let todo = self.ads.next(song.as_ref(), Instant::now());
+        let spotify = || shell::sounds().into_iter().find(|s| s.program.to_lowercase().ends_with(r"\spotify.exe"));
+        match todo {
+            ads::Do::Quiet | ads::Do::Loud => {
+                if let Some(mut sound) = spotify() {
+                    sound.muted = todo == ads::Do::Quiet;
+                    _ = shell::set_sound(&sound);
+                }
+            }
+            ads::Do::Restart => ads::restart(spotify().map(|s| s.program).unwrap_or_default()),
+            ads::Do::Play => _ = self.media.send(Some(media::Command::Toggle)),
+            ads::Do::Nothing => {}
+        }
+    }
+
     fn song_changed(&mut self) -> After {
+        self.skip_ads();
         let song = self.song.lock().unwrap().clone();
         if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) {
             self.peek(None);
@@ -4354,7 +4488,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
             Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }
@@ -4632,7 +4766,18 @@ mod tests {
         g.set(Setting::Tab(view::page::ICONS));
         g.set(Setting::PlayMenu);
         assert!(g.app.play_open && g.surface(Kind::Settings).visible);
+        // Icons still coming from the Start menu come before the timer, so they are let in first.
+        let waited = Instant::now();
+        while g.loading.load(Ordering::Acquire) && waited.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         GLIMT.set(Some(g));
+        unsafe {
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, None, WM_APP, WM_APP + 100, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+        }
         SLOW.set(Duration::from_millis(50));
         let (mut frames, mut heard) = (0, 0);
         unsafe {

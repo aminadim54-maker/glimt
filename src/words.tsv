@@ -558,6 +558,20 @@ Svävar	Float	Heben	Flotar
 När du klickar i dockan	When you click in the dock	Beim Klick ins Dock	Al hacer clic en el dock
 Tangentbord	Keyboard	Tastatur	Teclado
 Lägg till fler språk i Windows	Add more languages in Windows	Weitere Sprachen in Windows hinzufügen	Añade más idiomas en Windows
+Discord-vakt	Discord watch	Discord-Wache	Vigilancia de Discord
+Vem som läser Discords inloggning	Who reads Discord's login	Wer Discords Anmeldung liest	Quién lee el inicio de sesión de Discord
+Vakta Discords inloggning	Watch Discord's login	Discords Anmeldung bewachen	Vigilar el inicio de sesión de Discord
+Windows antecknar varje program som läser den. Du godkänner en gång som administratör	Windows notes every program that reads it. You approve once as administrator	Windows notiert jedes Programm, das sie liest. Du bestätigst einmal als Administrator	Windows anota cada programa que lo lee. Lo apruebas una vez como administrador
+Inget program har läst den än	No program has read it yet	Noch kein Programm hat sie gelesen	Ningún programa lo ha leído todavía
+Discord själv visas också här	Discord itself shows here too	Discord selbst erscheint auch hier	Discord también aparece aquí
+Discord själv	Discord itself	Discord selbst	Discord mismo
+Inte Discord	Not Discord	Nicht Discord	No es Discord
+{} gånger	{} times	{}-mal	{} veces
+Discord-vakten	Discord watch	Discord-Wache	Vigilancia de Discord
+Det gick inte, fel {}.	That did not work, error {}.	Das hat nicht geklappt, Fehler {}.	No funcionó, error {}.
+Ett program läste Discords inloggning	A program read Discord's login	Ein Programm hat Discords Anmeldung gelesen	Un programa leyó el inicio de sesión de Discord
+Discord finns inte på den här datorn, eller har aldrig startats.	Discord is not on this computer, or has never been started.	Discord ist nicht auf diesem Computer oder wurde nie gestartet.	Discord no está en este equipo o nunca se ha iniciado.
+en gång	once	einmal	una vez
 Som Windows	Like Windows	Wie Windows	Como Windows
 Enkelt	Minimal	Schlicht	Minimalista
 Rutor	Tiles	Kacheln	Mosaicos
@@ -675,3 +689,8 @@ Välj en av bakgrunderna här nedanför	Choose one of the wallpapers below	Wähl
 Sluta visa	Turn off	Ausschalten	Desactivar
 Klicka för att använda den	Click to use it	Klicke, um ihn zu benutzen	Haz clic para usarlo
 Klicka för att använda den. Finns i {} färger	Click to use it. Comes in {} colours	Klicke, um ihn zu benutzen. Gibt es in {} Farben	Haz clic para usarlo. Disponible en {} colores
+stängdes	ended	beendet	cerrado
+körs kanske fortfarande	may still be running	läuft vielleicht noch	puede seguir en marcha
+{}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.	{}\n\nIt is not Discord. If you do not know it: remove the program, change your Discord password and log out all devices there.	{}\n\nDas ist nicht Discord. Kennst du es nicht: entferne das Programm, ändere dein Discord-Passwort und melde dort alle Geräte ab.	{}\n\nNo es Discord. Si no lo conoces: elimina el programa, cambia tu contraseña de Discord y cierra la sesión en todos los dispositivos.
+Hoppa över reklam i Spotify	Skip ads in Spotify	Werbung in Spotify überspringen	Saltar anuncios en Spotify
+Tyst direkt, och Spotify startas om om reklamen fortsätter	Quiet at once, and Spotify starts again if the ad goes on	Sofort stumm, und Spotify startet neu, wenn die Werbung weitergeht	Silencio al instante, y Spotify se reinicia si el anuncio sigue

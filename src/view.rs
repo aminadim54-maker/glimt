@@ -243,6 +243,8 @@ pub enum Setting {
     Opening(usize),
     Tap(usize),
     Wide(usize),
+    /// Turns the Discord watch on or off, which Windows asks an administrator about.
+    Watch,
     Night(usize),
     NightStrength(usize),
     Panels(usize),
@@ -291,6 +293,7 @@ pub enum Setting {
     Deep,
     DockSong,
     GameLoad,
+    SkipAds,
     Tiles,
     Language(usize),
     Part(Kind),
@@ -411,6 +414,31 @@ pub struct Ask {
     pub yes: &'static str,
     /// A third button, or empty.
     pub other: &'static str,
+}
+
+/// A program that read Discord's login, see `watch`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reader {
+    pub program: String,
+    /// The latest read, in UTC as Windows notes it: 2026-12-17T18:30:00.1234567Z.
+    pub time: String,
+    pub count: usize,
+    pub discord: bool,
+}
+
+impl Reader {
+    pub fn name(&self) -> String {
+        self.program.rsplit('\\').next().unwrap_or(&self.program).to_string()
+    }
+
+    /// The latest read in the time of this computer, as 17/12 19:30.
+    pub fn when(&self) -> String {
+        let number = |at: usize, length: usize| self.time.get(at..at + length).and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
+        let utc = SYSTEMTIME { wYear: number(0, 4), wMonth: number(5, 2), wDay: number(8, 2), wHour: number(11, 2), wMinute: number(14, 2), ..Default::default() };
+        let mut here = utc;
+        _ = unsafe { windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime(None, &utc, &mut here) };
+        format!("{}/{} {:02}:{:02}", here.wDay, here.wMonth, here.wHour, here.wMinute)
+    }
 }
 
 /// A click in the dock, for the effect in `State::tap`.
@@ -572,6 +600,11 @@ pub struct App {
     pub bin_full: bool,
     /// Small icons of the programs in the screen time and the top apps, by file.
     pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
+    /// The Discord watch is on, and is being turned on or off while Windows asks.
+    pub watch_on: bool,
+    pub watch_busy: bool,
+    /// The programs that read Discord's login, strangers first.
+    pub readers: Vec<Reader>,
     /// When the friend was clicked.
     pub poked: Option<Instant>,
     /// Moves the dots.
@@ -698,7 +731,9 @@ pub mod page {
     pub const HOME: usize = 13;
     /// What the wallpaper does: the mouse on it, and when it changes.
     pub const DESKTOP: usize = 14;
-    pub const COUNT: usize = 15;
+    /// Who reads Discord's login, see `watch`.
+    pub const DISCORD: usize = 15;
+    pub const COUNT: usize = 16;
 }
 
 /// A part of the settings as it stands in the list: its symbol, its name, what is in it, and its pages with their names.
@@ -710,7 +745,7 @@ const PARTS: [Part; 6] = [
     ("\u{E790}", "Utseende", "Färger och hörn", &[(page::COLOUR, 0, "Färger"), (page::SHAPE, 0, "Hörn och rörelse"), (page::READY, 0, "Färdiga skrivbord"), (page::READY, 1, "Mina skrivbord")]),
     ("\u{E91B}", "Bakgrund", "Bilder och ljud", &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 1, "Egna bilder"), (page::DESKTOP, 0, "Beteende"), (page::SOUND, 0, "Ljud")]),
     ("\u{E7F4}", "På skärmen", "Ön, klocka och widgetar", &[(page::ISLAND, 0, "Ön"), (page::CLOCK, 0, "Klocka"), (page::PARTS, 0, "Widgetar")]),
-    ("\u{E713}", "Dator", "Språk, start och Windows", &[(page::GENERAL, 0, "Allmänt"), (page::WINDOWS, 0, "Windows")]),
+    ("\u{E713}", "Dator", "Språk, start och Windows", &[(page::GENERAL, 0, "Allmänt"), (page::WINDOWS, 0, "Windows"), (page::DISCORD, 0, "Discord-vakt")]),
 ];
 
 /// What opens a page in one of those parts.
@@ -899,6 +934,9 @@ impl App {
             wave: VecDeque::new(),
             bin_full: false,
             small_icons: HashMap::new(),
+            watch_on: false,
+            watch_busy: false,
+            readers: vec![],
             poked: None,
             work_since: None,
             work_done: None,
@@ -2637,6 +2675,8 @@ impl App {
                 }
                 let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
                 self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
+                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt, och Spotify startas om om reklamen fortsätter"));
+                self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
                 let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
             }
@@ -2709,6 +2749,23 @@ impl App {
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Avsluta"), false, Some(Action::Quit));
                 let area = row(t("Ta bort Glimt"), t("Allt i Windows blir som innan du började med Glimt"));
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Ta bort…"), false, Some(Action::Set(Setting::RemoveGlimt)));
+            }
+            page::DISCORD => {
+                let area = row(t("Vakta Discords inloggning"), t("Windows antecknar varje program som läser den. Du godkänner en gång som administratör"));
+                self.switch(g, &mut hits, area, self.watch_on != self.watch_busy, Setting::Watch);
+                if self.watch_on && self.readers.is_empty() {
+                    row(t("Inget program har läst den än"), t("Discord själv visas också här"));
+                }
+                // Not with `row`, so that the programs never turn up when the settings are searched.
+                for reader in self.readers.iter().take(8).filter(|_| self.watch_on) {
+                    let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
+                    g.fill(plate, 11.0, if reader.discord { white(0.05) } else { Color { r: 1.0, g: 0.3, b: 0.25, a: 0.16 } });
+                    let who = if reader.discord { t("Discord själv") } else { t("Inte Discord") };
+                    g.text(&reader.name(), rect(plate.left + 14.0, plate.top + 7.0, 400.0, 20.0), 14.0, 500, Align::Left, white(0.97));
+                    let detail = format!("{who} · {} · {}", reader.when(), if reader.count == 1 { t("en gång").to_string() } else { fill("{} gånger", reader.count) });
+                    g.text(&detail, rect(plate.left + 14.0, plate.top + 27.0, 440.0, 17.0), 11.5, 400, Align::Left, white(0.65));
+                    g.text(&reader.program, rect(plate.left + 460.0, plate.top, plate.right - plate.left - 474.0, SETTING), 11.0, 400, Align::Right, white(0.5));
+                }
             }
             page::WINDOWS => {
                 let area = row(t("Ersätt aktivitetsfältet"), t("Stäng av för att se Windows eget fält"));
@@ -2800,7 +2857,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             Size(kind) => Some(Back { settings: vec![Size(kind); 2], worn: None }), // there are three sizes
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
@@ -2826,7 +2883,7 @@ impl App {
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0))]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
-            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.no_work, Work)]),
+            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work)]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
             _ => vec![],
@@ -5027,11 +5084,25 @@ mod tests {
             assert_eq!(draw(&app, &g, Kind::Dock, &format!("glimt-klick-{tap}.png")).len(), hits.len());
         }
         // Glass on a light style, where white would not show.
-        let look = app.state.look;
         (app.state.look, app.state.tap) = (LOOKS.iter().position(|l| l.name == "Soft").unwrap(), 1);
         draw(&app, &g, Kind::Dock, "glimt-klick-glas-ljus.png");
         (app.state.look, app.state.tap) = (LOOKS.iter().position(|l| l.name == "Brutal").unwrap(), SPOT);
         draw(&app, &g, Kind::Dock, "glimt-klick-ljus-maximal.png");
+        // The Discord watch, with a stranger and Discord itself.
+        let (tab, look) = (app.tab, app.state.look);
+        (app.tab, app.state.look, app.watch_on) = (page::DISCORD, 0, true);
+        app.readers = vec![
+            Reader { program: r"C:\Users\a\Downloads\FreeNitro.exe".into(), time: "2026-12-17T18:30:00.1234567Z".into(), count: 3, discord: false },
+            Reader { program: r"C:\Users\a\AppData\Local\Discord\app-1.0.9200\Discord.exe".into(), time: "2026-12-17T18:31:00.1234567Z".into(), count: 41, discord: true },
+        ];
+        assert_eq!(app.readers[0].name(), "FreeNitro.exe");
+        assert!(app.readers[0].when().ends_with(":30"), "{}", app.readers[0].when());
+        let shown = draw(&app, &g, Kind::Settings, "glimt-discord-vakt.png");
+        assert!(shown.iter().any(|h| matches!(h, Action::Set(Setting::Watch))));
+        app.finding = "nitro".into();
+        assert!(app.found_settings().is_empty(), "the programs are no settings");
+        app.finding.clear();
+        (app.tab, app.state.look, app.watch_on, app.readers) = (tab, look, false, vec![]);
         app.state.look = look;
         (app.state.tap, app.tap) = (0, None);
         // From edge to edge like the taskbar of Windows: Start, search and the apps at the left or in the middle, and the symbols at the right.
