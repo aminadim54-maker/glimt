@@ -2195,7 +2195,7 @@ impl App {
                         let ((look, own), card) = (State::from_worn(saved), place(i));
                         let scene = SCENES.iter().position(|name| *name == look.wallpaper);
                         let bitmap = scene.map_or_else(|| own.and_then(App::still_named).and_then(|i| self.stills.get(i)).or_else(|| self.pictures.iter().find(|p| Some(p.0.as_str()) == own).and_then(|p| p.1.as_ref())), |i| self.scenes.get(i));
-                        picture(card, bitmap, "", *saved == worn);
+                        picture(card, bitmap, "", State::matches_desktop(saved, &worn));
                         LOOKS[look.look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0));
                         let writes = self.naming.filter(|n| n.0 == i);
                         let label = rect(card.left + 6.0, card.top + 6.0, wide - 37.0, 20.0);
@@ -2718,8 +2718,8 @@ impl App {
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
-            Wallpaper(_) | Ready(_) | Surprise => Some(Back { settings: vec![], worn: Some(self.worn()) }),
-            StillPicture(_) | Preset(_) if scene > 0 || self.still_now.is_some() || self.picture_now.is_some() => Some(Back { settings: vec![], worn: Some(self.worn()) }),
+            Wallpaper(_) | Ready(_) | Surprise | Preset(_) => Some(Back { settings: vec![], worn: Some(self.worn()) }),
+            StillPicture(_) if scene > 0 || self.still_now.is_some() || self.picture_now.is_some() => Some(Back { settings: vec![], worn: Some(self.worn()) }),
             _ => None,
         }
     }

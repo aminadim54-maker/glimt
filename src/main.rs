@@ -2707,7 +2707,7 @@ impl Glimt {
     /// Remembers the look, unless it can be found among the desktops anyway.
     fn keep_mine(&mut self) {
         let (now, state) = (self.app.worn(), &mut self.app.state);
-        if !logic::READY.iter().any(|r| r.1 == state.outfit()) && !state.presets.iter().any(|p| p.1 == now) {
+        if !logic::READY.iter().any(|r| r.1 == state.outfit()) && !state.presets.iter().any(|p| State::matches_desktop(&p.1, &now)) {
             state.mine = now;
         }
     }
@@ -2763,13 +2763,28 @@ impl Glimt {
             step(picture.is_some() && (picture != self.app.picture_now || !now.wallpaper.is_empty()), Setting::Picture(picture.map_or(0, |i| i + 1)));
             step(still.is_some() && (still != self.app.still_now || !now.wallpaper.is_empty()), Setting::StillPicture(still.unwrap_or(0)));
             step(wanted.dock != now.dock, Setting::Dock(wanted.dock));
-            step(wanted.place != now.place, Setting::Place(wanted.place));
+            if State::includes_layout(worn) {
+                step(now.wide != wanted.wide, Setting::Wide(wanted.wide));
+                step(now.full_dock != wanted.full_dock, Setting::FullDock);
+                step((now.keep_dock, now.hide_dock) != (wanted.keep_dock, wanted.hide_dock),
+                    Setting::Aside(if wanted.hide_dock { 0 } else if wanted.keep_dock { 2 } else { 1 }));
+                step(now.no_bin != wanted.no_bin, Setting::Bin);
+                step(now.no_apps != wanted.no_apps, Setting::Apps);
+                step(now.corners != wanted.corners, Setting::Corners(wanted.corners));
+                step(now.panels != wanted.panels, Setting::Panels(wanted.panels));
+                step(now.style_all != wanted.style_all, Setting::StyleAll);
+                step(now.pace != wanted.pace, Setting::Pace(wanted.pace));
+                step(now.opening != wanted.opening, Setting::Opening(wanted.opening));
+                step(now.tap != wanted.tap, Setting::Tap(wanted.tap));
+                step(now.still != wanted.still, Setting::Still);
+            }
+            // Choosing a wide dock can move it to the bottom. Restore the saved edge last.
+            step(wanted.place != now.place || wanted.wide != now.wide && now.edge() >= 2, Setting::Place(wanted.place));
             step(wanted.play != now.play, Setting::Play(wanted.play));
             step(wanted.no_field != now.no_field, Setting::Field);
             step(wanted.deep != now.deep, Setting::Deep);
             step(wanted.dock_song != now.dock_song, Setting::DockSong);
             step((wanted.square, wanted.no_hover) != (now.square, now.no_hover), Setting::Shape(if wanted.square { 1 } else if wanted.no_hover { 2 } else { 0 }));
-            // When the dock shows, in a game or always, and whether tiles and sheet show, stay as the user set them: a desktop is only a look.
             for kind in Kind::WIDGETS.into_iter().chain([Kind::Island]).filter(|kind| *kind != Kind::Clock) {
                 step(wanted.hidden.contains(kind.name()) != now.hidden.contains(kind.name()), Setting::Part(kind));
             }
@@ -2785,7 +2800,23 @@ impl Glimt {
         }
         self.dress(&outfit);
         self.dressing = waits;
-        for kind in Kind::WIDGETS {
+        if State::includes_layout(worn) {
+            let state = &mut self.app.state;
+            // Do not let automatic colour matching overwrite the saved style.
+            state.match_style = wanted.match_style;
+            (state.no_tiles, state.square, state.no_hover) = (wanted.no_tiles, wanted.square, wanted.no_hover);
+            state.sizes = wanted.sizes;
+            state.locked = wanted.locked;
+            if !wanted.wallpaper.is_empty() {
+                if let Some(tuning) = wanted.scene_looks.get(&wanted.wallpaper) {
+                    state.scene_looks.insert(wanted.wallpaper, *tuning);
+                } else {
+                    state.scene_looks.remove(&wanted.wallpaper);
+                }
+                self.tell_wallpaper();
+            }
+        }
+        for kind in Kind::WIDGETS.into_iter().chain([Kind::Island]) {
             match wanted.positions.get(kind.name()) {
                 Some(at) => _ = self.app.state.positions.insert(kind.name().into(), *at),
                 None => _ = self.app.state.positions.remove(kind.name()),
@@ -4251,13 +4282,20 @@ mod tests {
         // The way back is the look that was not saved, also after a ready-made one and a change.
         set(g, &[Setting::Ready(2), Setting::Ready(logic::READY.len())]);
         assert_eq!(g.app.worn(), changed);
-        // A desktop does not take away the dock in games, Always or hidden tiles.
+        // A new desktop restores its layout. Legacy desktops leave the newer options untouched.
+        let legacy = saved.split('\t').filter(|line| !line.starts_with("bar ")).collect::<Vec<_>>().join("\t");
         let kept = |g: &Glimt| (g.app.state.full_dock, g.app.state.keep_dock, g.app.state.no_tiles, g.app.state.wide);
+        let original = kept(g);
         set(g, &[Setting::FullDock, Setting::Aside(1), Setting::Behind(3), Setting::Wide(1)]);
         let mine = kept(g);
-        set(g, &[Setting::Preset(0), Setting::Ready(1)]);
+        g.wear(&legacy);
         assert_eq!(kept(g), mine);
-        set(g, &[Setting::FullDock, Setting::Aside(2), Setting::Behind(0), Setting::Wide(0), Setting::Preset(0)]);
+        set(g, &[Setting::Corners(0), Setting::StyleAll, Setting::Tap(2), Setting::Bin, Setting::Size(Kind::Month)]);
+        assert_ne!(g.app.worn(), saved);
+        assert_eq!(g.app.state.presets[0].1, saved);
+        set(g, &[Setting::Preset(0)]);
+        assert_eq!(kept(g), original);
+        assert_eq!(g.app.worn(), saved);
         // The switch for live wallpapers brings back the same one.
         set(g, &[Setting::Wallpaper(7), Setting::Wallpaper(0)]);
         assert_eq!(g.app.last_scene, 7);
