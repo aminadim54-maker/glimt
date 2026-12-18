@@ -706,7 +706,7 @@ pub mod page {
 /// The backgrounds and the ready-made desktops show several kinds of things on one page, so the second number tells which.
 type Part = (&'static str, &'static str, &'static str, &'static [(usize, usize, &'static str)]);
 const PARTS: [Part; 6] = [
-    ("\u{E80F}", "Hem", "Börja här", &[(page::HOME, 0, "Hem")]),
+    ("\u{E80F}", "Översikt", "Vanliga val", &[(page::HOME, 0, "Översikt")]),
     ("\u{E75B}", "Docka", "Form, stil och ikoner", &[(page::DOCK, 0, "Form och plats"), (page::LOOK, 0, "Stil"), (page::ICONS, 0, "Ikoner")]),
     ("\u{E790}", "Utseende", "Färger och hörn", &[(page::COLOUR, 0, "Färger"), (page::SHAPE, 0, "Hörn och rörelse"), (page::READY, 0, "Färdiga skrivbord"), (page::READY, 1, "Mina skrivbord")]),
     ("\u{E91B}", "Bakgrund", "Bilder och ljud", &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 1, "Egna bilder"), (page::DESKTOP, 0, "Beteende"), (page::SOUND, 0, "Ljud")]),
@@ -2107,7 +2107,8 @@ impl App {
             }).collect();
             self.segments(g, &mut hits, &controls, self.current_page(), 13.0);
         } else {
-            g.text(t(PARTS[part].2), rect(left, r.top + 24.0, r.right - left, 18.0), 12.5, 400, Align::Left, white(0.65));
+            let hint = if self.tab == page::HOME { "Byt docka och bakgrund här. Du ser ändringarna direkt." } else { PARTS[part].2 };
+            g.text(t(hint), rect(left, r.top + 24.0, r.right - left, 18.0), 12.5, 400, Align::Left, white(0.65));
         }
         let top = std::cell::Cell::new(if pages.len() > 1 { r.top + 80.0 } else { r.top + 56.0 });
         // Each setting on a plate of its own.

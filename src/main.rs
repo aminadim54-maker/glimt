@@ -205,6 +205,7 @@ struct Glimt {
     programs: Arc<Mutex<Vec<Program>>>,
     /// The Start menu is being read.
     loading: Arc<AtomicBool>,
+    last_scan: Option<Instant>,
     outside: settings::Shared,
     outside_busy: bool,
     nearby: net::Shared,
@@ -611,6 +612,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             song,
             programs: Default::default(),
             loading: Default::default(),
+            last_scan: None,
             outside: Default::default(),
             outside_busy: false,
             nearby: Default::default(),
@@ -998,21 +1000,22 @@ impl Glimt {
             let (t, zoom, size) = (progress.at, self.zoom(kind), self.pixels(kind));
             let settled = wanted && t == 1.0;
             let opacity = if settled { 1.0 } else { (t * 1.7).clamp(0.0, 1.0) };
-            // The dock and the island come in from their edges. Everything else grows out of the place it belongs to.
+            // Slide Start as a single layer so reversing it never needs a scaled copy.
             let way = match kind {
                 Kind::Dock => view::DOCK + 10.0,
                 Kind::Island => -60.0,
+                Kind::Search => 6.0,
                 _ => 0.0,
             };
             let way = ((1.0 - t) * way * zoom) as i32;
             let place = match self.app.state.edge() {
-                1 if kind == Kind::Dock => (at.0, at.1 - way),
-                2 if kind == Kind::Dock => (at.0 - way, at.1),
-                3 if kind == Kind::Dock => (at.0 + way, at.1),
+                1 if matches!(kind, Kind::Dock | Kind::Search) => (at.0, at.1 - way),
+                2 if matches!(kind, Kind::Dock | Kind::Search) => (at.0 - way, at.1),
+                3 if matches!(kind, Kind::Dock | Kind::Search) => (at.0 + way, at.1),
                 _ => (at.0, at.1 + way),
             };
             let grows = !settled && match kind {
-                Kind::Dock | Kind::Island => false,
+                Kind::Dock | Kind::Island | Kind::Search => false,
                 Kind::Splash => !wanted,
                 _ => true,
             };
@@ -1078,6 +1081,9 @@ impl Glimt {
         let dock_was_up = self.surface(Kind::Dock).wanted;
         for surface in &mut self.surfaces {
             let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
+            if surface.kind == Kind::Search && show != surface.wanted {
+                surface.progress.speed = 0.0;
+            }
             surface.stale |= show && !surface.wanted;
             surface.wanted = show;
             if show && !surface.shown {
@@ -1152,7 +1158,7 @@ impl Glimt {
         let window = surface.window;
         self.update_shown();
         self.tuck();
-        self.arrange();
+        self.arrange_windows(kind == Kind::Search);
         self.draw();
         After::Focus(window)
     }
@@ -2200,10 +2206,12 @@ impl Glimt {
     // ---------- search ----------
 
     /// Reads the Start menu on a thread of its own, so that nothing waits for it. The icons come a few at a time.
-    fn load_programs(&self, with_icons: bool) {
-        if self.loading.swap(true, Ordering::AcqRel) {
+    fn load_programs(&mut self, with_icons: bool) {
+        // Reopening Start in quick succession can reuse the same list and icons.
+        if self.last_scan.is_some_and(|at| at.elapsed() < Duration::from_secs(8)) || self.loading.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.last_scan = Some(Instant::now());
         let (programs, loading, window, size) = (self.programs.clone(), self.loading.clone(), self.surfaces[0].window.0 as isize, (view::BIG * self.scale).round() as i32);
         std::thread::spawn(move || {
             _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -2239,7 +2247,7 @@ impl Glimt {
             self.app.find(&self.g, &self.programs.lock().unwrap());
             self.app.search.chosen = chosen.min(self.app.search.results.len().saturating_sub(1));
             self.app.search.scroll = scroll;
-            self.arrange();
+            self.arrange_windows(true);
             self.draw();
         }
         After::Nothing
@@ -2247,7 +2255,7 @@ impl Glimt {
 
     fn search(&mut self) {
         self.app.find(&self.g, &self.programs.lock().unwrap());
-        self.arrange();
+        self.arrange_windows(true);
         self.draw();
     }
 
@@ -3352,6 +3360,10 @@ impl Glimt {
     }
 
     fn arrange(&mut self) {
+        self.arrange_windows(false);
+    }
+
+    fn arrange_windows(&mut self, search_only: bool) {
         let mut area = sys::work_area();
         let shadow = (view::SIDE * self.scale) as i32;
         let whole = area;
@@ -3399,13 +3411,18 @@ impl Glimt {
         let meets = dock_left + side < middle(island) + island && dock_left + dock_wide - side > middle(island);
         let island_top = if edge == 1 && !(dock_up && meets) { whole.top } else { area.top };
         let layer = if replaces { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        _ = unsafe { SetWindowPos(self.surfaces[0].window, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        if !search_only {
+            _ = unsafe { SetWindowPos(self.surfaces[0].window, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        }
         let (mut right, mut top) = (area.right, area.top);
         let mut taken = vec![];
         // What is locked has its place before the others, which then have to give way.
         let mut order = Kind::ALL;
         order.sort_by_key(|kind| Kind::WIDGETS.contains(kind) && !self.app.state.locked.contains(kind.name()));
         for kind in order {
+            if search_only && kind != Kind::Search {
+                continue;
+            }
             let (w, h) = self.pixels(kind);
             if !self.surface(kind).visible || kind == Kind::Splash {
                 continue;
@@ -3454,7 +3471,11 @@ impl Glimt {
             }
             self.surface(kind).at = at;
         }
-        self.all_stale();
+        if search_only {
+            self.stale(Kind::Search);
+        } else {
+            self.all_stale();
+        }
     }
 
     fn toggle_widget(&mut self, kind: Kind) {
@@ -4263,13 +4284,13 @@ impl Glimt {
         let mut gone = vec![];
         for surface in self.surfaces.iter_mut().filter(|s| s.shown) {
             let feel = match surface.kind {
-                _ if !surface.wanted => QUICK,
+                _ if !surface.wanted || surface.kind == Kind::Search => QUICK,
                 Kind::Dock | Kind::Island => SOFT,
                 _ => LIVELY,
             };
             if go(&mut surface.progress, surface.wanted as u8 as f32, feel) {
                 (surface.moved, moving) = (true, true);
-                surface.stale |= surface.progress == Spring::resting(1.0); // sharp again
+                surface.stale |= surface.kind != Kind::Search && surface.progress == Spring::resting(1.0); // sharp again
             }
             if !surface.wanted && surface.progress.at < 0.02 {
                 (surface.shown, surface.progress, surface.snapshot) = (false, Spring::default(), None);
@@ -4648,6 +4669,21 @@ mod tests {
         g.windows_changed();
         assert!(!g.full_screen, "game mode is stuck after the game");
         g.place_everything();
+        // Reverse Start in flight. Its buttons must still work without a stretched snapshot.
+        let scan = Instant::now();
+        g.last_scan = Some(scan);
+        for _ in 0..4 {
+            g.toggle(Kind::Search);
+            g.step(0.03);
+            g.draw();
+            assert!(g.surface(Kind::Search).snapshot.is_none());
+            assert!(g.place_of(Kind::Search, Action::Settings).is_some());
+            g.toggle(Kind::Search);
+            g.step(0.016);
+            g.draw();
+            assert!(g.surface(Kind::Search).snapshot.is_none());
+        }
+        assert_eq!(g.last_scan, Some(scan));
         // A right click and Escape leave both the search and its text in place.
         g.app.search.query = "explorer".into();
         g.app.search.results.push(view::Found { name: "Explorer".into(), target: r"C:\Windows\explorer.exe".into(), icon: None, symbol: "" });
