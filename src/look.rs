@@ -29,7 +29,7 @@ pub enum Shape {
     Cut,
     /// A shelf seen from the front and above, that the icons stand on.
     Shelf,
-    /// A band that is thinner than the icons.
+    /// A compact band with smaller icons and a single-line clock.
     Slim,
     /// Only a line below the icons.
     Line,
@@ -349,7 +349,6 @@ impl Look {
         let (top_color, bottom_color) = (glass(self.top), glass(self.bottom));
         match self.shape {
             Shape::Box => return boxed(g, r, self.top, true),
-            Shape::Line if high > wide => return g.fill(rect((r.left + r.right) / 2.0 - 21.0, r.top, 2.0, high), 1.0, self.top),
             Shape::Line => return g.fill(rect(r.left, r.bottom - 2.0, wide, 2.0), 1.0, self.top),
             Shape::Cut => {
                 let cut = if flush { 0.0 } else { self.radius.min(high / 3.0) };
@@ -359,7 +358,7 @@ impl Look {
                 return g.fill(rect(r.left + cut + 8.0, r.top, 34f32.min(wide / 3.0), 3.0), 0.0, self.edge); // a tab on the edge
             }
             Shape::Shelf if level => {
-                let (slope, top) = (if flush { 0.0 } else { 12.0 }, r.top + high * 0.60);
+                let (slope, top) = (if flush { 0.0 } else { 12.0 }, r.top + high * 0.66);
                 g.shape(&[(r.left + slope, top), (r.right - slope, top), (r.right, r.bottom - 4.0), (r.left, r.bottom - 4.0)], self.top, self.bottom, true);
                 g.sheen(rect(r.left, r.bottom - 4.0, wide, 4.0), 0.0, white(0.74), c(0x70849c, 0.80), false);
                 g.fill(rect(r.left, r.bottom - 1.0, wide, 1.0), 0.0, c(0x08182d, 0.40));
@@ -430,9 +429,7 @@ impl Look {
     /// The same style on something that stands by itself, such as the island.
     pub fn plate(&self, g: &Gfx, r: Rect) {
         if self.parts != Parts::Loose {
-            // Words stand on it and not icons, so it is never thinner than they are.
-            let shape = if self.shape == Shape::Slim { Shape::Round } else { self.shape };
-            return Look { shape, ..*self }.sheet(g, r, false, false);
+            return self.sheet(g, r, false, false);
         }
         // Without a sheet it is one large tile.
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
@@ -629,8 +626,8 @@ impl Look {
                 frame(g, pill, round, white(if lit { 0.86 } else { 0.44 }), 1.0);
             }
             Field::Soft if self.shape == Shape::Shelf => {
-                g.sheen(pill, 12.0, c(0x435369, 0.92), c(0x111d2d, 0.90), false);
-                frame(g, pill, 12.0, white(if lit { 0.75 } else { 0.40 }), 1.0);
+                g.sheen(pill, round, white(0.12), c(0x07121f, 0.22), false);
+                frame(g, pill, round, white(if lit { 0.55 } else { 0.29 }), 1.0);
             }
             Field::Soft if self.around == Around::Glow => {
                 frame(g, pill, round, tone(g.light, if lit { 1.0 } else { 0.62 }), 1.3);
@@ -735,7 +732,7 @@ impl Look {
             if !self.start(g, start, whole, true) && !self.only_apps {
                 tile(3.0, false, false);
             }
-            self.logo(g, if self.shape == Shape::Shelf { Rect { top: 0.0, bottom: 36.0, ..start } } else { start });
+            self.logo(g, if self.shape == Shape::Shelf { Rect { top: 2.0, bottom: 38.0, ..start } } else { start });
             for (i, color) in [0x4cb8f5, 0xffc83d, 0xf0605a, 0x55c46a, 0xb98cf2].into_iter().cycle().take(count).enumerate() {
                 let x = left + i as f32 * STEP;
                 tile(x, i < 2, i == 1);
@@ -744,7 +741,7 @@ impl Look {
                     self.mark(g, rect(x + 2.0, 4.0, STEP - 4.0, HIGH - 8.0), 0, i == 1);
                 }
             }
-            if !self.only_apps {
+            if !self.only_apps && self.tiles != Tile::Bubble {
                 tile(wide - 43.0, false, false);
             }
             (0..2).for_each(|i| g.fill(rect(wide - 35.0 + i as f32 * 16.0, HIGH / 2.0 - 4.0, 8.0, 8.0), 4.0, self.ink(0.9)));

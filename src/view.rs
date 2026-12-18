@@ -1478,10 +1478,15 @@ impl App {
         } else { SIDE + 6.0 };
         let apps_at = first + lead + gap;
         let system_at = if stands || wide { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
-        // Windows only gives Glimt clicks where something has been painted.
-        g.fill(match edge { 0 => Rect { bottom: height, ..whole }, 1 => Rect { top: 0.0, ..whole }, _ => whole }, 0.0, white(0.006));
         if own {
             g.glass(whole, if wide { 0.0 } else { look.radius });
+        } else if look.shape == Shape::Line {
+            let line = match edge {
+                2 => rect(dock_left, 0.0, 2.0, height),
+                3 => rect(dock_left + depth - 2.0, 0.0, 2.0, height),
+                _ => rect(whole.left, dock_top + if edge == 0 { depth - 2.0 } else { 0.0 }, whole.right - whole.left, 2.0),
+            };
+            g.fill(line, 0.0, look.top);
         } else {
             let part = |from: f32, to: f32| if stands { rect(dock_left, from, depth, to - from) } else { rect(from, dock_top, to - from, depth) };
             let parts = [part(first - 6.0, apps_at - gap + 6.0), if apps > 0.0 { part(apps_at - 4.0, apps_at + apps + 4.0) } else { part(0.0, 0.0) }, part(system_at - 6.0, system_at + system + 6.0)];
@@ -1522,53 +1527,55 @@ impl App {
         // `x` and `wide` go along the dock, so from top to bottom when it stands.
         let mut x = first;
         let shelf = look.shape == Shape::Shelf && edge == 0;
-        let floor = dock_top + 31.0;
+        let floor = dock_top + 33.0;
         let compact = self.field() < FIELD;
         let along = |r: &Rect| if stands { (r.top + r.bottom) / 2.0 } else { (r.left + r.right) / 2.0 };
         let mut button = |x: &mut f32, wide: f32, action: Action, name: Option<&'static str>| {
             let area = if stands { rect(dock_left + inset, *x, depth - 2.0 * inset, wide) } else { rect(*x, dock_top + inset, wide, depth - 2.0 * inset) };
             *x += wide;
             let app = matches!(action, Action::Item(_));
-            let special = name == Some("Start") && look.start(g, area, whole, !stands);
+            let start = name == Some("Start");
+            let special = start && look.start(g, area, whole, !stands);
+            // The bottoms of the flag, field and icons meet the same plane of glass.
             let area = if shelf && !matches!(action, Action::Source | Action::Media(_)) {
-                Rect { top: area.top - 4.0, bottom: area.bottom - 4.0, ..area }
+                let up = if start { 1.0 } else if app { 2.0 } else if matches!(action, Action::Search) { 3.0 } else { 4.0 };
+                Rect { top: area.top - up, bottom: area.bottom - up, ..area }
             } else { area };
-            let bubble = look.tiles == Tile::Bubble && !app && !matches!(action, Action::Search | Action::Source | Action::Media(_));
-            if bubble {
-                let (w, h) = (area.right - area.left, area.bottom - area.top);
-                let d = if stands { (h - 3.0).min(w) } else { (w - 3.0).min(h) };
-                let tile = if wide > 38.0 { rect(area.left + 1.5, area.top, w - 3.0, h) }
-                    else { rect(area.left + (w - d) / 2.0, area.top + (h - d) / 2.0, d, d) };
-                look.tile(g, tile, false, false);
-            } else if !special && !own && (app || !look.only_apps && (name == Some("Start") || compact && matches!(action, Action::Search))) {
-                let (open, front) = if let Action::Item(i) = action { (!self.items[i].windows.is_empty(), self.items[i].windows.contains(&self.front)) } else { (false, false) };
-                // Frames without gaps between them, and as high as the dock.
-                let (gap, out) = if look.tiles == Tile::Slot { (0.0, 4.0) } else { (((wide - 36.0) / 2.0).clamp(1.0, 4.0), 0.0) };
-                look.tile(g, if stands { rect(area.left - out, area.top + gap, area.right - area.left + 2.0 * out, wide - 2.0 * gap) } else { rect(area.left + gap, area.top - out, wide - 2.0 * gap, area.bottom - area.top + 2.0 * out) }, open, front);
+            // A layered window needs one alpha step to catch clicks through a transparent icon.
+            // Keep the gaps between groups completely clear, including above the shelf.
+            let hit = match edge {
+                0 => Rect { bottom: height, ..area },
+                1 => Rect { top: 0.0, ..area },
+                2 => Rect { left: 0.0, ..area },
+                _ => Rect { right: width, ..area },
+            };
+            if look.is_airy() || look.parts != Parts::Whole {
+                g.fill(hit, 0.0, tone([0.5; 3], 1.0 / 255.0));
             }
-            if self.pointed(Kind::Dock, &area) && wide < FIELD && !self.state.no_hover {
-                if special && wide > 60.0 {
-                    g.fill(area, look.tile_radius, ink(0.10));
-                } else if look.tiles == Tile::Bubble {
-                    let d = (wide - 3.0).min(36.0);
-                    g.fill(rect((area.left + area.right - d) * 0.5, (area.top + area.bottom - d) * 0.5, d, d), d / 2.0, ink(0.13));
-                } else if self.state.square {
-                    g.fill(area, 9.0, ink(0.10));
-                } else {
-                    let half = (wide / 2.0 + 1.0).min(19.0);
-                    let (x, y) = match edge {
-                        0 => (along(&area), area.top + 18.0),
-                        1 => (along(&area), area.bottom - 18.0),
-                        2 => (area.right - 18.0, along(&area)),
-                        _ => (area.left + 18.0, along(&area)),
-                    };
-                    g.fill(rect(x - half, y - half, 2.0 * half, 2.0 * half), half, ink(0.13));
+            let slot = look.tiles == Tile::Slot;
+            let (gap, out) = if slot { (0.0, 4.0) } else { (((wide - 36.0) / 2.0).clamp(1.0, 4.0), 0.0) };
+            let tile = if stands { rect(area.left - out, area.top + gap, area.right - area.left + 2.0 * out, wide - 2.0 * gap) }
+                else { rect(area.left + gap, area.top - out, wide - 2.0 * gap, area.bottom - area.top + 2.0 * out) };
+            if !special && !own && (app || !look.only_apps && (start || compact && matches!(action, Action::Search))) {
+                let (open, front) = if let Action::Item(i) = action { (!self.items[i].windows.is_empty(), self.items[i].windows.contains(&self.front)) } else { (false, false) };
+                look.tile(g, tile, open, front);
+            }
+            if self.pointed(Kind::Dock, &hit) && !self.state.no_hover && !matches!(action, Action::Search) {
+                match self.state.behind() {
+                    1 | 2 if app => {
+                        let d = 36.0f32.min(depth - 4.0);
+                        let spot = rect((area.left + area.right - d) / 2.0, (area.top + area.bottom - d) / 2.0, d, d);
+                        g.fill(spot, if self.state.square { 0.0 } else { d / 2.0 }, ink(0.13));
+                    }
+                    0 if slot => g.fill(tile, 0.0, ink(0.14)),
+                    0 if app && (own || look.tile.a > 0.0) && look.tiles != Tile::Slant => g.fill(tile, look.tile_radius, ink(0.11)),
+                    _ => {}
                 }
             }
-            if self.pointed(Kind::Dock, &area) || self.keyboard == Some((Kind::Dock, hits.len())) {
+            if self.pointed(Kind::Dock, &hit) || self.keyboard == Some((Kind::Dock, hits.len())) {
                 label = name.map(|n| (along(&area), n)).or(label);
             }
-            hits.push((area, action));
+            hits.push((hit, action));
             area
         };
 
@@ -1584,7 +1591,7 @@ impl App {
                 g.symbol("\u{E721}", field, 15.0, ink(0.9));
             } else {
                 let paint_field = || {
-                    let [red, green, blue] = look.field(g, field, self.pointed(Kind::Dock, &field) || self.searching, self.searching);
+                    let [red, green, blue] = look.field(g, field, self.searching || !self.state.no_hover && self.pointed(Kind::Dock, &field), self.searching);
                     let words = |a: f32| Color { r: red, g: green, b: blue, a };
                     let glass = self.searching && look.field == look::Field::Soft;
                     g.symbol("\u{E721}", rect(field.left + 8.0, field.top, 20.0, field.bottom - field.top), 12.0, if glass { tone(g.light, 1.0) } else { words(0.84) });
@@ -1593,7 +1600,7 @@ impl App {
                 };
                 paint_field();
                 if shelf {
-                    g.reflection(field, floor + 1.0, paint_field);
+                    g.reflection(field, floor, paint_field);
                 }
             }
         }
@@ -1654,7 +1661,7 @@ impl App {
             }
             if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
             if !item.windows.is_empty() && !own {
-                look.mark(g, if shelf { Rect { top: area.top + 4.0, bottom: area.bottom + 4.0, ..area } } else { area }, edge, active);
+                look.mark(g, if shelf { Rect { top: area.top + 2.0, bottom: area.bottom + 2.0, ..area } } else { area }, edge, active);
             } else if !item.windows.is_empty() {
                 let wide = if active { 16.0 } else { 5.0 };
                 let line = match edge {
@@ -1692,7 +1699,10 @@ impl App {
             }
             x += 8.0;
         }
-        // Bubbles get one tile per symbol. Other styles share a tray.
+        // Bubbles belong to launchers. Leave the system symbols and clock unframed.
+        if look.parts == Parts::Loose && (look.tiles == Tile::Bubble || self.state.no_tiles) {
+            g.floating.set(true);
+        }
         let last = system_at + system;
         if !own && !look.only_apps && look.tiles != Tile::Bubble && last > x {
             let (out, from) = if look.tiles == Tile::Slot { (0.0, 0.0) } else { (4.0, 0.0) };
@@ -1731,11 +1741,6 @@ impl App {
 
         if self.shows_time() {
             let clock = button(&mut x, TIME, Action::Notices, None);
-            if shelf {
-                let badge = rect(clock.left + 1.0, clock.top + 1.0, TIME - 2.0, 31.0);
-                g.sheen(badge, 9.0, tone([0.24, 0.30, 0.39], 0.85), tone([0.06, 0.10, 0.17], 0.88), false);
-                g.outline(badge, 9.0, white(0.35), 1.0);
-            }
             // A thin band has no room for the date.
             g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(clock.left, clock.top + if slim { (depth - 2.0 * inset - 17.0) / 2.0 } else if shelf { 1.0 } else { 2.0 }, TIME - 8.0, 17.0), 12.5, 600, Align::Right, ink(0.95));
             if !slim {
@@ -1769,12 +1774,6 @@ impl App {
             g.fill(r, radius, back);
             g.outline(rect(r.left + 0.5, r.top + 0.5, r.right - r.left - 1.0, 25.0), (radius - 0.5).max(0.0), tone(g.light, 0.28), 1.0);
             g.text(name, rect(r.left + 8.0, r.top, r.right - r.left - 16.0, 26.0), 12.0, 500, Align::Center, words);
-        }
-        // A pointer that has been thrown against the edge of the screen is at the button too.
-        match edge {
-            0 => hits.iter_mut().for_each(|h| h.0.bottom = height),
-            1 => hits.iter_mut().for_each(|h| h.0.top = 0.0),
-            _ => {}
         }
         hits
     }
@@ -4610,12 +4609,19 @@ mod tests {
                     assert!(hits.windows(2).all(|p| at(p[0].0).1 <= at(p[1].0).0 + 0.01), "{} at {edge}", look.name);
                     assert!(at(hits.last().unwrap().0).1 <= if edge < 2 { w - SIDE } else { h }, "{}", look.name);
                     let alpha = |x: f32, y: f32| pixels[4 * ((y * scale) as usize * width as usize + (x * scale) as usize) + 3];
-                    if edge == 0 && wide == 1 && matches!(look.shape, Shape::Shelf | Shape::Line) {
-                        assert!(alpha(w * 0.5, DOCK_TOP + 6.0) < 5, "transparent above {}", look.name);
+                    if edge == 0 && wide == 1 && (look.is_airy() || look.parts == Parts::Loose) {
+                        for y in 1..22 {
+                            assert_eq!(alpha(w * 0.5, DOCK_TOP + y as f32), 0, "strip behind {}", look.name);
+                        }
                     }
                     if look.tiles == Tile::Bubble && edge == 0 {
                         for (r, action) in &hits {
-                            assert!(alpha((r.left + r.right) / 2.0, DOCK_TOP + 12.0) > 120, "missing bubble for {action:?}");
+                            let a = alpha((r.left + r.right) / 2.0, DOCK_TOP + 12.0);
+                            if matches!(action, Action::Search | Action::Item(_)) {
+                                assert!(a > 120, "missing bubble for {action:?}");
+                            } else {
+                                assert!(alpha(r.left + 5.0, DOCK_TOP + 13.0) <= 2, "tray bubble for {action:?}");
+                            }
                         }
                     }
                 }
