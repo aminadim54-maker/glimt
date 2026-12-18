@@ -284,6 +284,11 @@ pub struct Places {
 }
 
 impl Look {
+    /// The thickness of the dock, including the space kept free for it by Windows.
+    pub fn depth(&self) -> f32 {
+        if self.shape == Shape::Slim { 32.0 } else { 44.0 }
+    }
+
     /// The same style without what is behind the icons.
     pub fn without_tiles(mut self) -> Look {
         (self.tile, self.tile_edge, self.front, self.front_edge, self.tiles) = (NONE, NONE, NONE, NONE, Tile::Plain);
@@ -296,7 +301,7 @@ impl Look {
 
     /// Nothing lies behind the words, or not behind all of them, so they need a shadow.
     pub fn is_airy(&self) -> bool {
-        matches!(self.shape, Shape::Slim | Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
+        matches!(self.shape, Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
     }
 
     /// The colours of something in this style, where the words have the colour `ink`. `chosen` is a colour that the user has picked.
@@ -362,12 +367,6 @@ impl Look {
             }
             _ => {}
         }
-        let r = match self.shape {
-            Shape::Slim if high > wide => rect((r.left + r.right) / 2.0 - 10.0, r.top, 20.0, high),
-            Shape::Slim if high < 60.0 => rect(r.left, r.top + high * 0.27, wide, high * 0.46),
-            _ => r,
-        };
-        let (wide, high) = (r.right - r.left, r.bottom - r.top);
         let radius = if flush { 0.0 } else { self.radius.min(high.min(wide) / 2.0) };
         match self.around {
             Around::Shadow => (1..=7).for_each(|i| {
@@ -617,10 +616,11 @@ impl Look {
         }
     }
 
-    /// The search field, 36 high. Gives the colour of the words in it.
+    /// The search field. Gives the colour of the words in it.
     pub fn field(&self, g: &Gfx, r: Rect, lit: bool, used: bool) -> Rgb {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
-        let pill = rect(r.left, r.top + 4.0, wide, high - 8.0);
+        let inset = if self.shape == Shape::Slim { 2.0 } else { 4.0 };
+        let pill = rect(r.left, r.top + inset, wide, high - 2.0 * inset);
         let round = if self.shape == Shape::Shelf { 12.0 } else { self.radius.clamp(5.0, 14.0) };
         let mut focus = (pill, round);
         match self.field {
@@ -717,7 +717,7 @@ impl Look {
         let size = (r.bottom - r.top) / HIGH;
         g.plain(Some(Theme { ink: WHITE, ..self.theme(self.ink, None, g.light) }), 1.0, || g.smaller(r.left, r.top, size, || {
             let wide = (r.right - r.left) / size;
-            let whole = rect(0.0, 0.0, wide, HIGH);
+            let whole = rect(0.0, (HIGH - self.depth()) / 2.0, wide, self.depth());
             let start_width = self.start_width().min((wide - 110.0).max(36.0));
             let (first, system) = (start_width + 10.0, wide - 48.0);
             let count = ((system - first - 4.0) / STEP).max(1.0) as usize;

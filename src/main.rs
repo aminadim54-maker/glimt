@@ -1002,7 +1002,7 @@ impl Glimt {
             let opacity = if settled { 1.0 } else { (t * 1.7).clamp(0.0, 1.0) };
             // Slide Start as a single layer so reversing it never needs a scaled copy.
             let way = match kind {
-                Kind::Dock => view::DOCK + 10.0,
+                Kind::Dock => self.app.look().depth() + 10.0,
                 Kind::Island => -60.0,
                 Kind::Search => 6.0,
                 _ => 0.0,
@@ -1204,11 +1204,11 @@ impl Glimt {
         let (zoom, (w, h)) = (self.zoom(Kind::Dock), self.pixels(Kind::Dock));
         let (at, side) = (self.surface(Kind::Dock).at, (view::SIDE * zoom) as i32);
         // Reserve only pixels covered by the dock. Its window includes a transparent strip for labels.
-        let deep = (view::DOCK * zoom).floor() as i32;
+        let deep = (self.app.look().depth() * zoom).floor() as i32;
         let top = (self.app.dock_top() * zoom).ceil() as i32;
         match self.app.state.edge() {
             0 => RECT { left: at.0 + side, top: at.1 + top, right: at.0 + w - side, bottom: at.1 + h },
-            1 => RECT { left: at.0 + side, top: at.1, right: at.0 + w - side, bottom: at.1 + ((self.app.dock_top() + view::DOCK) * zoom).floor() as i32 },
+            1 => RECT { left: at.0 + side, top: at.1, right: at.0 + w - side, bottom: at.1 + ((self.app.dock_top() + self.app.look().depth()) * zoom).floor() as i32 },
             2 => RECT { left: at.0, top: at.1, right: at.0 + deep, bottom: at.1 + h },
             _ => RECT { left: at.0 + w - deep, top: at.1, right: at.0 + w, bottom: at.1 + h },
         }
@@ -3049,8 +3049,14 @@ impl Glimt {
             Setting::Still => state.still ^= true,
             Setting::Field => state.no_field ^= true,
             Setting::Look(look) => {
+                let resized = look::LOOKS[state.look].depth() != look::LOOKS[look].depth();
                 state.look = look;
-                self.all_stale();
+                if resized {
+                    self.arrange();
+                    self.windows_changed();
+                } else {
+                    self.all_stale();
+                }
             }
             Setting::FullDock => {
                 state.full_dock ^= true;
@@ -3391,7 +3397,7 @@ impl Glimt {
         };
         // Glimt's own parts stay clear of the dock.
         let above_dock = if stands { floor + shadow - (10.0 * self.scale) as i32 } else { dock_top + (view::DOCK_TOP * zoom + 10.0 * self.scale) as i32 };
-        let deep = (view::DOCK * zoom).ceil() as i32;
+        let deep = (self.app.look().depth() * zoom).ceil() as i32;
         match edge {
             0 if replaces => area.bottom = area.bottom.min(dock_top + (view::DOCK_TOP * zoom) as i32),
             0 => {}
@@ -4212,7 +4218,7 @@ impl Glimt {
         let stands = self.app.stands();
         let pointer = self.app.pointer.filter(|p| p.0 == Kind::Dock && {
             let inside = if stands { p.1 - self.app.dock_left() } else { p.2 - self.app.dock_top() };
-            (0.0..=view::DOCK).contains(&inside)
+            (0.0..=self.app.look().depth()).contains(&inside)
         }).map(|p| if stands { p.2 } else { p.1 });
         let middles: Vec<(usize, f32)> = self.surface(Kind::Dock).hits.iter().filter_map(|h| if let Action::Item(i) = h.1 { Some((i, if stands { h.0.top + h.0.bottom } else { h.0.left + h.0.right } / 2.0)) } else { None }).collect();
         let mut lifted = false;

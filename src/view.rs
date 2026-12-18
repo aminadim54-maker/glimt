@@ -643,15 +643,12 @@ const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (
 const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad"];
 /// Room above the dock for the name of the program under the pointer.
 pub const DOCK_TOP: f32 = 38.0;
-pub const DOCK: f32 = 44.0;
 /// Between a dock that floats and the edge of the screen.
 const AIR: f32 = 8.0;
 /// The time and the date in a dock from edge to edge, while the island is hidden.
 const TIME: f32 = 74.0;
 pub const STEP: f32 = 40.0;
 const ICON: f32 = 26.0;
-/// From the upper edge of a button in the dock to its icon, which lies in the very middle of the dock.
-const LAY: f32 = 5.0;
 /// Under the pointer.
 const LIFTED: f32 = 33.0;
 /// The same when the icons rise like in macOS.
@@ -1203,9 +1200,9 @@ impl App {
     pub fn size(&self, kind: Kind) -> (f32, f32) {
         let card = |height: f32| (CARD + 2.0 * SIDE, TOP + height + SIDE);
         match kind {
-            Kind::Dock if self.stands() => (DOCK + NAME, self.room),
-            Kind::Dock if self.wide() => (self.room + 2.0 * SIDE, DOCK_TOP + DOCK),
-            Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + DOCK + AIR),
+            Kind::Dock if self.stands() => (self.look().depth() + NAME, self.room),
+            Kind::Dock if self.wide() => (self.room + 2.0 * SIDE, DOCK_TOP + self.look().depth()),
+            Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + self.look().depth() + AIR),
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 80.0 + self.pin_area() + 28.0 + LINES as f32 * LINE_HIGH + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
@@ -1460,15 +1457,17 @@ impl App {
     fn dock(&self, g: &Gfx) -> Hits {
         let ((width, height), stands, edge) = (self.size(Kind::Dock), self.stands(), self.state.edge());
         let (dock_top, dock_left) = (self.dock_top(), self.dock_left());
+        let (wide, look, own) = (self.wide(), &self.look(), self.state.look == 0);
+        let (depth, slim) = (look.depth(), look.shape == Shape::Slim);
+        let inset = if slim { 2.0 } else { 4.0 };
         // Standing, it fills the side of the screen, so only its inner edge shows.
         let whole = match edge {
-            2 => rect(-20.0, -20.0, DOCK + 20.0, height + 40.0),
-            3 => rect(dock_left, -20.0, DOCK + 20.0, height + 40.0),
+            2 => rect(-20.0, -20.0, depth + 20.0, height + 40.0),
+            3 => rect(dock_left, -20.0, depth + 20.0, height + 40.0),
             // Fill the last fractional pixel when Windows scales the taskbar.
-            _ if self.wide() => rect(SIDE - 1.0, dock_top, width - 2.0 * SIDE + 2.0, DOCK + if edge == 0 { 1.0 } else { 0.0 }),
-            _ => rect(SIDE, dock_top, width - 2.0 * SIDE, DOCK),
+            _ if self.wide() => rect(SIDE - 1.0, dock_top, width - 2.0 * SIDE + 2.0, depth + if edge == 0 { 1.0 } else { 0.0 }),
+            _ => rect(SIDE, dock_top, width - 2.0 * SIDE, depth),
         };
-        let (wide, look, own) = (self.wide(), &self.look(), self.state.look == 0);
         let ink = |alpha: f32| look.ink(alpha);
         // Where everything begins, along the dock: Start and search, the apps, and the symbols at the far end.
         let (apps, system, gap) = (self.shown_items().len() as f32 * STEP, self.system_width(), self.gap());
@@ -1484,7 +1483,7 @@ impl App {
         if own {
             g.glass(whole, if wide { 0.0 } else { look.radius });
         } else {
-            let part = |from: f32, to: f32| if stands { rect(dock_left, from, DOCK, to - from) } else { rect(from, dock_top, to - from, DOCK) };
+            let part = |from: f32, to: f32| if stands { rect(dock_left, from, depth, to - from) } else { rect(from, dock_top, to - from, depth) };
             let parts = [part(first - 6.0, apps_at - gap + 6.0), if apps > 0.0 { part(apps_at - 4.0, apps_at + apps + 4.0) } else { part(0.0, 0.0) }, part(system_at - 6.0, system_at + system + 6.0)];
             look.back(g, &Places { whole, parts, flush: wide, level: edge == 0 });
         }
@@ -1527,7 +1526,7 @@ impl App {
         let compact = self.field() < FIELD;
         let along = |r: &Rect| if stands { (r.top + r.bottom) / 2.0 } else { (r.left + r.right) / 2.0 };
         let mut button = |x: &mut f32, wide: f32, action: Action, name: Option<&'static str>| {
-            let area = if stands { rect(dock_left + 4.0, *x, DOCK - 8.0, wide) } else { rect(*x, dock_top + 4.0, wide, DOCK - 8.0) };
+            let area = if stands { rect(dock_left + inset, *x, depth - 2.0 * inset, wide) } else { rect(*x, dock_top + inset, wide, depth - 2.0 * inset) };
             *x += wide;
             let app = matches!(action, Action::Item(_));
             let special = name == Some("Start") && look.start(g, area, whole, !stands);
@@ -1588,9 +1587,9 @@ impl App {
                     let [red, green, blue] = look.field(g, field, self.pointed(Kind::Dock, &field) || self.searching, self.searching);
                     let words = |a: f32| Color { r: red, g: green, b: blue, a };
                     let glass = self.searching && look.field == look::Field::Soft;
-                    g.symbol("\u{E721}", rect(field.left + 8.0, field.top, 20.0, 36.0), 12.0, if glass { tone(g.light, 1.0) } else { words(0.84) });
+                    g.symbol("\u{E721}", rect(field.left + 8.0, field.top, 20.0, field.bottom - field.top), 12.0, if glass { tone(g.light, 1.0) } else { words(0.84) });
                     let query = Some(self.search.query.as_str()).filter(|q| self.searching && !q.is_empty());
-                    g.text(query.unwrap_or(t("Sök")), rect(field.left + 33.0, field.top, FIELD - 46.0, 36.0), 12.5, 400, Align::Left, words(if query.is_some() { 1.0 } else { 0.84 }));
+                    g.text(query.unwrap_or(t("Sök")), rect(field.left + 33.0, field.top, FIELD - 46.0, field.bottom - field.top), 12.5, 400, Align::Left, words(if query.is_some() { 1.0 } else { 0.84 }));
                 };
                 paint_field();
                 if shelf {
@@ -1611,13 +1610,15 @@ impl App {
             let round = self.state.play != 3 && (!own || !self.state.square);
             let still = lift == 0.0 && play == 0.0;
             let pose = if still { Pose { wide: ICON, high: ICON, away: 0.0, along: 0.0, turn: 0.0, pivot: 0.5 } } else { pose(self.state.play, round, lift, play) };
-            let (wide, high, away) = (pose.wide, pose.high, pose.away);
-            let side = if still { (middle - ICON / 2.0).round() } else { middle - wide / 2.0 + pose.along };
+            let size = if slim { 22.0 } else { ICON };
+            let baseline = (depth - 2.0 * inset + size) / 2.0;
+            let (wide, high, away) = (pose.wide * size / ICON, pose.high * size / ICON, pose.away * size / ICON);
+            let side = if still { (middle - size / 2.0).round() } else { middle - wide / 2.0 + pose.along };
             let place = match edge {
-                0 => rect(side, area.top + LAY + ICON - high - away, wide, high),
-                1 => rect(side, area.bottom - LAY - ICON + away, wide, high),
-                2 => rect(area.right - LAY - ICON + away, side, high, wide),
-                _ => rect(area.left + LAY + ICON - high - away, side, high, wide),
+                0 => rect(side, area.top + baseline - high - away, wide, high),
+                1 => rect(side, area.bottom - baseline + away, wide, high),
+                2 => rect(area.right - baseline + away, side, high, wide),
+                _ => rect(area.left + baseline - high - away, side, high, wide),
             };
             // A click bounces the icon, or lifts it while the ones beside it step aside.
             let (rise, aside, squash) = match tap {
@@ -1667,18 +1668,20 @@ impl App {
         }
         x = system_at;
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
-            let all = rect(x, dock_top + 5.0, SONG + 68.0, DOCK - 10.0);
+            let pad = if slim { 3.0 } else { 5.0 };
+            let high = depth - 2.0 * pad;
+            let all = rect(x, dock_top + pad, SONG + 68.0, high);
             g.fill(all, 10.0, Color { a: 0.34, ..self.cover_color.unwrap_or(tone(g.light, 1.0)) });
-            g.outline(rect(all.left + 0.5, all.top + 0.5, SONG + 67.0, DOCK - 11.0), 9.5, white(0.12), 1.0);
+            g.outline(rect(all.left + 0.5, all.top + 0.5, SONG + 67.0, high - 1.0), 9.5, white(0.12), 1.0);
             let place = button(&mut x, SONG, Action::Source, None);
-            let cover = rect(place.left + 4.0, all.top + 4.0, 26.0, 26.0);
+            let cover = rect(place.left + 4.0, all.top + 4.0, high - 8.0, high - 8.0);
             match &self.cover {
                 Some(bitmap) => g.picture(bitmap, cover, 6.0, 1.0),
                 None => g.symbol("\u{E8D6}", cover, 14.0, ink(0.9)),
             }
             let line = |y, h, size, weight, text: &str, alpha| g.text(text, rect(cover.right + 8.0, all.top + y, SONG - 42.0, h), size, weight, Align::Left, ink(alpha));
-            if song.artist.is_empty() {
-                line(0.0, 34.0, 12.0, 600, &song.title, 1.0);
+            if slim || song.artist.is_empty() {
+                line(0.0, high, 12.0, 600, &song.title, 1.0);
             } else {
                 line(3.0, 15.0, 11.5, 600, &song.title, 1.0);
                 line(17.0, 14.0, 10.5, 400, &song.artist, 0.8);
@@ -1693,7 +1696,7 @@ impl App {
         let last = system_at + system;
         if !own && !look.only_apps && look.tiles != Tile::Bubble && last > x {
             let (out, from) = if look.tiles == Tile::Slot { (0.0, 0.0) } else { (4.0, 0.0) };
-            look.tile(g, if stands { rect(dock_left + out, x - from, DOCK - 2.0 * out, last - x) } else { rect(x - from, dock_top + out, last - x, DOCK - 2.0 * out) }, false, false);
+            look.tile(g, if stands { rect(dock_left + out, x - from, depth - 2.0 * out, last - x) } else { rect(x - from, dock_top + out, last - x, depth - 2.0 * out) }, false, false);
         }
         if !self.tray.is_empty() {
             let small = button(&mut x, 30.0, Action::Tray, Some(t("Program i bakgrunden")));
@@ -1734,9 +1737,8 @@ impl App {
                 g.outline(badge, 9.0, white(0.35), 1.0);
             }
             // A thin band has no room for the date.
-            let alone = look.shape == Shape::Slim;
-            g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(clock.left, clock.top + if alone { 9.0 } else if shelf { 1.0 } else { 2.0 }, TIME - 8.0, 17.0), 12.5, 600, Align::Right, ink(0.95));
-            if !alone {
+            g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(clock.left, clock.top + if slim { (depth - 2.0 * inset - 17.0) / 2.0 } else if shelf { 1.0 } else { 2.0 }, TIME - 8.0, 17.0), 12.5, 600, Align::Right, ink(0.95));
+            if !slim {
                 g.text(&format!("{:04}-{:02}-{:02}", self.now.wYear, self.now.wMonth, self.now.wDay), rect(clock.left, clock.top + if shelf { 16.0 } else { 18.0 }, TIME - 8.0, 15.0), 10.5, 400, Align::Right, ink(0.8));
             }
         }
@@ -1754,12 +1756,12 @@ impl App {
             let wide = name.chars().count() as f32 * 7.2 + 24.0;
             let r = if stands {
                 let wide = wide.min(NAME - 14.0);
-                rect(if edge == 2 { DOCK + 10.0 } else { NAME - 10.0 - wide }, (middle - 13.0).clamp(4.0, height - 30.0), wide, 26.0)
+                rect(if edge == 2 { depth + 10.0 } else { NAME - 10.0 - wide }, (middle - 13.0).clamp(4.0, height - 30.0), wide, 26.0)
             } else {
                 // At the ends of the screen the empty space beside the dock lies outside.
                 let room = |end: usize| if self.state.along() == end { SIDE } else { 4.0 };
                 let wide = wide.min(width - 2.0 * SIDE);
-                rect((middle - wide / 2.0).clamp(room(0), width - wide - room(2)), if edge == 1 { dock_top + DOCK + 8.0 } else { 4.0 }, wide, 26.0)
+                rect((middle - wide / 2.0).clamp(room(0), width - wide - room(2)), if edge == 1 { dock_top + depth + 8.0 } else { 4.0 }, wide, 26.0)
             };
             let (back, words) = if own { (Color { r: 0.075, g: 0.085, b: 0.11, a: 0.94 }, white(1.0)) } else { (Color { a: 0.97, ..look.card.back }, tone(look.card.ink, 1.0)) };
             let radius = 8.0 * if self.state.corners == 0 { 0.0 } else { (look.card.radius / 16.0).min(1.5) };
@@ -4595,6 +4597,10 @@ mod tests {
                 app.state.wide = wide;
                 app.room = room;
                 let (w, h) = app.size(Kind::Dock);
+                if look.shape == Shape::Slim {
+                    let depth = if edge >= 2 { w - NAME } else { h - DOCK_TOP - if wide == 0 { AIR } else { 0.0 } };
+                    assert_eq!(depth, 32.0);
+                }
                 for scale in [0.85, 1.25, 1.5] {
                     let (width, height) = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
                     let mut hits = vec![];
