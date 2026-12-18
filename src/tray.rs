@@ -71,7 +71,8 @@ fn host(host: Host) -> Result<()> {
         if let Some(real) = shell::taskbar() {
             _ = GetWindowRect(real, &mut place);
         }
-        let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, place.left, place.top, place.right - place.left, place.bottom - place.top, None, None, None, None)?;
+        // Layered and never given a picture, so it cannot be seen even when a program shows "the taskbar" it found first: that drew an empty dark bar.
+        let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("Shell_TrayWnd"), None, WS_POPUP, place.left, place.top, place.right - place.left, place.bottom - place.top, None, None, None, None)?;
         SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(Box::new(host)) as isize); // lives as long as Glimt
         SetTimer(Some(window), LOOK, 1000, None);
         stay_first(window);
@@ -142,6 +143,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
                 LRESULT(0)
             }
             WM_CLOSE => LRESULT(0), // programs must keep finding a taskbar
+            WM_WINDOWPOSCHANGING => {
+                (*(lparam.0 as *mut WINDOWPOS)).flags &= !SWP_SHOWWINDOW; // it stays hidden whoever asks
+                DefWindowProcW(window, message, wparam, lparam)
+            }
             _ => DefWindowProcW(window, message, wparam, lparam),
         }
     }
