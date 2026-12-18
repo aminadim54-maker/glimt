@@ -517,6 +517,9 @@ pub struct App {
     /// The app in the dock that is being pulled to another place.
     pub carried: Option<usize>,
     pub tab: usize,
+    /// Selection moving between sections, and between two choices on the same page.
+    pub sidebar: Option<Spring>,
+    pub selection: Option<(Setting, Setting, f32)>,
     /// What the user has changed in the settings since Glimt started, the latest last.
     pub undo: Vec<Back>,
     pub tweaks: [bool; TWEAKS.len()],
@@ -861,6 +864,8 @@ impl App {
             tap: None,
             carried: None,
             tab: page::HOME,
+            sidebar: None,
+            selection: None,
             undo: vec![],
             tweaks: Default::default(),
             lock_note: "",
@@ -1279,15 +1284,8 @@ impl App {
         let chosen = (self.state.colour > 0).then_some(g.light);
         let theme = look.theme(if on_dock { look.ink } else if loose { [1.0; 3] } else { card }, chosen, g.light);
         g.theme.set(Some(if on_dock { Theme { ink: [1.0; 3], ..theme } } else { theme }));
-        // Everything on a panel is as round as the panel itself.
-        let round = if own || !self.state.style_all { 1.0 } else { look.card.radius / 20.0 };
-        g.corners.set(match (self.state.corners, on_dock) {
-            (0, false) => 0.0,
-            (0, true) => !own as u8 as f32,
-            (_, true) => 1.0,
-            (1, _) => round.min(1.2),
-            _ => (round + 0.35).min(1.4),
-        });
+        // The panel and sidebar have configurable corners. Controls keep their own geometry.
+        g.corners.set(if on_dock && own && self.state.corners == 0 { 0.0 } else { 1.0 });
         let mut hits = match kind {
             Kind::Dock => self.dock(g),
             Kind::Island => self.island(g),
@@ -1969,6 +1967,18 @@ impl App {
 
     // ---------- settings ----------
 
+    pub fn section(&self) -> usize {
+        PARTS.iter().position(|part| part.3.iter().any(|p| p.0 == self.tab)).unwrap_or(0)
+    }
+
+    pub fn current_page(&self) -> Setting {
+        match self.tab {
+            page::READY => Setting::OwnReady(self.own_ready as usize),
+            page::WALLPAPER => Setting::Gallery(self.gallery),
+            _ => Setting::Tab(self.tab),
+        }
+    }
+
     fn settings_panel(&self, g: &Gfx) -> Hits {
         const SIDEBAR: f32 = 196.0;
         const GAP: f32 = 5.0;
@@ -1976,16 +1986,18 @@ impl App {
         let mut hits = vec![];
         g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
         // Six parts, each with its pages beside each other above what they show.
-        let here = |p: &(usize, usize, &str)| p.0 == self.tab && p.1 == match self.tab { page::READY => self.own_ready as usize, page::WALLPAPER => self.gallery, _ => 0 };
-        let part = PARTS.iter().position(|part| part.3.iter().any(|p| p.0 == self.tab)).unwrap_or(0);
+        let part = self.section();
+        let sidebar = |at: f32| rect(r.left - 4.0, r.top + 40.0 + at * 56.0, SIDEBAR - 16.0, 52.0);
+        let radius = (self.round() * 0.6).min(18.0);
+        if self.finding.is_empty() {
+            let row = sidebar(self.sidebar.map_or(part as f32, |s| s.at));
+            g.fill(row, radius, tone(g.light, 0.16));
+            g.fill(rect(row.left, row.top + 15.0, 3.0, 22.0), 1.5, tone(g.light, 1.0));
+        }
         for (i, (symbol, name, detail, pages)) in PARTS.iter().enumerate() {
-            let row = rect(r.left - 4.0, r.top + 40.0 + i as f32 * 56.0, SIDEBAR - 16.0, 52.0);
-            let chosen = i == part && self.finding.is_empty();
-            if chosen {
-                g.fill(row, 11.0, tone(g.light, 0.18));
-                g.fill(rect(row.left, row.top + 15.0, 3.0, 22.0), 1.5, tone(g.light, 1.0));
-            } else if self.pointed(Kind::Settings, &row) {
-                g.fill(row, 11.0, white(0.07));
+            let row = sidebar(i as f32);
+            if (i != part || !self.finding.is_empty()) && self.pointed(Kind::Settings, &row) {
+                g.fill(row, radius, white(0.07));
             }
             g.symbol(symbol, rect(row.left + 8.0, row.top, 32.0, 52.0), 18.0, tone(g.light, 1.0));
             g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 68.0, 20.0), 14.5, 600, Align::Left, white(0.97));
@@ -2032,19 +2044,15 @@ impl App {
         g.text(t(PARTS[part].1), rect(left, r.top - 4.0, 340.0, 28.0), 20.0, 600, Align::Left, white(1.0));
         let pages = PARTS[part].3;
         if pages.len() > 1 {
-            let names: Vec<(f32, &str)> = pages.iter().map(|p| (g.width(t(p.2), 13.0, 600) + 30.0, t(p.2))).collect();
             let mut x = left;
-            g.fill(rect(x, r.top + 32.0, names.iter().map(|n| n.0).sum::<f32>() + 6.0, 36.0), 12.0, white(0.06));
-            for (page, (wide, name)) in pages.iter().zip(names) {
-                let place = rect(x + 3.0, r.top + 35.0, wide, 30.0);
-                let chosen = here(page);
-                if chosen || self.pointed(Kind::Settings, &place) {
-                    g.fill(place, 9.0, if chosen { tone(g.light, 1.0) } else { white(0.10) });
-                }
-                g.text(name, place, 13.0, 600, Align::Center, if chosen { INK } else { white(0.90) });
-                hits.push((place, Action::Set(opens(*page))));
+            let controls: Vec<_> = pages.iter().map(|page| {
+                let name = t(page.2);
+                let wide = (g.width(name, 13.0, 600) + 30.0).ceil();
+                let place = rect(x, r.top + 32.0, wide, 36.0);
                 x += wide;
-            }
+                (place, name, opens(*page))
+            }).collect();
+            self.segments(g, &mut hits, &controls, self.current_page(), 13.0);
         } else {
             g.text(t(PARTS[part].2), rect(left, r.top + 24.0, r.right - left, 18.0), 12.5, 400, Align::Left, white(0.65));
         }
@@ -2816,28 +2824,66 @@ impl App {
         self.button(g, Kind::Settings, hits, rect(place.right - wide - 6.0, place.top + 6.0, wide, place.bottom - place.top - 12.0), t(button), true, Some(Action::Set(setting)));
     }
 
+    fn selected_from(&self, setting: Setting) -> Option<(Setting, f32)> {
+        self.selection.filter(|s| s.1 == setting).map(|(from, _, t)| (from, t * t * (3.0 - 2.0 * t)))
+    }
+
     fn switch(&self, g: &Gfx, hits: &mut Hits, area: Rect, on: bool, setting: Setting) {
         let track = rect(area.right - 42.0, area.top + (SETTING - 24.0) / 2.0, 42.0, 24.0);
         let bright = if self.pointed(Kind::Settings, &area) { 0.22 } else { 0.14 };
         g.fill(track, 12.0, if on { tone(g.light, 1.0) } else { white(bright) });
-        g.fill(rect(if on { track.right - 21.0 } else { track.left + 3.0 }, track.top + 3.0, 18.0, 18.0), if g.corners.get() == 0.0 { 0.0 } else { 9.0 }, if on { INK } else { white(0.85) });
+        let progress = self.selected_from(setting).map_or(1.0, |s| s.1);
+        let x = track.left + 3.0 + 18.0 * if on { progress } else { 1.0 - progress };
+        g.fill(rect(x, track.top + 3.0, 18.0, 18.0), 9.0, if on { INK } else { white(0.85) });
         hits.push((area, Action::Set(setting)));
     }
 
     fn choice(&self, g: &Gfx, hits: &mut Hits, area: Rect, names: &[&str], chosen: usize, setting: fn(usize) -> Setting) {
         let most = names.iter().map(|name| g.width(name, 12.5, 600)).fold(0.0, f32::max);
-        let wide = if names.len() > 4 { 60.0 } else { (most + 22.0).clamp(78.0, 124.0) };
+        let wide = if names.len() > 4 { 60.0 } else { (most + 24.0).ceil().clamp(78.0, 124.0) };
         let left = area.right - names.len() as f32 * wide;
-        g.fill(rect(left, area.top + 9.0, area.right - left, 34.0), 11.0, white(0.07));
-        for (i, name) in names.iter().enumerate() {
-            let place = rect(left + i as f32 * wide + 2.0, area.top + 11.0, wide - 4.0, 30.0);
-            if i == chosen {
-                g.fill(place, 9.0, tone(g.light, 1.0));
-            } else if self.pointed(Kind::Settings, &place) {
-                g.fill(place, 9.0, white(0.10));
+        let y = (area.top + area.bottom - 34.0) / 2.0;
+        let controls: Vec<_> = names.iter().enumerate().map(|(i, name)| {
+            (rect(left + i as f32 * wide, y, wide, 34.0), *name, setting(i))
+        }).collect();
+        self.segments(g, hits, &controls, setting(chosen), 12.5);
+    }
+
+    /// The hit areas touch. The track and the moving selection share a centre and a constant inset.
+    fn segments(&self, g: &Gfx, hits: &mut Hits, controls: &[(Rect, &str, Setting)], chosen: Setting, size: f32) {
+        let track = Rect { right: controls.last().unwrap().0.right, ..controls[0].0 };
+        let radius = (track.bottom - track.top) / 2.0;
+        g.fill(track, radius, white(0.075));
+        let target = controls.iter().find(|c| c.2 == chosen).unwrap_or(&controls[0]).0;
+        let mut active = target;
+        if let Some((from, progress)) = self.selected_from(chosen)
+            && let Some((old, ..)) = controls.iter().find(|c| c.2 == from)
+        {
+            active.left = old.left + (target.left - old.left) * progress;
+            active.right = old.right + (target.right - old.right) * progress;
+        }
+        let pill = rect(active.left + 2.5, track.top + 2.5, active.right - active.left - 5.0, radius * 2.0 - 5.0);
+        // Keep the hover flush against the selection, with no second rounded button between the labels.
+        if let Some((place, ..)) = controls.iter().find(|c| c.2 != chosen && self.pointed(Kind::Settings, &c.0)) {
+            let mut hover = *place;
+            if place.right == target.left { hover.right += radius; }
+            if place.left == target.right { hover.left -= radius; }
+            g.clipped_round(track, radius, || g.fill(hover, 0.0, white(0.085)));
+        }
+        g.fill(pill, radius - 2.5, tone(g.light, 1.0));
+        for &(place, name, setting) in controls {
+            let label = |color| g.text(name, place, size, 600, Align::Center, color);
+            if place.left < active.right && place.right > active.left {
+                if active.left != target.left || active.right != target.right {
+                    label(white(0.92));
+                    g.clipped_round(pill, radius - 2.5, || label(INK));
+                } else {
+                    label(INK);
+                }
+            } else {
+                label(white(if self.pointed(Kind::Settings, &place) { 1.0 } else { 0.84 }));
             }
-            g.text(name, place, 12.5, 600, Align::Center, if i == chosen { INK } else { white(0.92) });
-            hits.push((place, Action::Set(setting(i))));
+            hits.push((place, Action::Set(setting)));
         }
     }
 

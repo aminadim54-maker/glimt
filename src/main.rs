@@ -1169,6 +1169,8 @@ impl Glimt {
             Kind::Ask => (self.question, self.pinning) = (None, None),
             Kind::Settings => {
                 self.app.naming = None;
+                self.app.sidebar = None;
+                self.app.selection = None;
                 self.app.finding.clear();
             }
             Kind::Menu => {
@@ -3738,11 +3740,24 @@ impl Glimt {
             Action::Close(kind) => return self.dismiss(kind),
             Action::Set(setting) => {
                 const MOST: usize = 40;
+                let animated = self.animated() && self.surface(Kind::Settings).visible;
+                let section = self.app.section();
+                let mut from = self.app.current_page();
                 // Only what the user has chosen can be taken back, not what follows from it or happens by itself.
                 if let Some(back) = self.app.back_from(setting) {
+                    from = match setting {
+                        Setting::Edge(_) => Setting::Edge(self.app.state.edge()),
+                        Setting::Along(_) => Setting::Along(self.app.state.along()),
+                        _ => back.settings.first().copied().unwrap_or(from),
+                    };
                     self.app.undo.push(back);
                     let many = self.app.undo.len().saturating_sub(MOST);
                     self.app.undo.drain(..many);
+                }
+                if animated && !matches!(setting, Setting::Still) {
+                    self.app.selection = Some((from, setting, 0.0));
+                    self.app.sidebar.get_or_insert_with(|| Spring::resting(section as f32));
+                    self.start_moving();
                 }
                 return self.set(setting);
             }
@@ -4187,6 +4202,24 @@ impl Glimt {
         self.over_item = over;
         for item in &mut self.app.items {
             lifted |= go(&mut item.play, 0.0, view::swing_feel(play));
+        }
+        let section = self.app.section() as f32;
+        if let Some(spring) = &mut self.app.sidebar {
+            if go(spring, section, QUICK) {
+                self.stale(Kind::Settings);
+                moving = true;
+            } else {
+                self.app.sidebar = None;
+            }
+        }
+        if let Some((_, _, progress)) = &mut self.app.selection {
+            *progress = if animated { (*progress + time / 0.19).min(1.0) } else { 1.0 };
+            if *progress >= 1.0 {
+                self.app.selection = None;
+            } else {
+                moving = true;
+            }
+            self.stale(Kind::Settings);
         }
         // The moving icon in the settings: the pointer comes to it every 2.2 seconds.
         if self.app.play_open && self.surface(Kind::Settings).visible {
