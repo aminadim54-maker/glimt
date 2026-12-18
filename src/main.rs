@@ -2146,6 +2146,9 @@ impl Glimt {
     /// Runs every second and at once when the user switches window.
     fn windows_changed(&mut self) {
         let front = front_window();
+        if wallpaper::is_desktop(front) {
+            self.over_desktop(front);
+        }
         // The right one comes in a moment, and until then nothing should flash up over a game.
         // Only nothing in front after a game that has ended is the desktop: Windows does not always pick a window then.
         if shell::is_passing(front) && !(front.is_invalid() && !sys::fills_screen(self.last_front)) {
@@ -2235,6 +2238,18 @@ impl Glimt {
         let area = self.dock_area();
         self.front_reaches = shell::reaches(self.last_front, &area);
         self.draw();
+    }
+
+    /// Show desktop (Win+D) lays the desktop over every window that is not on top, the widgets too. They go back just above it,
+    /// and not above the windows that are still open when only the desktop was clicked.
+    fn over_desktop(&self, desktop: HWND) {
+        unsafe {
+            let above = GetWindow(desktop, GW_HWNDPREV).unwrap_or_default();
+            let on_top = above.is_invalid() || GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            for surface in self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)) {
+                _ = SetWindowPos(surface.window, Some(if on_top { HWND_TOP } else { above }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
     }
 
     /// In a game and over other windows, clicks go through the island.

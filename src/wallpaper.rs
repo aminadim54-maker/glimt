@@ -473,7 +473,7 @@ pub fn start(scene: usize, sound: usize, look: usize) -> std::io::Result<std::pr
     std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string(), &sound.to_string(), &look.to_string()]).spawn()
 }
 
-fn is_desktop(window: HWND) -> bool {
+pub fn is_desktop(window: HWND) -> bool {
     let mut name = [0u16; 32];
     let length = unsafe { GetClassNameW(window, &mut name) } as usize;
     matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
