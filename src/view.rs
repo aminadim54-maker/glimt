@@ -293,6 +293,7 @@ pub enum Setting {
     Deep,
     DockSong,
     GameLoad,
+    SkipAds,
     Tiles,
     Language(usize),
     Part(Kind),
@@ -2607,6 +2608,8 @@ impl App {
                 }
                 let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
                 self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
+                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt, och Spotify startas om om reklamen fortsätter"));
+                self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
                 let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
             }
@@ -2784,7 +2787,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             Size(kind) => Some(Back { settings: vec![Size(kind); 2], worn: None }), // there are three sizes
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
@@ -2810,7 +2813,7 @@ impl App {
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0))]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
-            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.no_work, Work)]),
+            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work)]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
             _ => vec![],

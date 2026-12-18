@@ -24,6 +24,7 @@ mod ocr;
 mod wallpaper;
 mod pictures;
 mod watch;
+mod ads;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -139,6 +140,7 @@ struct Glimt {
     watch_seen: Option<SystemTime>,
     /// The latest read already told about, so that only new ones are, also those while Glimt was not running.
     watch_since: Option<String>,
+    ads: ads::Skipper,
     /// Whether a program that read Discord's login is Discord itself.
     discord: HashMap<String, bool>,
     scale: f32,
@@ -590,6 +592,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             app: App::new(state, sys::now()),
             watch_seen: None,
             watch_since: None,
+            ads: ads::Skipper::default(),
             discord: HashMap::new(),
             scale: 1.0,
             surfaces,
@@ -1645,6 +1648,7 @@ impl Glimt {
     // ---------- time ----------
 
     fn second(&mut self) -> After {
+        self.skip_ads();
         self.update_dance(); // the friend may have been shown, hidden or covered
         self.update_wave();
         self.tick_timer();
@@ -3185,6 +3189,7 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
+            Setting::SkipAds => state.skip_ads ^= true,
             Setting::Tiles => {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
@@ -3391,7 +3396,29 @@ impl Glimt {
         self.start_moving();
     }
 
+    /// Spotify's ads: quiet at once, started again if one goes on, and playing again afterwards.
+    fn skip_ads(&mut self) {
+        if !self.app.state.skip_ads || cfg!(test) {
+            return;
+        }
+        let song = self.song.lock().unwrap().clone();
+        let todo = self.ads.next(song.as_ref(), Instant::now());
+        let spotify = || shell::sounds().into_iter().find(|s| s.program.to_lowercase().ends_with(r"\spotify.exe"));
+        match todo {
+            ads::Do::Quiet | ads::Do::Loud => {
+                if let Some(mut sound) = spotify() {
+                    sound.muted = todo == ads::Do::Quiet;
+                    _ = shell::set_sound(&sound);
+                }
+            }
+            ads::Do::Restart => ads::restart(spotify().map(|s| s.program).unwrap_or_default()),
+            ads::Do::Play => _ = self.media.send(Some(media::Command::Toggle)),
+            ads::Do::Nothing => {}
+        }
+    }
+
     fn song_changed(&mut self) -> After {
+        self.skip_ads();
         let song = self.song.lock().unwrap().clone();
         if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) {
             self.peek(None);

@@ -170,20 +170,24 @@ pub fn keyboard_layouts() -> Vec<(isize, String, String)> {
     };
     let mut list = [HKL::default(); 16];
     let count = unsafe { GetKeyboardLayoutList(Some(&mut list)) }.clamp(0, 16) as usize;
-    let found: Vec<(isize, String, String, String)> = list[..count].iter().filter_map(|layout| {
+    let found: Vec<(isize, String, String, String, String)> = list[..count].iter().filter_map(|layout| {
         let (language, keys) = (layout.0 as usize as u32 & 0xFFFF, layout.0 as usize as u32 >> 16 & 0xFFFF);
         let mut name = read(language, LOCALE_SNATIVEDISPLAYNAME)?;
         // The keys can be of another language than the words, such as English on a Swedish keyboard.
         // shortcut: special layouts (F000 and up) such as Dvorak are not named, look them up in the registry if someone has one.
-        if keys != language && keys & 0xF000 != 0xF000 && let Some(keys) = read(keys, LOCALE_SNATIVELANGUAGENAME) {
+        let other = keys != language && keys & 0xF000 != 0xF000;
+        if other && let Some(keys) = read(keys, LOCALE_SNATIVELANGUAGENAME) {
             name = format!("{name} · {keys}");
         }
-        Some((layout.0 as isize, name, read(language, LOCALE_SISO639LANGNAME)?.to_uppercase(), read(language, LOCALE_SISO3166CTRYNAME).unwrap_or_default()))
+        let key_code = other.then(|| read(keys, LOCALE_SISO639LANGNAME)).flatten().unwrap_or_default().to_uppercase();
+        Some((layout.0 as isize, name, read(language, LOCALE_SISO639LANGNAME)?.to_uppercase(), read(language, LOCALE_SISO3166CTRYNAME).unwrap_or_default(), key_code))
     }).collect();
-    // Two of the same language are told apart by their country, such as EN-US and EN-GB.
-    found.iter().map(|(layout, name, code, country)| {
+    // Two of the same language are told apart by their country, such as EN-US and EN-GB, and then by their keys, such as EN-SV for English on Swedish keys.
+    found.iter().map(|(layout, name, code, country, keys)| {
         let twins = found.iter().filter(|other| &other.2 == code).count() > 1 && !country.is_empty();
-        (*layout, name.clone(), if twins { format!("{code}-{country}") } else { code.clone() })
+        let same_place = found.iter().filter(|other| &other.2 == code && &other.3 == country).count() > 1;
+        let short = if same_place && !keys.is_empty() { format!("{code}-{keys}") } else if twins { format!("{code}-{country}") } else { code.clone() };
+        (*layout, name.clone(), short)
     }).collect()
 }
 
