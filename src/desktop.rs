@@ -1,4 +1,4 @@
-//! The empty desktop: pulling with the left button moves the wallpaper, pulling with the right one marks icons, and a right click opens Glimt's menu.
+//! The empty desktop keeps ordinary left clicks and selection. A right drag marks icons and a right click opens Glimt's menu.
 //! Icons, windows and everything else keep what they have in Windows.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -26,7 +26,7 @@ pub const MENU: usize = 2;
 /// Where the icons are on the screen, in the order of Explorer.
 static CELLS: Mutex<Vec<RECT>> = Mutex::new(vec![]);
 static JOBS: OnceLock<Sender<Job>> = OnceLock::new();
-static LATER: OnceLock<Sender<Later>> = OnceLock::new();
+static LATER: OnceLock<Sender<()>> = OnceLock::new();
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 static WANTED: AtomicBool = AtomicBool::new(false);
 /// Glimt's main window, the message it wants, and the window of the live wallpaper.
@@ -63,13 +63,6 @@ enum Job {
 
 /// What the mouse must not wait for. Windows hears about a click only after the thread with the hook has answered,
 /// so a click that is sent from there makes both wait until Windows gives up, and then a button stays down.
-enum Later {
-    /// Windows gets the left button up, as soon as it has seen it go down.
-    LeftUp,
-    /// Windows gets an ordinary left click.
-    LeftClick,
-}
-
 /// Starts or stops listening to the mouse. It is never on during games.
 pub fn listen(on: bool, main: HWND, message: u32, wallpaper: Option<HWND>) {
     MAIN.0.store(main.0 as isize, Relaxed);
@@ -158,18 +151,11 @@ fn tell(what: usize) {
     _ = unsafe { PostMessageW(Some(HWND(MAIN.0.load(Relaxed) as _)), MAIN.1.load(Relaxed), WPARAM(what), LPARAM(0)) };
 }
 
-fn hold_wallpaper(down: bool) {
-    let window = WALLPAPER.load(Relaxed);
-    if window != 0 {
-        _ = unsafe { PostMessageW(Some(HWND(window as _)), wallpaper::HOLD, WPARAM(down as usize), LPARAM(0)) };
-    }
-}
 
 /// Ends whatever the held button was doing. Returns what it was.
 fn let_go() -> u8 {
     let was = HELD.swap(NONE, Relaxed);
     match was {
-        LEFT => hold_wallpaper(false),
         MARKING => tell(MARKED),
         _ => {}
     }
@@ -202,7 +188,9 @@ fn answer(message: u32, at: POINT) -> bool {
             if matches!(HELD.load(Relaxed), RIGHT | MARKING) && !DOUBT.load(Relaxed) {
                 let from = start();
                 if (at.x - from.x).abs().max((at.y - from.y).abs()) > 6 && HELD.swap(MARKING, Relaxed) == RIGHT {
-                    later(Later::LeftClick); // gives the desktop the keyboard, so that Delete and the like work on the icons
+                    if let Some(hand) = LATER.get() {
+                        _ = hand.send(()); // Give Explorer the keyboard so Delete works on the icons.
+                    }
                 }
                 if HELD.load(Relaxed) == MARKING && !MOVED.swap(true, Relaxed) {
                     tell(MARK);
@@ -218,14 +206,17 @@ fn answer(message: u32, at: POINT) -> bool {
             OWED.fetch_and(!button, Relaxed);
             let_go();
             DOUBT.store(false, Relaxed);
-            if !is_empty(at) || button == LEFT && (WALLPAPER.load(Relaxed) == 0 || !on_main_screen(at)) {
+            if button == LEFT {
+                let window = WALLPAPER.load(Relaxed);
+                if window != 0 && on_main_screen(at) && is_empty(at) {
+                    _ = unsafe { PostMessageW(Some(HWND(window as _)), wallpaper::CLICK, WPARAM(0), LPARAM(0)) };
+                }
                 return false;
             }
-            if button == LEFT {
-                // Windows gets an ordinary click, which gives the desktop the keyboard, lets go of marked icons and closes menus.
-                // What follows while the button stays down belongs to the wallpaper.
-                later(Later::LeftUp);
-            } else if let Some(jobs) = JOBS.get() {
+            if !is_empty(at) {
+                return false;
+            }
+            if let Some(jobs) = JOBS.get() {
                 // No click here: Explorer would take the keyboard a moment later, and that closes Glimt's menu.
                 _ = jobs.send(Job::Clear);
             }
@@ -233,10 +224,7 @@ fn answer(message: u32, at: POINT) -> bool {
             MOVED.store(false, Relaxed);
             OWED.fetch_or(button, Relaxed);
             HELD.store(button, Relaxed);
-            if button == LEFT {
-                hold_wallpaper(true);
-            }
-            button == RIGHT
+            true
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let button = if message == WM_LBUTTONUP { LEFT } else { RIGHT };
@@ -255,27 +243,9 @@ fn answer(message: u32, at: POINT) -> bool {
     }
 }
 
-fn later(what: Later) {
-    if let Some(hand) = LATER.get() {
-        _ = hand.send(what);
-    }
-}
-
-fn do_later(jobs: Receiver<Later>) {
-    for job in jobs {
-        match job {
-            Later::LeftUp => {
-                // Before the press it would be lost, and the button would stay down.
-                let began = Instant::now();
-                while !is_down(LEFT) && began.elapsed() < Duration::from_millis(500) {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                if is_down(LEFT) {
-                    click(&[MOUSEEVENTF_LEFTUP]);
-                }
-            }
-            Later::LeftClick => click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]),
-        }
+fn do_later(jobs: Receiver<()>) {
+    for () in jobs {
+        click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]);
     }
 }
 
@@ -450,9 +420,9 @@ mod tests {
     fn no_click_is_ever_stolen() {
         const LOST: u32 = 0;
         let (desktop, program) = (POINT { x: 50, y: 50 }, POINT { x: 900, y: 50 });
-        WALLPAPER.store(1, Relaxed);
-        // Left: Windows sees the press, and not the release, which it has had already.
-        assert!(!answer(WM_LBUTTONDOWN, desktop) && HELD.load(Relaxed) == LEFT && answer(WM_LBUTTONUP, desktop) && HELD.load(Relaxed) == NONE);
+        // Explorer sees both ends of a left drag.
+        assert!(!answer(WM_LBUTTONDOWN, desktop) && HELD.load(Relaxed) == NONE);
+        assert!(!answer(WM_MOUSEMOVE, program) && !answer(WM_LBUTTONUP, program));
         // Right: neither of them. Pulled, it marks.
         assert!(answer(WM_RBUTTONDOWN, desktop) && !answer(WM_MOUSEMOVE, program) && marking() && answer(WM_RBUTTONUP, program) && !marking());
         for before in [

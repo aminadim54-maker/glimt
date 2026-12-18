@@ -37,15 +37,9 @@ pub fn set(chosen: usize) {
 
 /// A click on the wallpaper that has not been heard yet, from 0 at the left to 1 at the right.
 static TOUCH: Mutex<Option<f32>> = Mutex::new(None);
-/// How fast the wallpaper is being pulled, in heights of the screen per second, and where.
-static PULL: Mutex<(f32, f32)> = Mutex::new((0.0, 0.5));
 
 pub fn touched(side: f32) {
     *TOUCH.lock().unwrap() = Some(side.clamp(0.0, 1.0));
-}
-
-pub fn pulled(speed: f32, side: f32) {
-    *PULL.lock().unwrap() = (speed, side.clamp(0.0, 1.0));
 }
 
 fn wanted() -> bool {
@@ -164,7 +158,7 @@ fn stream(wave: &[[i16; 2]], answers: &Answers, at: &mut usize) -> bool {
         *at = (*at + PART) % wave.len();
         let click = TOUCH.lock().unwrap().take();
         if EFFECTS.load(Relaxed) {
-            play.add(&mut mix, click, *PULL.lock().unwrap());
+            play.add(&mut mix, click, (0.0, 0.5));
         }
         let step = if wanted() { 1.0 } else { -1.0 } / (1.2 * RATE as f32);
         for (sample, mixed) in parts[next].iter_mut().zip(mix) {

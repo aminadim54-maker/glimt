@@ -2279,7 +2279,7 @@ impl App {
                 g.text(shown.map_or(t("Din egen bild"), |motif| t(motif.name())), rect(x, large.top, r.right - x, 28.0), 20.0, 600, Align::Left, white(1.0));
                 let detail = match shown {
                     Some(Motif::Live(_)) if shown == now && self.other_wallpaper => t("Väntar, ett annat program är igång"),
-                    Some(Motif::Live(_)) => t("Rör sig och svarar när du drar i den"),
+                    Some(Motif::Live(_)) => t("Rör sig och svarar när du klickar"),
                     _ if shown == now && !self.picture_note.is_empty() => &self.picture_note,
                     Some(Motif::Still(_)) => t("En stilla bild i din skärms storlek. Drar ingen ström"),
                     None => t("Välj en av bakgrunderna här nedanför"),
@@ -2407,7 +2407,7 @@ impl App {
                 }
             }
             page::DESKTOP => {
-                let area = row(t("Glimts mus på skrivbordet"), t("Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn"));
+                let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
                 let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
                 self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
@@ -2425,7 +2425,7 @@ impl App {
                 g.fill(rect(level - 9.0, area.top + 17.0, 18.0, 18.0), 9.0, white(1.0));
                 g.text(&format!("{}%", state.volume * 10), rect(area.right - 46.0, area.top, 46.0, SETTING), 12.5, 600, Align::Center, white(0.92));
                 hits.extend((0..=10).map(|i| (rect(track.left + i as f32 * step, track.top, step, 32.0), Action::Set(Setting::Volume(i)))));
-                let area = row(t("Ljud när du rör bakgrunden"), t("Klicka eller dra på skrivbordet, så svarar den"));
+                let area = row(t("Ljud när du rör bakgrunden"), t("Klicka på skrivbordet så svarar den"));
                 self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
                 let area = row(t("Volym med mushjulet"), t("Rulla över dockan eller ön"));
                 self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);

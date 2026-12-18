@@ -134,22 +134,19 @@ pub fn look_of(state: &crate::logic::State) -> usize {
     speed + 3 * light + 9 * hue + 54 * mirror + 108 * letters
 }
 
-/// The button is down on the empty desktop. Glimt says so, because it takes care of those clicks itself.
-static HELD: AtomicBool = AtomicBool::new(false);
-/// Such a click that has not been drawn yet.
+/// A click on the desktop that has not been drawn yet.
 static CLICKED: AtomicBool = AtomicBool::new(false);
 
 impl Touch {
-    /// Follows the pointer softly and notices clicks on the desktop itself.
     /// The same, in a picture that is turned right to left. `wide` is the width in heights.
     fn mirrored(self, wide: f32) -> Touch {
         let flip = |[x, y]: [f32; 2]| [wide - x, y];
         Touch { pointer: flip(self.pointer), spot: flip(self.spot), before: flip(self.before), blob: flip(self.blob), ..self }
     }
 
-    fn follow(&mut self, size: (i32, i32), time: f32) -> bool {
+    /// Follow the pointer and react once to a press, even if it becomes a selection drag.
+    fn follow(&mut self, size: (i32, i32), time: f32, was_down: &mut bool) -> bool {
         let mut at = POINT::default();
-        let held = HELD.load(Relaxed);
         let (_, clicked, front) = unsafe { (GetCursorPos(&mut at), GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0, GetForegroundWindow()) };
         let goal = [at.x as f32 / size.1 as f32, 1.0 - at.y as f32 / size.1 as f32];
         if self.alive == 0.0 {
@@ -160,17 +157,16 @@ impl Touch {
         self.before = self.pointer;
         self.pointer = [self.pointer[0] + way[0] * part, self.pointer[1] + way[1] * part];
         self.since += time;
-        if CLICKED.swap(false, Relaxed) || clicked && self.since > 0.3 && is_desktop(front) {
+        let pressed = !std::mem::replace(was_down, clicked) && clicked;
+        if CLICKED.swap(false, Relaxed) || pressed && self.since > 0.3 && is_desktop(front) {
             (self.spot, self.since) = (goal, 0.0);
             sound::touched(goal[0] * size.1 as f32 / size.0 as f32);
         }
-        self.hold(held, time);
-        let speed = (way[0].hypot(way[1]) * part / time.max(0.001)).min(4.0);
-        sound::pulled(if held { speed } else { 0.0 }, self.pointer[0] * size.1 as f32 / size.0 as f32);
-        way[0].abs() + way[1].abs() > 0.002 || self.since < 3.0 || held || self.mass > 0.0
+        way[0].abs() + way[1].abs() > 0.002 || self.since < 3.0
     }
 
     /// Water gathers as long as the button is down. Let go, it runs down the glass and gets smaller on the way.
+    #[cfg(test)]
     fn hold(&mut self, held: bool, time: f32) {
         self.held = held as u8 as f32;
         if held {
@@ -458,8 +454,8 @@ pub fn capture(window: HWND, width: i32, height: i32) -> Option<Picture> {
 
 /// Tells the window how it should sound, with what `loudness` says.
 pub const SOUND: u32 = WM_APP;
-/// The button goes down (1) or up (0) on the empty desktop.
-pub const HOLD: u32 = WM_APP + 1;
+/// A click on the empty desktop.
+pub const CLICK: u32 = WM_APP + 1;
 /// Fade away and end.
 pub const LEAVE: u32 = WM_APP + 2;
 /// A new number from `look_of`.
@@ -511,9 +507,8 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
         if message == LOOK {
             LOOK_NOW.store(wparam.0, Relaxed);
         }
-        if message == HOLD {
-            HELD.store(wparam.0 != 0, Relaxed);
-            CLICKED.fetch_or(wparam.0 != 0, Relaxed);
+        if message == CLICK {
+            CLICKED.store(true, Relaxed);
         }
         if message == LEAVE {
             LEAVING.store(true, Relaxed);
@@ -551,7 +546,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
         sound::start(scene);
         let mut message = MSG::default();
         let (mut frame, mut hidden, mut busy) = (0u32, false, false);
-        let (mut touch, mut last) = (Touch::default(), Instant::now());
+        let (mut touch, mut last, mut down) = (Touch::default(), Instant::now(), false);
         // The wallpapers before this one lie below it until it covers them.
         let below = |message: u32| {
             let mut older = Some(window);
@@ -572,7 +567,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
                 let now = sys::now();
                 let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
                 let passed = last.elapsed().as_secs_f32().min(0.1);
-                busy = touch.follow(size, passed);
+                busy = touch.follow(size, passed, &mut down);
                 last = Instant::now();
                 let look = LOOK_NOW.load(Relaxed);
                 clock = (clock + passed * SPEEDS[look % 3]) % 36000.0;
