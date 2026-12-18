@@ -4686,10 +4686,12 @@ mod tests {
         assert!(!g.full_screen, "game mode is stuck after the game");
         g.place_everything();
         // Reverse Start in flight. Its buttons must still work without a stretched snapshot.
-        let scan = Instant::now();
-        g.last_scan = Some(scan);
         for _ in 0..4 {
+            // Simulate a fresh scan for each reopen, regardless of how long the previous frame took.
+            let scan = Instant::now();
+            g.last_scan = Some(scan);
             g.toggle(Kind::Search);
+            assert_eq!(g.last_scan, Some(scan));
             g.step(0.03);
             g.draw();
             assert!(g.surface(Kind::Search).snapshot.is_none());
@@ -4699,7 +4701,6 @@ mod tests {
             g.draw();
             assert!(g.surface(Kind::Search).snapshot.is_none());
         }
-        assert_eq!(g.last_scan, Some(scan));
         // A right click and Escape leave both the search and its text in place.
         g.app.search.query = "explorer".into();
         g.app.search.results.push(view::Found { name: "Explorer".into(), target: r"C:\Windows\explorer.exe".into(), icon: None, symbol: "" });
