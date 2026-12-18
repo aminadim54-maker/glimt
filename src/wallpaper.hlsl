@@ -4080,16 +4080,105 @@ float sharkFin(float2 p, float2 r) {
     return max(max(abs(p.x) - half_, p.y - 1), -p.y - 0.4) * min(r.x, r.y) * 0.6;
 }
 
-void paintOver(inout float3 color, float3 paint, float d, float soft) {
-    color = lerp(color, paint, smoothstep(soft, -soft, d));
-}
-
 /// Light that falls through water and shakes on what it meets.
 float caustic(float2 p) {
     float t = time * 0.6;
     float a = sin(p.x + 1.3 * sin(p.y * 1.3 + t)) + sin(p.y * 1.1 + 1.2 * sin(p.x * 0.9 - t * 0.8));
     float b = sin(p.x * 1.7 - 1.1 * sin(p.y * 1.9 - t * 0.7) + 2) + sin(p.y * 1.6 + sin(p.x * 1.4 + t * 0.9) + 1);
     return pow(saturate(1 - abs(a) * 0.8), 6) + pow(saturate(1 - abs(b) * 0.8), 6) * 0.7;
+}
+
+/// How thick the shark is, from its nose (0) to where the tail begins (1).
+float sharkHeight(float along) {
+    float s = saturate(along);
+    return 0.50 * sqrt(s) * (1 - s) + 0.035 * s;
+}
+
+/// How far the back of the shark swings from side to side as it swims.
+float sharkSway(float x) { return 0.08 * sin(x * 2.4 + time * 2.2) * smoothstep(0.25, -1.1, x); }
+
+float sharkMin(float a, float b, float k) {
+    float h = saturate(0.5 + 0.5 * (b - a) / k);
+    return lerp(b, a, h) - k * h * (1 - h);
+}
+
+/// A flat shape given as a distance in its own plane, made thick.
+float sharkPlate(float d, float z, float thick) {
+    float2 w = float2(d, abs(z) - thick);
+    return min(max(w.x, w.y), 0) + length(max(w, 0));
+}
+
+/// Where the shark's body is in its own frame: the nose along +x, the back along +y.
+void sharkFrame(float3 l, out float along, out float high, out float middle, out float z) {
+    along = saturate((0.55 - l.x) / 1.5);
+    high = 1.3 * sharkHeight(along);
+    middle = -0.04 * sin(PI * along);
+    z = l.z - sharkSway(l.x);
+}
+
+/// How far a point in the shark's own frame is from it. eye is how far it is from an eye.
+float sharkMap(float3 l, out float eye) {
+    float along, high, middle, z;
+    sharkFrame(l, along, high, middle, z);
+    float2 yz = float2(l.y - middle, z);
+    float2 r = max(float2(high * (yz.x > 0 ? 0.92 : 1.08), high * 0.85), 0.01);
+    float d = l.x > 0.55 ? length(float3(l.x - 0.55, yz)) : (length(yz / r) - 1) * min(r.x, r.y);
+    d = max(d, -0.97 - l.x);
+
+    float2 back = l.xy - float2(-0.12, 0.13);
+    float fins = sharkPlate(sharkFin(back * float2(-1, 1), float2(0.17, 0.32)), z, 0.004 + 0.03 * saturate(1 - back.y / 0.3));
+    float2 t = l.xy - float2(-0.92, 0.0);
+    fins = min(fins, sharkPlate(min(sharkFin(turned(t, -0.40) * float2(-1, 1), float2(0.15, 0.46)), sharkFin(turned(t, 0.40) * float2(-1, -1), float2(0.11, 0.28))), z, 0.004 + 0.02 * saturate(1 - length(t) / 0.4)));
+    for (int side = -1; side <= 1; side += 2) {
+        float3 f = l - float3(0.10, -0.10, side * 0.18);
+        float3 span = normalize(float3(-0.40, -0.50 + 0.12 * sin(time * 1.6), side * 0.75));
+        float3 chord = normalize(float3(1, 0, 0) - span * span.x);
+        float2 at = float2(dot(f, chord), dot(f, span));
+        fins = min(fins, sharkPlate(sharkFin(at * float2(-1, 1), float2(0.13, 0.36)), dot(f, cross(span, chord)), 0.004 + 0.02 * saturate(1 - at.y / 0.36)));
+    }
+    d = sharkMin(d, fins, 0.035);
+    eye = min(length(l - float3(0.36, 0.035, 0.15)), length(l - float3(0.36, 0.035, -0.15))) - 0.04;
+    return min(d, eye);
+}
+
+/// The colour of the shark where a ray met it: l in its own frame, n and w in the world.
+float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
+    float along, high, middle, z;
+    sharkFrame(l, along, high, middle, z);
+    float around = atan2(z, l.y - middle); // 0 on the back, ±PI under the belly
+    float up = cos(around), fromBelly = PI - abs(around);
+    bool fin = length(float2((l.y - middle) / (high * 1.08), z / (high * 0.85))) > 1.06;
+
+    // Dark above and white below, with a ragged line between them and specks along it.
+    float line_ = 0.05 - 0.5 * smoothstep(0.2, 0.9, along) + 0.20 * (noise(float2(along * 14, 2 + sign(z))) - 0.5);
+    float under = smoothstep(0.06, -0.06, up - line_);
+    float2 g = float2(along * 90, around * 12), id = floor(g);
+    float speck = smoothstep(0.32, 0.12, length(frac(g) - 0.5)) * step(0.5, hash(id)) * exp(-pow((up - line_ - 0.15) / 0.15, 2)) * (1 - under);
+    const float3 top = float3(0.15, 0.32, 0.50), belly = float3(0.84, 0.89, 0.92);
+    float3 albedo = lerp(top * (0.85 + 0.3 * noise(l.xy * 18 + l.z * 7)), belly, under) * (1 - 0.5 * speck);
+    if (fin) albedo = lerp(top * 0.95, float3(0.42, 0.60, 0.74), saturate(-n.y));
+    if (isEye) albedo = float3(0.008, 0.010, 0.016);
+    else if (!fin) {
+        // Gill slits pressed in on the sides.
+        for (int k = 0; k < 4; k++) {
+            float slit = smoothstep(0.010, 0.003, abs(l.x - (0.25 - 0.045 * k) - 0.03 * up * up));
+            albedo *= 1 - 0.5 * slit * smoothstep(0.75, 0.45, abs(up + 0.05));
+        }
+        // A smile round the lower front of the head, its corners further back, and two teeth.
+        float mx = 0.45 - 0.13 * (1 - cos(fromBelly * 1.3));
+        float lips = step(fromBelly, 1.15) * smoothstep(0.010, 0.004, abs(l.x - mx));
+        float tooth = step(0, mx - l.x) * step(mx - l.x, 0.032 * saturate(1 - abs(fromBelly - 0.78) / 0.09));
+        albedo = lerp(albedo, float3(0.16, 0.06, 0.09), lips);
+        albedo = lerp(albedo, float3(0.92, 0.93, 0.90), tooth * step(fromBelly, 1.15));
+    }
+
+    float3 toLight = normalize(float3(-0.45, 0.85, -0.35)), toEye = float3(0, 0, -1);
+    float diffuse = saturate(dot(n, toLight) * 0.55 + 0.45);
+    float3 color = albedo * (0.10 + 1.05 * diffuse * diffuse) * ao;
+    if (!isEye) color += caustic(float2(w.x * 30 + w.z * 10, w.z * 30 - w.y * 6)) * saturate(n.y * 0.7 + 0.45) * float3(0.35, 0.75, 0.90) * 0.55 * ao;
+    color += pow(saturate(dot(n, normalize(toLight + toEye))), isEye ? 140 : 50) * (isEye ? 1.4 : 0.30);
+    color += pow(1 - saturate(dot(n, toEye)), 3) * float3(0.12, 0.40, 0.60) * 0.6; // water light round the edge
+    return lerp(color, float3(0.03, 0.17, 0.34), 0.06);
 }
 
 /// A round little shark that swims to and fro in deep blue water, under light that falls in from above.
@@ -4112,81 +4201,55 @@ float3 chubbyShark(float2 p, float wide) {
     float swim = time * 0.045;
     float facing = clamp(cos(swim) * 3.2, -1, 1);
     float2 body = float2(wide * (0.5 + 0.28 * sin(swim)), 0.40 + 0.045 * sin(time * 0.31));
-    float long_ = 0.46;
-    float2 q = (p - body) / long_;
-    q.x /= sign(facing) * max(abs(facing), 0.18); // a turn is seen from the front, so it is narrower then
-    q.y -= 0.02 * sin(q.x * 5 - time * 2.2) * saturate(-q.x * 2); // the back half sways
+    // Seen a little from the front, like a real fish, and it lifts its nose toward the pointer.
+    float yaw = lerp(PI + 0.75, -0.75, facing * 0.5 + 0.5);
+    float pitch = -0.08 + clamp(alive * (pointer.y - body.y) * 0.6, -0.25, 0.25);
+    float3 ax = float3(cos(yaw) * cos(pitch), sin(pitch), sin(yaw) * cos(pitch));
+    float3 ay = float3(-cos(yaw) * sin(pitch), cos(pitch), -sin(yaw) * sin(pitch));
+    float3x3 toShark = float3x3(ax, ay, cross(ax, ay));
+    const float big = 0.40; // how large one unit of the shark is on the screen
+    float3 centre = float3(body, 0);
 
     // Bubbles rise from its mouth. A click makes it blow a lot more.
-    float2 mouth = body + float2(0.22 * facing * long_, -0.02);
+    float2 mouth = (centre + big * (ax * 0.45 - ay * 0.12)).xy;
     float many = 7 + 14 * alive * exp(-since * 0.8);
     for (int b = 0; b < 21; b++) {
         if (b >= many) break;
         float seed = hash(float2(b, 17)), up = frac(time * (0.05 + 0.05 * seed) + seed);
-        float2 at = mouth + float2(0.10 * facing + 0.05 * sin(up * 9 + seed * 20) + 0.04 * (seed - 0.5), up * 0.9);
+        float2 at = mouth + float2(0.05 * sin(up * 9 + seed * 20) + 0.04 * (seed - 0.5), up * 0.9);
         float r = 0.004 + 0.011 * hash(float2(b, 4)) * (0.6 + up);
         float d = length(p - at);
         float edge = smoothstep(1.6 / size.y, 0, abs(d - r)) * 0.75 + smoothstep(r * 0.5, 0, length(p - at - r * float2(-0.35, 0.4))) * 0.9;
         color += edge * float3(0.55, 0.85, 1.0) * (1 - up * 0.6);
     }
 
-    // Most of the picture is water, and there the shark costs nothing.
-    [branch] if (abs(q.x) < 0.95 && abs(q.y) < 0.55) {
-        float soft = 1.4 / (size.y * long_ * max(abs(facing), 0.18));
-        float3 lit = float3(1, 1, 1);
-        const float3 back = float3(0.11, 0.34, 0.58), deep = float3(0.04, 0.15, 0.32), belly = float3(0.84, 0.91, 0.95);
-
-        // Behind the body: the tail, which wags, and the fin on its back.
-        float wag = sin(time * 2.0) * 0.28;
-        float2 t = turned(q - float2(-0.40, 0.03), wag);
-        float stem = oval(t - float2(-0.10, 0), float2(0.20, 0.08));
-        float2 end = t - float2(-0.25, 0.0);
-        // A crescent: the upper half long and leaning back, the lower one short.
-        float tail = min(stem, min(sharkFin(turned(end, -0.35) * float2(-1, 1), float2(0.11, 0.30)), sharkFin(turned(end, 0.35) * float2(-1, -1), float2(0.09, 0.20))));
-        paintOver(color, lerp(deep, back, 0.6) * lit, tail, soft);
-        float top = sharkFin((q - float2(-0.04, 0.20)) * float2(-1, 1), float2(0.12, 0.22));
-        paintOver(color, lerp(deep, back, 0.8) * lit, top, soft);
-
-        // A round body with a big head: a little fatter than a shark ought to be.
-        float shape = blend(oval(q - float2(-0.07, 0), float2(0.40, 0.245)), oval(q - float2(0.17, 0.0), float2(0.245, 0.235)), 0.16);
-        float inside = sqrt(saturate(-shape * 6));
-        float split = -0.035 + 0.018 * sin(q.x * 22) - 0.05 * saturate(-q.x * 1.5);
-        float under = smoothstep(0.012, -0.012, q.y - split);
-        float3 skin = lerp(lerp(deep, back, 0.4 + 0.6 * inside), belly * (0.75 + 0.25 * inside), under);
-        skin *= (0.62 + 0.38 * inside) * (0.80 + 0.35 * saturate(q.y * 2.2 + 0.5)); // round, and lit from above
-        skin += caustic(q * float2(16, 20)) * float3(0.30, 0.70, 0.85) * (1 - under * 0.5) * inside * 0.55;
-        skin += float3(0.10, 0.35, 0.50) * pow(saturate(1 + shape * 14), 6) * 0.5; // a bright rim
-        paintOver(color, skin * lit, shape, soft);
-
-        // The fin on its side, which paddles.
-        float paddle = sin(time * 1.6) * 0.15;
-        float side = sharkFin(turned(q - float2(0.03, -0.12), paddle) * float2(-1, -1), float2(0.10, 0.17));
-        paintOver(color, lerp(back, belly, 0.35) * lit, side, soft);
-
-        // Gills.
-        for (int k = 0; k < 3; k++) {
-            float2 c = q - float2(0.05 + 0.03 * k, 0.03);
-            paintOver(color, deep * 0.8, max(abs(c.x + 0.25 * c.y * c.y * 10) - 0.0045, abs(c.y) - 0.075 + 0.01 * k), soft);
+    // The shark itself, found by walking along a ray into the screen. Most of the picture
+    // is water outside the ball it fits in, and there it costs nothing.
+    float3 ball = centre - ax * 0.40 * big;
+    float reach = 1.15 * big, off = length(p - ball.xy);
+    [branch] if (off < reach) {
+        float depth = sqrt(reach * reach - off * off);
+        float3 from = float3(p, ball.z - depth);
+        float travel = 0, nearest = 1e9, nearAt = 0, eye;
+        bool hit = false;
+        for (int i = 0; i < 72; i++) {
+            float d = sharkMap(mul(toShark, from + float3(0, 0, travel) - centre) / big, eye) * big;
+            if (d < nearest) { nearest = d; nearAt = travel; }
+            if (d < 0.0003) { hit = true; break; }
+            travel += d * 0.8;
+            if (travel > 2 * depth) break;
         }
-
-        // An eye that looks at the pointer, and a smile.
-        float2 eye = float2(0.24, 0.07);
-        float2 headAt = body + float2(eye.x * long_ * facing, eye.y * long_);
-        float2 look_ = alive * (pointer - headAt) / (length(pointer - headAt) + 0.3) * float2(0.010 * sign(facing), 0.010);
-        float blink = step(0.97, frac(time / 5.3)) ;
-        float e = oval(q - eye, float2(0.048, 0.056 * (1 - 0.9 * blink)));
-        paintOver(color, float3(0.01, 0.015, 0.03), e, soft);
-        paintOver(color, float3(0.95, 0.98, 1.0), length(q - eye - look_ - float2(0.014, 0.018)) - 0.014 * (1 - blink), soft);
-        paintOver(color, float3(0.95, 0.98, 1.0), length(q - eye - look_ - float2(-0.012, -0.016)) - 0.006 * (1 - blink), soft);
-        // Rosy cheeks.
-        color = lerp(color, float3(0.95, 0.55, 0.65), 0.35 * exp(-dot(q - float2(0.29, -0.035), q - float2(0.29, -0.035)) / 0.0012));
-        float2 m = q - float2(0.33, -0.075);
-        float smile = abs(m.y - 3.0 * m.x * m.x + 0.01) - 0.0065;
-        smile = max(smile, abs(m.x) - 0.075);
-        paintOver(color, float3(0.20, 0.06, 0.10), smile, soft);
-        for (int n = -1; n <= 1; n += 2) {
-            float2 tooth = m - float2(0.04 * n, 3.0 * 0.04 * 0.04 - 0.01 - 0.004);
-            paintOver(color, float3(0.95, 0.95, 0.92), max(abs(tooth.x) - 0.009 * saturate(1 + tooth.y / 0.02), max(tooth.y, -tooth.y - 0.02)), soft);
+        float cover = hit ? 1 : saturate(1 - nearest * size.y / 1.5);
+        [branch] if (cover > 0) {
+            float3 w = from + float3(0, 0, hit ? travel : nearAt);
+            float3 l = mul(toShark, w - centre) / big;
+            const float2 e = float2(0.002, -0.002);
+            float e0, e1, e2, e3, eyeHere;
+            float3 n = normalize(e.xyy * sharkMap(mul(toShark, w + e.xyy - centre) / big, e0) + e.yyx * sharkMap(mul(toShark, w + e.yyx - centre) / big, e1)
+                + e.yxy * sharkMap(mul(toShark, w + e.yxy - centre) / big, e2) + e.xxx * sharkMap(mul(toShark, w + e.xxx - centre) / big, e3));
+            float here = sharkMap(l, eyeHere);
+            float ao = saturate(0.45 + 0.55 * sharkMap(l + mul(toShark, n) * 0.08, e0) / 0.08);
+            color = lerp(color, sharkSkin(l, n, w, eyeHere <= here + 1e-4, ao), cover);
         }
     }
     return color;
