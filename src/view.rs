@@ -1740,6 +1740,8 @@ impl App {
         }
         x = apps_at;
 
+        // An icon that grows under the pointer is drawn last, so that the marks around its neighbours and itself do not cut through it.
+        let mut lifted: Vec<Box<dyn Fn() + '_>> = vec![];
         for i in self.shown_items() {
             let item = &self.items[i];
             let area = button(&mut x, STEP, Action::Item(i), None);
@@ -1786,15 +1788,15 @@ impl App {
             if self.carried == Some(i) {
                 g.fill(rect(area.left + 1.0, area.top + 1.0, area.right - area.left - 2.0, area.bottom - area.top - 2.0), 10.0, ink(0.18)); // held
             }
-            let paint = || match if still { &item.icon } else { &item.big } {
+            let paint = move || match if still { &item.icon } else { &item.big } {
                 Some(icon) => g.icon(icon, place),
                 None => g.symbol("\u{E7C3}", place, 18.0, ink(0.9)),
             };
-            let icon = || if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() };
+            let icon = move || if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() };
             if shelf {
                 g.reflection(area, floor, icon);
             }
-            icon();
+            if still { icon() } else { lifted.push(Box::new(icon)) }
             if !item.windows.is_empty() && !own {
                 look.mark(g, if shelf { Rect { top: area.top + 2.0, bottom: area.bottom + 2.0, ..area } } else { area }, edge, active);
             } else if !item.windows.is_empty() {
@@ -1808,6 +1810,7 @@ impl App {
                 g.fill(line, 1.5, if active { tone(g.light, 1.0) } else { white(0.55) });
             }
         }
+        lifted.iter().for_each(|icon| icon());
         x = system_at;
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
             let pad = if slim { 3.0 } else { 5.0 };
