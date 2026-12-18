@@ -490,7 +490,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(scale[k] + 12), 0.4, 0.5, 0.08));
             ((0.88, 0.8), 6.0, (500.0, 1900.0, 0.22))
         }
-        "Paradis" | "Bladverk" | "Pixelhav" => {
+        "Paradis" | "Bladverk" | "Pixelhav" | "Hajen" => {
             hits.iter().for_each(|&(at, k)| {
                 splash(&mut m, at, 900.0 + 250.0 * k as f32, 110 + k, 0.65);
                 (0..6).for_each(|n| bubble(&mut m, at + 0.12 + 0.5 * some(n + k * 9, 6), 500.0 + 900.0 * some(n + k * 9, 7), some(n, 8), 0.10));
@@ -1037,6 +1037,18 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.add(i as f32 * SECONDS as f32 / 20.0 + 0.25, 0.9, some(i, 125), move |t| (TAU * hertz(note) * t).sin().signum() * (t * 90.0).min(1.0) * (-t * 4.5).exp() * 0.018);
             }
             m.room(0.86, 0.6);
+        }
+        // Deep water that hums, and bubbles that rise now and then.
+        "Hajen" => {
+            for (i, note) in [31, 38, 43].into_iter().enumerate() {
+                m.drone(hertz(note), i + 141, 0.8, [0.05, 0.03, 0.02][i]);
+            }
+            m.wide(142, (120.0, 700.0), 0.6, 0.04);
+            for i in 0..24 {
+                let (at, side, low) = (anywhere(i + 760), some(i, 143), 380.0 + 500.0 * some(i, 144));
+                (0..1 + (some(i, 145) * 3.0) as usize).for_each(|n| m.add(at + 0.11 * n as f32, 0.2, side, move |t| (TAU * (low * t + 2600.0 * t * t)).sin() * (t * 400.0).min(1.0) * (-t * 26.0).exp() * 0.05));
+            }
+            m.room(0.92, 0.9);
         }
         // A hum from far away, and signals that nobody has answered yet.
         "Pixelrymd" => {

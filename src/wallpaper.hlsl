@@ -4070,6 +4070,128 @@ float3 retroSun(float2 p, float wide) {
     return color + hex(0xff8ab0) * exp(-abs(p.y - horizon) * 42) * 0.42; // haze along the horizon
 }
 
+// ---------- Hajen ----------
+
+/// A curved fin with its root at the origin, pointing up and leaning to the right.
+float sharkFin(float2 p, float2 r) {
+    p /= r;
+    p.x -= 0.62 * p.y * abs(p.y);
+    float half_ = 0.60 * sqrt(saturate(1 - p.y)) * (1 - 0.35 * saturate(p.y));
+    return max(max(abs(p.x) - half_, p.y - 1), -p.y - 0.4) * min(r.x, r.y) * 0.6;
+}
+
+void paintOver(inout float3 color, float3 paint, float d, float soft) {
+    color = lerp(color, paint, smoothstep(soft, -soft, d));
+}
+
+/// Light that falls through water and shakes on what it meets.
+float caustic(float2 p) {
+    float t = time * 0.6;
+    float a = sin(p.x + 1.3 * sin(p.y * 1.3 + t)) + sin(p.y * 1.1 + 1.2 * sin(p.x * 0.9 - t * 0.8));
+    float b = sin(p.x * 1.7 - 1.1 * sin(p.y * 1.9 - t * 0.7) + 2) + sin(p.y * 1.6 + sin(p.x * 1.4 + t * 0.9) + 1);
+    return pow(saturate(1 - abs(a) * 0.8), 6) + pow(saturate(1 - abs(b) * 0.8), 6) * 0.7;
+}
+
+/// A round little shark that swims to and fro in deep blue water, under light that falls in from above.
+float3 chubbyShark(float2 p, float wide) {
+    // The deep sea, lightest up at the left where the light comes in.
+    float3 color = lerp(float3(0.004, 0.018, 0.060), float3(0.020, 0.150, 0.330), smoothstep(-0.1, 1.1, p.y + 0.25 * (1 - p.x / wide)));
+    float2 from = float2(-0.05 * wide, 1.30), away = p - from;
+    float angle = atan2(away.x, -away.y);
+    float rays = pow(saturate(noise(float2(angle * 14 + time * 0.05, time * 0.08)) * noise(float2(angle * 33 - time * 0.04, 3 + time * 0.06)) * 2.2), 1.5);
+    float fall = exp(-length(away) * 0.95);
+    color += rays * fall * float3(0.10, 0.55, 0.75);
+    color += float3(0.02, 0.18, 0.28) * exp(-length(away) * 1.6); // the glow where it comes in
+
+    // Specks that drift in the water.
+    float2 g = p * 46 + float2(time * 0.10, time * 0.05), id = floor(g);
+    float speck = smoothstep(0.08, 0.0, length(frac(g) - 0.5 - (float2(hash(id), hash(id + 3)) - 0.5) * 0.6)) * step(0.86, hash(id + 9));
+    color += speck * float3(0.20, 0.45, 0.60) * (0.3 + 0.7 * p.y);
+
+    // It swims slowly to one side and back, and turns round at the ends.
+    float swim = time * 0.045;
+    float facing = clamp(cos(swim) * 3.2, -1, 1);
+    float2 body = float2(wide * (0.5 + 0.28 * sin(swim)), 0.40 + 0.045 * sin(time * 0.31));
+    float long_ = 0.46;
+    float2 q = (p - body) / long_;
+    q.x /= sign(facing) * max(abs(facing), 0.18); // a turn is seen from the front, so it is narrower then
+    q.y -= 0.02 * sin(q.x * 5 - time * 2.2) * saturate(-q.x * 2); // the back half sways
+
+    // Bubbles rise from its mouth. A click makes it blow a lot more.
+    float2 mouth = body + float2(0.22 * facing * long_, -0.02);
+    float many = 7 + 14 * alive * exp(-since * 0.8);
+    for (int b = 0; b < 21; b++) {
+        if (b >= many) break;
+        float seed = hash(float2(b, 17)), up = frac(time * (0.05 + 0.05 * seed) + seed);
+        float2 at = mouth + float2(0.10 * facing + 0.05 * sin(up * 9 + seed * 20) + 0.04 * (seed - 0.5), up * 0.9);
+        float r = 0.004 + 0.011 * hash(float2(b, 4)) * (0.6 + up);
+        float d = length(p - at);
+        float edge = smoothstep(1.6 / size.y, 0, abs(d - r)) * 0.75 + smoothstep(r * 0.5, 0, length(p - at - r * float2(-0.35, 0.4))) * 0.9;
+        color += edge * float3(0.55, 0.85, 1.0) * (1 - up * 0.6);
+    }
+
+    // Most of the picture is water, and there the shark costs nothing.
+    [branch] if (abs(q.x) < 0.95 && abs(q.y) < 0.55) {
+        float soft = 1.4 / (size.y * long_ * max(abs(facing), 0.18));
+        float3 lit = float3(1, 1, 1);
+        const float3 back = float3(0.11, 0.34, 0.58), deep = float3(0.04, 0.15, 0.32), belly = float3(0.84, 0.91, 0.95);
+
+        // Behind the body: the tail, which wags, and the fin on its back.
+        float wag = sin(time * 2.0) * 0.28;
+        float2 t = turned(q - float2(-0.40, 0.03), wag);
+        float stem = oval(t - float2(-0.10, 0), float2(0.20, 0.08));
+        float2 end = t - float2(-0.25, 0.0);
+        // A crescent: the upper half long and leaning back, the lower one short.
+        float tail = min(stem, min(sharkFin(turned(end, -0.35) * float2(-1, 1), float2(0.11, 0.30)), sharkFin(turned(end, 0.35) * float2(-1, -1), float2(0.09, 0.20))));
+        paintOver(color, lerp(deep, back, 0.6) * lit, tail, soft);
+        float top = sharkFin((q - float2(-0.04, 0.20)) * float2(-1, 1), float2(0.12, 0.22));
+        paintOver(color, lerp(deep, back, 0.8) * lit, top, soft);
+
+        // A round body with a big head: a little fatter than a shark ought to be.
+        float shape = blend(oval(q - float2(-0.07, 0), float2(0.40, 0.245)), oval(q - float2(0.17, 0.0), float2(0.245, 0.235)), 0.16);
+        float inside = sqrt(saturate(-shape * 6));
+        float split = -0.035 + 0.018 * sin(q.x * 22) - 0.05 * saturate(-q.x * 1.5);
+        float under = smoothstep(0.012, -0.012, q.y - split);
+        float3 skin = lerp(lerp(deep, back, 0.4 + 0.6 * inside), belly * (0.75 + 0.25 * inside), under);
+        skin *= (0.62 + 0.38 * inside) * (0.80 + 0.35 * saturate(q.y * 2.2 + 0.5)); // round, and lit from above
+        skin += caustic(q * float2(16, 20)) * float3(0.30, 0.70, 0.85) * (1 - under * 0.5) * inside * 0.55;
+        skin += float3(0.10, 0.35, 0.50) * pow(saturate(1 + shape * 14), 6) * 0.5; // a bright rim
+        paintOver(color, skin * lit, shape, soft);
+
+        // The fin on its side, which paddles.
+        float paddle = sin(time * 1.6) * 0.15;
+        float side = sharkFin(turned(q - float2(0.03, -0.12), paddle) * float2(-1, -1), float2(0.10, 0.17));
+        paintOver(color, lerp(back, belly, 0.35) * lit, side, soft);
+
+        // Gills.
+        for (int k = 0; k < 3; k++) {
+            float2 c = q - float2(0.05 + 0.03 * k, 0.03);
+            paintOver(color, deep * 0.8, max(abs(c.x + 0.25 * c.y * c.y * 10) - 0.0045, abs(c.y) - 0.075 + 0.01 * k), soft);
+        }
+
+        // An eye that looks at the pointer, and a smile.
+        float2 eye = float2(0.24, 0.07);
+        float2 headAt = body + float2(eye.x * long_ * facing, eye.y * long_);
+        float2 look_ = alive * (pointer - headAt) / (length(pointer - headAt) + 0.3) * float2(0.010 * sign(facing), 0.010);
+        float blink = step(0.97, frac(time / 5.3)) ;
+        float e = oval(q - eye, float2(0.048, 0.056 * (1 - 0.9 * blink)));
+        paintOver(color, float3(0.01, 0.015, 0.03), e, soft);
+        paintOver(color, float3(0.95, 0.98, 1.0), length(q - eye - look_ - float2(0.014, 0.018)) - 0.014 * (1 - blink), soft);
+        paintOver(color, float3(0.95, 0.98, 1.0), length(q - eye - look_ - float2(-0.012, -0.016)) - 0.006 * (1 - blink), soft);
+        // Rosy cheeks.
+        color = lerp(color, float3(0.95, 0.55, 0.65), 0.35 * exp(-dot(q - float2(0.29, -0.035), q - float2(0.29, -0.035)) / 0.0012));
+        float2 m = q - float2(0.33, -0.075);
+        float smile = abs(m.y - 3.0 * m.x * m.x + 0.01) - 0.0065;
+        smile = max(smile, abs(m.x) - 0.075);
+        paintOver(color, float3(0.20, 0.06, 0.10), smile, soft);
+        for (int n = -1; n <= 1; n += 2) {
+            float2 tooth = m - float2(0.04 * n, 3.0 * 0.04 * 0.04 - 0.01 - 0.004);
+            paintOver(color, float3(0.95, 0.95, 0.92), max(abs(tooth.x) - 0.009 * saturate(1 + tooth.y / 0.02), max(tooth.y, -tooth.y - 0.02)), soft);
+        }
+    }
+    return color;
+}
+
 /// Ten signs from dark to light, each five dots wide and six high, one bit for each dot from the top left.
 static const uint SIGNS[10] = { 0, 134217728, 4194432, 458752, 14694400, 139432064, 22511061, 368389098, 416354675, 500889134 };
 
@@ -4182,42 +4304,44 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 47
     float3 color = pixelFall(p, wide);
 #elif SCENE == 48
-    float3 color = stillRibbons(p, wide, (int)time);
+    float3 color = chubbyShark(p, wide);
 #elif SCENE == 49
-    float3 color = mountains(p, wide, (int)time);
+    float3 color = stillRibbons(p, wide, (int)time);
 #elif SCENE == 50
-    float3 color = dunes(p, wide, (int)time);
+    float3 color = mountains(p, wide, (int)time);
 #elif SCENE == 51
-    float3 color = limb(p, wide, (int)time);
+    float3 color = dunes(p, wide, (int)time);
 #elif SCENE == 52
-    float3 color = fluted(p, wide, (int)time);
+    float3 color = limb(p, wide, (int)time);
 #elif SCENE == 53
-    float3 color = heights(p, wide, (int)time);
+    float3 color = fluted(p, wide, (int)time);
 #elif SCENE == 54
-    float3 color = cubes(p, wide, (int)time);
+    float3 color = heights(p, wide, (int)time);
 #elif SCENE == 55
-    float3 color = paper(p, wide, (int)time);
+    float3 color = cubes(p, wide, (int)time);
 #elif SCENE == 56
-    float3 color = balls(p, wide, (int)time);
+    float3 color = paper(p, wide, (int)time);
 #elif SCENE == 57
-    float3 color = meshGradient(p, wide, (int)time);
+    float3 color = balls(p, wide, (int)time);
 #elif SCENE == 58
-    float3 color = lake(p, wide, (int)time);
+    float3 color = meshGradient(p, wide, (int)time);
 #elif SCENE == 59
-    float3 color = aboveClouds(p, wide, (int)time);
+    float3 color = lake(p, wide, (int)time);
 #elif SCENE == 60
-    float3 color = drapes(p, wide, (int)time);
+    float3 color = aboveClouds(p, wide, (int)time);
 #elif SCENE == 61
-    float3 color = petals(p, wide, (int)time);
+    float3 color = drapes(p, wide, (int)time);
 #elif SCENE == 62
-    float3 color = rays(p, wide, (int)time);
+    float3 color = petals(p, wide, (int)time);
 #elif SCENE == 63
-    float3 color = rolling(p, wide, (int)time);
+    float3 color = rays(p, wide, (int)time);
 #elif SCENE == 64
-    float3 color = glassWave(p, wide, (int)time);
+    float3 color = rolling(p, wide, (int)time);
 #elif SCENE == 65
-    float3 color = surge(p, wide, (int)time);
+    float3 color = glassWave(p, wide, (int)time);
 #elif SCENE == 66
+    float3 color = surge(p, wide, (int)time);
+#elif SCENE == 67
     float3 color = pixelLand(p, wide, (int)time);
 #endif
 #if SCENE == 0 || SCENE == 11
