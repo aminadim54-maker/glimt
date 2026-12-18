@@ -801,6 +801,8 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             desktop::seen();
             with(|g| match wparam.0 {
                 desktop::MENU => g.open_desktop_menu(),
+                desktop::RING => g.open_ring(desktop::start()),
+                desktop::PICK => g.pick_ring(),
                 _ => {
                     g.mark();
                     After::Nothing
@@ -1226,6 +1228,7 @@ impl Glimt {
             }
             Kind::Menu => {
                 self.app.menu.clear();
+                self.app.ring = None;
                 self.stale(Kind::Dock);
             }
             _ => {}
@@ -1578,7 +1581,7 @@ impl Glimt {
         let state = &self.app.state;
         let mut menu: Vec<(&'static str, String, Action)> = vec![
             ("\u{E713}", t("Inställningar").into(), Action::SettingsAt(None)),
-            ("\u{E91B}", t("Byt bakgrund…").into(), Action::SettingsAt(Some(view::page::WALLPAPER))),
+            ("\u{E91B}", t("Byt bakgrund…").into(), Action::Ring),
         ];
         if let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == state.wallpaper) {
             menu.push(("\u{E893}", t("Nästa bakgrund").into(), Action::Set(Setting::Wallpaper((scene + 1) % wallpaper::SCENES.len() + 1))));
@@ -1597,6 +1600,33 @@ impl Glimt {
         self.menu_at = (at.x, at.y);
         self.stale(Kind::Menu);
         self.open(Kind::Menu)
+    }
+
+    /// The ring of wallpapers, around the pointer on the desktop.
+    fn open_ring(&mut self, at: POINT) -> After {
+        if self.app.scenes.is_empty() {
+            self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+        }
+        // Every slice starts at the wallpaper of today if it is of its kind.
+        let now = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
+        let shown = std::array::from_fn(|slice| now.and_then(|scene| view::ring_scenes(slice).iter().position(|s| *s == scene)).unwrap_or(0));
+        self.app.menu.clear();
+        self.app.ring = Some(view::Ring { shown });
+        self.menu_at = (at.x, at.y);
+        self.stale(Kind::Menu);
+        self.open(Kind::Menu)
+    }
+
+    fn pick_ring(&mut self) -> After {
+        if self.app.ring.is_none() {
+            return After::Nothing;
+        }
+        let scene = self.app.ring_pointed().and_then(|slice| self.app.ring_scene(slice));
+        self.close(Kind::Menu);
+        match scene {
+            Some(scene) => self.set(Setting::Wallpaper(scene + 1)),
+            None => After::Nothing,
+        }
     }
 
     /// The area that the user pulls up over the desktop, and the icons in it.
@@ -2358,6 +2388,13 @@ impl Glimt {
         self.wheel += turn;
         let rows = self.wheel / NOTCH;
         self.wheel %= NOTCH;
+        // In the ring it turns through the wallpapers of the slice that is pointed at.
+        if rows != 0 && let Some(slice) = self.app.ring_pointed() && let Some(ring) = &mut self.app.ring {
+            ring.shown[slice] = (ring.shown[slice] as i32 - rows).rem_euclid(view::ring_scenes(slice).len().max(1) as i32) as usize;
+            self.stale(Kind::Menu);
+            self.draw();
+            return After::Nothing;
+        }
         if rows != 0 && !self.app.state.no_wheel && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
             self.turn_volume(rows);
             return After::Nothing;
@@ -2766,13 +2803,15 @@ impl Glimt {
         self.app.own_lock = settings::own_lock(&self.folder);
         self.app.opens_text = settings::opens_text();
         self.app.starts = settings::starts();
-        if self.app.scenes.is_empty() {
+        if self.app.stills.is_empty() {
             self.load_pictures();
             let app = &mut self.app;
             app.gallery = (app.state.wallpaper.is_empty() && app.still_now.is_none() && app.picture_now.is_some()) as usize;
             app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
             app.show_chosen();
-            self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+            if self.app.scenes.is_empty() {
+                self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+            }
         }
     }
 
@@ -3581,6 +3620,10 @@ impl Glimt {
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
                 (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
+                (Kind::Menu, _) if self.app.ring.is_some() => {
+                    let (x, y) = self.menu_at;
+                    (((x - w / 2).min(area.right - w)).max(area.left), ((y - h / 2).min(area.bottom - h)).max(area.top))
+                }
                 (Kind::Menu, _) => {
                     let ((x, y), top) = (self.menu_at, (view::TOP * self.scale) as i32);
                     let y = if y + h - top > area.bottom { y - h + shadow } else { y - top };
@@ -3891,6 +3934,8 @@ impl Glimt {
             }
             Action::Screen => return After::Launch("ms-settings:display".into()),
             Action::Quiet => return After::Launch("ms-settings:notifications".into()),
+            Action::Ring => return self.open_ring(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
+            Action::RingPick => return self.pick_ring(),
             Action::ReadScreen => {
                 if cfg!(test) {
                     return After::Nothing;

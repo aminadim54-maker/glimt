@@ -22,6 +22,9 @@ use crate::wallpaper;
 pub const MARK: usize = 0;
 pub const MARKED: usize = 1;
 pub const MENU: usize = 2;
+/// The middle button went down on the empty desktop, and went up again: the ring of wallpapers opens, and picks.
+pub const RING: usize = 3;
+pub const PICK: usize = 4;
 
 /// Where the icons are on the screen, in the order of Explorer.
 static CELLS: Mutex<Vec<RECT>> = Mutex::new(vec![]);
@@ -38,6 +41,10 @@ const NONE: u8 = 0;
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const MARKING: u8 = 3;
+/// A bit of its own, like LEFT and RIGHT, for what Windows has seen.
+const MIDDLE: u8 = 4;
+/// The middle button went down on the empty desktop, so its release belongs to the ring, wherever it is let go.
+static RINGING: AtomicBool = AtomicBool::new(false);
 /// The buttons whose release Windows must not see, because it has not seen them go down, or has seen them go up already.
 static OWED: AtomicU8 = AtomicU8::new(0);
 /// Where the right button went down.
@@ -226,6 +233,23 @@ fn answer(message: u32, at: POINT) -> bool {
             HELD.store(button, Relaxed);
             true
         }
+        WM_MBUTTONDOWN => {
+            let ring = on_main_screen(at) && is_empty(at);
+            RINGING.store(ring, Relaxed);
+            if ring {
+                *START.lock().unwrap() = at;
+                tell(RING);
+            }
+            ring
+        }
+        WM_MBUTTONUP => {
+            let ring = RINGING.swap(false, Relaxed);
+            if ring {
+                tell(PICK);
+            }
+            // As with the right button: if Windows has seen the press after all, it sees the release too.
+            ring && !is_down(MIDDLE)
+        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let button = if message == WM_LBUTTONUP { LEFT } else { RIGHT };
             let held = HELD.load(Relaxed);
@@ -254,7 +278,7 @@ fn is_down(button: u8) -> bool {
     #[cfg(test)]
     return tests::SEEN.load(Relaxed) & button != 0;
     #[cfg(not(test))]
-    return unsafe { GetAsyncKeyState(if button == LEFT { VK_LBUTTON } else { VK_RBUTTON }.0 as i32) } < 0;
+    return unsafe { GetAsyncKeyState(match button { LEFT => VK_LBUTTON, RIGHT => VK_RBUTTON, _ => VK_MBUTTON }.0 as i32) } < 0;
 }
 
 fn click(parts: &[MOUSE_EVENT_FLAGS]) {
@@ -446,6 +470,13 @@ mod tests {
         *HEARD.lock().unwrap() = Some(Instant::now() - Duration::from_secs(4));
         assert!(!answer(WM_MOUSEMOVE, program) && !marking() && HELD.load(Relaxed) == RIGHT);
         assert!(answer(WM_RBUTTONUP, program) && HELD.load(Relaxed) == NONE);
+        SEEN.store(0, Relaxed);
+        // Middle: both halves on the empty desktop are the ring's, also when let go over a program. Elsewhere they are the program's.
+        assert!(answer(WM_MBUTTONDOWN, desktop) && answer(WM_MBUTTONUP, program));
+        assert!(!answer(WM_MBUTTONDOWN, program) && !answer(WM_MBUTTONUP, desktop));
+        assert!(answer(WM_MBUTTONDOWN, desktop));
+        SEEN.store(MIDDLE, Relaxed);
+        assert!(!answer(WM_MBUTTONUP, desktop), "Windows took the press, so it gets the release");
         SEEN.store(0, Relaxed);
     }
 

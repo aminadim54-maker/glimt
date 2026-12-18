@@ -106,6 +106,9 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    /// Opens the ring of wallpapers where the menu was, and picks from it.
+    Ring,
+    RingPick,
     Search,
     Item(usize),
     Tray,
@@ -539,6 +542,8 @@ pub struct App {
     pub joining: Option<(Network, String)>,
     /// Symbol, text and action of each row.
     pub menu: Vec<(&'static str, String, Action)>,
+    /// The ring of wallpapers that the menu shows instead, when it is open.
+    pub ring: Option<Ring>,
     pub ask: Option<Ask>,
     pub splash: Option<Splash>,
     pub tap: Option<Tap>,
@@ -709,6 +714,28 @@ const NOTICE: f32 = 64.0;
 // shortcut: the six newest notifications, the rest appear as those are cleared
 const NOTICES: usize = 6;
 const MENU: f32 = 236.0;
+/// One slice for each kind of wallpaper, without All.
+pub const RING: usize = wallpaper::KINDS.len() - 1;
+const RING_SIZE: f32 = 500.0;
+
+/// The ring of wallpapers on the desktop, like the weapon wheel of a game. Which wallpaper of its kind each slice shows.
+pub struct Ring {
+    pub shown: [usize; RING],
+}
+
+/// The live wallpapers of one slice.
+pub fn ring_scenes(slice: usize) -> Vec<usize> {
+    wallpaper::motifs(slice + 1).into_iter().filter_map(|m| if let Motif::Live(scene) = m { Some(scene) } else { None }).collect()
+}
+
+/// The slice in this direction from the middle: the first at the top, and on clockwise. None near the middle.
+pub fn ring_slice(dx: f32, dy: f32) -> Option<usize> {
+    if dx.hypot(dy) < 70.0 {
+        return None;
+    }
+    let turn = (dx.atan2(-dy).to_degrees() + 360.0 + 180.0 / RING as f32) % 360.0;
+    Some((turn / (360.0 / RING as f32)) as usize % RING)
+}
 const LINE: f32 = 36.0;
 const ASK: f32 = 440.0;
 const SETTINGS: (f32, f32) = (900.0, 700.0);
@@ -892,7 +919,7 @@ impl App {
             nearby: Default::default(),
             connecting: String::new(),
             joining: None,
-            menu: vec![],
+            menu: vec![], ring: None,
             ask: None,
             splash: None,
             tap: None,
@@ -1254,6 +1281,7 @@ impl App {
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
+            Kind::Menu if self.ring.is_some() => (RING_SIZE + 2.0 * SIDE, TOP + RING_SIZE + SIDE),
             Kind::Menu => (MENU + 2.0 * SIDE, TOP + 12.0 + self.menu.len() as f32 * LINE + SIDE),
             Kind::Ask => {
                 // About 58 letters fit on a line.
@@ -1353,6 +1381,7 @@ impl App {
             Kind::Notices => self.notices_panel(g),
             Kind::Tray => self.tray_panel(g),
             Kind::Settings => self.settings_panel(g),
+            Kind::Menu if self.ring.is_some() => self.ring_panel(g),
             Kind::Menu => self.menu_panel(g),
             Kind::Ask => self.ask_panel(g),
             Kind::Splash => self.splash(g),
@@ -2034,6 +2063,53 @@ impl App {
             hits.push((row, *action));
         }
         hits
+    }
+
+    /// The slice that the pointer is at.
+    pub fn ring_pointed(&self) -> Option<usize> {
+        let (_, x, y) = self.pointer.filter(|p| p.0 == Kind::Menu)?;
+        ring_slice(x - SIDE - RING_SIZE / 2.0, y - TOP - RING_SIZE / 2.0)
+    }
+
+    /// The wallpaper that a slice shows.
+    pub fn ring_scene(&self, slice: usize) -> Option<usize> {
+        let scenes = ring_scenes(slice);
+        scenes.get(self.ring.as_ref()?.shown[slice] % scenes.len().max(1)).copied()
+    }
+
+    fn ring_panel(&self, g: &Gfx) -> Hits {
+        let (x, y, r) = (SIDE + RING_SIZE / 2.0, TOP + RING_SIZE / 2.0, RING_SIZE / 2.0);
+        let round = rect(x - r, y - r, 2.0 * r, 2.0 * r);
+        g.fill(round, r, Color { r: 0.02, g: 0.02, b: 0.04, a: 0.78 });
+        g.outline(round, r, white(0.14), 1.5);
+        g.outline(rect(x - 70.0, y - 70.0, 140.0, 140.0), 70.0, white(0.08), 1.0);
+        let pointed = self.ring_pointed();
+        for slice in 0..RING {
+            let angle = (slice as f32 * 360.0 / RING as f32).to_radians();
+            let (sx, sy) = (x + angle.sin() * r * 0.64, y - angle.cos() * r * 0.64);
+            let on = pointed == Some(slice);
+            let (w, h) = if on { (156.0, 88.0) } else { (124.0, 70.0) };
+            let place = rect(sx - w / 2.0, sy - h / 2.0, w, h);
+            if on {
+                g.glow(sx, sy, 120.0, tone(g.light, 0.35));
+            }
+            if let Some(bitmap) = self.ring_scene(slice).and_then(|scene| self.scenes.get(scene)) {
+                g.picture(bitmap, place, 10.0, if on { 1.0 } else { 0.7 });
+            }
+            g.outline(place, 10.0, if on { tone(g.light, 1.0) } else { white(0.22) }, if on { 2.5 } else { 1.0 });
+            g.text(t(wallpaper::KINDS[slice + 1]), rect(sx - 90.0, place.bottom + 4.0, 180.0, 18.0), 11.5, 600, Align::Center, white(if on { 1.0 } else { 0.6 }));
+        }
+        // The middle tells what a release would pick.
+        match pointed.and_then(|slice| Some((slice, self.ring_scene(slice)?))) {
+            Some((slice, scene)) => {
+                let (scenes, shown) = (ring_scenes(slice), self.ring.as_ref().map_or(0, |ring| ring.shown[slice]));
+                g.text(t(SCENES[scene]), rect(x - 66.0, y - 26.0, 132.0, 24.0), 15.0, 600, Align::Center, white(1.0));
+                g.text(&format!("{} / {}", shown % scenes.len() + 1, scenes.len()), rect(x - 66.0, y, 132.0, 18.0), 11.5, 400, Align::Center, white(0.6));
+                g.text(t("Rulla för fler"), rect(x - 66.0, y + 18.0, 132.0, 18.0), 11.0, 400, Align::Center, white(0.45));
+            }
+            None => g.text(t("Peka och släpp"), rect(x - 66.0, y - 10.0, 132.0, 20.0), 12.5, 500, Align::Center, white(0.7)),
+        }
+        vec![(round, Action::RingPick)]
     }
 
     fn ask_panel(&self, g: &Gfx) -> Hits {
@@ -4961,6 +5037,16 @@ mod tests {
         }
         app.menu = vec![("\u{E711}", "Stäng Google Chrome".into(), Action::CloseProgram), ("\u{E718}", "Fäst i dockan".into(), Action::Pin(true)), ("\u{E713}", "Inställningar".into(), Action::Settings), ("\u{E7E8}", "Avsluta Glimt".into(), Action::Quit)];
         draw(&app, &g, Kind::Menu, "glimt-meny.png");
+        // The ring of wallpapers: the slices go round clockwise from the top, and the middle picks nothing.
+        assert_eq!((ring_slice(0.0, -200.0), ring_slice(173.0, -100.0), ring_slice(0.0, 200.0), ring_slice(-173.0, -100.0), ring_slice(20.0, 30.0)), (Some(0), Some(1), Some(3), Some(5), None));
+        assert!((0..RING).all(|slice| ring_scenes(slice).len() > 3), "every slice has wallpapers to turn through");
+        let (menu, pointer) = (std::mem::take(&mut app.menu), app.pointer);
+        app.ring = Some(Ring { shown: [0, 2, 0, 1, 0, 0] });
+        app.pointer = Some((Kind::Menu, SIDE + RING_SIZE / 2.0 + 160.0, TOP + RING_SIZE / 2.0 - 90.0));
+        assert_eq!(app.ring_pointed(), Some(1));
+        assert_eq!(app.ring_scene(1), Some(ring_scenes(1)[2]));
+        assert_eq!(draw(&app, &g, Kind::Menu, "glimt-ring.png"), [Action::RingPick]);
+        (app.ring, app.menu, app.pointer) = (None, menu, pointer);
         app.ask = Some(Ask { title: "Stänga av datorn?".into(), text: "Program med osparat arbete får fråga först.".into(), yes: t("Stäng av"), other: "" });
         assert!(draw(&app, &g, Kind::Ask, "glimt-fraga.png") == [Action::No, Action::Yes], "the careful answer first");
 
