@@ -20,7 +20,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Sound for every wallpaper**, with its own volume and effects when you click. Off from the start, and only heard while you are at the desktop.
 - **Its own desktop mouse:** pulling with the right button marks icons in Glimt's style, and a right click on the empty desktop opens Glimt's menu. The menu of Windows is one click away, and Shift + right click opens it directly. One switch turns all of this off.
 - **A large clock** on the desktop in eighteen styles, and **ten ready-made desktops** that change wallpaper, colours, dock and clock with one click. Surprise me mixes one that nobody has seen before. You can always go back to your own. If you want, the dock and the colours follow every new wallpaper, also your own pictures.
-- **Your own saved desktops:** save up to nine with names of your choice. Wallpaper, colours, dock, clock and widgets with their places come back with one click.
+- **Your own saved desktops:** save up to nine with names of your choice. Wallpaper, colours, dock, clock and widgets with their places come back with one click. Share one as a small .glimt file, and open one that someone has shared with you.
 - **Widgets** for the computer, calendar, focus, notes, music, the load of the last minute, storage, the time in four cities of your choice, the days of the year, a countdown to a day you choose, the moon tonight, your screen time today, the apps that take the most right now (with a button to close them), a sound wave that moves to what plays, your most used apps and your own photos. Drag them where you want, lock them there and make each one small, normal or large with a right click. Notes open and save ordinary txt files.
 - **An AI buddy:** a little pixel friend that dances while Claude Code or Codex works and says what it does, such as writing code or running commands. It reads only the names of their tools in their own logs, never what was said, and sleeps when nobody works.
 - **The mouse wheel over the dock or the island** changes the volume. One switch turns it off.
@@ -28,6 +28,8 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Settings that are easy to find your way in:** six parts, a first page with what is changed the most, Undo for the last changes and a button that resets the page.
 - **Search the settings:** type anywhere in the settings to find a setting.
 - **Night light:** warmer colours in the evening or always, in three strengths.
+- **Kind to the battery:** live wallpapers draw half as often on battery and stop behind maximised windows and games.
+- **Tells you about a new Glimt:** once a day it asks GitHub which version is the newest and says so in the island. Nothing about you is sent, and it does not ask at all while notifications in the island are off.
 - **Text from the screen:** mark a piece of the screen and its text is copied. Windows' own reader does it, on the computer.
 - **Tune each live wallpaper:** its speed, light, colours and a mirrored version.
 - **Only Glimt's notices:** turn on Do not disturb in Windows, and the notices show only in the island.

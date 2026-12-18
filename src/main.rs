@@ -147,6 +147,9 @@ struct Glimt {
     folder: PathBuf,
     note_time: Option<SystemTime>,
     unsaved: bool,
+    /// A newer Glimt on GitHub, found on a thread, and when it was last asked.
+    newer: Arc<Mutex<Option<String>>>,
+    asked: Option<Instant>,
     /// When the lock screen of Windows gets the scene of the wallpaper.
     lock_at: Option<Instant>,
     /// The desktop changed: load the wallpaper and place everything again.
@@ -277,7 +280,7 @@ struct Glimt {
     over_start: bool,
     /// One of Glimt's own windows is in front, for example Start on top of a game.
     own_front: bool,
-    themed: HashMap<isize, logic::Rgb>,
+    themed: HashMap<isize, (logic::Rgb, usize)>,
     /// The process that draws the moving wallpaper.
     wallpaper: Option<std::process::Child>,
     /// The ones before it, and when they are ended if they have not done so themselves.
@@ -311,6 +314,9 @@ enum After {
     ChooseIcon(String),
     /// The same for pictures to have as wallpapers.
     ChoosePictures(HWND),
+    /// Save a desktop to a file: the window to ask over, its name and its look.
+    SharePreset(HWND, String, String),
+    OpenPreset(HWND),
     /// True to remove Glimt as well.
     Quit(bool),
     /// Windows asks in a window of its own, so not while Glimt is in the middle of a message.
@@ -608,6 +614,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             folder,
             note_time: None,
             unsaved: false,
+            newer: Arc::default(),
+            asked: None,
             lock_at: None,
             rearrange: true,
             warm: 0.0,
@@ -926,6 +934,21 @@ fn run(after: Option<After>) {
                 && let Some(icon) = note::choose_icon(dock)
             {
                 with(|g| g.set_icon(&program, Some(icon)));
+            }
+        }
+        Some(After::SharePreset(window, name, worn)) => {
+            if let Some(path) = note::choose_place_for_desktop(window, &name)
+                && let Err(error) = std::fs::write(&path, logic::shared_desktop(&name, &worn))
+            {
+                tell("Glimt", format!("{}\n{error}", fill("Kunde inte spara: {}", &path.display().to_string())));
+            }
+        }
+        Some(After::OpenPreset(window)) => {
+            if let Some(path) = note::choose_desktop(window) {
+                match std::fs::read(&path).ok().and_then(|b| logic::read_shared(&String::from_utf8_lossy(&b))) {
+                    Some((name, worn)) => _ = with(|g| g.add_preset(name, worn)),
+                    None => tell("Glimt", t("Det är inget skrivbord från Glimt.").into()),
+                }
             }
         }
         Some(After::ChoosePictures(window)) => {
@@ -1712,6 +1735,7 @@ impl Glimt {
 
     fn second(&mut self) -> After {
         self.skip_ads();
+        self.look_for_update();
         self.update_dance(); // the friend may have been shown, hidden or covered
         self.update_wave();
         self.tick_timer();
@@ -2250,15 +2274,15 @@ impl Glimt {
     fn theme_windows(&mut self, windows: &[(HWND, String)]) {
         if self.app.state.plain_windows {
             for (window, _) in self.themed.drain() {
-                shell::theme(HWND(window as _), None);
+                shell::theme(HWND(window as _), None, 1);
             }
             return;
         }
         self.themed.retain(|window, _| windows.iter().any(|w| w.0.0 as isize == *window));
         for (window, _) in windows {
-            let color = if *window == self.app.front { self.g.light } else { [0.20, 0.21, 0.25] };
-            if self.themed.insert(window.0 as isize, color) != Some(color) {
-                shell::theme(*window, Some(color));
+            let look = (if *window == self.app.front { self.g.light } else { [0.20, 0.21, 0.25] }, self.app.state.corners);
+            if self.themed.insert(window.0 as isize, look) != Some(look) {
+                shell::theme(*window, Some(look.0), look.1);
             }
         }
     }
@@ -3279,6 +3303,11 @@ impl Glimt {
                     self.app.state.presets.push(saved);
                 }
             }
+            Setting::SharePreset(i) => {
+                let Some((name, worn)) = state.presets.get(i).cloned() else { return After::Nothing };
+                return After::SharePreset(self.surface(Kind::Settings).window, name, worn);
+            }
+            Setting::OpenPreset => return After::OpenPreset(self.surface(Kind::Settings).window),
             Setting::NamePreset(i) => {
                 self.named();
                 self.app.naming = Some((i, true));
@@ -3528,6 +3557,47 @@ impl Glimt {
             ads::Do::Play => _ = self.media.send(Some(media::Command::Toggle)),
             ads::Do::Nothing => {}
         }
+    }
+
+    /// A desktop from a file, next to the user's own.
+    fn add_preset(&mut self, name: String, worn: String) -> After {
+        if self.app.state.presets.len() >= logic::PRESETS {
+            tell("Glimt", t("Ta bort ett sparat skrivbord först. Det får plats nio.").into());
+            return After::Nothing;
+        }
+        self.app.state.presets.push((name, worn));
+        self.unsaved = true;
+        self.stale(Kind::Settings);
+        self.draw();
+        After::Nothing
+    }
+
+    /// Asks GitHub once a day which Glimt is the newest, and tells in the island if it is newer than this one.
+    /// Nothing about the user is sent. Not asked at all while notices in the island are off.
+    fn look_for_update(&mut self) {
+        if cfg!(test) || self.app.state.no_news {
+            return;
+        }
+        let found = self.newer.lock().unwrap().take();
+        if let Some(tag) = found {
+            let mut notice = settings::Notice::own("Glimt", fill("Glimt {} finns", tag.trim_start_matches('v')));
+            notice.text = t("Klicka för att se vad som är nytt").into();
+            notice.target = format!("https://github.com/aminadim54-maker/glimt/releases/tag/{tag}");
+            self.peek(Some(notice));
+        }
+        if self.asked.is_some_and(|at| at.elapsed() < Duration::from_secs(24 * 3600)) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        let newer = self.newer.clone();
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let Ok(answer) = std::process::Command::new("curl.exe").args(["-s", "-m", "15", "-H", "User-Agent: Glimt", "https://api.github.com/repos/aminadim54-maker/glimt/releases/latest"]).creation_flags(0x0800_0000).output() else { return };
+            let text = String::from_utf8_lossy(&answer.stdout);
+            if let Some(tag) = logic::tag_of(&text) && logic::is_newer(&tag, env!("CARGO_PKG_VERSION")) {
+                *newer.lock().unwrap() = Some(tag);
+            }
+        });
     }
 
     /// Gives Spotify its sound back if an ad had taken it, when ads are no longer skipped or Glimt ends.

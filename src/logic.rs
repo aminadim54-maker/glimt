@@ -875,6 +875,40 @@ pub const TWEAKS: [Tweak; 4] = [
     Tweak { id: "capture", name: "Stoppa spelinspelning i bakgrunden", detail: "Mer kraft till spelet, men Xbox Game Bar kan inte spela in", values: &[(r"System\GameConfigStore", "GameDVR_Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)] },
 ];
 
+/// The first line of a desktop shared as a file, so that other files are not taken for one.
+const SHARED: &str = "Glimt desktop 1";
+
+/// A saved desktop as a file to give to someone else.
+pub fn shared_desktop(name: &str, worn: &str) -> String {
+    format!("{SHARED}\n{name}\n{}\n", worn.replace('\t', "\n"))
+}
+
+/// The name and look of a shared desktop. Anything else, or a file that is far too large, gives None.
+pub fn read_shared(text: &str) -> Option<(String, String)> {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines().map(str::trim_end);
+    if text.len() > 64 * 1024 || lines.next()? != SHARED {
+        return None;
+    }
+    let name: String = lines.next()?.chars().filter(|c| !c.is_control()).take(40).collect();
+    let worn = lines.filter(|line| !line.is_empty() && !line.chars().any(char::is_control)).collect::<Vec<_>>().join("\t");
+    // Parsed and written again, so only what Glimt knows comes in.
+    let look = State::from_worn(&worn).0.worn(worn.split('\t').find_map(|line| line.strip_prefix("picture ")));
+    Some((if name.trim().is_empty() { "?".into() } else { name }, look))
+}
+
+/// The version in GitHub's answer about the newest release.
+pub fn tag_of(answer: &str) -> Option<String> {
+    let rest = &answer[answer.find("\"tag_name\"")? + 10..];
+    let rest = &rest[rest.find('"')? + 1..];
+    Some(rest[..rest.find('"')?].to_string()).filter(|tag| !tag.is_empty() && tag.len() < 30)
+}
+
+/// Whether a version such as v0.6.0 comes after this one, such as 0.5.2.
+pub fn is_newer(tag: &str, this: &str) -> bool {
+    let numbers = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    numbers(tag) > numbers(this)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,6 +1060,26 @@ mod tests {
             assert!(many[..i].iter().all(|b| a[0] >= b[2] || a[2] <= b[0] || a[1] >= b[3] || a[3] <= b[1]), "never on top of each other");
         }
         assert!(tiles([0, 0, 9, 9], 0, 1).is_empty());
+    }
+
+    #[test]
+    fn a_shared_desktop_comes_back_as_it_was() {
+        let mut state = State::new();
+        (state.wallpaper, state.colour, state.flight) = ("Hajen".into(), 4, 1);
+        let worn = state.worn(None);
+        let (name, back) = read_shared(&shared_desktop("Under vattnet", &worn)).unwrap();
+        assert_eq!((name.as_str(), back.as_str()), ("Under vattnet", worn.as_str()));
+        assert!(read_shared("not a desktop").is_none() && read_shared(&"x".repeat(70_000)).is_none());
+        // What Glimt does not know is left out.
+        let (_, odd) = read_shared("Glimt desktop 1\nX\nshelf C:\\secret\ncolour 2\n").unwrap();
+        assert!(!odd.contains("shelf") && odd.contains("colour 2"));
+    }
+
+    #[test]
+    fn a_newer_glimt_is_found_in_githubs_answer() {
+        assert_eq!(tag_of(r#"{"url":"x","tag_name": "v0.6.0","name":"Glimt"}"#).as_deref(), Some("v0.6.0"));
+        assert_eq!(tag_of("rate limit"), None);
+        assert!(is_newer("v0.6.0", "0.5.2") && is_newer("v0.5.10", "0.5.2") && !is_newer("v0.5.2", "0.5.2") && !is_newer("v0.4.9", "0.5.2"));
     }
 
     #[test]

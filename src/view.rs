@@ -294,6 +294,8 @@ pub enum Setting {
     SavePreset,
     NamePreset(usize),
     DropPreset(usize),
+    SharePreset(usize),
+    OpenPreset,
     Deep,
     DockSong,
     GameLoad,
@@ -2398,7 +2400,7 @@ impl App {
                         picture(card, bitmap, "", State::matches_desktop(saved, &worn));
                         LOOKS[look.look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0));
                         let writes = self.naming.filter(|n| n.0 == i);
-                        let label = rect(card.left + 6.0, card.top + 6.0, wide - 37.0, 20.0);
+                        let label = rect(card.left + 6.0, card.top + 6.0, wide - 61.0, 20.0);
                         g.fill(label, 10.0, Color { a: if self.pointed(Kind::Settings, &label) || writes.is_some() { 0.85 } else { 0.55 }, ..Default::default() });
                         if writes.is_some() {
                             g.outline(label, 10.0, tone(g.light, 1.0), 1.5);
@@ -2411,10 +2413,17 @@ impl App {
                         g.fill(cross, 10.0, Color { a: if self.pointed(Kind::Settings, &cross) { 0.9 } else { 0.55 }, ..Default::default() });
                         g.symbol("\u{E711}", cross, 8.5, bright(1.0));
                         hits.push((cross, Action::Set(Setting::DropPreset(i))));
+                        let share = rect(card.right - 50.0, card.top + 6.0, 20.0, 20.0);
+                        g.fill(share, 10.0, Color { a: if self.pointed(Kind::Settings, &share) { 0.9 } else { 0.55 }, ..Default::default() });
+                        g.symbol("\u{E72D}", share, 9.0, bright(1.0));
+                        hits.push((share, Action::Set(Setting::SharePreset(i))));
                         hits.push((card, Action::Set(Setting::Preset(i))));
                     }
                     if state.presets.len() < PRESETS {
                         offer(&mut hits, place(state.presets.len()), "\u{E710}", t("Spara det jag har nu"), Setting::SavePreset);
+                        if state.presets.len() + 1 < PRESETS {
+                            offer(&mut hits, place(state.presets.len() + 1), "\u{E8E5}", t("Öppna ett delat"), Setting::OpenPreset);
+                        }
                     }
                     if state.presets.is_empty() {
                         g.text(t("Bakgrund, färg, docka, klocka och widgetar sparas tillsammans, och ett klick tar fram dem igen."), rect(left, top.get() + high + 18.0, r.right - left, 40.0), 13.0, 400, Align::Page, white(0.7));
@@ -2861,7 +2870,7 @@ impl App {
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Förra bilden"), false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
             }
             _ => {
-                let area = row(t("Hörn"), t("Raka hörn är helt räta i alla paneler, menyer och widgetar"));
+                let area = row(t("Hörn"), t("Gäller paneler, menyer, widgetar och andra appars fönster"));
                 self.choice(g, &mut hits, area, &[t("Raka"), t("Stilens"), t("Rundare")], state.corners, Setting::Corners);
                 let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
                 self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
@@ -4974,7 +4983,7 @@ mod tests {
         app.state.presets = vec![("Nu".into(), app.worn()), ("Kväll med te".into(), evening.worn(None)), ("Semester".into(), State::new().worn(Some("borta")))];
         app.naming = Some((1, false));
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-sparade.png");
-        assert!([Setting::Preset(2), Setting::NamePreset(1), Setting::DropPreset(0), Setting::SavePreset].iter().all(|s| hits.contains(&Action::Set(*s))));
+        assert!([Setting::Preset(2), Setting::NamePreset(1), Setting::DropPreset(0), Setting::SharePreset(1), Setting::SavePreset, Setting::OpenPreset].iter().all(|s| hits.contains(&Action::Set(*s))));
         let one = app.state.presets[1].clone();
         app.state.presets.resize(PRESETS, one);
         assert!(!draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-fullt.png").contains(&Action::Set(Setting::SavePreset)));

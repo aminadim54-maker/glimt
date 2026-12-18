@@ -841,9 +841,10 @@ pub fn put(window: HWND, r: &RECT) -> bool {
 
 // ---------- the same look on every window ----------
 
-/// Colours the frame and title bar of another program's window. None gives it back its own look.
+/// Colours the frame and title bar of another program's window, and gives it the corners of the setting
+/// (0 straight, 1 as Windows has them, 2 round). None gives it back its own look.
 // shortcut: programs that draw their own title bar (browsers, Discord) only get the frame, more would need code injected into them
-pub fn theme(window: HWND, frame: Option<Rgb>) {
+pub fn theme(window: HWND, frame: Option<Rgb>, corners: usize) {
     const OWN_LOOK: u32 = 0xFFFF_FFFF;
     let number = |[r, g, b]: Rgb| (r * 255.0) as u32 | ((g * 255.0) as u32) << 8 | ((b * 255.0) as u32) << 16;
     let (border, caption, text) = match frame {
@@ -853,6 +854,12 @@ pub fn theme(window: HWND, frame: Option<Rgb>) {
     for (what, color) in [(DWMWA_BORDER_COLOR, border), (DWMWA_CAPTION_COLOR, caption), (DWMWA_TEXT_COLOR, text)] {
         _ = unsafe { DwmSetWindowAttribute(window, what, &color as *const _ as *const c_void, 4) };
     }
+    let round = match (frame, corners) {
+        (Some(_), 0) => DWMWCP_DONOTROUND,
+        (Some(_), 2) => DWMWCP_ROUND,
+        _ => DWMWCP_DEFAULT,
+    };
+    _ = unsafe { DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4) };
 }
 
 // ---------- the guard ----------
@@ -863,7 +870,7 @@ pub fn restore_windows() {
     move_desktop_icons((0, 0));
     show_desktop_icons(true);
     for (window, _) in app_windows() {
-        theme(window, None);
+        theme(window, None, 1);
     }
 }
 

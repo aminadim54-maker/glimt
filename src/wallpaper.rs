@@ -27,7 +27,7 @@ use crate::{sound, sys};
 pub const SCENES: [&str; 49] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall", "Hajen"];
 /// Desktops saved with a wallpaper that Glimt no longer has get the first one instead.
 pub fn still_here(name: &str) -> &str {
-    if matches!(name, "Hajen" | "Manet" | "Fyren") { SCENES[0] } else { name }
+    if matches!(name, "Manet" | "Fyren") { SCENES[0] } else { name }
 }
 
 /// How many pictures each family of stills has. Their shaders come after the scenes. Only add at the end, because saved desktops know them by number.
@@ -485,6 +485,12 @@ fn covered() -> bool {
     front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
 }
 
+/// On battery the wallpaper moves half as often, and only answers the mouse as quickly as before.
+fn on_battery() -> bool {
+    let mut power = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut power) }.is_ok() && power.ACLineStatus == 0
+}
+
 /// The user is at the desktop or in one of Glimt's own windows, such as the settings where the sound is turned on.
 fn in_focus(glimt: u32) -> bool {
     let (front, mut process) = (unsafe { GetForegroundWindow() }, 0);
@@ -545,7 +551,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
         sound::set(sound);
         sound::start(scene);
         let mut message = MSG::default();
-        let (mut frame, mut hidden, mut busy) = (0u32, false, false);
+        let (mut frame, mut hidden, mut busy, mut battery) = (0u32, false, false, false);
         let (mut touch, mut last, mut down) = (Touch::default(), Instant::now(), false);
         // The wallpapers before this one lie below it until it covers them.
         let below = |message: u32| {
@@ -561,6 +567,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
         while IsWindow(Some(window)).as_bool() && screen() == size {
             if frame.is_multiple_of(15) || hidden {
                 hidden = covered();
+                battery = on_battery();
                 sound::FOCUS.store(!hidden && in_focus(process), Relaxed);
             }
             if !hidden || frame <= THERE {
@@ -604,7 +611,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
             }
             changed = Instant::now();
             frame = frame.wrapping_add(1);
-            let next = Instant::now() + if fading { QUICK } else if hidden { Duration::from_millis(400) } else if busy { QUICK } else { FRAME };
+            let next = Instant::now() + if fading { QUICK } else if hidden { Duration::from_millis(400) } else if busy { QUICK } else if battery { FRAME * 2 } else { FRAME };
             // The desktop waits for this window's answers, so messages are handled during the pause as well.
             while let wait = next.saturating_duration_since(Instant::now()) && !wait.is_zero() {
                 if MsgWaitForMultipleObjects(Some(&[glimt]), false, wait.as_millis() as u32 + 1, QS_ALLINPUT) == WAIT_OBJECT_0 {

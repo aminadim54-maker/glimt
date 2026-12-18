@@ -313,6 +313,19 @@ pub fn choose_pictures(window: HWND) -> Vec<PathBuf> {
     choose_files::<IFileOpenDialog>(window, &FileOpenDialog, "", &[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: crate::pictures::KINDS }], FOS_ALLOWMULTISELECT).unwrap_or_default()
 }
 
+const DESKTOPS: [COMDLG_FILTERSPEC; 1] = [COMDLG_FILTERSPEC { pszName: w!("Glimt"), pszSpec: w!("*.glimt") }];
+
+/// Where to save a desktop to share, named after it.
+pub fn choose_place_for_desktop(window: HWND, name: &str) -> Option<PathBuf> {
+    let name: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    choose_file::<IFileSaveDialog>(window, &FileSaveDialog, &format!("{name}.glimt"), &DESKTOPS)
+}
+
+/// A desktop that someone has shared.
+pub fn choose_desktop(window: HWND) -> Option<PathBuf> {
+    choose_file::<IFileOpenDialog>(window, &FileOpenDialog, "", &DESKTOPS)
+}
+
 fn choose_file<T: Interface>(window: HWND, kind: &windows::core::GUID, name: &str, kinds: &[COMDLG_FILTERSPEC]) -> Option<PathBuf> {
     choose_files::<T>(window, kind, name, kinds, Default::default())?.pop()
 }
@@ -322,7 +335,8 @@ fn choose_files<T: Interface>(window: HWND, kind: &windows::core::GUID, name: &s
         let dialog: IFileDialog = CoCreateInstance::<_, T>(kind, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?;
         dialog.SetFileTypes(kinds).ok()?;
         if !name.is_empty() {
-            dialog.SetDefaultExtension(w!("txt")).ok()?;
+            let extension = Path::new(name).extension().map_or("txt".into(), |e| e.to_string_lossy().into_owned());
+            dialog.SetDefaultExtension(&HSTRING::from(extension)).ok()?;
         }
         dialog.SetFileName(&HSTRING::from(name)).ok()?;
         dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | also).ok()?;

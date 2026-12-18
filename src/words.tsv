@@ -606,7 +606,7 @@ Det som hör till dockstilen	What belongs to the dock style	Was zum Stil des Doc
 En cirkel där du pekar	A circle where you point	Ein Kreis, wo du hinzeigst	Un círculo donde apuntas
 En fyrkant där du pekar	A square where you point	Ein Quadrat, wo du hinzeigst	Un cuadrado donde apuntas
 Ingenting alls	Nothing at all	Gar nichts	Nada en absoluto
-Raka hörn är helt räta i alla paneler, menyer och widgetar	Sharp is true right angles in every panel, menu and widget	Eckig heißt rechte Winkel in allen Fenstern, Menüs und Widgets	Rectas son ángulos rectos en paneles, menús y widgets
+Gäller paneler, menyer, widgetar och andra appars fönster	For panels, menus, widgets and the windows of other apps	Für Panels, Menüs, Widgets und die Fenster anderer Apps	Para paneles, menús, widgets y las ventanas de otras apps
 Samma stil överallt	Same style everywhere	Überall derselbe Stil	El mismo estilo en todo
 Start, inställningarna, menyer och widgetar ser ut som dockan	Start, the settings, menus and widgets look like the dock	Start, Einstellungen, Menüs und Widgets sehen aus wie das Dock	Inicio, ajustes, menús y widgets se ven como el dock
 Vit eller stilens egen först, dagens ljus sist	White or the style's own first, the light of the day last	Zuerst Weiß oder die des Stils, zuletzt das Tageslicht	Primero blanco o el del estilo, al final la luz del día
@@ -703,3 +703,8 @@ Häll	Pour	Gießen	Verter
 Genie	Genie	Genie	Genio
 Zooma	Zoom	Zoomen	Zoom
 Tona	Fade	Ausblenden	Fundido
+Glimt {} finns	Glimt {} is out	Glimt {} ist da	Ya está Glimt {}
+Klicka för att se vad som är nytt	Click to see what is new	Klicke, um zu sehen, was neu ist	Haz clic para ver las novedades
+Öppna ett delat	Open a shared one	Geteiltes öffnen	Abrir uno compartido
+Det är inget skrivbord från Glimt.	That is not a desktop from Glimt.	Das ist kein Desktop von Glimt.	No es un escritorio de Glimt.
+Ta bort ett sparat skrivbord först. Det får plats nio.	Remove a saved desktop first. There is room for nine.	Entferne zuerst einen gespeicherten Desktop. Es passen neun hinein.	Quita primero un escritorio guardado. Caben nueve.
