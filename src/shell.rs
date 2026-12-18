@@ -696,11 +696,6 @@ fn on_main_screen(window: HWND) -> bool {
     unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
 }
 
-/// Whether a window fills the main screen as far as it may.
-pub fn is_maximised(window: HWND) -> bool {
-    unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && IsZoomed(window).as_bool() && on_main_screen(window) }
-}
-
 /// Whether the visible part of a window reaches into an area of the screen.
 pub fn reaches(window: HWND, area: &RECT) -> bool {
     let mut r = RECT::default();

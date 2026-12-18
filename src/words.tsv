@@ -350,10 +350,10 @@ Allmänt	General	Allgemein	General
 Du kan också dra dockan i en tom plats i den	You can also drag the dock by an empty spot in it	Du kannst das Dock auch an einer leeren Stelle ziehen	También puedes arrastrar el dock por un hueco vacío
 Läge längs kanten	Position along the edge	Lage an der Kante	Posición a lo largo del borde
 Glimts mus på skrivbordet	Glimt's mouse on the desktop	Glimts Maus auf dem Desktop	El ratón de Glimt en el escritorio
-Dra med vänster i bakgrunden, markera med höger, högerklicka för menyn	Left drag plays with the wallpaper, right drag selects, right click for the menu	Links ziehen spielt, rechts ziehen markiert, Rechtsklick für das Menü	Arrastra izquierdo para jugar, derecho para seleccionar, clic derecho: menú
+Markera med höger musknapp, högerklicka för menyn	Right-drag to select, right-click for the menu	Mit der rechten Maustaste ziehen zum Auswählen, Rechtsklick für das Menü	Arrastra con el botón derecho para seleccionar o haz clic derecho para abrir el menú
 Volym	Volume	Lautstärke	Volumen
 Ljud när du rör bakgrunden	Sounds when you touch the wallpaper	Töne beim Berühren des Hintergrunds	Sonidos al tocar el fondo
-Klicka eller dra på skrivbordet, så svarar den	Click or drag on the desktop and it answers	Klick oder zieh auf dem Desktop, dann antwortet er	Haz clic o arrastra en el escritorio y responde
+Klicka på skrivbordet så svarar den	Click the desktop to hear it respond	Klicke auf den Desktop, um die Antwort zu hören	Haz clic en el escritorio para oír la respuesta
 Lås alla delars plats	Lock the place of every widget	Platz aller Widgets sperren	Bloquear el lugar de todos los widgets
 Högerklicka på en del för att bara låsa den	Right-click a widget to lock only that one	Rechtsklick auf ein Widget sperrt nur dieses	Clic derecho en un widget para bloquear solo ese
 Lås platsen	Lock its place	Platz sperren	Bloquear su lugar
@@ -611,8 +611,9 @@ Samma stil överallt	Same style everywhere	Überall derselbe Stil	El mismo estil
 Start, inställningarna, menyer och widgetar ser ut som dockan	Start, the settings, menus and widgets look like the dock	Start, Einstellungen, Menüs und Widgets sehen aus wie das Dock	Inicio, ajustes, menús y widgets se ven como el dock
 Vit eller stilens egen först, dagens ljus sist	White or the style's own first, the light of the day last	Zuerst Weiß oder die des Stils, zuletzt das Tageslicht	Primero blanco o el del estilo, al final la luz del día
 Rundare	Rounder	Runder	Más redondas
-Hem	Home	Start	Inicio
-Börja här	Start here	Hier anfangen	Empieza aquí
+Översikt	Overview	Übersicht	Resumen
+Vanliga val	Common settings	Häufige Einstellungen	Ajustes habituales
+Byt docka och bakgrund här. Du ser ändringarna direkt.	Change your dock and wallpaper here. Changes apply immediately.	Hier kannst du Dock und Hintergrund ändern. Die Änderungen sind sofort sichtbar.	Cambia el dock y el fondo aquí. Los cambios se aplican al instante.
 Form, stil och ikoner	Shape, style and icons	Form, Stil und Symbole	Forma, estilo e iconos
 Stil	Style	Stil	Estilo
 Ikoner	Icons	Symbole	Iconos
@@ -650,7 +651,7 @@ Papperskorgen och allt annat som ligger där	The recycle bin and everything else
 Meddelanden från appar visas en stund där uppe	Messages from apps show up there for a moment	Nachrichten von Apps erscheinen dort kurz	Los avisos de las apps aparecen ahí un momento
 Bara för bakgrundens ljud	Only for the sound of the background	Nur für den Ton des Hintergrunds	Solo para el sonido del fondo
 Hur ljus bakgrunden är	How bright the background is	Wie hell der Hintergrund ist	Lo claro que es el fondo
-Rör sig och svarar när du drar i den	Moves, and answers when you pull it	Bewegt sich und antwortet, wenn du ziehst	Se mueve y responde cuando tiras de él
+Rör sig och svarar när du klickar	Moves and responds to clicks	Bewegt sich und reagiert auf Klicks	Se mueve y responde a los clics
 Bläddra	Browse	Stöbern	Explorar
 Beteende	Behaviour	Verhalten	Comportamiento
 Alla	All	Alle	Todos

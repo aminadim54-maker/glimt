@@ -29,7 +29,7 @@ pub enum Shape {
     Cut,
     /// A shelf seen from the front and above, that the icons stand on.
     Shelf,
-    /// A band that is thinner than the icons.
+    /// A compact band with smaller icons and a single-line clock.
     Slim,
     /// Only a line below the icons.
     Line,
@@ -152,8 +152,6 @@ pub struct Look {
     /// What is chosen, marked or lit, until the user picks a colour. Without one it is the light of the day.
     pub accent: Option<Rgb>,
     pub card: Card,
-    /// Something lies behind all of it, so its words need no shadow. Only set while it is drawn, see `App::look`.
-    pub filled: bool,
     pub logo: Logo,
     pub field: Field,
     /// Words look like those in a terminal.
@@ -197,7 +195,6 @@ const BASE: Look = Look {
     ink: WHITE,
     accent: None,
     card: card(c(0x15171c, 0.94), c(0xffffff, 0.09), 1.0, 16.0, WHITE),
-    filled: false,
     logo: Logo::Blue,
     field: Field::Soft,
     typed: false,
@@ -218,7 +215,7 @@ pub const LOOKS: [Look; 24] = [
     Look { card: card(c(0x18223a, 0.82), c(0xffffff, 0.26), 1.0, 28.0, WHITE), parts: Parts::Loose, tiles: Tile::Bubble, tile: c(0x24304c, 0.66), tile_edge: c(0xffffff, 0.30), tile_radius: 18.0, front: c(0x3d5688, 0.80), mark: Mark::Ring, ..sheet("Bubbles", 0, NONE, NONE, 22.0) },
     // Like Windows, now and then.
     Look { accent: rgb(0x4cc2ff), card: card(c(0x202329, 0.97), c(0xffffff, 0.09), 1.0, 9.0, WHITE), edge: c(0xffffff, 0.09), front: c(0xffffff, 0.10), tile_radius: 5.0, ..sheet("Windows 11", 1, c(0x20232b, 0.88), c(0x1b1e25, 0.92), 8.0) },
-    Look { accent: rgb(0x8fd0ff), card: card(c(0x223247, 0.88), c(0xffffff, 0.42), 1.0, 8.0, WHITE), made: Made::Gloss, edge: c(0xffffff, 0.45), tile: c(0xffffff, 0.12), tile_edge: c(0xffffff, 0.30), tile_radius: 3.0, only_apps: true, front: c(0xcfe4f7, 0.46), front_edge: c(0xffffff, 0.85), mark: Mark::Nothing, logo: Logo::Flag, field: Field::White, ..sheet("Windows 7", 1, c(0x8fa6c2, 0.62), c(0x1d2836, 0.80), 6.0) },
+    Look { accent: rgb(0x8fd0ff), card: card(c(0x223247, 0.88), c(0xffffff, 0.42), 1.0, 8.0, WHITE), made: Made::Gloss, edge: c(0xffffff, 0.45), tile: c(0xffffff, 0.12), tile_edge: c(0xffffff, 0.30), tile_radius: 3.0, only_apps: true, front: c(0xcfe4f7, 0.46), front_edge: c(0xffffff, 0.85), mark: Mark::Nothing, logo: Logo::Flag, field: Field::White, ..sheet("Windows 7", 1, c(0x447cb2, 0.54), c(0x081e3e, 0.78), 6.0) },
     Look { accent: rgb(0x2a62d8), card: card(c(0xece9d8, 1.0), c(0x1f55d0, 1.0), 3.0, 8.0, DARK), parts: Parts::Tray, made: Made::Bands, tile: c(0x3c81f0, 1.0), tile_edge: c(0x8db9ff, 0.55), tile_radius: 3.0, only_apps: true, front: c(0x1a49ad, 1.0), front_edge: c(0x0e2f7a, 1.0), mark: Mark::Nothing, logo: Logo::Flag, field: Field::White, ..sheet("Windows XP", 1, c(0x3a80f2, 1.0), c(0x1941a5, 1.0), 0.0) },
     Look { accent: rgb(0x000080), card: card(c(0xc3c3c3, 1.0), NONE, 0.0, 0.0, [0.0, 0.0, 0.0]), parts: Parts::Tray, shape: Shape::Box, tiles: Tile::Box, tile: c(0xc3c3c3, 1.0), tile_radius: 0.0, only_apps: true, front: c(0xdedede, 1.0), mark: Mark::Nothing, ink: [0.0, 0.0, 0.0], logo: Logo::Flag, field: Field::White, ..sheet("Windows 95", 1, c(0xc3c3c3, 1.0), c(0xc3c3c3, 1.0), 0.0) },
     // As little as possible.
@@ -287,6 +284,11 @@ pub struct Places {
 }
 
 impl Look {
+    /// The thickness of the dock, including the space kept free for it by Windows.
+    pub fn depth(&self) -> f32 {
+        if self.shape == Shape::Slim { 32.0 } else { 44.0 }
+    }
+
     /// The same style without what is behind the icons.
     pub fn without_tiles(mut self) -> Look {
         (self.tile, self.tile_edge, self.front, self.front_edge, self.tiles) = (NONE, NONE, NONE, NONE, Tile::Plain);
@@ -299,12 +301,7 @@ impl Look {
 
     /// Nothing lies behind the words, or not behind all of them, so they need a shadow.
     pub fn is_airy(&self) -> bool {
-        self.shape == Shape::Slim || !self.filled && (matches!(self.shape, Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name)
-    }
-
-    /// What lies behind the dock is seen between its parts.
-    pub fn lets_through(&self) -> bool {
-        matches!(self.parts, Parts::Three | Parts::Loose) || matches!(self.shape, Shape::Slim | Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
+        matches!(self.shape, Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
     }
 
     /// The colours of something in this style, where the words have the colour `ink`. `chosen` is a colour that the user has picked.
@@ -330,7 +327,7 @@ impl Look {
                 if self.shape == Shape::Box {
                     boxed(g, rect(system.left + 2.0, system.top + 4.0, system.right - system.left - 6.0, system.bottom - system.top - 8.0), self.top, false);
                 } else {
-                    let r = if places.flush { Rect { right: places.whole.right, ..system } } else { system };
+                    let r = if places.flush { Rect { right: places.whole.right, bottom: places.whole.bottom, ..system } } else { system };
                     g.sheen(r, 0.0, c(0x2aa4f4, 1.0), c(0x0f6fd0, 1.0), false);
                     bands(g, r);
                     g.fill(Rect { right: r.left + 1.0, ..r }, 0.0, c(0x0a3a86, 0.9));
@@ -352,7 +349,6 @@ impl Look {
         let (top_color, bottom_color) = (glass(self.top), glass(self.bottom));
         match self.shape {
             Shape::Box => return boxed(g, r, self.top, true),
-            Shape::Line if high > wide => return g.fill(rect((r.left + r.right) / 2.0 - 21.0, r.top, 2.0, high), 1.0, self.top),
             Shape::Line => return g.fill(rect(r.left, r.bottom - 2.0, wide, 2.0), 1.0, self.top),
             Shape::Cut => {
                 let cut = if flush { 0.0 } else { self.radius.min(high / 3.0) };
@@ -362,20 +358,14 @@ impl Look {
                 return g.fill(rect(r.left + cut + 8.0, r.top, 34f32.min(wide / 3.0), 3.0), 0.0, self.edge); // a tab on the edge
             }
             Shape::Shelf if level => {
-                let (slope, top) = (if flush { 0.0 } else { 16.0 }, r.top + high * 0.5);
+                let (slope, top) = (if flush { 0.0 } else { 12.0 }, r.top + high * 0.66);
                 g.shape(&[(r.left + slope, top), (r.right - slope, top), (r.right, r.bottom - 4.0), (r.left, r.bottom - 4.0)], self.top, self.bottom, true);
-                g.fill(rect(r.left, r.bottom - 4.0, wide, 4.0), 1.0, white(0.75)); // the front of the glass
-                g.fill(rect(r.left, r.bottom - 1.5, wide, 1.5), 0.5, c(0x0a1a2a, 0.35));
+                g.sheen(rect(r.left, r.bottom - 4.0, wide, 4.0), 0.0, white(0.74), c(0x70849c, 0.80), false);
+                g.fill(rect(r.left, r.bottom - 1.0, wide, 1.0), 0.0, c(0x08182d, 0.40));
                 return g.fill(rect(r.left + slope, top, wide - 2.0 * slope, 1.0), 0.0, self.edge);
             }
             _ => {}
         }
-        let r = match self.shape {
-            Shape::Slim if high > wide => rect((r.left + r.right) / 2.0 - 10.0, r.top, 20.0, high),
-            Shape::Slim if high < 60.0 => rect(r.left, r.top + high * 0.27, wide, high * 0.46),
-            _ => r,
-        };
-        let (wide, high) = (r.right - r.left, r.bottom - r.top);
         let radius = if flush { 0.0 } else { self.radius.min(high.min(wide) / 2.0) };
         match self.around {
             Around::Shadow => (1..=7).for_each(|i| {
@@ -394,7 +384,19 @@ impl Look {
         }
         g.sheen(r, radius, top_color, bottom_color, self.made == Made::Gloss);
         let paint = || match self.made {
-            Made::Plain | Made::Gloss => {}
+            Made::Plain => {}
+            Made::Gloss => {
+                // Reflected strips of light in the Aero glass.
+                if wide > high {
+                    for (at, span, alpha) in [(0.18, 0.7, 0.08), (0.18, 0.22, 0.07), (0.62, 1.6, 0.05), (0.82, 0.36, 0.06)] {
+                        let x = r.left + wide * at;
+                        let end = x + (high * span).min(wide * 0.12);
+                        let shift = (high * 0.75).min(wide * 0.15);
+                        g.shape(&[(x, r.top), (end, r.top), (end - shift, r.bottom), (x - shift, r.bottom)], white(alpha), white(0.0), false);
+                    }
+                }
+                g.fill(rect(r.left, r.top + 1.0, wide, 1.0), 0.0, white(0.44));
+            }
             Made::Lens => {
                 g.fill(rect(r.left + 2.0, r.top + 2.0, wide - 4.0, high * 0.42), (radius - 2.0).clamp(0.0, high * 0.21), white(0.15));
                 for (i, alpha) in [(1.5, 0.30), (3.0, 0.16), (5.0, 0.07)] {
@@ -420,16 +422,14 @@ impl Look {
             }
         };
         // The grain must not be seen outside of round corners.
-        if self.made == Made::Wood && radius > 0.0 { g.clipped_round(r, radius, paint) } else { g.clipped(r, paint) }
+        if matches!(self.made, Made::Wood | Made::Gloss) && radius > 0.0 { g.clipped_round(r, radius, paint) } else { g.clipped(r, paint) }
         frame(g, r, radius, if self.around == Around::Glow { tone(g.light, 1.0) } else { self.edge }, self.edge_wide);
     }
 
     /// The same style on something that stands by itself, such as the island.
     pub fn plate(&self, g: &Gfx, r: Rect) {
         if self.parts != Parts::Loose {
-            // Words stand on it and not icons, so it is never thinner than they are.
-            let shape = if self.shape == Shape::Slim { Shape::Round } else { self.shape };
-            return Look { shape, ..*self }.sheet(g, r, false, false);
+            return self.sheet(g, r, false, false);
         }
         // Without a sheet it is one large tile.
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
@@ -450,10 +450,10 @@ impl Look {
     /// What Start, the settings, the menus and the widgets lie on: the colours, the edge and the light of the style, but none of its patterns, so that it stays calm behind many words.
     pub fn panel(&self, g: &Gfx, r: Rect, radius: f32) {
         let Card { back, edge, edge_wide, .. } = self.card;
-        if self.shape == Shape::Box {
+        if self.shape == Shape::Box && radius == 0.0 {
             return boxed(g, r, back, true);
         }
-        let cut = self.shape == Shape::Cut;
+        let cut = self.shape == Shape::Cut && radius == self.card.radius;
         Look { shape: if cut { Shape::Cut } else { Shape::Round }, made: Made::Plain, top: back, bottom: back, edge, edge_wide, radius: if cut { 18.0 } else { radius }, ..*self }.sheet(g, r, false, false);
     }
 
@@ -464,6 +464,21 @@ impl Look {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
         let radius = self.tile_radius.min(wide.min(high) / 2.0);
         let color = if front && self.front.a > 0.0 { self.front } else { self.tile };
+        if self.made == Made::Gloss && color.a > 0.0 {
+            if open {
+                g.sheen(r, 4.0, white(if front { 0.54 } else { 0.24 }), c(0x0e2e4c, 0.24), true);
+                g.glow_in(r, 4.0, ((r.left + r.right) * 0.5, r.bottom + 5.0), wide * 0.85, c(0x5bcaff, if front { 0.94 } else { 0.35 }));
+                frame(g, r, 4.0, c(0x051832, 0.75), 1.0);
+                frame(g, rect(r.left + 1.0, r.top + 1.0, wide - 2.0, high - 2.0), 3.0, white(0.56), 1.0);
+            }
+            return;
+        }
+        if self.made == Made::Bands && color.a > 0.0 {
+            g.sheen(r, 3.0, if front { c(0x103994, 1.0) } else { c(0x579bff, 1.0) }, color, false);
+            frame(g, r, 3.0, c(0x113884, 0.70), 1.0);
+            frame(g, rect(r.left + 1.0, r.top + 1.0, wide - 2.0, high - 2.0), 2.0, white(if front { 0.1 } else { 0.4 }), 1.0);
+            return;
+        }
         match self.tiles {
             Tile::Box => {
                 if open {
@@ -528,25 +543,34 @@ impl Look {
         frame(g, r, radius, edge, if self.around == Around::Copy { 2.0 } else { 1.0 });
     }
 
+    pub fn start_width(&self) -> f32 {
+        if self.made == Made::Bands { 92.0 } else if self.shape == Shape::Box { 80.0 } else { 38.0 }
+    }
+
     /// Behind the button that opens Start. False where the style has nothing of its own there. `whole` is the dock, and `lies` that it does not stand.
     pub fn start(&self, g: &Gfx, r: Rect, whole: Rect, lies: bool) -> bool {
         let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         match (self.made, self.shape) {
-            (Made::Bands, _) if lies => {
-                let left = r.left - 6.0;
-                let green = rect(left, whole.top, r.right + 2.0 - left, whole.bottom - whole.top);
+            (Made::Bands, _) => {
+                let left = if !lies { r.left } else if r.left - whole.left <= 7.1 { whole.left } else { r.left - 6.0 };
+                let green = if lies { rect(left, whole.top, r.right + 1.0 - left, whole.bottom - whole.top) } else { r };
+                let face = if lies && left <= whole.left + 0.1 { Rect { left: left - 14.0, ..green } } else { green };
                 g.clipped(green, || {
-                    let wider = Rect { left: left - 14.0, ..green };
-                    g.sheen(wider, 11.0, c(0x5cb85a, 1.0), c(0x2c7a2c, 1.0), false);
-                    g.outline(Rect { right: wider.right - 0.8, ..wider }, 11.0, c(0x1c5420, 0.8), 1.5);
-                    g.fill(rect(left, green.top + 2.0, green.right - left - 7.0, 4.0), 2.0, white(0.38));
+                    g.sheen(face, 12.0, c(0x85cb63, 1.0), c(0x277425, 1.0), false);
+                    g.glow_in(face, 12.0, (x, y + 15.0), 33.0, c(0x54b635, 0.70));
+                    frame(g, face, 12.0, c(0x124b1d, 0.80), 1.5);
+                    g.fill(rect(left + 3.0, green.top + 2.0, green.right - left - 12.0, 3.0), 1.5, white(0.44));
+                    g.fill(rect(left + 3.0, green.bottom - 4.0, green.right - left - 12.0, 2.0), 1.0, c(0x113414, 0.42));
                 });
             }
             (Made::Gloss, _) => {
-                g.glow(x, y, 23.0, c(0x58c4ff, 0.75));
-                g.fill(rect(x - 17.0, y - 17.0, 34.0, 34.0), 17.0, c(0x123a66, 1.0));
-                g.clipped(rect(x - 17.0, y - 17.0, 34.0, 17.0), || g.fill(rect(x - 16.0, y - 16.0, 32.0, 32.0), 16.0, c(0x9fd8ff, 0.55)));
-                g.outline(rect(x - 17.0, y - 17.0, 34.0, 34.0), 17.0, white(0.6), 1.2);
+                let orb = rect(x - 18.0, y - 18.0, 36.0, 36.0);
+                g.glow(x, y, 23.0, c(0x79deff, 0.76));
+                g.sheen(orb, 18.0, c(0x3078a5, 1.0), c(0x001735, 1.0), false);
+                g.glow_in(orb, 18.0, (x, y + 14.0), 19.0, c(0x21cdff, 0.94));
+                g.sheen(rect(x - 13.0, y - 16.0, 26.0, 13.0), 6.5, white(0.86), white(0.02), false);
+                frame(g, orb, 18.0, c(0x000e26, 0.90), 1.0);
+                g.outline(rect(x - 16.5, y - 16.5, 33.0, 33.0), 16.5, white(0.63), 1.0);
             }
             (_, Shape::Box) => boxed(g, rect(r.left, r.top + 2.0, r.right - r.left, r.bottom - r.top - 4.0), self.tile, true),
             _ => return false,
@@ -558,21 +582,66 @@ impl Look {
     pub fn logo(&self, g: &Gfx, r: Rect) {
         let place = |size: f32| rect((r.left + r.right - size) / 2.0, (r.top + r.bottom - size) / 2.0, size, size);
         match self.logo {
-            Logo::Blue => g.windows_logo(place(20.0)),
-            Logo::Flag => g.flag(place(18.0), FLAG),
+            Logo::Blue if self.tiles == Tile::Bubble => g.flag(place(17.0), [white(0.95); 4]),
+            Logo::Blue => g.windows_logo(place(if self.shape == Shape::Shelf { 24.0 } else { 20.0 })),
+            Logo::Flag => {
+                let xp = self.made == Made::Bands;
+                let label = r.right - r.left > 60.0;
+                let flag = if label { rect(r.left + 6.0, r.top + 7.0, 22.0, 22.0) } else { place(21.0) };
+                // The old flag bends in a wave, with a thin strip of glass between the panes.
+                let side = flag.right - flag.left;
+                for (i, color) in FLAG.into_iter().enumerate() {
+                    let pane = |u: f32, v: f32| {
+                        let x = (i % 2) as f32 * 0.53 + 0.47 * u;
+                        let y = (i / 2) as f32 * 0.53 + 0.47 * v;
+                        (flag.left + side * (0.18 + 0.82 * x - 0.18 * y),
+                         flag.top + side * (0.09 + 0.82 * y - 0.085 * (x * std::f32::consts::TAU).sin()))
+                    };
+                    let points: [_; 14] = std::array::from_fn(|j| if j < 7 { pane(j as f32 / 6.0, 0.0) } else { pane((13 - j) as f32 / 6.0, 1.0) });
+                    let shade = |f| Color { r: color.r * f, g: color.g * f, b: color.b * f, a: 1.0 };
+                    g.shape(&points, shade(1.25), shade(0.86), false);
+                }
+                if label {
+                    let text = rect(flag.right + 4.0, r.top, r.right - flag.right - 6.0, r.bottom - r.top);
+                    if xp {
+                        g.text("start", rect(text.left + 1.5, text.top + 1.5, 58.0, 36.0), 21.0, 700, crate::draw::Align::Left, c(0x133d12, 0.84));
+                    }
+                    g.text(if xp { "start" } else { "Start" }, text, if xp { 21.0 } else { 15.0 }, 700, crate::draw::Align::Left, self.ink(1.0));
+                }
+            }
             Logo::Ink => g.flag(place(18.0), [self.ink(0.95); 4]),
         }
     }
 
-    /// The search field, 36 high. Gives the colour of the words in it.
+    /// The search field. Gives the colour of the words in it.
     pub fn field(&self, g: &Gfx, r: Rect, lit: bool, used: bool) -> Rgb {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
-        let pill = rect(r.left, r.top + 4.0, wide, high - 8.0);
-        let round = self.radius.clamp(5.0, 14.0);
+        let inset = if self.shape == Shape::Slim { 2.0 } else { 4.0 };
+        let pill = rect(r.left, r.top + inset, wide, high - 2.0 * inset);
+        let round = if self.shape == Shape::Shelf { 12.0 } else { self.radius.clamp(5.0, 14.0) };
+        let mut focus = (pill, round);
         match self.field {
+            Field::Soft if self.made == Made::Lens => {
+                g.sheen(pill, round, c(0x121e32, 0.52), c(0x172134, 0.40), false);
+                frame(g, pill, round, white(if lit { 0.86 } else { 0.44 }), 1.0);
+            }
+            Field::Soft if self.shape == Shape::Shelf => {
+                g.sheen(pill, round, white(0.12), c(0x07121f, 0.22), false);
+                frame(g, pill, round, white(if lit { 0.55 } else { 0.29 }), 1.0);
+            }
+            Field::Soft if self.around == Around::Glow => {
+                frame(g, pill, round, tone(g.light, if lit { 1.0 } else { 0.62 }), 1.3);
+                g.fill(pill, round, tone(g.light, 0.08));
+            }
+            Field::Soft if matches!(self.tiles, Tile::Hollow | Tile::Key | Tile::Soft) && self.tile.a > 0.0 => {
+                focus = (pill, self.tile_radius);
+                self.tile(g, pill, false, false);
+                if lit { g.fill(pill, self.tile_radius, self.ink(0.08)); }
+            }
             Field::Soft if self.parts == Parts::Loose && self.tile.a > 0.0 => {
                 // Among loose tiles it is one of them.
                 let tile = if self.tiles == Tile::Slot { rect(r.left, r.top - 4.0, wide, high + 8.0) } else { rect(r.left, r.top + 1.0, wide, high - 2.0) };
+                focus = (tile, self.tile_radius);
                 self.tile(g, tile, false, false);
                 if lit {
                     g.fill(tile, self.tile_radius, self.ink(0.07));
@@ -580,6 +649,11 @@ impl Look {
             }
             // Where the dock has no sheet behind it, the field has one of its own.
             Field::Soft => g.fill(pill, round, if self.is_airy() { c(0x0b0c10, if lit { 0.62 } else { 0.50 }) } else { self.ink(if lit { 0.14 } else { 0.08 }) }),
+            Field::White if self.made == Made::Gloss => {
+                g.sheen(pill, 4.0, c(0xdce9f7, 0.97), white(0.96), false);
+                frame(g, pill, 4.0, c(0x0b2548, 0.86), 1.0);
+                frame(g, rect(pill.left + 1.0, pill.top + 1.0, wide - 2.0, high - 10.0), 3.0, if lit { c(0x32acff, 0.94) } else { white(0.9) }, 1.0);
+            }
             Field::White if self.shape == Shape::Box => boxed(g, pill, white(1.0), false),
             Field::White => {
                 let (edge, thick) = if self.around == Around::Copy { (c(0x111111, 1.0), 2.0) } else { (c(0x3a5a8c, 0.9), 1.0) };
@@ -589,7 +663,7 @@ impl Look {
             Field::Under => g.fill(rect(r.left + 4.0, r.bottom - 7.0, wide - 8.0, 1.5), 0.0, self.ink(if lit { 0.95 } else { 0.5 })),
         }
         if used && self.field == Field::Soft {
-            g.outline(rect(pill.left + 0.75, pill.top + 0.75, wide - 1.5, high - 9.5), round - 0.75, tone(g.light, 0.85), 1.5);
+            frame(g, focus.0, focus.1, tone(g.light, 0.85), 1.5);
         }
         if self.field == Field::White { DARK } else { self.ink }
     }
@@ -640,8 +714,9 @@ impl Look {
         let size = (r.bottom - r.top) / HIGH;
         g.plain(Some(Theme { ink: WHITE, ..self.theme(self.ink, None, g.light) }), 1.0, || g.smaller(r.left, r.top, size, || {
             let wide = (r.right - r.left) / size;
-            let whole = rect(0.0, 0.0, wide, HIGH);
-            let (first, system) = (46.0, wide - 48.0);
+            let whole = rect(0.0, (HIGH - self.depth()) / 2.0, wide, self.depth());
+            let start_width = self.start_width().min((wide - 110.0).max(36.0));
+            let (first, system) = (start_width + 10.0, wide - 48.0);
             let count = ((system - first - 4.0) / STEP).max(1.0) as usize;
             let left = first + (system - first - count as f32 * STEP) / 2.0;
             if self.name == BASE.name {
@@ -653,11 +728,11 @@ impl Look {
                 let r = if self.tiles == Tile::Slot { rect(x, 0.0, STEP, HIGH) } else { rect(x + 2.0, 4.0, STEP - 4.0, HIGH - 8.0) };
                 self.tile(g, r, open, front);
             };
-            let start = rect(5.0, 4.0, 36.0, 36.0);
+            let start = rect(5.0, 4.0, start_width, 36.0);
             if !self.start(g, start, whole, true) && !self.only_apps {
                 tile(3.0, false, false);
             }
-            self.logo(g, start);
+            self.logo(g, if self.shape == Shape::Shelf { Rect { top: 2.0, bottom: 38.0, ..start } } else { start });
             for (i, color) in [0x4cb8f5, 0xffc83d, 0xf0605a, 0x55c46a, 0xb98cf2].into_iter().cycle().take(count).enumerate() {
                 let x = left + i as f32 * STEP;
                 tile(x, i < 2, i == 1);
@@ -666,7 +741,7 @@ impl Look {
                     self.mark(g, rect(x + 2.0, 4.0, STEP - 4.0, HIGH - 8.0), 0, i == 1);
                 }
             }
-            if !self.only_apps {
+            if !self.only_apps && self.tiles != Tile::Bubble {
                 tile(wide - 43.0, false, false);
             }
             (0..2).for_each(|i| g.fill(rect(wide - 35.0 + i as f32 * 16.0, HIGH / 2.0 - 4.0, 8.0, 8.0), 4.0, self.ink(0.9)));

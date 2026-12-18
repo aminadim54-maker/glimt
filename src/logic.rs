@@ -70,15 +70,6 @@ pub fn picture_colours(pixels: &[u8]) -> (Rgb, Rgb) {
     (mean, accent.map(|a| a / weight))
 }
 
-/// The middle one of many colours, so that a few words or pictures among them change nothing. `pixels` are blue, green, red and alpha.
-pub fn middle_colour(pixels: &[u8]) -> Rgb {
-    [2, 1, 0].map(|part| {
-        let mut all: Vec<u8> = pixels.iter().skip(part).step_by(4).copied().collect();
-        all.sort_unstable();
-        all.get(all.len() / 2).map_or(0.0, |v| *v as f32 / 255.0)
-    })
-}
-
 /// How far apart two colours are in their kind, whatever their light.
 pub fn colour_distance(a: Rgb, b: Rgb) -> f32 {
     let bright = |c: Rgb| c.map(|v| v / c[0].max(c[1]).max(c[2]).max(0.02));
@@ -659,17 +650,38 @@ impl State {
 
     /// The whole look of the desktop on one line, with tabs between what would be lines of their own. `picture` is the user's own wallpaper.
     pub fn worn(&self, picture: Option<&str>) -> String {
-        // When the dock shows, and whether its tiles and sheet do, are the user's and not part of a look.
-        const KEYS: [&str; 13] = ["wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "square", "deep", "no_hover", "dock_song"];
+        // Desktops contain visual settings only. Programs, files and Windows preferences stay local to the user.
+        const KEYS: &[&str] = &[
+            "wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "square", "deep",
+            "no_hover", "dock_song", "bar", "full_dock", "keep_dock", "auto_dock", "hide_dock", "no_tiles", "no_apps",
+            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "tap",
+        ];
         let part = |name: &str| Kind::WIDGETS.iter().chain(&[Kind::Island]).any(|kind| kind.name() == name);
         let text = self.to_text();
         let look = text.lines().filter(|line| match line.split_once(' ').unwrap_or((line, "")) {
             ("position", rest) => rest.splitn(3, ' ').nth(2).is_some_and(part),
-            ("hidden" | "shown", name) => part(name),
+            ("hidden" | "shown" | "locked", name) => part(name),
+            ("size", rest) => rest.split_once(' ').is_some_and(|(_, name)| part(name)),
+            ("scene_look", rest) => rest.splitn(6, ' ').nth(5) == Some(self.wallpaper.as_str()),
             (key, _) => KEYS.contains(&key),
         });
         let picture = picture.filter(|_| self.wallpaper.is_empty()).map(|name| format!("picture {name}"));
         look.map(String::from).chain(picture).collect::<Vec<_>>().join("\t")
+    }
+
+    /// Older desktops have no taskbar width and leave the extra settings alone.
+    pub fn includes_layout(worn: &str) -> bool {
+        worn.split('\t').any(|line| line.starts_with("bar "))
+    }
+
+    pub fn matches_desktop(saved: &str, current: &str) -> bool {
+        if Self::includes_layout(saved) {
+            return saved == current;
+        }
+        let older = current.split('\t').filter(|line| matches!(line.split(' ').next().unwrap_or(""),
+            "position" | "hidden" | "shown" | "picture" | "wallpaper" | "clock" | "colour" | "glass" | "dock" |
+            "place" | "look" | "play" | "no_field" | "square" | "deep" | "no_hover" | "dock_song"));
+        older.eq(saved.split('\t'))
     }
 
     /// The other way: the look in a state of its own, and the user's own wallpaper.
@@ -1005,6 +1017,27 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_layout_leaves_a_saved_desktop_untouched() {
+        let mut state = State::new();
+        state.wallpaper = "Svart hål".into();
+        state.scene_looks.insert(state.wallpaper.clone(), [2, 0, 5, 1, 1]);
+        let saved = state.worn(None);
+        state.presets.push(("Mine".into(), saved.clone()));
+        state.look = 3;
+        assert!(!State::matches_desktop(&saved, &state.worn(None)));
+        state.look = 0;
+        state.wide = 2;
+        state.no_tiles = true;
+        state.corners = 0;
+        state.sizes.insert(Kind::Month.name().into(), 2);
+        assert!(!State::matches_desktop(&saved, &state.worn(None)));
+        let disk = State::parse(&state.to_text());
+        assert_eq!(disk.presets[0].1, saved);
+        assert_eq!(State::from_worn(&saved).0.worn(None), saved);
+        assert_eq!(disk.worn(None), state.worn(None));
+    }
+
+    #[test]
     fn ready_made_desktops_can_be_worn() {
         assert!(READY.iter().all(|(_, outfit)| pieces(outfit).is_some_and(|p| p[0] > 0 && p[4] > 0)));
         assert_eq!(pieces(&State::new().outfit()), Some([0, 0, 1, 0, 1]), "the way back");
@@ -1039,14 +1072,6 @@ mod tests {
         assert_eq!((found("CodeBlocks"), found("Visual Studio Code"), found("Barcode"), found("Paint")), (Some(0), Some(1), Some(2), None));
         assert_eq!(rank("Övrigt", "öv"), Some(0));
         assert_eq!(encoded(" å&b=c \"x "), "%C3%A5%26b%3Dc%20%22x");
-    }
-
-    #[test]
-    fn a_few_words_do_not_change_the_colour_above() {
-        let mut row: Vec<u8> = [40, 36, 32, 255].repeat(128);
-        row[40..200].fill(250);
-        assert_eq!(middle_colour(&row).map(|v| (v * 255.0).round() as u8), [32, 36, 40]);
-        assert_eq!(middle_colour(&[]), [0.0; 3]);
     }
 
     #[test]
