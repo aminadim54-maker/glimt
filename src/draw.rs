@@ -407,15 +407,30 @@ impl Gfx {
         })();
     }
 
-    /// The picture upside down, as it would show in a shiny shelf under it.
-    pub fn upside_down(&self, bitmap: &ID2D1Bitmap, r: Rect, opacity: f32) {
-        unsafe {
-            let size = bitmap.GetSize();
-            let place = Matrix3x2::scale((r.right - r.left) / size.width, (r.top - r.bottom) / size.height) * Matrix3x2::translation(r.left, r.bottom);
-            if let Ok(brush) = self.picture_brush(bitmap, place, opacity) {
-                self.target.FillRectangle(&r, &brush);
-            }
-        }
+    /// A short, fading reflection below the contact line on the glass shelf.
+    pub fn reflection(&self, area: Rect, floor: f32, paint: impl FnOnce()) {
+        _ = (|| unsafe {
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { x: 0.0, y: floor },
+                endPoint: Vector2 { x: 0.0, y: floor + 10.0 },
+            };
+            let fade = self.target.CreateLinearGradientBrush(&ends, None, &self.stops(white(0.52), white(0.0))?)?;
+            let mut layer = D2D1_LAYER_PARAMETERS {
+                contentBounds: rect(area.left, floor, area.right - area.left, 10.0),
+                opacityBrush: std::mem::ManuallyDrop::new(Some(fade.cast()?)),
+                opacity: 1.0,
+                maskTransform: Matrix3x2::identity(),
+                ..Default::default()
+            };
+            self.target.PushLayer(&layer, None);
+            let flip = Matrix3x2::scale(1.0, -0.75) * Matrix3x2::translation(0.0, floor * 1.75);
+            self.target.SetTransform(&(flip * self.base()));
+            paint();
+            self.reset_transform();
+            self.target.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut layer.opacityBrush);
+            Ok::<(), windows::core::Error>(())
+        })();
     }
 
     /// Four panes in these colours, from the upper left one: the logo of an older Windows, or one in the ink of the dock.

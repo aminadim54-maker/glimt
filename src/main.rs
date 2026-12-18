@@ -3370,7 +3370,7 @@ impl Glimt {
         let (left, end) = if replaces { (0, self.screen.0) } else { (area.left, area.right) };
         let beyond = ((view::SIDE - 2.0) * zoom) as i32;
         let dock_left = match (edge, along) {
-            _ if self.app.wide() => middle(dock_wide),
+            _ if self.app.wide() => (self.screen.0 - dock_wide).div_euclid(2),
             (2, _) => left,
             (3, _) => end - dock_wide,
             (_, 0) => left - beyond,
@@ -3753,6 +3753,11 @@ impl Glimt {
                     self.app.undo.push(back);
                     let many = self.app.undo.len().saturating_sub(MOST);
                     self.app.undo.drain(..many);
+                }
+                // An explicit choice of Bubbles restores its tiles even after choosing hover-only icons.
+                if let Setting::Look(i) = setting && look::LOOKS[i].tiles == look::Tile::Bubble && self.app.state.no_tiles {
+                    self.app.state.no_tiles = false;
+                    self.app.state.no_hover = false;
                 }
                 if animated && !matches!(setting, Setting::Still) {
                     self.app.selection = Some((from, setting, 0.0));
@@ -4433,6 +4438,13 @@ mod tests {
             }
         }
         (0..4).rev().for_each(|what| _ = g.set(Setting::Behind(what)));
+        let prior = g.app.state.look;
+        g.set(Setting::Behind(3));
+        g.act(Action::Set(Setting::Look(look::named("Bubbles").unwrap())));
+        assert!(g.app.look().tiles == look::Tile::Bubble);
+        g.act(Action::Set(Setting::Undo));
+        assert_eq!((g.app.state.look, g.app.state.behind()), (prior, 3));
+        g.set(Setting::Behind(0));
         // Whatever is tried out can be taken back, one step at a time or a page at once.
         g.app.undo.clear();
         let look = |g: &Glimt| { let s = &g.app.state; (s.wide, s.keep_dock, s.hide_dock, s.place, s.look, s.colour, s.no_field, s.behind(), s.play, s.corners, g.app.worn()) };
