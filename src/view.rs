@@ -519,8 +519,6 @@ pub struct App {
     pub tab: usize,
     /// What the user has changed in the settings since Glimt started, the latest last.
     pub undo: Vec<Back>,
-    /// The colour of the app that ends at the taskbar, and how much of it shows: all while one fills the screen and nothing otherwise.
-    pub above: [f32; 4],
     pub tweaks: [bool; TWEAKS.len()],
     pub lock_note: &'static str,
     /// There is an earlier lock screen picture to go back to.
@@ -864,7 +862,6 @@ impl App {
             carried: None,
             tab: page::HOME,
             undo: vec![],
-            above: [0.0; 4],
             tweaks: Default::default(),
             lock_note: "",
             lock_back: false,
@@ -1421,18 +1418,8 @@ impl App {
 
     /// The chosen style, without what the user has hidden.
     pub fn look(&self) -> Look {
-        let mut look = LOOKS[self.state.look];
-        // Filled with the colour of the app above, a dock that is only words and icons gets the ink that can be read on it.
-        look.filled = self.filled();
-        if look.filled && look.lets_through() && look.parts == Parts::Whole && look.shape != Shape::Slim && look::brightness([self.above[0], self.above[1], self.above[2]]) > 0.55 {
-            look.ink = look::DARK;
-        }
+        let look = LOOKS[self.state.look];
         if self.state.no_tiles { look.without_tiles() } else { look }
-    }
-
-    /// A taskbar has taken the colour of the app above it, see `App::above`.
-    fn filled(&self) -> bool {
-        self.wide() && self.above[3] > 0.5
     }
 
     /// Between search and the apps, and between the apps and the symbols: more where each of them lies on a sheet of its own.
@@ -1474,11 +1461,6 @@ impl App {
         let system_at = if stands || wide { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
         // Windows only gives Glimt clicks where something has been painted.
         g.fill(match edge { 0 => Rect { bottom: height, ..whole }, 1 => Rect { top: 0.0, ..whole }, _ => whole }, 0.0, white(0.006));
-        // The taskbar of an app that fills the screen looks like a part of it, where the style lets that through.
-        if wide && look.lets_through() && self.above[3] > 0.0 {
-            let [r, g_, b, a] = self.above;
-            g.fill(whole, 0.0, Color { r, g: g_, b, a });
-        }
         if own {
             g.glass(whole, if wide { 0.0 } else { look.radius });
         } else {
@@ -4846,14 +4828,7 @@ mod tests {
         }
         app.state.hidden.insert(Kind::Island.name().into());
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-bred-klocka.png").len(), hits.len() + 1, "the time, when no island tells it");
-        // Under an app that fills the screen a dock without a sheet becomes a part of it, with words that can be read on it.
         app.state.look = look::BARE;
-        for (above, dark, file) in [([0.13, 0.14, 0.16, 1.0], false, "glimt-bred-under-mork.png"), ([0.97, 0.97, 0.98, 1.0], true, "glimt-bred-under-ljus.png")] {
-            app.above = above;
-            assert!((app.look().ink[0] < 0.5) == dark && !app.look().is_airy());
-            draw(&app, &g, Kind::Dock, file);
-        }
-        app.above = [0.0; 4];
         assert!(app.look().is_airy() && app.look().ink[0] == 1.0);
         app.state.hidden.remove(Kind::Island.name());
         (app.state.wide, app.state.look) = (0, look::BARE);

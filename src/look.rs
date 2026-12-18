@@ -152,8 +152,6 @@ pub struct Look {
     /// What is chosen, marked or lit, until the user picks a colour. Without one it is the light of the day.
     pub accent: Option<Rgb>,
     pub card: Card,
-    /// Something lies behind all of it, so its words need no shadow. Only set while it is drawn, see `App::look`.
-    pub filled: bool,
     pub logo: Logo,
     pub field: Field,
     /// Words look like those in a terminal.
@@ -197,7 +195,6 @@ const BASE: Look = Look {
     ink: WHITE,
     accent: None,
     card: card(c(0x15171c, 0.94), c(0xffffff, 0.09), 1.0, 16.0, WHITE),
-    filled: false,
     logo: Logo::Blue,
     field: Field::Soft,
     typed: false,
@@ -299,12 +296,7 @@ impl Look {
 
     /// Nothing lies behind the words, or not behind all of them, so they need a shadow.
     pub fn is_airy(&self) -> bool {
-        self.shape == Shape::Slim || !self.filled && (matches!(self.shape, Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name)
-    }
-
-    /// What lies behind the dock is seen between its parts.
-    pub fn lets_through(&self) -> bool {
-        matches!(self.parts, Parts::Three | Parts::Loose) || matches!(self.shape, Shape::Slim | Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
+        matches!(self.shape, Shape::Slim | Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
     }
 
     /// The colours of something in this style, where the words have the colour `ink`. `chosen` is a colour that the user has picked.

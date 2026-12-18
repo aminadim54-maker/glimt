@@ -79,7 +79,6 @@ const PICTURES_DONE: u32 = WM_APP + 13;
 const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const CAPTURED: u32 = WM_APP + 15;
-const ABOVE: u32 = WM_APP + 9;
 const TEXT_READ: u32 = WM_APP + 18;
 const NEARBY_DONE: u32 = WM_APP + 10;
 const TRAY_CHANGED: u32 = WM_APP + 11;
@@ -191,9 +190,6 @@ struct Glimt {
     marking: HWND,
     /// The live wallpaper for the glass, blurred already, once a thread has taken it.
     captured: Arc<Mutex<Option<Option<Picture>>>>,
-    /// The colour along the lower edge of an app that fills the screen, seen by a thread of its own, and where the taskbar is on its way.
-    above: Arc<Mutex<Option<logic::Rgb>>>,
-    above_goal: [f32; 4],
     followed: (u32, HWINEVENTHOOK),
     /// Surface being dragged, and the distance from its corner to the pointer.
     drag: Option<(Kind, i32, i32)>,
@@ -607,8 +603,6 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             edge_shown: false,
             marking,
             captured: Default::default(),
-            above: Default::default(),
-            above_goal: [0.0; 4],
             followed: (0, HWINEVENTHOOK::default()),
             drag: None,
             sliding: None,
@@ -777,17 +771,6 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
                 g.g.set_blurred_wallpaper(picture);
                 g.all_stale();
                 g.draw();
-            }
-            After::Nothing
-        }),
-        ABOVE => with(|g| {
-            let seen = g.above.lock().unwrap().take();
-            if let Some([red, green, blue]) = seen && g.above_goal[3] > 0.0 {
-                g.above_goal = [red, green, blue, 1.0];
-                if g.app.above[3] == 0.0 {
-                    g.app.above = [red, green, blue, 0.0]; // it only has to appear, not to change on the way
-                }
-                g.start_moving();
             }
             After::Nothing
         }),
@@ -1207,10 +1190,12 @@ impl Glimt {
     fn dock_area(&mut self) -> RECT {
         let (zoom, (w, h)) = (self.zoom(Kind::Dock), self.pixels(Kind::Dock));
         let (at, side) = (self.surface(Kind::Dock).at, (view::SIDE * zoom) as i32);
-        let deep = (view::DOCK * zoom).ceil() as i32;
+        // Reserve only pixels covered by the dock. Its window includes a transparent strip for labels.
+        let deep = (view::DOCK * zoom).floor() as i32;
+        let top = (self.app.dock_top() * zoom).ceil() as i32;
         match self.app.state.edge() {
-            0 => RECT { left: at.0 + side, top: at.1 + (view::DOCK_TOP * zoom) as i32, right: at.0 + w - side, bottom: at.1 + h },
-            1 => RECT { left: at.0 + side, top: at.1, right: at.0 + w - side, bottom: at.1 + deep + (self.app.dock_top() * zoom) as i32 },
+            0 => RECT { left: at.0 + side, top: at.1 + top, right: at.0 + w - side, bottom: at.1 + h },
+            1 => RECT { left: at.0 + side, top: at.1, right: at.0 + w - side, bottom: at.1 + ((self.app.dock_top() + view::DOCK) * zoom).floor() as i32 },
             2 => RECT { left: at.0, top: at.1, right: at.0 + deep, bottom: at.1 + h },
             _ => RECT { left: at.0 + w - deep, top: at.1, right: at.0 + w, bottom: at.1 + h },
         }
@@ -1958,11 +1943,11 @@ impl Glimt {
             let space = if self.fills() {
                 Some(whole)
             } else if self.replaces_taskbar() && self.surface(Kind::Dock).visible {
-                // Maximised windows end at the dock, as they do at the taskbar of Windows. One that floats gets a little air.
-                let (dock, air) = (self.dock_area(), if self.app.wide() || self.app.stands() { 0 } else { (6.0 * self.scale) as i32 });
+                // Maximised windows end at the dock, as they do at the taskbar of Windows.
+                let dock = self.dock_area();
                 Some(match self.app.state.edge() {
-                    0 => RECT { bottom: dock.top - air, ..whole },
-                    1 => RECT { top: dock.bottom + air, ..whole },
+                    0 => RECT { bottom: dock.top, ..whole },
+                    1 => RECT { top: dock.bottom, ..whole },
                     2 => RECT { left: dock.right, ..whole },
                     _ => RECT { right: dock.left, ..whole },
                 })
@@ -2003,7 +1988,6 @@ impl Glimt {
                 self.arrange();
             }
             if !self.full_screen {
-                self.look_above(&windows);
                 self.theme_windows(&windows);
                 self.tile(&windows);
             }
@@ -2012,27 +1996,6 @@ impl Glimt {
         let area = self.dock_area();
         self.front_reaches = shell::reaches(self.last_front, &area);
         self.draw();
-    }
-
-    /// A taskbar that lets through what is behind it takes the colour of the app that ends at it, so that they belong together.
-    fn look_above(&mut self, windows: &[(HWND, String)]) {
-        let wanted = self.app.wide() && !self.fills() && self.replaces_taskbar() && self.app.look().lets_through() && windows.iter().any(|w| shell::is_maximised(w.0));
-        if !wanted {
-            if self.above_goal[3] != 0.0 {
-                self.above_goal[3] = 0.0;
-                self.start_moving();
-            }
-            return;
-        }
-        self.above_goal[3] = 1.0;
-        let dock = self.dock_area();
-        let edge = if self.app.state.edge() == 1 { RECT { left: 0, top: dock.bottom + 1, right: self.screen.0, bottom: dock.bottom + 3 } } else { RECT { left: 0, top: dock.top - 3, right: self.screen.0, bottom: dock.top - 1 } };
-        let (above, window) = (self.above.clone(), self.surfaces[0].window.0 as isize);
-        // Reading the screen waits for its next picture, so a thread does that.
-        std::thread::spawn(move || {
-            *above.lock().unwrap() = sys::colour_of(edge);
-            _ = unsafe { PostMessageW(Some(HWND(window as _)), ABOVE, WPARAM(0), LPARAM(0)) };
-        });
     }
 
     /// In a game and over other windows, clicks go through the island.
@@ -4154,13 +4117,6 @@ impl Glimt {
         self.over_item = over;
         for item in &mut self.app.items {
             lifted |= go(&mut item.play, 0.0, view::swing_feel(play));
-        }
-        if self.app.above != self.above_goal {
-            let part = if animated { (time * 9.0).min(1.0) } else { 1.0 };
-            for (now, goal) in self.app.above.iter_mut().zip(self.above_goal) {
-                *now = if (goal - *now).abs() < 0.004 { goal } else { *now + (goal - *now) * part };
-            }
-            lifted = true;
         }
         // The moving icon in the settings: the pointer comes to it every 2.2 seconds.
         if self.app.play_open && self.surface(Kind::Settings).visible {

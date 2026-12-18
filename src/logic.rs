@@ -70,15 +70,6 @@ pub fn picture_colours(pixels: &[u8]) -> (Rgb, Rgb) {
     (mean, accent.map(|a| a / weight))
 }
 
-/// The middle one of many colours, so that a few words or pictures among them change nothing. `pixels` are blue, green, red and alpha.
-pub fn middle_colour(pixels: &[u8]) -> Rgb {
-    [2, 1, 0].map(|part| {
-        let mut all: Vec<u8> = pixels.iter().skip(part).step_by(4).copied().collect();
-        all.sort_unstable();
-        all.get(all.len() / 2).map_or(0.0, |v| *v as f32 / 255.0)
-    })
-}
-
 /// How far apart two colours are in their kind, whatever their light.
 pub fn colour_distance(a: Rgb, b: Rgb) -> f32 {
     let bright = |c: Rgb| c.map(|v| v / c[0].max(c[1]).max(c[2]).max(0.02));
@@ -1036,14 +1027,6 @@ mod tests {
         assert_eq!((found("CodeBlocks"), found("Visual Studio Code"), found("Barcode"), found("Paint")), (Some(0), Some(1), Some(2), None));
         assert_eq!(rank("Övrigt", "öv"), Some(0));
         assert_eq!(encoded(" å&b=c \"x "), "%C3%A5%26b%3Dc%20%22x");
-    }
-
-    #[test]
-    fn a_few_words_do_not_change_the_colour_above() {
-        let mut row: Vec<u8> = [40, 36, 32, 255].repeat(128);
-        row[40..200].fill(250);
-        assert_eq!(middle_colour(&row).map(|v| (v * 255.0).round() as u8), [32, 36, 40]);
-        assert_eq!(middle_colour(&[]), [0.0; 3]);
     }
 
     #[test]
