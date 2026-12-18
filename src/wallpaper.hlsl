@@ -2849,7 +2849,7 @@ float3 autumn(float2 p, float wide) {
 /// How high the mountain stands out at a place on its side: sharp ridges that run downwards.
 float crag(float2 q) {
     float2 w = q + 0.35 * float2(clouds(q * 1.3, 3), clouds(q * 1.3 + 7, 3));
-    return ridged(w * float2(1.0, 0.55));
+    return ridged(w * float2(1.0, 0.85)) * 0.75 + 0.25 * ridged(w * float2(2.3, 1.9) + 3.1);
 }
 
 /// Snow on high peaks in the blue hour, under the moon, above a sea of clouds that thins out under a hand.
@@ -2865,13 +2865,17 @@ float3 peaks(float2 p, float wide) {
     const float tops[27] = { 0.40, 0.46, 2.9,  0.60, 0.20, 5.0,  0.10, 0.16, 4.2,   0.90, 0.30, 4.2,  0.70, 0.12, 7.0,  0.14, 0.13, 5.0,   0.08, 0.22, 4.6,  0.36, 0.08, 8.0,  0.99, 0.12, 5.5 };
     for (int i = 0; i < 3; i++) {
         float k = i / 2.0, f = 1.15 + 0.75 * i, seed = i * 11.3 + 2.4, top = 0.30 - 0.085 * i;
-        float summit = x;
+        // Which top a place belongs to, blended softly: a hard choice leaves straight seams where two sides meet.
+        float summit = 0, weights = 1e-4;
         for (int j = 0; j < 3; j++) {
             float away_ = abs(x - tops[(i * 3 + j) * 3] + 0.020 * (noise(float2(p.y * 14, i + j)) - 0.5)) * tops[(i * 3 + j) * 3 + 2];
             float height = 0.30 - 0.085 * i + tops[(i * 3 + j) * 3 + 1] * exp(-away_ * (0.85 + 0.35 * away_));
-            if (height > top) summit = tops[(i * 3 + j) * 3];
+            float w = exp((height - 0.6) * 60);
+            summit += tops[(i * 3 + j) * 3] * w;
+            weights += w;
             top = max(top, height);
         }
+        summit /= weights;
         top += 0.10 * (ridged(float2(p.x * f * 2.2 + seed, i * 2.0)) - 0.62);
         float d = top - p.y;
         // Ridges run down from the tops, and catch the light of the moon on one side.
@@ -2895,9 +2899,10 @@ float3 peaks(float2 p, float wide) {
             float2 c = float2(p.x * big * 1.5 - drift + z * 3.7, p.y * big * 3.6 + z * 1.9);
             float heap = clouds(c, 5), above_ = clouds(c + float2(0.05, 0.16), 5);
             float body = level + 0.15 * (heap - 0.5) + 0.030 * sin(p.x * 3 + z) - p.y;
-            float here_ = smoothstep(-0.022, 0.030, body) * (0.86 - 0.05 * (2 - l));
-            float lit = saturate(0.53 + (heap - above_) * 1.65 - body * 1.5 - 0.045 * z);
-            float3 cloud = lerp(hex(0x263561), hex(0xe1e5ff), smoothstep(0.05, 0.85, lit));
+            float here_ = smoothstep(-0.012, 0.045, body) * (0.97 - 0.03 * (2 - l));
+            float lit = saturate(0.55 + (heap - above_) * 2.2 - body * 2.4 - 0.04 * z);
+            float3 cloud = lerp(hex(0x2a3868), hex(0xe8ebff), smoothstep(0.08, 0.80, lit));
+            cloud *= 1 - 0.22 * smoothstep(0.0, 0.10, body); // deeper in, the heaps are in their own shade
             cloud = lerp(cloud, hex(0xf6b9c6), 0.42 * smoothstep(0.22, 0.42, p.y) * smoothstep(0.2, 0.8, lit)); // pink from the sky
             color = lerp(color, cloud, here_ * (1 - 0.75 * clear));
         }
