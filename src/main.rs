@@ -3431,7 +3431,7 @@ impl Glimt {
             step(wanted.place != now.place || wanted.wide != now.wide && now.edge() >= 2, Setting::Place(wanted.place));
             step(wanted.play != now.play, Setting::Play(wanted.play));
             step(wanted.no_field != now.no_field, Setting::Field);
-            step(wanted.deep != now.deep, Setting::Deep);
+            step(wanted.icon_look != now.icon_look, Setting::IconLook(wanted.icon_look));
             step(wanted.dock_song != now.dock_song, Setting::DockSong);
             step((wanted.square, wanted.no_hover) != (now.square, now.no_hover), Setting::Shape(if wanted.square { 1 } else if wanted.no_hover { 2 } else { 0 }));
             for kind in Kind::WIDGETS.into_iter().chain([Kind::Island]).filter(|kind| *kind != Kind::Clock) {
@@ -3481,7 +3481,7 @@ impl Glimt {
         let state = &mut self.app.state;
         match setting {
             Setting::Tab(tab) => {
-                (self.app.tab, self.app.naming, self.app.play_open, self.app.adjusting) = (tab, None, false, false);
+                (self.app.tab, self.app.naming, self.app.list_open, self.app.adjusting) = (tab, None, 0, false);
                 self.app.finding.clear();
                 self.app.show_chosen();
             }
@@ -3571,10 +3571,10 @@ impl Glimt {
                 self.tell_wallpaper();
             }
             Setting::Wheel => state.no_wheel ^= true,
-            Setting::PlayMenu => {
-                self.app.play_open ^= true;
+            Setting::Menu(menu) => {
+                self.app.list_open = if self.app.list_open == menu { 0 } else { menu };
                 let (w, h) = (view::SMALL_DOCK.0 as i32 * 2, view::SMALL_DOCK.1 as i32 * 2);
-                self.app.small_dock = if self.app.play_open && self.app.tab == view::page::SHAPE {
+                self.app.small_dock = if self.app.list_open == view::MENU_TUCK {
                     self.g.canvas(w, h, 2.0, |g| self.app.paint_small_dock(g), |_, pixels| self.g.bitmap(&Picture { width: w as u32, height: h as u32, pixels: pixels.to_vec() })).ok().map(|dock| (dock, 2.0))
                 } else {
                     None
@@ -3790,8 +3790,8 @@ impl Glimt {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
             }
-            Setting::Deep => {
-                state.deep ^= true;
+            Setting::IconLook(look) => {
+                state.icon_look = look.min(logic::ICON_LOOKS - 1);
                 self.load_icons();
             }
             Setting::Language(language) => {
@@ -5387,7 +5387,7 @@ impl Glimt {
             }
             self.stale(Kind::Settings);
         }
-        if self.app.play_open && self.app.tab == view::page::ISLAND && self.surface(Kind::Settings).shown {
+        if self.app.list_open == view::MENU_UNFOLD && self.surface(Kind::Settings).shown {
             let before = self.app.preview.2;
             // The flight has its own pace already.
             self.app.preview.2 = (before + time / logic::PACES[self.app.state.pace]) % view::PREVIEW;
@@ -5397,7 +5397,7 @@ impl Glimt {
                 self.stale(Kind::Settings); // all of the settings are painted again, so not while the window lies still
             }
         // The moving icon in the settings: the pointer comes to it again and again.
-        } else if self.app.play_open && self.app.tab == view::page::SHAPE && self.surface(Kind::Settings).shown {
+        } else if self.app.list_open == view::MENU_TUCK && self.surface(Kind::Settings).shown {
             let preview = &mut self.app.preview;
             preview.2 = (preview.2 + time) % view::PREVIEW;
             let there = preview.2 < 1.2;
@@ -5405,13 +5405,14 @@ impl Glimt {
             if go(&mut preview.0, there as u8 as f32, if there { SOFT } else { TUCKING }) {
                 self.stale(Kind::Settings);
             }
-        } else if self.app.play_open && self.surface(Kind::Settings).shown {
-            let preview = &mut self.app.preview;
-            if preview.2 == 0.0 {
+        // Nothing moves in the picture of how the icons look.
+        } else if matches!(self.app.list_open, view::MENU_TAP | view::MENU_PLAY) && self.surface(Kind::Settings).shown {
+            let (preview, clicks) = (&mut self.app.preview, self.app.list_open == view::MENU_TAP);
+            if preview.2 == 0.0 && !clicks {
                 view::kick(play, &mut preview.1);
             }
             preview.2 += time;
-            let changed = go(&mut preview.0, if preview.2 < 1.3 { 1.0 } else { 0.0 }, LIVELY) | go(&mut preview.1, 0.0, view::swing_feel(play));
+            let changed = clicks || go(&mut preview.0, if preview.2 < 1.3 { 1.0 } else { 0.0 }, LIVELY) | go(&mut preview.1, 0.0, view::swing_feel(play));
             if preview.2 >= view::PREVIEW {
                 preview.2 = 0.0;
             }
@@ -5557,7 +5558,7 @@ mod tests {
         g.key(settings, VK_RETURN);
         assert_eq!(g.app.state.presets, [("Te kl 8".to_string(), saved.clone())]);
         assert!(g.app.naming.is_none());
-        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(2), Setting::Shape(1), Setting::Field, Setting::Deep, Setting::DockSong, Setting::Play(3), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
+        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(2), Setting::Shape(1), Setting::Field, Setting::IconLook(2), Setting::DockSong, Setting::Play(3), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
         let changed = g.app.worn();
         assert!(changed != saved);
         set(g, &[Setting::Preset(0)]);
@@ -5620,7 +5621,7 @@ mod tests {
             }
         }
         g.set(Setting::Tab(view::page::ICONS));
-        g.set(Setting::PlayMenu);
+        g.set(Setting::Menu(view::MENU_PLAY));
         for play in (0..logic::PLAYS).chain([0]) {
             g.set(Setting::Play(play));
             for _ in 0..30 {
@@ -5633,8 +5634,8 @@ mod tests {
             g.stale(Kind::Dock);
             g.draw();
         }
-        g.set(Setting::PlayMenu);
-        assert!(!g.app.play_open);
+        g.set(Setting::Menu(view::MENU_PLAY));
+        assert_eq!(g.app.list_open, 0);
         // Every shape of the dock and every way for it to show, at each side of the screen. From edge to edge it lies down.
         g.set(Setting::Tab(view::page::DOCK));
         for edge in [1, 2, 3, 0] {
@@ -6029,8 +6030,8 @@ mod tests {
             _ = g.act(Action::SettingsAt(None));
         }
         g.set(Setting::Tab(view::page::ICONS));
-        g.set(Setting::PlayMenu);
-        assert!(g.app.play_open && g.surface(Kind::Settings).visible);
+        g.set(Setting::Menu(view::MENU_PLAY));
+        assert!(g.app.list_open == view::MENU_PLAY && g.surface(Kind::Settings).visible);
         // Icons still coming from the Start menu come before the timer, so they are let in first.
         let waited = Instant::now();
         while g.loading.load(Ordering::Acquire) && waited.elapsed() < Duration::from_secs(30) {

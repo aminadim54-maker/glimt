@@ -85,6 +85,11 @@ pub enum Align {
 
 const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
+fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub struct Picture {
     pub width: u32,
     pub height: u32,
@@ -333,6 +338,95 @@ impl Gfx {
                 (0..4).for_each(|k| out[k] = p[k] + out[k] * over);
             }
             (0..4).for_each(|k| pixel[k] = out[k].round().clamp(0.0, 255.0) as u8);
+        }
+        Ok(Picture { width: icon.width, height: icon.width, pixels })
+    }
+
+    /// An icon in one of the looks of `view::ICON_LOOKS`: thick, glossy like glass, cold and grey, soft and pale, or floating over its shadow.
+    pub fn styled(&self, icon: &Picture, look: usize) -> Result<Picture> {
+        let size = icon.width as usize;
+        match look {
+            1 => return self.deep(icon),
+            5 => return self.floating(icon),
+            _ => {}
+        }
+        let mut pixels = icon.pixels.clone();
+        for (i, pixel) in pixels.chunks_mut(4).enumerate() {
+            let a = pixel[3] as f32;
+            if a == 0.0 {
+                continue;
+            }
+            let [b, g, r] = [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32];
+            let grey = 0.114 * b + 0.587 * g + 0.299 * r;
+            let (x, y) = ((i % size) as f32 / size as f32, (i / size) as f32 / size as f32);
+            let out = match look {
+                // Glossy: livelier colours, and a curved shine over the upper half, as on glass in the sun.
+                2 => {
+                    let shine = {
+                        let (dx, dy) = ((x - 0.5) / 0.62, (y - 0.10) / 0.46);
+                        (1.0 - (dx * dx + dy * dy)).clamp(0.0, 1.0).powf(0.6) * (1.0 - smooth(0.40, 0.52, y))
+                    };
+                    let lively = |c: f32| grey + (c - grey) * 1.22;
+                    [lively(b), lively(g), lively(r)].map(|c| c * (0.94 + 0.10 * (1.0 - y)) + a * 0.42 * shine)
+                }
+                // Cold: grey with a touch of blue, as in an office in the morning.
+                3 => [grey * 1.04 + a * 0.035, grey * 0.99 + a * 0.012, grey * 0.94],
+                // Soft: pale and calm.
+                _ => [b, g, r].map(|c| (grey + (c - grey) * 0.55) * 0.74 + a * 0.24),
+            };
+            (0..3).for_each(|k| pixel[k] = out[k].clamp(0.0, a) as u8);
+        }
+        Ok(Picture { width: icon.width, height: icon.height, pixels })
+    }
+
+    /// The icon a little smaller and higher, with a soft shadow on the ground below it.
+    fn floating(&self, icon: &Picture) -> Result<Picture> {
+        let size = icon.width as usize;
+        let small = (size as f32 * 0.86).round() as usize;
+        let face = self.resized(icon, small as u32, small as u32)?;
+        let (left, top) = ((size - small) / 2, (size - small) / 2 - (size / 32).max(1));
+        let (drop, blur) = ((size as f32 * 0.075).round() as usize, (size / 20).max(1));
+        // The shadow is the shape of the icon, blurred twice across and twice down.
+        let mut shade = vec![0f32; size * size];
+        for y in 0..small {
+            for x in 0..small {
+                let (to_x, to_y) = (left + x, top + y + drop);
+                if to_y < size {
+                    shade[to_y * size + to_x] = face.pixels[(y * small + x) * 4 + 3] as f32;
+                }
+            }
+        }
+        for _ in 0..2 {
+            for across in [true, false] {
+                let before = shade.clone();
+                for y in 0..size {
+                    for x in 0..size {
+                        let (mut sum, mut many) = (0.0, 0.0);
+                        for d in -(blur as isize)..=blur as isize {
+                            let (sx, sy) = if across { (x as isize + d, y as isize) } else { (x as isize, y as isize + d) };
+                            if (0..size as isize).contains(&sx) && (0..size as isize).contains(&sy) {
+                                sum += before[sy as usize * size + sx as usize];
+                                many += 1.0;
+                            }
+                        }
+                        shade[y * size + x] = sum / many;
+                    }
+                }
+            }
+        }
+        let mut pixels = vec![0u8; size * size * 4];
+        for y in 0..size {
+            for x in 0..size {
+                let under = shade[y * size + x] * 0.42;
+                let mut out = [0.0, 0.0, 0.0, under];
+                if (left..left + small).contains(&x) && (top..top + small).contains(&y) {
+                    let at = ((y - top) * small + (x - left)) * 4;
+                    let p: [f32; 4] = std::array::from_fn(|k| face.pixels[at + k] as f32);
+                    let over = 1.0 - p[3] / 255.0;
+                    out = std::array::from_fn(|k| p[k] + out[k] * over);
+                }
+                (0..4).for_each(|k| pixels[(y * size + x) * 4 + k] = out[k].round().clamp(0.0, 255.0) as u8);
+            }
         }
         Ok(Picture { width: icon.width, height: icon.width, pixels })
     }
