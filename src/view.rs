@@ -1729,13 +1729,14 @@ impl App {
     fn search_panel(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Search);
         let search = &self.search;
-        // The settings and the power beside the search field, at the same height.
         let mut hits = vec![];
-        let field = rect(r.left - 4.0, r.top, r.right - r.left + 8.0 - 92.0, 38.0);
-        for (i, (symbol, open, action)) in [("\u{E713}", false, Action::Settings), ("\u{E7E8}", search.power, Action::PowerMenu)].into_iter().enumerate() {
-            let place = rect(field.right + 8.0 + i as f32 * 46.0, field.top, 38.0, 38.0);
-            g.fill(place, 12.0, if open { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Search, &place) { 0.18 } else { 0.10 }) });
-            g.symbol(symbol, place, 16.0, if open { INK } else { white(0.95) });
+        let field = rect(r.left + 40.0, r.top, r.right - r.left - 80.0, 38.0);
+        for (x, symbol, action) in [(r.left - 4.0, "\u{E713}", Action::Settings), (r.right - 34.0, "\u{E7E8}", Action::PowerMenu)] {
+            let place = rect(x, field.top, 38.0, 38.0);
+            if self.pointed(Kind::Search, &place) {
+                g.fill(rect(x + 2.0, field.top + 2.0, 34.0, 34.0), 10.0, tone([0.55; 3], 0.22));
+            }
+            g.symbol(symbol, place, 16.0, white(0.95));
             hits.push((place, action));
         }
         g.fill(field, 19.0, white(0.10));
@@ -1751,10 +1752,10 @@ impl App {
             g.text(&format!("{}{}", search.query, if self.caret { "|" } else { "" }), text, 14.5, 400, Align::Left, white(1.0));
         }
         if self.is_grid() {
-            self.grid(g, &mut hits, Rect { top: field.bottom, left: field.left, right: r.right + 4.0, ..r });
+            self.grid(g, &mut hits, Rect { top: field.bottom, left: r.left - 4.0, right: r.right + 4.0, ..r });
         }
         for (i, found) in search.results.iter().enumerate().filter(|_| !self.is_grid()) {
-            let row = rect(field.left, field.bottom + 8.0 + i as f32 * ROW, r.right + 4.0 - field.left, ROW);
+            let row = rect(r.left - 4.0, field.bottom + 8.0 + i as f32 * ROW, r.right - r.left + 8.0, ROW);
             if i == search.chosen || self.pointed(Kind::Search, &row) {
                 g.fill(rect(row.left, row.top + 1.0, row.right - row.left, ROW - 2.0), 10.0, white(if i == search.chosen { 0.11 } else { 0.06 }));
             }

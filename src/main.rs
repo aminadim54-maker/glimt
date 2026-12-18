@@ -1118,7 +1118,12 @@ impl Glimt {
 
     /// Opens a panel with contents that are already in place.
     fn open(&mut self, kind: Kind) -> After {
-        for other in Kind::ALL.into_iter().filter(|k| k.is_popup() && *k != kind) {
+        self.open_panel(kind, false)
+    }
+
+    /// A menu on a search result and its pin checks belong to the same search.
+    fn open_panel(&mut self, kind: Kind, over_search: bool) -> After {
+        for other in Kind::ALL.into_iter().filter(|k| k.is_popup() && *k != kind && !(over_search && *k == Kind::Search)) {
             self.close(other);
         }
         self.app.keyboard = (kind == Kind::Ask).then_some((kind, 0));
@@ -1318,6 +1323,14 @@ impl Glimt {
 
     /// Closes a panel and goes back to the game, if there is one.
     fn dismiss(&mut self, kind: Kind) -> After {
+        if kind == Kind::Search && self.app.searching {
+            self.close(Kind::Menu);
+            self.close(Kind::Ask);
+        }
+        if matches!(kind, Kind::Menu | Kind::Ask) && self.app.searching {
+            self.close(kind);
+            return After::Focus(self.surface(Kind::Search).window);
+        }
         self.own_front &= !self.full_screen; // the dock leaves together with the panel
         self.close(kind);
         self.update_shown(); // also when the panel was already closed, since the dock may have to go
@@ -1354,10 +1367,14 @@ impl Glimt {
 
     /// Asks before something that matters. Without a question there is only an OK button.
     fn ask(&mut self, title: String, text: String, yes: &'static str, question: Option<Question>) -> After {
+        self.ask_over(title, text, yes, question, false)
+    }
+
+    fn ask_over(&mut self, title: String, text: String, yes: &'static str, question: Option<Question>, over_search: bool) -> After {
         self.app.ask = Some(Ask { title, text, yes, other: "" });
         (self.question, self.pinning) = (question, None);
         self.stale(Kind::Ask);
-        self.open(Kind::Ask)
+        self.open_panel(Kind::Ask, over_search)
     }
 
     fn answer(&mut self, yes: bool) -> After {
@@ -1390,11 +1407,14 @@ impl Glimt {
                 self.change_lock_picture(&scene.to_string());
             }
             Some(Question::RemoveGlimt) => return After::Quit(true),
-            Some(Question::Pin(launch)) => self.pin(&launch, true),
+            Some(Question::Pin(launch)) => {
+                self.pin(&launch, true);
+                return self.resume_search();
+            }
             None => {}
         }
         // Back to the panel that the question came from.
-        let behind = [Kind::Clean, Kind::Settings].into_iter().find(|k| self.surface(*k).visible);
+        let behind = [Kind::Search, Kind::Clean, Kind::Settings].into_iter().find(|k| self.surface(*k).visible);
         behind.map_or(After::Nothing, |kind| After::Focus(self.surface(kind).window))
     }
 
@@ -1444,7 +1464,7 @@ impl Glimt {
             let at = self.surface(Kind::Search).at;
             self.menu_at = (at.0 + x, at.1 + y);
             self.stale(Kind::Menu);
-            return self.open(Kind::Menu);
+            return self.open_panel(Kind::Menu, true);
         }
         let Some(kind) = self.kind_of(window).filter(|k| !k.is_panel()) else { return After::Nothing };
         let mut menu = vec![];
@@ -2131,11 +2151,20 @@ impl Glimt {
         self.windows_changed();
     }
 
+    fn resume_search(&mut self) -> After {
+        if self.app.searching {
+            self.programs_done();
+            After::Focus(self.surface(Kind::Search).window)
+        } else {
+            After::Nothing
+        }
+    }
+
     /// A program only stays in the dock if it passes a check first.
     fn check_and_pin(&mut self, launch: String) -> After {
         let name = sys::display_name(&launch);
         trust::start(self.surfaces[0].window, TRUST_DONE, self.trust.clone(), vec![launch.clone()]);
-        let after = self.ask(fill("Kontrollerar {}…", &name), t("Glimt tittar på signaturen och låter Microsoft Defender söka efter virus innan programmet får ligga i dockan.").into(), "", None);
+        let after = self.ask_over(fill("Kontrollerar {}…", &name), t("Glimt tittar på signaturen och låter Microsoft Defender söka efter virus innan programmet får ligga i dockan.").into(), "", None, self.app.searching);
         self.pinning = Some(launch);
         after
     }
@@ -2151,10 +2180,10 @@ impl Glimt {
                     Trusted => {
                         self.close(Kind::Ask);
                         self.pin(&launch, true);
-                        After::Nothing
+                        self.resume_search()
                     }
-                    Unknown(why) => self.ask(fill("Fästa {}?", &name), format!("{} {}", t(why), t("Fäst bara program som du själv har valt och litar på.")), t("Fäst ändå"), Some(Question::Pin(launch))),
-                    Dangerous(why) => self.ask(fill("{} fästes inte", &name), t(why).into(), "", None),
+                    Unknown(why) => self.ask_over(fill("Fästa {}?", &name), format!("{} {}", t(why), t("Fäst bara program som du själv har valt och litar på.")), t("Fäst ändå"), Some(Question::Pin(launch)), self.app.searching),
+                    Dangerous(why) => self.ask_over(fill("{} fästes inte", &name), t(why).into(), "", None, self.app.searching),
                 };
             } else if let Dangerous(why) = verdict && self.app.items.iter().any(|i| i.pinned && i.launch == launch) {
                 self.blocked.insert(launch);
@@ -3742,7 +3771,10 @@ impl Glimt {
             }
             Action::CloseProgram => shell::quit(self.app.items.iter().filter(|i| i.launch == self.menu_program).flat_map(|i| i.windows.iter().copied()).collect()),
             Action::Pin(true) => return self.check_and_pin(self.menu_program.clone()),
-            Action::Pin(false) => self.pin(&self.menu_program.clone(), false),
+            Action::Pin(false) => {
+                self.pin(&self.menu_program.clone(), false);
+                return self.resume_search();
+            }
             Action::Wifi | Action::Bluetooth => {
                 if let Some(outside) = &mut self.app.outside {
                     let radio = if action == Action::Wifi { &mut outside.wifi } else { &mut outside.bluetooth };
@@ -4002,6 +4034,13 @@ impl Glimt {
 
     fn focus_lost(&mut self, window: HWND, to: HWND) -> After {
         if let Some(kind) = self.kind_of(window).filter(|k| k.is_popup()) {
+            let next = self.kind_of(to);
+            if kind == Kind::Search && matches!(next, Some(Kind::Menu | Kind::Ask)) {
+                return After::Nothing;
+            }
+            if self.surface(kind).visible && matches!(kind, Kind::Menu | Kind::Ask) && next.is_none() {
+                self.close(Kind::Search);
+            }
             // Windows may still be busy with a window that was just minimised, and takes the keyboard back. Nobody has clicked beside the panel then.
             let clicked = || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|button| unsafe { GetAsyncKeyState(button.0 as i32) } < 0);
             if self.surface(kind).visible && self.kind_of(to).is_none() && self.popup_since.elapsed() < Duration::from_millis(300) && !clicked() {
@@ -4564,6 +4603,20 @@ mod tests {
         g.windows_changed();
         assert!(!g.full_screen, "game mode is stuck after the game");
         g.place_everything();
+        // A right click and Escape leave both the search and its text in place.
+        g.app.search.query = "explorer".into();
+        g.app.search.results.push(view::Found { name: "Explorer".into(), target: r"C:\Windows\explorer.exe".into(), icon: None, symbol: "" });
+        g.open(Kind::Search);
+        let search = g.surface(Kind::Search).window;
+        let row = g.place_of(Kind::Search, Action::Result(0)).unwrap();
+        let at = g.surface(Kind::Search).at;
+        g.open_menu(search, (row.left - at.0 + 5, row.top - at.1 + 5));
+        let menu = g.surface(Kind::Menu).window;
+        g.focus_lost(search, menu);
+        assert!(g.app.searching && g.surface(Kind::Menu).visible);
+        assert!(matches!(g.dismiss(Kind::Menu), After::Focus(window) if window == search));
+        assert!(g.app.searching && g.app.search.query == "explorer");
+        g.close(Kind::Search);
         // An app pulled onto the next one takes its place, also after a restart. Let go at once, it is a click.
         let pins = [r"C:\Windows\explorer.exe", r"C:\Windows\regedit.exe", r"C:\Windows\notepad.exe"].map(String::from);
         g.app.state.pins = Some(pins.to_vec());
@@ -4717,7 +4770,7 @@ mod tests {
             // What must be true whatever has been pressed.
             latest.drain(..latest.len().saturating_sub(30));
             let popups: Vec<Kind> = g.surfaces.iter().filter(|s| s.visible && s.kind.is_popup()).map(|s| s.kind).collect();
-            assert!(popups.len() <= 1, "open together: {popups:?} {latest:#?}");
+            assert!(popups.len() <= 1 || matches!(popups.as_slice(), [Kind::Search, Kind::Menu | Kind::Ask]), "open together: {popups:?} {latest:#?}");
             for s in &g.surfaces {
                 let (wide, high) = g.app.size(s.kind);
                 assert!(wide > 0.0 && high > 0.0 && wide < 6000.0 && high < 4000.0, "{:?} {wide}x{high} {latest:#?}", s.kind);
