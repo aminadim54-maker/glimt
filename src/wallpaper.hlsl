@@ -864,7 +864,7 @@ float3 chrome(float2 p, float wide) {
     float3 back = lerp(float3(0.030, 0.016, 0.085), float3(0.12, 0.045, 0.24), smoothstep(1.3, -0.2, length(q - float2(-0.5, 0.4))));
     back += float3(0.04, 0.16, 0.34) * smoothstep(1.5, 0.0, length(q - float2(1.1, -0.6)));
     back += float3(0.34, 0.06, 0.22) * smoothstep(1.2, 0.0, length(q - float2(-1.3, -0.8))) * 0.7;
-    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.75));
+    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.24));
     float far = 2.2, near = 9;
     float3 at = from;
     for (int i = 0; i < 64; i++) {
@@ -878,11 +878,16 @@ float3 chrome(float2 p, float wide) {
     const float2 e = float2(0.004, 0);
     float3 normal = normalize(float3(metal(at + e.xyy) - metal(at - e.xyy), metal(at + e.yxy) - metal(at - e.yxy), metal(at + e.yyx) - metal(at - e.yyx)));
     float facing = saturate(-dot(normal, way)), rim = pow(1 - facing, 3);
-    float3 color = studio(reflect(way, normal));
+    float3 reflection = reflect(way, normal);
+    float3 color = studio(reflection);
+    // A dark horizon below the softbox gives the metal a crisp reflection.
+    float horizon = reflection.y + 0.18 * reflection.x;
+    color *= 0.48 + 0.52 * smoothstep(-0.14, 0.02, horizon);
+    color += float3(0.62, 0.76, 0.94) * smoothstep(0.12, 0.0, abs(horizon - 0.06));
     float film = facing * 1.25 + at.y * 0.16 + at.x * 0.07 + time * 0.012;
     float3 rainbow = 0.55 + 0.45 * cos(2 * PI * (film + float3(0.0, 0.33, 0.67)));
-    color *= lerp(1.0, rainbow * 1.55, 0.58);
-    color += rainbow * rim * 0.85 + float3(0.07, 0.06, 0.12) * rainbow;
+    color *= lerp(1.0, rainbow * 1.45, 0.38);
+    color += lerp(rainbow, 1.0, 0.45) * rim * 0.65 + float3(0.07, 0.06, 0.12) * rainbow;
     float inner = saturate(metal(at + normal * 0.35) / 0.35);
     return color * (0.40 + 0.60 * inner) + max(ring(p), 0) * 0.25;
 }
@@ -2860,23 +2865,29 @@ float3 peaks(float2 p, float wide) {
     const float tops[27] = { 0.40, 0.46, 2.9,  0.60, 0.20, 5.0,  0.10, 0.16, 4.2,   0.90, 0.30, 4.2,  0.70, 0.12, 7.0,  0.14, 0.13, 5.0,   0.08, 0.22, 4.6,  0.36, 0.08, 8.0,  0.99, 0.12, 5.5 };
     for (int i = 0; i < 3; i++) {
         float k = i / 2.0, f = 1.15 + 0.75 * i, seed = i * 11.3 + 2.4, top = 0.30 - 0.085 * i;
+        float summit = x;
         for (int j = 0; j < 3; j++) {
             float away_ = abs(x - tops[(i * 3 + j) * 3] + 0.020 * (noise(float2(p.y * 14, i + j)) - 0.5)) * tops[(i * 3 + j) * 3 + 2];
-            top = max(top, 0.30 - 0.085 * i + tops[(i * 3 + j) * 3 + 1] * exp(-away_ * (0.85 + 0.35 * away_)));
+            float height = 0.30 - 0.085 * i + tops[(i * 3 + j) * 3 + 1] * exp(-away_ * (0.85 + 0.35 * away_));
+            if (height > top) summit = tops[(i * 3 + j) * 3];
+            top = max(top, height);
         }
         top += 0.10 * (ridged(float2(p.x * f * 2.2 + seed, i * 2.0)) - 0.62);
         float d = top - p.y;
         // Ridges run down from the tops, and catch the light of the moon on one side.
-        float2 q = float2(p.x * f * 2.3 + seed + 0.5 * d * sin(p.x * 7 + i), (p.y + d * 0.35) * f * 2.2);
+        float2 q = float2(p.x * f * 2.3 + seed - 1.6 * d * clamp((x - summit) * 8, -1, 1), (p.y + d * 0.35) * f * 2.2);
         const float e = 0.030;
         float here = crag(q), light_ = saturate(0.46 + (here - crag(q + float2(e, e * 0.6))) * 8.5);
         light_ = lerp(light_, saturate(0.5 + (clouds(q * 5, 3) - clouds(q * 5 + float2(0.14, 0.08), 3)) * 4), 0.25);
-        float3 snow = lerp(hex(0x34498c), hex(0xf4f7ff), smoothstep(0.10, 0.92, light_));
+        float ridge = x - summit + d * (0.18 + 0.44 * (here - 0.5));
+        float moonlit = smoothstep(-0.012, 0.012, ridge);
+        light_ = saturate(light_ * 0.76 + 0.46 * moonlit - 0.12 - 0.18 * k);
+        float3 snow = lerp(hex(0x26396e), hex(0xf4f7ff), smoothstep(0.10, 0.92, light_));
         snow = lerp(snow, snow * float3(1.35, 0.98, 1.02), 0.55 * exp(-max(d, 0) * 7)); // the last light on the tops
         float3 stone = lerp(hex(0x141c3c), hex(0x5a688f), light_);
-        float bare = smoothstep(0.44, 0.78, here + 0.35 * (clouds(q * 4, 4) - 0.5) + 0.22 * d) * (0.40 + 0.35 * k);
+        float bare = smoothstep(0.30, 0.56, here + 0.56 * (clouds(q * 7, 4) - 0.5) + 0.48 * d + 0.20 * k) * (0.68 + 0.30 * k);
         float3 side = lerp(snow, stone, bare);
-        side = lerp(side, lerp(hex(0xa9b4e0), hex(0x2c3a70), k), 0.42 * (1 - k) + 0.06 + 0.30 * smoothstep(0.10, 0.45, d)); // air between
+        side = lerp(side, lerp(hex(0xa9b4e0), hex(0x2c3a70), k), 0.17 * (1 - k) + 0.04 + 0.36 * smoothstep(0.10, 0.45, d)); // air between
         color = lerp(color, side, crisp(d));
         // The sea of clouds in front of it: heaps with light on their backs, farther ones flatter.
         for (int l = 0; l < 3; l++) {
@@ -2885,8 +2896,8 @@ float3 peaks(float2 p, float wide) {
             float heap = clouds(c, 5), above_ = clouds(c + float2(0.05, 0.16), 5);
             float body = level + 0.15 * (heap - 0.5) + 0.030 * sin(p.x * 3 + z) - p.y;
             float here_ = smoothstep(-0.022, 0.030, body) * (0.86 - 0.05 * (2 - l));
-            float lit = saturate(0.42 + (heap - above_) * 3.6 - body * 1.5);
-            float3 cloud = lerp(hex(0x4c5fa6), hex(0xf6f2fb), smoothstep(0.05, 0.85, lit));
+            float lit = saturate(0.53 + (heap - above_) * 1.65 - body * 1.5 - 0.045 * z);
+            float3 cloud = lerp(hex(0x263561), hex(0xe1e5ff), smoothstep(0.05, 0.85, lit));
             cloud = lerp(cloud, hex(0xf6b9c6), 0.42 * smoothstep(0.22, 0.42, p.y) * smoothstep(0.2, 0.8, lit)); // pink from the sky
             color = lerp(color, cloud, here_ * (1 - 0.75 * clear));
         }
@@ -4111,8 +4122,8 @@ float sharkPlate(float d, float z, float thick) {
 /// Where the shark's body is in its own frame: the nose along +x, the back along +y.
 void sharkFrame(float3 l, out float along, out float high, out float middle, out float z) {
     along = saturate((0.55 - l.x) / 1.5);
-    high = 1.3 * sharkHeight(along);
-    middle = -0.04 * sin(PI * along);
+    high = 1.34 * sharkHeight(along) * (0.72 + 0.28 * smoothstep(0, 0.13, along));
+    middle = 0.045 * smoothstep(0.18, 0, along) - 0.04 * sin(PI * along);
     z = l.z - sharkSway(l.x);
 }
 
@@ -4122,22 +4133,31 @@ float sharkMap(float3 l, out float eye) {
     sharkFrame(l, along, high, middle, z);
     float2 yz = float2(l.y - middle, z);
     float2 r = max(float2(high * (yz.x > 0 ? 0.92 : 1.08), high * 0.85), 0.01);
-    float d = l.x > 0.55 ? length(float3(l.x - 0.55, yz)) : (length(yz / r) - 1) * min(r.x, r.y);
+    float d = (length(yz / r) - 1) * min(r.x, r.y);
+    // A softened cone keeps the tip continuous even in front of the nose.
+    float nose = sqrt(dot(yz, yz) + 0.0016) - 0.04 + 0.83 * (l.x - 0.55);
+    d = lerp(nose * 0.74, d, smoothstep(0.055, 0.14, along));
     d = max(d, -0.97 - l.x);
 
     float2 back = l.xy - float2(-0.12, 0.13);
-    float fins = sharkPlate(sharkFin(back * float2(-1, 1), float2(0.17, 0.32)), z, 0.004 + 0.03 * saturate(1 - back.y / 0.3));
+    float fins = sharkPlate(sharkFin(back * float2(-1, 1), float2(0.23, 0.32)), z, 0.004 + 0.03 * saturate(1 - back.y / 0.3));
     float2 t = l.xy - float2(-0.92, 0.0);
-    fins = min(fins, sharkPlate(min(sharkFin(turned(t, -0.40) * float2(-1, 1), float2(0.15, 0.46)), sharkFin(turned(t, 0.40) * float2(-1, -1), float2(0.11, 0.28))), z, 0.004 + 0.02 * saturate(1 - length(t) / 0.4)));
-    for (int side = -1; side <= 1; side += 2) {
-        float3 f = l - float3(0.10, -0.10, side * 0.18);
-        float3 span = normalize(float3(-0.40, -0.50 + 0.12 * sin(time * 1.6), side * 0.75));
-        float3 chord = normalize(float3(1, 0, 0) - span * span.x);
-        float2 at = float2(dot(f, chord), dot(f, span));
-        fins = min(fins, sharkPlate(sharkFin(at * float2(-1, 1), float2(0.13, 0.36)), dot(f, cross(span, chord)), 0.004 + 0.02 * saturate(1 - at.y / 0.36)));
-    }
-    d = sharkMin(d, fins, 0.035);
-    eye = min(length(l - float3(0.36, 0.035, 0.15)), length(l - float3(0.36, 0.035, -0.15))) - 0.04;
+    float upper = max(-t.y, sharkFin(turned(t, -0.40) * float2(-1, 1), float2(0.18, 0.46)));
+    float lower = max(t.y, sharkFin(turned(t, 0.40) * float2(-1, -1), float2(0.13, 0.28)));
+    fins = min(fins, sharkPlate(sharkMin(upper, lower, 0.045), z, 0.004 + 0.02 * saturate(1 - length(t) / 0.4)));
+    // Fold the paired fins onto one side before measuring their span.
+    float3 f = float3(l.xy, abs(l.z)) - float3(0.102, -0.165, 0.127);
+    f.y -= 0.65 * f.z * (0.38 - f.z);
+    float3 span = normalize(float3(-0.06, -0.69 + 0.12 * sin(time * 1.6), 0.82));
+    float3 chord = normalize(float3(1, 0, 0) - span * span.x);
+    float2 at = float2(dot(f, chord), dot(f, span));
+    float blade = sharkFin(at * float2(-1, 1), float2(0.175, 0.51));
+    float thick = 0.004 + 0.036 * saturate(1 - at.y / 0.51);
+    fins = min(fins, sharkPlate(blade, dot(f, cross(span, chord)), thick * 0.46) - 0.48 * thick);
+    float2 pelvic = float2(-l.x - 0.52, -l.y - 0.16);
+    fins = min(fins, sharkPlate(sharkFin(pelvic, float2(0.105, 0.115)), abs(z) - 0.064, 0.014));
+    d = sharkMin(d, fins, 0.048);
+    eye = length(float3(l.xy, abs(l.z)) - float3(0.37, 0.047, 0.144)) - 0.04;
     return min(d, eye);
 }
 
@@ -4146,16 +4166,21 @@ float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
     float along, high, middle, z;
     sharkFrame(l, along, high, middle, z);
     float around = atan2(z, l.y - middle); // 0 on the back, ±PI under the belly
-    float up = cos(around), fromBelly = PI - abs(around);
-    bool fin = length(float2((l.y - middle) / (high * 1.08), z / (high * 0.85))) > 1.06;
+    float up = cos(around);
+    bool fin = length(float2((l.y - middle) / 1.08, z / 0.85)) > high + 0.012;
 
     // Dark above and white below, with a ragged line between them and specks along it.
-    float line_ = 0.05 - 0.5 * smoothstep(0.2, 0.9, along) + 0.20 * (noise(float2(along * 14, 2 + sign(z))) - 0.5);
-    float under = smoothstep(0.06, -0.06, up - line_);
-    float2 g = float2(along * 90, around * 12), id = floor(g);
-    float speck = smoothstep(0.32, 0.12, length(frac(g) - 0.5)) * step(0.5, hash(id)) * exp(-pow((up - line_ - 0.15) / 0.15, 2)) * (1 - under);
-    const float3 top = float3(0.15, 0.32, 0.50), belly = float3(0.84, 0.89, 0.92);
-    float3 albedo = lerp(top * (0.85 + 0.3 * noise(l.xy * 18 + l.z * 7)), belly, under) * (1 - 0.5 * speck);
+    float2 uv = float2(l.x - abs(z) * 0.6, l.y);
+    float grain = noise(uv * 125);
+    float line_ = -0.077 - 0.36 * smoothstep(0.1, 0.5, along)
+        + (noise(uv * 32) - 0.5) * 0.32 + (grain - 0.5) * 0.20;
+    float under = smoothstep(0.11, -0.11, up - line_);
+    float2 g = uv * 64, id = floor(g);
+    float speck = smoothstep(0.24, 0.08, length(frac(g) - 0.25 - 0.5 * float2(hash(id), hash(id + 5))))
+        * step(0.6, hash(id + 8)) * smoothstep(0.4, 0, abs(up - line_));
+    const float3 top = float3(0.055, 0.24, 0.45), belly = float3(0.84, 0.93, 0.99);
+    float3 albedo = lerp(top * (0.74 + 0.4 * noise(uv * 18) + grain * 0.16), belly, under) * (1 - 0.53 * speck);
+    float enamel = 0;
     if (fin) albedo = lerp(top * 0.95, float3(0.42, 0.60, 0.74), saturate(-n.y));
     if (isEye) albedo = float3(0.008, 0.010, 0.016);
     else if (!fin) {
@@ -4165,19 +4190,32 @@ float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
             albedo *= 1 - 0.5 * slit * smoothstep(0.75, 0.45, abs(up + 0.05));
         }
         // A smile round the lower front of the head, its corners further back, and two teeth.
-        float mx = 0.45 - 0.13 * (1 - cos(fromBelly * 1.3));
-        float lips = step(fromBelly, 1.15) * smoothstep(0.010, 0.004, abs(l.x - mx));
-        float tooth = step(0, mx - l.x) * step(mx - l.x, 0.032 * saturate(1 - abs(fromBelly - 0.78) / 0.09));
-        albedo = lerp(albedo, float3(0.16, 0.06, 0.09), lips);
-        albedo = lerp(albedo, float3(0.92, 0.93, 0.90), tooth * step(fromBelly, 1.15));
+        float smile = l.y + 0.079 - 1.32 * z * z;
+        float width = smoothstep(0.167, 0.15, abs(z)) * smoothstep(0.31, 0.35, l.x);
+        float lips = width * smoothstep(0.009, 0.003, abs(smile));
+        float tooth = abs(abs(z) - 0.053) - 0.015 - 0.49 * smile;
+        albedo *= 1 - 0.33 * width * smoothstep(0.028, 0, abs(smile));
+        albedo = lerp(albedo, float3(0.13, 0.035, 0.07), lips);
+        enamel = width * smoothstep(0.003, -0.002, tooth) * smoothstep(0.003, -0.002, smile);
+        albedo *= 1 - 0.46 * width * smoothstep(0.011, 0, tooth) * step(smile, 0);
     }
 
     float3 toLight = normalize(float3(-0.45, 0.85, -0.35)), toEye = float3(0, 0, -1);
     float diffuse = saturate(dot(n, toLight) * 0.55 + 0.45);
-    float3 color = albedo * (0.10 + 1.05 * diffuse * diffuse) * ao;
-    if (!isEye) color += caustic(float2(w.x * 30 + w.z * 10, w.z * 30 - w.y * 6)) * saturate(n.y * 0.7 + 0.45) * float3(0.35, 0.75, 0.90) * 0.55 * ao;
-    color += pow(saturate(dot(n, normalize(toLight + toEye))), isEye ? 140 : 50) * (isEye ? 1.4 : 0.30);
-    color += pow(1 - saturate(dot(n, toEye)), 3) * float3(0.12, 0.40, 0.60) * 0.6; // water light round the edge
+    float3 color = albedo * (float3(0.28, 0.39, 0.48) + 0.94 * diffuse * diffuse) * ao;
+    if (!isEye) {
+        color = lerp(color, float3(0.78, 0.88, 0.93) * (0.88 + 0.12 * n.y), enamel);
+        float2 water = float2(w.x + w.y * 0.62, w.z - w.y * 0.85) * 45;
+        water += 0.32 * sin(water.yx * 1.8 + time * 0.4);
+        float2 glints = abs(sin(water + 0.84 * sin(water.yx * 1.2 + time * 0.6)));
+        float c = 0.13 / (0.13 + 19 * glints.x * glints.x) + 0.10 / (0.13 + 15 * glints.y * glints.y);
+        color += c * (0.54 + 0.26 * c) * saturate(n.y * 0.65 + 0.56) * float3(0.55, 1.02, 1.15) * ao * (fin ? 0.72 : 1 - under);
+    } else {
+        color += float3(0.16, 0.09, 0.055) * smoothstep(-0.25, -0.8, n.y);
+        color += float3(0.08, 0.19, 0.27) * saturate(n.y);
+    }
+    color += pow(saturate(dot(n, normalize(toLight + toEye))), isEye ? 62 : 50) * (isEye ? 1.7 : 0.23);
+    color += pow(1 - saturate(dot(n, toEye)), 3) * float3(0.20, 0.56, 0.78) * (fin ? 0.8 : 0.56); // water light round the edge
     return lerp(color, float3(0.03, 0.17, 0.34), 0.06);
 }
 
@@ -4188,22 +4226,22 @@ float3 chubbyShark(float2 p, float wide) {
     float2 from = float2(-0.05 * wide, 1.30), away = p - from;
     float angle = atan2(away.x, -away.y);
     float rays = pow(saturate(noise(float2(angle * 14 + time * 0.05, time * 0.08)) * noise(float2(angle * 33 - time * 0.04, 3 + time * 0.06)) * 2.2), 1.5);
-    float fall = exp(-length(away) * 0.95);
+    float fall = 0.52 * exp(-length(away) * 1.95);
     color += rays * fall * float3(0.10, 0.55, 0.75);
     color += float3(0.02, 0.18, 0.28) * exp(-length(away) * 1.6); // the glow where it comes in
 
     // Specks that drift in the water.
     float2 g = p * 46 + float2(time * 0.10, time * 0.05), id = floor(g);
     float speck = smoothstep(0.08, 0.0, length(frac(g) - 0.5 - (float2(hash(id), hash(id + 3)) - 0.5) * 0.6)) * step(0.86, hash(id + 9));
-    color += speck * float3(0.20, 0.45, 0.60) * (0.3 + 0.7 * p.y);
+    color += speck * float3(0.08, 0.19, 0.27) * (0.3 + 0.7 * p.y);
 
     // It swims slowly to one side and back, and turns round at the ends.
     float swim = time * 0.045;
     float facing = clamp(cos(swim) * 3.2, -1, 1);
     float2 body = float2(wide * (0.5 + 0.28 * sin(swim)), 0.40 + 0.045 * sin(time * 0.31));
     // Seen a little from the front, like a real fish, and it lifts its nose toward the pointer.
-    float yaw = lerp(PI + 0.75, -0.75, facing * 0.5 + 0.5);
-    float pitch = -0.08 + clamp(alive * (pointer.y - body.y) * 0.6, -0.25, 0.25);
+    float yaw = -0.5 * PI + 0.56 * facing;
+    float pitch = -0.16 + clamp(alive * (pointer.y - body.y) * 0.6, -0.25, 0.25);
     float3 ax = float3(cos(yaw) * cos(pitch), sin(pitch), sin(yaw) * cos(pitch));
     float3 ay = float3(-cos(yaw) * sin(pitch), cos(pitch), -sin(yaw) * sin(pitch));
     float3x3 toShark = float3x3(ax, ay, cross(ax, ay));
@@ -4211,7 +4249,7 @@ float3 chubbyShark(float2 p, float wide) {
     float3 centre = float3(body, 0);
 
     // Bubbles rise from its mouth. A click makes it blow a lot more.
-    float2 mouth = (centre + big * (ax * 0.45 - ay * 0.12)).xy;
+    float2 mouth = (centre + big * (ax * 0.47 - ay * 0.089)).xy;
     float many = 7 + 14 * alive * exp(-since * 0.8);
     for (int b = 0; b < 21; b++) {
         if (b >= many) break;
