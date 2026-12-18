@@ -90,15 +90,21 @@ pub fn minimise(window: HWND) {
     _ = unsafe { ShowWindowAsync(window, SW_MINIMIZE) };
 }
 
-/// Lets a window grow out of its icon in the dock, or shrink back into it. Windows does not know where that icon is.
-pub fn fly(window: HWND, icon: RECT, out: bool) {
+/// The ways a window can fly between the dock and the screen, in the order of the setting.
+pub const FLIGHTS: usize = 4;
+const POUR: usize = 0;
+const GENIE: usize = 1;
+const ZOOM: usize = 2;
+
+/// Lets a window grow out of its icon in the dock, or shrink back into it, in the way `style` says. Windows does not know where that icon is.
+pub fn fly(window: HWND, icon: RECT, out: bool, style: usize, pace: usize) {
     let window = window.0 as isize;
     std::thread::spawn(move || {
         let window = HWND(window as _);
         let calm = |on: bool| _ = unsafe { DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(on) as *const _ as *const c_void, 4) };
         calm(true);
         let change = || if out { show_window(window) } else { minimise(window) };
-        if fly_picture(window, icon, out, change).is_err() {
+        if fly_picture(window, icon, out, style, pace, change).is_err() {
             change();
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -106,8 +112,59 @@ pub fn fly(window: HWND, icon: RECT, out: bool) {
     });
 }
 
+/// Where the pieces of a window are when it is `gone` of the way into its icon (0 on the screen, 1 in the icon).
+/// Each piece is (the part of the window, where it is shown, how clear it is).
+fn flight(style: usize, pieces: usize, large: RECT, icon: RECT, gone: f32) -> Vec<(RECT, RECT, f32)> {
+    let between = |a: i32, b: i32, part: f32| a as f32 + (b - a) as f32 * part;
+    let ease = |from: f32, to: f32, x: f32| { let x = ((x - from) / (to - from)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    let (w, h) = (large.right - large.left, large.bottom - large.top);
+    let whole = RECT { left: 0, top: 0, right: w, bottom: h };
+    let round = |l: f32, t: f32, r: f32, b: f32| RECT { left: l.round() as i32, top: t.round() as i32, right: r.round() as i32, bottom: b.round() as i32 };
+    match style {
+        GENIE => {
+            // It is sucked in through a narrowing neck: the side next to the icon goes first.
+            let down = (icon.top + icon.bottom - large.top - large.bottom).abs() * w >= (icon.left + icon.right - large.left - large.right).abs() * h;
+            // Along: toward the icon. Across: the other way.
+            let (span, ispan, cross, icross) = if down { ((large.top, large.bottom), (icon.top, icon.bottom), (large.left, large.right), (icon.left, icon.right)) } else { ((large.left, large.right), (icon.left, icon.right), (large.top, large.bottom), (icon.top, icon.bottom)) };
+            let ahead = ispan.0 + ispan.1 > span.0 + span.1;
+            let near = between(if ahead { span.1 } else { span.0 }, if ahead { ispan.1 } else { ispan.0 }, ease(0.0, 0.65, gone));
+            let far = between(if ahead { span.0 } else { span.1 }, if ahead { ispan.0 } else { ispan.1 }, ease(0.3, 1.0, gone));
+            let (first, last) = if ahead { (far, near) } else { (near, far) };
+            let long = if down { h } else { w };
+            (0..pieces).map(|k| {
+                let (f0, f1) = (k as f32 / pieces as f32, (k + 1) as f32 / pieces as f32);
+                let close = if ahead { (f0 + f1) / 2.0 } else { 1.0 - (f0 + f1) / 2.0 };
+                let squeeze = ease(0.0, 1.0, gone * 1.8 - (1.0 - close) * 0.8);
+                let (c0, c1) = (between(cross.0, icross.0, squeeze), between(cross.1, icross.1, squeeze));
+                let (m0, m1) = (first + (last - first) * f0, first + (last - first) * f1 + 1.0);
+                let (s0, s1) = ((long as f32 * f0) as i32, (long as f32 * f1).ceil() as i32);
+                let clear = 1.0 - ease(0.85, 1.0, gone);
+                if down { (RECT { top: s0, bottom: s1, ..whole }, round(c0, m0, c1, m1), clear) } else { (RECT { left: s0, right: s1, ..whole }, round(m0, c0, m1, c1), clear) }
+            }).collect()
+        }
+        ZOOM => {
+            // The whole window shrinks toward the middle of the icon and fades.
+            let scale = between(1, 0, gone).max((icon.right - icon.left) as f32 / w.max(1) as f32);
+            let centre = (between(large.left + large.right, icon.left + icon.right, gone) / 2.0, between(large.top + large.bottom, icon.top + icon.bottom, gone) / 2.0);
+            let (hw, hh) = (w as f32 * scale / 2.0, h as f32 * scale / 2.0);
+            vec![(whole, round(centre.0 - hw, centre.1 - hh, centre.0 + hw, centre.1 + hh), 1.0 - ease(0.5, 1.0, gone))]
+        }
+        POUR => {
+            // The sides go first, so it looks poured out of the icon.
+            let size = 1.0 - gone;
+            let sides = size.powf(1.5);
+            vec![(whole, round(between(icon.left, large.left, sides), between(icon.top, large.top, size), between(icon.right, large.right, sides), between(icon.bottom, large.bottom, size)), (size * 4.0).min(1.0))]
+        }
+        _ => {
+            // It stays where it is, a little smaller, and fades away.
+            let (dw, dh) = (w as f32 * 0.08 * gone, h as f32 * 0.08 * gone);
+            vec![(whole, round(large.left as f32 + dw, large.top as f32 + dh, large.right as f32 - dw, large.bottom as f32 - dh), 1.0 - gone)]
+        }
+    }
+}
+
 /// Moves a living picture of the window, and does `change` with the window itself where nobody sees it.
-fn fly_picture(window: HWND, icon: RECT, out: bool, change: impl Fn()) -> Result<()> {
+fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, change: impl Fn()) -> Result<()> {
     unsafe {
         let corner = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let mut large = RECT::default();
@@ -116,36 +173,48 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, change: impl Fn()) -> Result
             GetWindowPlacement(window, &mut place)?;
             let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             GetMonitorInfoW(MonitorFromRect(&place.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &mut screen).ok()?;
-            large = if place.flags.contains(WPF_RESTORETOMAXIMIZED) { screen.rcWork } else { place.rcNormalPosition };
+            // The normal place is counted from the corner of the work area, which a dock at the top or left moves.
+            let (dx, dy) = (screen.rcWork.left - screen.rcMonitor.left, screen.rcWork.top - screen.rcMonitor.top);
+            let normal = place.rcNormalPosition;
+            large = if place.flags.contains(WPF_RESTORETOMAXIMIZED) { screen.rcWork } else { RECT { left: normal.left + dx, top: normal.top + dy, right: normal.right + dx, bottom: normal.bottom + dy } };
         } else {
             GetWindowRect(window, &mut large)?;
         }
-        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
-        let stage = CreateWindowExW(style, w!("Static"), None, WS_POPUP, corner.0, corner.1, GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None)?;
+        let style_ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
+        let stage = CreateWindowExW(style_ex, w!("Static"), None, WS_POPUP, corner.0, corner.1, GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None)?;
         _ = SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA);
-        let Ok(picture) = DwmRegisterThumbnail(stage, window) else {
+        let pieces = if style == GENIE { 28 } else { 1 };
+        let pictures: Vec<isize> = (0..pieces).map_while(|_| DwmRegisterThumbnail(stage, window).ok()).collect();
+        if pictures.len() < pieces {
+            pictures.iter().for_each(|p| _ = DwmUnregisterThumbnail(*p));
             _ = DestroyWindow(stage);
             return Err(windows::Win32::Foundation::E_FAIL.into());
-        };
-        let show = |size: f32| {
-            // The sides go first, so it looks poured out of the icon.
-            let between = |small: i32, large: i32, part: f32| (small as f32 + (large - small) as f32 * part) as i32;
-            let sides = size.powf(1.5);
-            let place = RECT { left: between(icon.left, large.left, sides) - corner.0, top: between(icon.top, large.top, size) - corner.1, right: between(icon.right, large.right, sides) - corner.0, bottom: between(icon.bottom, large.bottom, size) - corner.1 };
-            let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, opacity: ((size * 4.0).min(1.0) * 255.0) as u8, fVisible: true.into(), ..Default::default() };
-            _ = DwmUpdateThumbnailProperties(picture, &look);
+        }
+        // The picture of the window may not be as large as the window; the parts are cut from it in its own size.
+        let source = DwmQueryThumbnailSourceSize(pictures[0]).ok().filter(|s| s.cx > 0 && s.cy > 0);
+        let show = |gone: f32| {
+            for (picture, (part, place, clear)) in pictures.iter().zip(flight(style, pieces, large, icon, gone)) {
+                let part = source.map_or(part, |s| {
+                    let (fx, fy) = (s.cx as f32 / (large.right - large.left).max(1) as f32, s.cy as f32 / (large.bottom - large.top).max(1) as f32);
+                    RECT { left: (part.left as f32 * fx) as i32, top: (part.top as f32 * fy) as i32, right: (part.right as f32 * fx) as i32, bottom: (part.bottom as f32 * fy) as i32 }
+                });
+                let place = RECT { left: place.left - corner.0, top: place.top - corner.1, right: place.right - corner.0, bottom: place.bottom - corner.1 };
+                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, fVisible: true.into(), ..Default::default() };
+                _ = DwmUpdateThumbnailProperties(*picture, &look);
+            }
             _ = DwmFlush(); // waits for the screen
         };
-        show(if out { 0.0 } else { 1.0 });
+        show(if out { 1.0 } else { 0.0 });
         _ = ShowWindow(stage, SW_SHOWNOACTIVATE);
         if !out {
             _ = DwmFlush();
             change();
         }
+        let long = [1.35, 1.0, 0.7][pace.min(2)] * if style == GENIE { 0.48 } else { 0.28 };
         let since = std::time::Instant::now();
         loop {
-            let t = (since.elapsed().as_secs_f32() / 0.28).min(1.0);
-            show(if out { 1.0 - (1.0 - t).powi(3) } else { (1.0 - t).powi(2) });
+            let t = (since.elapsed().as_secs_f32() / long).min(1.0);
+            show(if out { (1.0 - t).powi(3) } else if style == POUR { 1.0 - (1.0 - t).powi(2) } else { t * t * (3.0 - 2.0 * t) });
             if t == 1.0 {
                 break;
             }
@@ -154,10 +223,37 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, change: impl Fn()) -> Result
             change();
             (0..5).for_each(|_| _ = DwmFlush()); // the window is there when its picture goes
         }
-        _ = DwmUnregisterThumbnail(picture);
+        pictures.iter().for_each(|p| _ = DwmUnregisterThumbnail(*p));
         _ = DestroyWindow(stage);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use super::*;
+
+    #[test]
+    fn every_flight_starts_on_the_window_and_ends_in_the_icon() {
+        let (large, icon) = (RECT { left: 100, top: 100, right: 1100, bottom: 800 }, RECT { left: 500, top: 1000, right: 560, bottom: 1060 });
+        for style in 0..FLIGHTS {
+            let pieces = if style == GENIE { 28 } else { 1 };
+            let start = flight(style, pieces, large, icon, 0.0);
+            assert!(start.iter().all(|(_, p, c)| *c > 0.99 && p.left >= large.left - 1 && p.right <= large.right + 1 && p.top >= large.top - 1 && p.bottom <= large.bottom + 1), "{style} starts on the window");
+            let end = flight(style, pieces, large, icon, 1.0);
+            assert!(end.iter().all(|(_, _, c)| *c < 0.01), "{style} is gone at the end");
+            if style != 3 {
+                assert!(end.iter().all(|(_, p, _)| p.left >= icon.left - 2 && p.right <= icon.right + 2 && p.top >= icon.top - 2 && p.bottom <= icon.bottom + 2), "{style} ends in the icon: {:?}", end.iter().map(|e| e.1).collect::<Vec<_>>());
+            }
+        }
+        // The genie's pieces cover the whole window, top to bottom, and the side by the icon narrows first.
+        let half = flight(GENIE, 28, large, icon, 0.4);
+        assert!(half.windows(2).all(|p| p[0].1.bottom >= p[1].1.top));
+        assert!(half[27].1.right - half[27].1.left < half[0].1.right - half[0].1.left);
+        // A dock at the side.
+        let side = flight(GENIE, 28, large, RECT { left: 1800, top: 400, right: 1860, bottom: 460 }, 0.4);
+        assert!(side[27].1.bottom - side[27].1.top < side[0].1.bottom - side[0].1.top);
+    }
 }
 
 pub fn close(window: HWND) {

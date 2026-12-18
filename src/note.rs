@@ -125,6 +125,8 @@ struct Note {
     saved: Option<SystemTime>,
     /// Shown after the name.
     message: String,
+    /// The last save went wrong. Not read from `message`, which is in the user's language.
+    failed: bool,
     modified: bool,
     pointed: Option<Button>,
 }
@@ -226,7 +228,7 @@ pub fn open(path: &Path, home: bool, corner: Option<(i32, i32)>, size: Option<(i
         for (what, value) in [(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32), (DWMWA_USE_IMMERSIVE_DARK_MODE, 1), (DWMWA_BORDER_COLOR, number([0.30, 0.31, 0.36]).0)] {
             _ = DwmSetWindowAttribute(window, what, &value as *const _ as *const c_void, 4);
         }
-        NOTES.with(|notes| notes.borrow_mut().push(Note { window, edit, path: path.into(), format, home, saved: changed(path), message: String::new(), modified: false, pointed: None }));
+        NOTES.with(|notes| notes.borrow_mut().push(Note { window, edit, path: path.into(), format, home, saved: changed(path), message: String::new(), failed: false, modified: false, pointed: None }));
         SetWindowPos(window, None, x, y, width, height, SWP_NOZORDER | SWP_FRAMECHANGED)?;
         _ = ShowWindow(window, SW_SHOW);
         _ = SetForegroundWindow(window);
@@ -291,8 +293,8 @@ fn save(window: HWND, overwrite: bool) -> bool {
         unsafe { SendMessageW(edit, EM_SETMODIFY, Some(WPARAM(0)), Some(LPARAM(0))) };
     }
     note(window, |n| match &result {
-        Ok(()) => (n.saved, n.modified, n.message) = (changed(&path), false, t("Sparad").into()),
-        Err(error) => n.message = fill("Kunde inte spara: {}", &error),
+        Ok(()) => (n.saved, n.modified, n.message, n.failed) = (changed(&path), false, t("Sparad").into(), false),
+        Err(error) => (n.message, n.failed) = (fill("Kunde inte spara: {}", &error), true),
     });
     refresh(window);
     result.is_ok()
@@ -357,7 +359,7 @@ fn close(window: HWND) {
     let Some((edit, home, path)) = note(window, |n| (n.edit, n.home, n.path.clone())) else { return };
     if !is_modified(edit) || home && save(window, false) {
         _ = unsafe { DestroyWindow(window) };
-    } else if !home || note(window, |n| n.message.starts_with("Kunde inte")) == Some(true) {
+    } else if !home || note(window, |n| n.failed) == Some(true) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         crate::ask_about_note(window, fill("Spara ändringarna i {}?", &name), t("Annars försvinner det du har skrivit sedan du sparade senast."), t("Spara"), t("Spara inte"), Then::SaveAndClose);
     }

@@ -300,7 +300,7 @@ enum After {
     Show(HWND),
     Minimise(HWND),
     /// The same two with a movement out of the icon at this place, true for out.
-    Fly(HWND, RECT, bool),
+    Fly(HWND, RECT, bool, usize, usize),
     Power(Power),
     /// The file, and for the note on the desktop its lower right corner and its size.
     OpenNote(PathBuf, Option<((i32, i32), Option<(i32, i32)>)>),
@@ -464,7 +464,18 @@ fn main() -> Result<()> {
         if let Err(error) = std::fs::create_dir_all(&folder) {
             MessageBoxW(None, &HSTRING::from(format!("{}\n{error}", fill("Glimt kan inte spara i {}.", folder.display()))), w!("Glimt"), MB_ICONWARNING);
         }
-        let state = std::fs::read(folder.join("state.txt")).map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
+        // A virus scanner or a backup may hold the file for a moment at login. A fresh state is only for a file that is not there,
+        // because it is saved over the old one within a minute.
+        // shortcut: gives up after five seconds and starts fresh; keep a copy aside first if a longer lock is ever seen.
+        let read = || std::fs::read(folder.join("state.txt"));
+        let mut stored = read();
+        for _ in 0..20 {
+            if stored.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                stored = read();
+            }
+        }
+        let state = stored.map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
             let mut state = State::new();
             state.hidden.insert(Kind::Trail.name().into()); // off until it is asked for
             state
@@ -855,6 +866,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             After::Nothing
         }),
         WM_ENDSESSION => with(|g| {
+            g.stop_skipping_ads();
             g.save();
             After::Nothing
         }),
@@ -900,7 +912,7 @@ fn run(after: Option<After>) {
         Some(After::ShowParts) => show_parts(),
         Some(After::Focus(window)) => focus(window),
         Some(After::Show(window)) => shell::show_window(window),
-        Some(After::Fly(window, icon, out)) => shell::fly(window, icon, out),
+        Some(After::Fly(window, icon, out, style, pace)) => shell::fly(window, icon, out, style, pace),
         Some(After::Minimise(window)) => shell::minimise(window),
         Some(After::Power(power)) => settings::power(power, &with(|g| g.folder.clone()).unwrap_or_default()),
         Some(After::OpenNote(path, place)) => {
@@ -941,7 +953,13 @@ fn run(after: Option<After>) {
                 focus(window);
                 _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }; // asks what to do with the words
             }
-            None => unsafe { PostQuitMessage(remove as i32) },
+            None => {
+                _ = with(|g| {
+                    g.stop_skipping_ads();
+                    After::Nothing
+                });
+                unsafe { PostQuitMessage(remove as i32) }
+            }
         },
         Some(After::Nothing) | None => {}
     }
@@ -2946,8 +2964,9 @@ impl Glimt {
                 step(now.panels != wanted.panels, Setting::Panels(wanted.panels));
                 step(now.style_all != wanted.style_all, Setting::StyleAll);
                 step(now.pace != wanted.pace, Setting::Pace(wanted.pace));
-                step(now.opening != wanted.opening, Setting::Opening(wanted.opening));
-                step(now.tap != wanted.tap, Setting::Tap(wanted.tap));
+                step(now.opening != wanted.opening && State::has(worn, "opening"), Setting::Opening(wanted.opening));
+                step(now.flight != wanted.flight && State::has(worn, "flight"), Setting::Flight(wanted.flight));
+                step(now.tap != wanted.tap && State::has(worn, "tap"), Setting::Tap(wanted.tap));
                 step(now.still != wanted.still, Setting::Still);
             }
             // Choosing a wide dock can move it to the bottom. Restore the saved edge last.
@@ -3100,6 +3119,7 @@ impl Glimt {
             }
             Setting::Pace(pace) => state.pace = pace,
             Setting::Opening(opening) => state.opening = opening,
+            Setting::Flight(flight) => state.flight = flight,
             Setting::Tap(tap) => state.tap = tap,
             Setting::Watch => {
                 if self.app.watch_busy {
@@ -3269,7 +3289,12 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
-            Setting::SkipAds => state.skip_ads ^= true,
+            Setting::SkipAds => {
+                state.skip_ads ^= true;
+                if !self.app.state.skip_ads {
+                    self.stop_skipping_ads();
+                }
+            }
             Setting::Tiles => {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
@@ -3491,9 +3516,25 @@ impl Glimt {
                     _ = shell::set_sound(&sound);
                 }
             }
-            ads::Do::Restart => ads::restart(spotify().map(|s| s.program).unwrap_or_default()),
+            ads::Do::Restart => {
+                // Windows would remember the sound as off for the next Spotify, so it is on again before this one ends.
+                let sound = spotify();
+                if let Some(mut sound) = sound.clone() {
+                    sound.muted = false;
+                    _ = shell::set_sound(&sound);
+                }
+                ads::restart(sound.map(|s| s.program).unwrap_or_default());
+            }
             ads::Do::Play => _ = self.media.send(Some(media::Command::Toggle)),
             ads::Do::Nothing => {}
+        }
+    }
+
+    /// Gives Spotify its sound back if an ad had taken it, when ads are no longer skipped or Glimt ends.
+    fn stop_skipping_ads(&mut self) {
+        if self.ads.let_go() && let Some(mut sound) = shell::sounds().into_iter().find(|s| s.program.to_lowercase().ends_with(r"\spotify.exe")) {
+            sound.muted = false;
+            _ = shell::set_sound(&sound);
         }
     }
 
@@ -4093,9 +4134,10 @@ impl Glimt {
                     [.., last] if item.windows.contains(&front) => After::Show(last), // the next window of the same program
                     [first, ..] => After::Show(first),
                 };
+                let (style, pace) = (self.app.state.flight, self.app.state.pace);
                 return match (after, place) {
-                    (After::Minimise(window), Some(icon)) => After::Fly(window, icon, false),
-                    (After::Show(window), Some(icon)) if unsafe { IsIconic(window) }.as_bool() => After::Fly(window, icon, true),
+                    (After::Minimise(window), Some(icon)) => After::Fly(window, icon, false, style, pace),
+                    (After::Show(window), Some(icon)) if unsafe { IsIconic(window) }.as_bool() => After::Fly(window, icon, true, style, pace),
                     (after, _) => after,
                 };
             }

@@ -269,7 +269,11 @@ fn answer(message: u32, at: POINT) -> bool {
 
 fn do_later(jobs: Receiver<()>) {
     for () in jobs {
-        click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]);
+        // The pointer may already have left the desktop for a window, which must not get a click it never asked for.
+        let mut at = POINT::default();
+        if unsafe { GetCursorPos(&mut at) }.is_ok() && is_desktop(at) {
+            click(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]);
+        }
     }
 }
 

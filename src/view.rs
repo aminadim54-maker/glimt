@@ -244,6 +244,7 @@ pub enum Setting {
     Pace(usize),
     /// Only the icon, the icon and its name, or a tile, while a program starts.
     Opening(usize),
+    Flight(usize),
     Tap(usize),
     Wide(usize),
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
@@ -2870,6 +2871,8 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
                 let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
                 self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
+                let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
+                self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
             }
         }
         hits
@@ -2917,6 +2920,7 @@ impl App {
             Panels(_) => Some(Panels(s.panels)),
             Pace(_) => Some(Pace(s.pace)),
             Opening(_) => Some(Opening(s.opening)),
+            Flight(_) => Some(Flight(s.flight)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
             Change(_) => Some(Change(s.change)),
             Volume(_) => Some(Volume(s.volume)),
@@ -2956,7 +2960,7 @@ impl App {
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.deep, Deep), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0))]),
+            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0))]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work)]),

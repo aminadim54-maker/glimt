@@ -38,6 +38,11 @@ pub struct Skipper {
 }
 
 impl Skipper {
+    /// Whether Spotify was made quiet and still is. Forgets it, for when Glimt lets go of Spotify.
+    pub fn let_go(&mut self) -> bool {
+        std::mem::take(self).quiet
+    }
+
     pub fn next(&mut self, song: Option<&Song>, now: Instant) -> Do {
         if song.is_some_and(is_ad) {
             let since = *self.since.get_or_insert(now);
