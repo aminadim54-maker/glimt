@@ -589,6 +589,8 @@ pub struct App {
     pub grow: f32,
     /// Start is open, and what is typed goes there.
     pub searching: bool,
+    pub start_lift: Spring,
+    pub start_play: Spring,
     /// The panel beside the clock has the radio switches instead of the sound.
     pub quick: bool,
     pub tray: Vec<Small>,
@@ -908,6 +910,8 @@ impl App {
             player: false,
             grow: 0.0,
             searching: false,
+            start_lift: Spring::default(),
+            start_play: Spring::default(),
             quick: false,
             tray: vec![],
             caret: true,
@@ -1580,9 +1584,25 @@ impl App {
         };
 
         let start = button(&mut x, self.start_width(), Action::Search, Some("Start"));
-        look.logo(g, start);
+        let flag = || {
+            let paint = || look.logo(g, start);
+            if self.start_lift.at == 0.0 && self.start_play.at == 0.0 || start.right - start.left > 60.0 {
+                return paint();
+            }
+            let p = pose(self.state.play, self.state.play != 3 && (!own || !self.state.square), self.start_lift.at, self.start_play.at);
+            let rise = p.away + (p.high - ICON) * 0.5;
+            let offset = match edge {
+                0 => (p.along, -rise),
+                1 => (p.along, rise),
+                2 => (rise, p.along),
+                _ => (-rise, p.along),
+            };
+            let center = ((start.left + start.right) * 0.5, (start.top + start.bottom) * 0.5);
+            g.transformed(center, (p.wide / ICON, p.high / ICON), offset, p.turn, paint);
+        };
+        flag();
         if shelf {
-            g.reflection(start, floor, || look.logo(g, start));
+            g.reflection(start, floor, flag);
         }
         x += 4.0;
         if !self.state.no_field {
@@ -1656,10 +1676,11 @@ impl App {
                 Some(icon) => g.icon(icon, place),
                 None => g.symbol("\u{E7C3}", place, 18.0, ink(0.9)),
             };
+            let icon = || if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() };
             if shelf {
-                g.reflection(area, floor, paint);
+                g.reflection(area, floor, icon);
             }
-            if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
+            icon();
             if !item.windows.is_empty() && !own {
                 look.mark(g, if shelf { Rect { top: area.top + 2.0, bottom: area.bottom + 2.0, ..area } } else { area }, edge, active);
             } else if !item.windows.is_empty() {
@@ -4627,6 +4648,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shelf_and_hotbar_hover() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let mut app = App::new(State::new(), sys::now());
+        app.room = 1200.0;
+        app.state.hidden.insert(Kind::Island.name().into());
+        app.state.wide = 1;
+        app.state.look = look::named("Shelf").unwrap();
+        let (w, h) = app.size(Kind::Dock);
+        let render = |app: &App| {
+            let mut hits = vec![];
+            let pixels = g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Dock), |_, bytes| Ok(bytes.to_vec())).unwrap();
+            (pixels, hits)
+        };
+        let alpha = |bytes: &[u8], x: f32, y: f32| bytes[4 * (y as usize * w as usize + x as usize) + 3];
+        let (idle, hits) = render(&app);
+        let (start, field, clock) = (hits[0].0, hits[1].0, hits.last().unwrap().0);
+        let glass = alpha(&idle, field.right - 28.0, DOCK_TOP + 14.0);
+        assert!((5..100).contains(&glass), "search opacity {glass}");
+        assert!(alpha(&idle, clock.left + 6.0, DOCK_TOP + 10.0) <= 2);
+        app.start_lift = Spring::resting(1.0);
+        let (lifted, _) = render(&app);
+        let region = |bytes: &[u8], r: Rect| (0..h as usize).flat_map(|y| {
+            let row = y * w as usize;
+            bytes[4 * (row + r.left as usize)..4 * (row + r.right as usize)].iter().copied()
+        }).collect::<Vec<_>>();
+        assert!(region(&lifted, start) != region(&idle, start));
+        assert!(region(&lifted, field) == region(&idle, field));
+
+        app.state.look = look::named("Hotbar").unwrap();
+        let (idle, hits) = render(&app);
+        let quick = hits.iter().find(|h| h.1 == Action::Quick).unwrap().0;
+        app.pointer = Some((Kind::Dock, quick.left + 12.0, quick.top + 13.0));
+        let (hover, _) = render(&app);
+        let corner = |bytes: &[u8]| alpha(bytes, quick.left + 3.0, quick.top + 2.0);
+        assert!(corner(&hover) > corner(&idle));
+        app.state.no_hover = true;
+        assert_eq!(corner(&render(&app).0), corner(&idle));
     }
 
     /// The dock from edge to edge in every style, and the new settings in German and Spanish.

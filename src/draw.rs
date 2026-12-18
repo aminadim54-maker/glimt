@@ -518,10 +518,19 @@ impl Gfx {
 
     /// Turns what `paint` draws around a point.
     pub fn tilted(&self, degrees: f32, x: f32, y: f32, paint: impl FnOnce()) {
-        let turn = Matrix3x2::rotation_around(degrees, Vector2 { x, y }) * self.base();
-        unsafe { self.target.SetTransform(&turn) };
+        self.transformed((x, y), (1.0, 1.0), (0.0, 0.0), degrees, paint);
+    }
+
+    /// Compose with the current transform so the reflection follows the same motion.
+    pub fn transformed(&self, (x, y): (f32, f32), scale: (f32, f32), offset: (f32, f32), degrees: f32, paint: impl FnOnce()) {
+        let mut previous = Matrix3x2::identity();
+        unsafe { self.target.GetTransform(&mut previous) };
+        let next = Matrix3x2::translation(-x, -y) * Matrix3x2::scale(scale.0, scale.1)
+            * Matrix3x2::rotation_around(degrees, Vector2 { x: 0.0, y: 0.0 })
+            * Matrix3x2::translation(x + offset.0, y + offset.1) * previous;
+        unsafe { self.target.SetTransform(&next) };
         paint();
-        self.reset_transform();
+        unsafe { self.target.SetTransform(&previous) };
     }
 
 

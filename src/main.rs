@@ -261,6 +261,7 @@ struct Glimt {
     start_key: bool,
     /// The icon in the dock that the pointer came to last.
     over_item: Option<usize>,
+    over_start: bool,
     /// One of Glimt's own windows is in front, for example Start on top of a game.
     own_front: bool,
     themed: HashMap<isize, logic::Rgb>,
@@ -649,6 +650,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             called: false,
             start_key: false,
             over_item: None,
+            over_start: false,
             own_front: false,
             themed: HashMap::new(),
             wallpaper: None,
@@ -4221,13 +4223,21 @@ impl Glimt {
             (0.0..=self.app.look().depth()).contains(&inside)
         }).map(|p| if stands { p.2 } else { p.1 });
         let middles: Vec<(usize, f32)> = self.surface(Kind::Dock).hits.iter().filter_map(|h| if let Action::Item(i) = h.1 { Some((i, if stands { h.0.top + h.0.bottom } else { h.0.left + h.0.right } / 2.0)) } else { None }).collect();
-        let mut lifted = false;
+        // Start and the search field share an action, but only the first hit is an icon.
+        let play = self.app.state.play;
+        let start = self.surface(Kind::Dock).hits.first().map(|h| h.0);
+        let over_start = animated && start.is_some_and(|r| self.app.pointer.is_some_and(|(k, x, y)| k == Kind::Dock && contains(&r, x, y)));
+        if over_start && !self.over_start {
+            view::kick(play, &mut self.app.start_play);
+        }
+        self.over_start = over_start;
+        let mut lifted = go(&mut self.app.start_lift, over_start as u8 as f32, LIVELY)
+            | go(&mut self.app.start_play, 0.0, view::swing_feel(play));
         for (i, item) in self.app.items.iter_mut().enumerate() {
             let Some((_, middle)) = middles.iter().find(|m| m.0 == i) else { continue };
             lifted |= go(&mut item.lift, pointer.map_or(0.0, |x| logic::wave((x - middle) / view::STEP)), LIVELY);
         }
         let over = pointer.and_then(|x| middles.iter().find(|m| (x - m.1).abs() <= view::STEP / 2.0).map(|m| m.0));
-        let play = self.app.state.play;
         if let Some(item) = over.filter(|_| over != self.over_item).and_then(|i| self.app.items.get_mut(i)) && animated {
             view::kick(play, &mut item.play);
         }
