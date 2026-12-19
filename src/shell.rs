@@ -668,6 +668,24 @@ pub fn meter() -> Option<windows::Win32::Media::Audio::Endpoints::IAudioMeterInf
     sound_part().ok()
 }
 
+/// The program that a process belongs to. Apps that are made of web pages leave the sound to a process of Edge.
+pub fn program_behind(id: u32) -> Option<String> {
+    let path = sys::path_of_process(id)?;
+    if !path.to_lowercase().ends_with(r"\msedgewebview2.exe") {
+        return Some(path);
+    }
+    let all = processes(false);
+    let (mut id, mut name) = (id, "msedgewebview2.exe".to_string());
+    for _ in 0..8 {
+        id = all.iter().find(|p| p.0.0 == id)?.0.1;
+        name = all.iter().find(|p| p.0.0 == id)?.1.to_lowercase();
+        if name != "msedgewebview2.exe" {
+            break;
+        }
+    }
+    (name != "msedgewebview2.exe").then(|| sys::path_of_process(id)).flatten()
+}
+
 /// Id and parent, name and when it started, of every process.
 type Process = ((u32, u32), String, u64);
 

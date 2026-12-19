@@ -1,0 +1,261 @@
+//! Notices when the user is in a call, from which programs listen to a microphone right now. Nothing is recorded and no sound is ever read, only how loud it is.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::S_OK;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::core::{HSTRING, Interface, Result};
+
+use crate::{shell, sys};
+
+/// Programs that are made for calls. Others also listen, such as games and recorders, and are no calls.
+const PROGRAMS: [(&str, &str); 20] = [
+    ("discord", "Discord"), ("discordptb", "Discord"), ("discordcanary", "Discord"), ("vesktop", "Discord"), ("ms-teams", "Microsoft Teams"), ("teams", "Microsoft Teams"), ("zoom", "Zoom"),
+    ("whatsapp", "WhatsApp"), ("whatsapp.root", "WhatsApp"), ("signal", "Signal"), ("telegram", "Telegram"), ("slack", "Slack"), ("skype", "Skype"), ("viber", "Viber"), ("messenger", "Messenger"),
+    ("ciscocollabhost", "Webex"), ("phoneexperiencehost", "Phone Link"), ("ts3client_win64", "TeamSpeak"), ("teamspeak", "TeamSpeak"), ("mumble", "Mumble"),
+];
+const BROWSERS: [&str; 8] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen"];
+/// What the title of a browser says during a call.
+const PAGES: [(&str, &str); 8] = [("Meet", "Google Meet"), ("Microsoft Teams", "Microsoft Teams"), ("Discord", "Discord"), ("Zoom", "Zoom"), ("WhatsApp", "WhatsApp"), ("Messenger", "Messenger"), ("Slack", "Slack"), ("Webex", "Webex")];
+
+/// A browser also listens for a moment to a search that is spoken.
+const SURE: Duration = Duration::from_secs(4);
+/// A program can let go of the microphone for a moment, for example when the user changes headset.
+const LOST: Duration = Duration::from_secs(4);
+
+/// A program and the sound device that it uses right now.
+pub type Use = (String, String);
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Heard {
+    pub listens: Vec<Use>,
+    pub plays: Vec<Use>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Call {
+    pub program: String,
+    pub name: String,
+    pub since: Instant,
+    /// The microphone it uses.
+    pub device: String,
+}
+
+#[derive(Default)]
+pub struct Calls {
+    pub now: Option<Call>,
+    /// Listens, but not for long enough yet.
+    maybe: Option<(String, Instant)>,
+    /// When it stopped listening.
+    lost: Option<Instant>,
+}
+
+fn stem(program: &str) -> String {
+    Path::new(program).file_stem().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
+fn is_browser(program: &str) -> bool {
+    BROWSERS.contains(&stem(program).as_str())
+}
+
+/// What to call it, or None if it is nothing that people talk in.
+fn name_of(program: &str, titles: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
+    let own = stem(program);
+    if let Some((_, name)) = PROGRAMS.iter().find(|p| p.0 == own) {
+        return Some((*name).into());
+    }
+    is_browser(program).then(|| {
+        let titles = titles(program);
+        PAGES.iter().find(|page| titles.iter().any(|title| title.contains(page.0))).map_or_else(|| sys::display_name(program), |page| page.1.into())
+    })
+}
+
+impl Calls {
+    /// Nothing that could be a call either.
+    pub fn none(&self) -> bool {
+        self.now.is_none() && self.maybe.is_none()
+    }
+
+    /// Takes in who listens and plays. `titles` gives the titles of the windows of a program.
+    pub fn step(&mut self, heard: &Heard, now: Instant, titles: &dyn Fn(&str) -> Vec<String>) {
+        if let Some(call) = &mut self.now {
+            let uses = |all: &[Use]| all.iter().find(|u| u.0.eq_ignore_ascii_case(&call.program)).map(|u| u.1.clone());
+            let device = uses(&heard.listens);
+            // Some let go of the microphone while it is off in the program itself, but the others are still heard.
+            let goes_on = device.is_some() || !is_browser(&call.program) && uses(&heard.plays).is_some();
+            if let Some(device) = device {
+                call.device = device;
+            }
+            if goes_on {
+                self.lost = None;
+            } else if now - *self.lost.get_or_insert(now) >= LOST {
+                (self.now, self.lost, self.maybe) = (None, None, None);
+            }
+            return;
+        }
+        let Some((program, device, name)) = heard.listens.iter().find_map(|(program, device)| Some((program, device, name_of(program, titles)?))) else {
+            self.maybe = None;
+            return;
+        };
+        let since = match &self.maybe {
+            Some((before, since)) if before == program => *since,
+            _ => now,
+        };
+        self.maybe = Some((program.clone(), since));
+        if !is_browser(program) || now - since >= SURE {
+            self.now = Some(Call { program: program.clone(), name, since, device: device.clone() });
+        }
+    }
+}
+
+/// Whether a notification is somebody who calls right now.
+pub fn rings(title: &str, text: &str) -> bool {
+    const WORDS: [&str; 14] = ["inkommande samtal", "inkommande videosamtal", "inkommande röstsamtal", "ringer dig", "incoming call", "incoming voice call", "incoming video call", "incoming audio call", "is calling", "eingehender anruf", "eingehender videoanruf", "ruft dich an", "llamada entrante", "videollamada entrante"];
+    let all = format!("{title} {text}").to_lowercase();
+    WORDS.iter().any(|word| all.contains(word))
+}
+
+/// 4:07, or 1:04:07.
+pub fn length(since: Instant) -> String {
+    let all = since.elapsed().as_secs();
+    if all < 3600 { format!("{}:{:02}", all / 60, all % 60) } else { format!("{}:{:02}:{:02}", all / 3600, all / 60 % 60, all % 60) }
+}
+
+// ---------- what Windows knows ----------
+
+fn devices() -> Result<IMMDeviceEnumerator> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+}
+
+fn device(id: &str) -> Result<IMMDevice> {
+    unsafe { devices()?.GetDevice(&HSTRING::from(id)) }
+}
+
+/// Everything that uses a microphone or a speaker right now. Windows' own sounds do not count.
+fn in_use(flow: EDataFlow) -> Result<Vec<Use>> {
+    let mut found = vec![];
+    unsafe {
+        let all = devices()?.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+        for i in 0..all.GetCount()? {
+            // One that was just pulled out must not hide the others.
+            _ = || -> Result<()> {
+                let device = all.Item(i)?;
+                let letters = device.GetId()?;
+                let id = letters.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(letters.0 as _));
+                let sessions = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                for j in 0..sessions.GetCount()? {
+                    let Ok(session) = sessions.GetSession(j).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                    if session.GetState() == Ok(AudioSessionStateActive) && session.IsSystemSoundsSession() != S_OK && let Some(program) = session.GetProcessId().ok().and_then(shell::program_behind) {
+                        found.push((program, id.clone()));
+                    }
+                }
+                Ok(())
+            }();
+        }
+    }
+    Ok(found)
+}
+
+/// During a call it also matters who plays.
+pub static CALLING: AtomicBool = AtomicBool::new(false);
+
+fn look(calling: bool) -> Heard {
+    Heard { listens: in_use(eCapture).unwrap_or_default(), plays: if calling { in_use(eRender).unwrap_or_default() } else { vec![] } }
+}
+
+/// What was heard last, None until it has looked once.
+pub type Shared = Arc<Mutex<Option<Heard>>>;
+
+/// Looks every second on a thread of its own, because Windows can take long to answer about a headset that comes or goes.
+pub fn start(shared: Shared) {
+    std::thread::spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        loop {
+            let heard = look(CALLING.load(Relaxed));
+            *shared.lock().unwrap() = Some(heard);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
+pub fn meter(id: &str) -> Option<IAudioMeterInformation> {
+    unsafe { device(id).ok()?.Activate(CLSCTX_ALL, None).ok() }
+}
+
+pub fn is_muted(id: &str) -> Option<bool> {
+    unsafe { device(id).ok()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?.GetMute().ok().map(|m| m.as_bool()) }
+}
+
+pub fn mute(id: &str, muted: bool) -> Result<()> {
+    unsafe { device(id)?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?.SetMute(muted, std::ptr::null()) }
+}
+
+/// The microphone that Glimt has turned off, so that it is turned on again after the call also if Glimt is ended before that.
+pub fn note_file(folder: &Path) -> PathBuf {
+    folder.join("mikrofon.txt")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "only for looking at"]
+    fn who_uses_the_sound() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        for _ in 0..3 {
+            let at = Instant::now();
+            let heard = look(true);
+            let short = |all: &[Use]| all.iter().map(|u| stem(&u.0)).collect::<Vec<_>>();
+            println!("{:?}: listens {:?} plays {:?}", at.elapsed(), short(&heard.listens), short(&heard.plays));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn a_call_is_told_from_everything_else_that_listens() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let uses = |names: &[&str]| names.iter().map(|n| (format!(r"C:\x\{n}.exe"), "mic".to_string())).collect::<Vec<_>>();
+        let heard = |listens: &[&str], plays: &[&str]| Heard { listens: uses(listens), plays: uses(plays) };
+        let none = |_: &str| vec![];
+        let mut calls = Calls::default();
+        // Games and recorders are no calls, and neither is a program that only plays.
+        calls.step(&heard(&["cs2", "MedalEncoder"], &["Discord"]), at(0), &none);
+        assert!(calls.now.is_none());
+        calls.step(&heard(&["cs2", "Discord"], &["Discord"]), at(1), &none);
+        assert_eq!(calls.now.as_ref().map(|c| (c.name.as_str(), c.since)), Some(("Discord", at(1))));
+        // With the microphone off in Discord the others are still heard.
+        for second in 2..60 {
+            calls.step(&heard(&[], &["Discord"]), at(second), &none);
+        }
+        assert!(calls.now.is_some());
+        // A moment without anything is no end, but a longer one is.
+        calls.step(&heard(&[], &[]), at(60), &none);
+        calls.step(&heard(&["Discord"], &[]), at(63), &none);
+        calls.step(&heard(&[], &[]), at(64), &none);
+        calls.step(&heard(&[], &[]), at(67), &none);
+        assert_eq!(calls.now.as_ref().map(|c| c.since), Some(at(1)), "the same call all the time");
+        calls.step(&heard(&[], &[]), at(68), &none);
+        assert!(calls.now.is_none());
+        // A browser has to listen for a while, and its page gives the name. What it plays afterwards is something else.
+        let meet = |_: &str| vec!["Nyheter".into(), "Meet – abc-defg-hij".to_string()];
+        calls.step(&heard(&["chrome"], &[]), at(70), &meet);
+        calls.step(&heard(&[], &[]), at(72), &meet);
+        calls.step(&heard(&["chrome"], &[]), at(73), &meet);
+        calls.step(&heard(&["chrome"], &[]), at(76), &meet);
+        assert!(calls.now.is_none(), "a spoken search");
+        calls.step(&heard(&["chrome"], &[]), at(77), &meet);
+        assert_eq!(calls.now.as_ref().map(|c| (c.name.as_str(), c.since)), Some(("Google Meet", at(73))));
+        calls.step(&heard(&[], &["chrome"]), at(78), &meet);
+        calls.step(&heard(&[], &["chrome"]), at(82), &meet);
+        assert!(calls.now.is_none());
+        assert!(rings("Sara", "Inkommande samtal") && rings("Anna is calling", "") && !rings("Sara", "Missat samtal") && !rings("Sara", "Ska vi ringas?"));
+        assert_eq!((length(Instant::now() - Duration::from_secs(247)), length(Instant::now() - Duration::from_secs(3847))), ("4:07".into(), "1:04:07".into()));
+    }
+}
