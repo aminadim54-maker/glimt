@@ -68,6 +68,7 @@ const WAVE: usize = 7;
 const GLANCE: usize = 8;
 const GLIDE: usize = 9;
 const LATE: usize = 10;
+const FULL: usize = 11;
 const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
@@ -221,6 +222,8 @@ struct Glimt {
     mixer_high: i32,
     /// Reads the graphics card while that is shown.
     graphics: Option<sys::Graphics>,
+    /// It takes a quarter of a second to open, just as a game starts, so nothing waits for it.
+    opening_graphics: Option<std::thread::JoinHandle<Option<sys::Graphics>>>,
     /// Windows that share the screen, in order, and where they were before.
     tiled: Vec<isize>,
     before_tiles: HashMap<isize, RECT>,
@@ -628,6 +631,8 @@ fn main() -> Result<()> {
             DispatchMessageW(&message);
         }
         with(|g| {
+            // Gone at once. Giving Windows back what it had can take seconds, when other programs are slow to answer.
+            g.surfaces.iter().for_each(|s| _ = ShowWindow(s.window, SW_HIDE));
             g.save();
             g.untile();
             if g.warm > 0.0 {
@@ -649,6 +654,8 @@ fn main() -> Result<()> {
                 Err(error) => _ = MessageBoxW(None, &HSTRING::from(format!("{}\n\n{error}", t("Allt i Windows gick inte att ställa tillbaka, så Glimts mapp finns kvar. Starta Glimt och försök igen."))), &HSTRING::from(t("Ta bort Glimt")), MB_ICONWARNING),
             }
         }
+        // Everything is saved and given back. Windows can crash when it takes down the graphics after this, and the guard would start Glimt again.
+        _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
         Ok(())
     }
 }
@@ -750,6 +757,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             brightness: Default::default(),
             mixer_high: 0,
             graphics: None,
+            opening_graphics: None,
             tiled: vec![],
             before_tiles: HashMap::new(),
             fixed: HashSet::new(),
@@ -896,6 +904,13 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             g.second_now()
         }),
         WM_TIMER if wparam.0 == LATE => with(|g| g.second_now()),
+        WM_TIMER if wparam.0 == FULL => with(|g| {
+            g.look_for_full_screen();
+            if !g.full_screen {
+                _ = unsafe { KillTimer(Some(window), FULL) };
+            }
+            After::Nothing
+        }),
         WATCH_DONE => with(|g| {
             g.app.watch_busy = false;
             g.app.watch_on = watch::on();
@@ -1629,6 +1644,18 @@ impl Glimt {
             self.tuck();
             self.draw();
         }
+        if window == self.last_front {
+            self.look_for_full_screen();
+            // Once more when it has come to rest, because it can lose its frame after it has got its size.
+            _ = unsafe { SetTimer(Some(self.surfaces[0].window), FULL, 100, None) };
+        }
+    }
+
+    /// The window in use can fill the screen, or stop doing it, without another one coming in front.
+    fn look_for_full_screen(&mut self) {
+        if sys::fills_screen(self.last_front) != self.full_screen {
+            self.windows_changed();
+        }
     }
 
     /// Hears about every movement of the window in use, so that the dock reacts at once.
@@ -1749,7 +1776,7 @@ impl Glimt {
         let Some(shared) = self.tray.clone() else { return };
         // The pictures only matter while somebody looks.
         let open = self.surface(Kind::Tray).visible;
-        let size = (22.0 * self.scale).round() as u32;
+        let size = (view::TRAY_ICON * self.scale).round() as u32;
         let before = self.app.tray.len();
         self.app.tray = if self.replaces_taskbar() {
             let icons = shared.lock().unwrap();
@@ -2158,8 +2185,11 @@ impl Glimt {
                 self.stale(Kind::Island);
             }
         } else if self.graphics.is_none() {
-            self.graphics = sys::Graphics::new();
-            mark();
+            match self.opening_graphics.take() {
+                Some(opened) if opened.is_finished() => self.graphics = opened.join().ok().flatten(),
+                Some(soon) => self.opening_graphics = Some(soon),
+                None => self.opening_graphics = Some(std::thread::spawn(sys::Graphics::new)),
+            }
         }
 
         if let Some(end) = self.app.focus.end {
@@ -2518,8 +2548,11 @@ impl Glimt {
         }
         if !self.own_front {
             self.last_front = front;
-            // Games are left alone completely.
-            self.follow(if self.full_screen || !self.fills() { HWND::default() } else { front });
+            // Games are left alone completely. A look at their size now and then tells when they leave the full screen.
+            self.follow(if self.full_screen || !self.replaces_taskbar() { HWND::default() } else { front });
+            if self.full_screen && !cfg!(test) {
+                _ = unsafe { SetTimer(Some(self.surfaces[0].window), FULL, 100, None) };
+            }
             mark();
         }
         self.end_splash(front);
@@ -6542,6 +6575,22 @@ mod tests {
         _ = unsafe { DestroyWindow(ended) };
         g.windows_changed();
         assert!(!g.full_screen, "game mode is stuck after the game");
+        // A video in full screen: the same window all the time, so nothing new comes in front.
+        let bounds = |full: bool| unsafe {
+            let (wide, high) = if full { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) } else { (640, 360) };
+            _ = SetWindowPos(small, None, 0, 0, wide, high, SWP_NOACTIVATE | SWP_NOZORDER);
+            SetWindowLongW(small, GWL_STYLE, (if full { WS_POPUP } else { WS_OVERLAPPEDWINDOW }).0 as i32);
+        };
+        FRONT.set(small);
+        g.windows_changed();
+        bounds(true);
+        g.front_moved(small);
+        assert!(g.full_screen, "the dock stays over the video until the next second");
+        bounds(false);
+        g.look_for_full_screen();
+        assert!(!g.full_screen, "the dock is late to come back");
+        FRONT.set(HWND::default());
+        g.windows_changed();
         g.place_everything();
         // Reverse Start in flight. Its buttons must still work without a stretched snapshot.
         for _ in 0..4 {

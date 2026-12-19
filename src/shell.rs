@@ -46,12 +46,16 @@ fn is_app_window(window: HWND) -> bool {
     unsafe {
         let style = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
         let owned = GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
-        let mut cloaked = 0u32; // suspended Store apps and windows on other desktops
-        _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+        // Asked last, because the answer comes from another program and there are hundreds of hidden windows.
+        let here = || {
+            let mut cloaked = 0u32; // suspended Store apps and windows on other desktops
+            _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+            cloaked == 0
+        };
         IsWindowVisible(window).as_bool()
             && GetWindowTextLengthW(window) > 0
-            && cloaked == 0
             && (style.contains(WS_EX_APPWINDOW) || !owned && !style.contains(WS_EX_TOOLWINDOW) && !style.contains(WS_EX_NOACTIVATE))
+            && here()
     }
 }
 

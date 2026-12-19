@@ -1102,7 +1102,9 @@ pub fn swing_feel(play: usize) -> Feel {
 
 /// Columns of small icons, and room for each.
 const TRAY: usize = 5;
-const SMALL: f32 = 46.0;
+const SMALL: f32 = 40.0;
+/// The size that the programs make these icons for, as in the taskbar of Windows.
+pub const TRAY_ICON: f32 = 16.0;
 /// Room beside a standing dock for the name of what the pointer is at.
 pub const NAME: f32 = 220.0;
 const SETTING: f32 = 52.0;
@@ -2460,10 +2462,9 @@ impl App {
                 g.fill(rect(place.left + 3.0, place.top + 3.0, SMALL - 6.0, SMALL - 6.0), 10.0, white(0.12));
                 tip = small.tip.lines().next().filter(|t| !t.trim().is_empty()).unwrap_or(tip);
             }
-            let icon = rect(place.left + 12.0, place.top + 12.0, 22.0, 22.0);
             match &small.picture {
-                Some(picture) => g.picture(picture, icon, 0.0, 1.0),
-                None => g.symbol("\u{E7C3}", icon, 16.0, white(0.9)),
+                Some(picture) => g.small_icon(picture, place),
+                None => g.symbol("\u{E7C3}", place, 14.0, white(0.9)),
             }
             hits.push((place, Action::TrayIcon(i)));
         }
@@ -6305,7 +6306,7 @@ mod tests {
         let song = |source: &str| Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![], source: source.into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) };
         app.set_song(&g, Some(song("Chrome")));
         let before = (app.pointer, app.room);
-        app.tray = (0..12).map(|i| Small { key: (i, 0), tip: format!("Program {i}"), picture: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), 22).ok().and_then(|p| g.bitmap(&p).ok()) }).collect();
+        app.tray = (0..12).map(|i| Small { key: (i, 0), tip: format!("Program {i}"), picture: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), TRAY_ICON as i32).ok().and_then(|p| g.bitmap(&p).ok()) }).collect();
         app.pointer = Some((Kind::Tray, 100.0, 80.0));
         assert_eq!(draw(&app, &g, Kind::Tray, "glimt-bakgrundsprogram.png").len(), 12);
         (app.search.power, app.searching, app.pointer) = (true, true, None);

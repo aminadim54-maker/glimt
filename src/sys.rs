@@ -50,6 +50,9 @@ impl Cpu {
 /// How busy the graphics card is with 3D, the same number as in Task Manager. Windows only counts while this lives.
 pub struct Graphics(PDH_HQUERY, PDH_HCOUNTER);
 
+// SAFETY: Windows lets any thread use them, and only the one that has this does.
+unsafe impl Send for Graphics {}
+
 impl Graphics {
     pub fn new() -> Option<Self> {
         let (mut query, mut counter) = Default::default();
@@ -165,7 +168,22 @@ fn store_name(window: HWND) -> Option<String> {
 fn path_of(window: HWND) -> Option<String> {
     let mut id = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
-    if id == 0 || id == unsafe { GetCurrentProcessId() } { None } else { path_of_process(id) }
+    if id == 0 || id == unsafe { GetCurrentProcessId() } {
+        return None;
+    }
+    // Asked about every open window each second, and the same window never changes program.
+    static KNOWN: std::sync::Mutex<Vec<((isize, u32), String)>> = std::sync::Mutex::new(vec![]);
+    let key = (window.0 as isize, id);
+    let known = KNOWN.lock().unwrap().iter().find(|k| k.0 == key).map(|k| k.1.clone());
+    known.or_else(|| {
+        let path = path_of_process(id)?;
+        let mut known = KNOWN.lock().unwrap();
+        if known.len() > 200 {
+            known.drain(..100); // the oldest
+        }
+        known.push((key, path.clone()));
+        Some(path)
+    })
 }
 
 /// Start, search, the quick settings and the notices of Windows itself.

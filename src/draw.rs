@@ -312,8 +312,12 @@ impl Gfx {
         }
     }
 
-    pub fn picture_from_icon(&self, icon: HICON, size: u32) -> Result<Picture> {
+    /// No larger than `most`, and never larger than it was made, which would only blur it.
+    pub fn picture_from_icon(&self, icon: HICON, most: u32) -> Result<Picture> {
+        let (mut wide, mut high) = (0, 0);
         let source = unsafe { self.images.CreateBitmapFromHICON(icon)? };
+        unsafe { source.GetSize(&mut wide, &mut high)? };
+        let size = most.min(wide.max(high));
         self.cover(&source, size, size)
     }
 
@@ -690,6 +694,14 @@ impl Gfx {
         let scale = dpi / 96.0;
         let exact = ((r.right - r.left) * scale - wide).abs() < 0.6;
         self.picture(bitmap, if exact { rect((r.left * scale).round() / scale, (r.top * scale).round() / scale, wide / scale, wide / scale) } else { r }, 0.0, 1.0);
+    }
+
+    /// The same in the middle of a place, as large as it was made.
+    pub fn small_icon(&self, bitmap: &ID2D1Bitmap, r: Rect) {
+        let (mut dpi, mut unused) = (0.0, 0.0);
+        unsafe { self.target.GetDpi(&mut dpi, &mut unused) };
+        let wide = unsafe { bitmap.GetSize() }.width * 96.0 / dpi;
+        self.icon(bitmap, rect((r.left + r.right - wide) / 2.0, (r.top + r.bottom - wide) / 2.0, wide, wide));
     }
 
     pub fn ring(&self, x: f32, y: f32, radius: f32, part: f32) {
