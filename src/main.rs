@@ -4830,8 +4830,6 @@ impl Glimt {
             }
             Action::OtherPrograms => return After::Launch("ms-settings:appsfeatures".into()),
             // Over a game or a maximised window the other parts would take the keyboard from it.
-            Action::ShowParts if self.full_screen || self.free => return self.act(Action::Player),
-            Action::ShowParts => return After::ShowParts,
             Action::PeekAway => {
                 self.app.peek = None;
                 self.stale(Kind::Island);
@@ -4931,6 +4929,12 @@ impl Glimt {
     }
 
     fn keyboard_moved(&mut self) {
+        // `show_parts` laid the widgets over the windows for the keyboard. They belong to the desktop.
+        if self.app.keyboard.is_none() {
+            for surface in self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)) {
+                _ = unsafe { SetWindowPos(surface.window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            }
+        }
         self.all_stale();
         self.start_moving();
         self.draw();
@@ -5242,7 +5246,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }
     }
@@ -5551,6 +5555,18 @@ mod tests {
         g.full_screen = was_full;
         g.app.pointer = Some((Kind::Island, 10.0, 10.0));
         _ = g.glance_step();
+        // With the keyboard the widgets come over the windows, and they go back to the desktop when it is done.
+        let widget = g.surface(Kind::Clock).window;
+        let program = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("Monkey"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 500, 400, None, None, None, None).unwrap() };
+        let shown = std::mem::replace(&mut g.surface(Kind::Clock).shown, true);
+        let over = |window: HWND, other: HWND| std::iter::successors(unsafe { GetWindow(window, GW_HWNDNEXT) }.ok(), |w| unsafe { GetWindow(*w, GW_HWNDNEXT) }.ok()).any(|w| w == other);
+        _ = unsafe { SetWindowPos(widget, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        g.start_keyboard();
+        assert!(over(widget, program), "they can be reached");
+        _ = g.key(g.surfaces[0].window, VK_ESCAPE);
+        assert!(over(program, widget), "a widget stayed on top of a window");
+        g.surface(Kind::Clock).shown = shown;
+        _ = unsafe { DestroyWindow(program) };
         // A program leaves the dock and comes back: the window keeps its middle all the way, and stops where it would have been placed at once.
         let (was_full, place, wide) = (std::mem::replace(&mut g.full_screen, false), g.app.state.place, g.app.state.wide);
         let dock = g.surface(Kind::Dock);

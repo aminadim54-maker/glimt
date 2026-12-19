@@ -171,7 +171,6 @@ pub enum Action {
     RemoveTicked,
     OtherPrograms,
     Close(Kind),
-    ShowParts,
     Media(Command),
     /// Opens the player in the island, or closes it.
     Player,
@@ -3863,7 +3862,7 @@ impl App {
             }
             None => g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, ink(1.0)),
         }
-        hits.push((clock, Action::ShowParts));
+        hits.push((clock, Action::Player));
         if let Some(icon) = used.filter(|_| shown < 0.98) {
             g.picture(icon, rect(edge + 11.0, pill.top + 9.0, 20.0, 20.0), 0.0, 1.0 - shown);
         }
@@ -5948,7 +5947,7 @@ mod tests {
         app.shelf = vec![file(&path_of("bilder\\sakura.jpg")), file(&path_of("README.md")), file(&path_of("src"))];
         assert!(app.shelf.iter().all(|f| f.picture.is_some()));
         app.pill = app.closed_pill();
-        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-hylla-liten.png"), [Action::Shelf, Action::ShowParts]);
+        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-hylla-liten.png"), [Action::Shelf, Action::Player]);
         (app.open, app.shelf_open, app.grow) = (1.0, true, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-hylla.png");
         assert_eq!(hits, [Action::ShelfClear, Action::ShelfAll, Action::ShelfItem(0), Action::ShelfItem(1), Action::ShelfItem(2)]);
@@ -5958,7 +5957,7 @@ mod tests {
         assert!(draw(&app, &g, Kind::Island, "glimt-o-slapp.png").is_empty());
         (app.dropping, app.shelf, app.shelf_open, app.grow) = (false, vec![], false, 0.0);
         app.open = 1.0;
-        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-tyst.png"), [Action::ShowParts], "no buttons without anything to play");
+        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-tyst.png"), [Action::Player], "no buttons without anything to play");
         app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(82), card: false });
         draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
         let mut told = notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta och har bjudit in de andra också, så säg till om du hinner", "nu");
