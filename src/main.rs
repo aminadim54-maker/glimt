@@ -2348,6 +2348,8 @@ impl Glimt {
             }
             if self.app.items.len() != places {
                 self.stale(Kind::Settings); // it lists them
+            }
+            if self.follow_row() {
                 self.arrange();
             }
             if !self.full_screen {
@@ -3942,7 +3944,33 @@ impl Glimt {
         self.arrange_windows(false);
     }
 
+    /// The programs in the dock come and go with a movement when somebody can see it. True if any has.
+    fn follow_row(&mut self) -> bool {
+        let animated = self.animated() && !self.full_screen && self.surfaces.iter().any(|s| s.kind == Kind::Dock && s.shown && s.wanted);
+        let changed = self.app.follow_row(animated);
+        if self.app.row_moves() {
+            self.start_moving();
+        }
+        changed
+    }
+
+    /// The left end of a dock that is this wide.
+    fn dock_left(&self, wide: i32) -> i32 {
+        let area = sys::work_area();
+        let (left, end) = if self.replaces_taskbar() { (0, self.screen.0) } else { (area.left, area.right) };
+        let beyond = ((view::SIDE - 2.0) * self.zoom(Kind::Dock)) as i32;
+        match (self.app.state.edge(), self.app.state.along()) {
+            _ if self.app.wide() => (self.screen.0 - wide).div_euclid(2),
+            (2, _) => left,
+            (3, _) => end - wide,
+            (_, 0) => left - beyond,
+            (_, 1) => (area.left + area.right - wide) / 2,
+            _ => end - wide + beyond,
+        }
+    }
+
     fn arrange_windows(&mut self, search_only: bool) {
+        self.follow_row();
         let mut area = sys::work_area();
         let shadow = (view::SIDE * self.scale) as i32;
         let whole = area;
@@ -3959,15 +3987,7 @@ impl Glimt {
             _ => area.top,
         };
         let (left, end) = if replaces { (0, self.screen.0) } else { (area.left, area.right) };
-        let beyond = ((view::SIDE - 2.0) * zoom) as i32;
-        let dock_left = match (edge, along) {
-            _ if self.app.wide() => (self.screen.0 - dock_wide).div_euclid(2),
-            (2, _) => left,
-            (3, _) => end - dock_wide,
-            (_, 0) => left - beyond,
-            (_, 1) => middle(dock_wide),
-            _ => end - dock_wide + beyond,
-        };
+        let dock_left = self.dock_left(dock_wide);
         // Glimt's own parts stay clear of the dock.
         let above_dock = if stands { floor + shadow - (10.0 * self.scale) as i32 } else { dock_top + (view::DOCK_TOP * zoom + 10.0 * self.scale) as i32 };
         let deep = (self.app.look().depth() * zoom).ceil() as i32;
@@ -5081,6 +5101,18 @@ impl Glimt {
         for item in &mut self.app.items {
             lifted |= go(&mut item.play, 0.0, view::swing_feel(play));
         }
+        if self.app.row_moves() {
+            if animated { _ = self.app.move_row(time) } else { _ = self.app.follow_row(false) }
+            lifted = true;
+            if self.drag.is_some_and(|d| d.0 == Kind::Dock) {
+                // It is where the pointer holds it.
+            } else if self.app.row_moves() {
+                let left = self.dock_left(self.pixels(Kind::Dock).0);
+                self.surface(Kind::Dock).at.0 = left;
+            } else {
+                self.arrange(); // what stands beside it finds its place when it lies still
+            }
+        }
         let section = self.app.section() as f32;
         if let Some(spring) = &mut self.app.sidebar {
             if go(spring, section, QUICK) {
@@ -5519,6 +5551,31 @@ mod tests {
         g.full_screen = was_full;
         g.app.pointer = Some((Kind::Island, 10.0, 10.0));
         _ = g.glance_step();
+        // A program leaves the dock and comes back: the window keeps its middle all the way, and stops where it would have been placed at once.
+        let (was_full, place) = (std::mem::replace(&mut g.full_screen, false), std::mem::replace(&mut g.app.state.place, 0));
+        (g.app.pointer, g.app.state.wide) = (None, 0);
+        g.app.state.hidden.remove(Kind::Dock.name());
+        (g.surface(Kind::Dock).visible, g.surface(Kind::Dock).shown, g.surface(Kind::Dock).wanted) = (true, true, true);
+        for _ in 0..2 {
+            g.app.follow_row(false);
+            g.arrange();
+            let before = g.pixels(Kind::Dock).0;
+            _ = g.set(Setting::App(0));
+            assert_eq!(g.app.row_moves(), unfolds, "only with animations");
+            let middle = |g: &mut Glimt| 2 * g.surface(Kind::Dock).at.0 + g.pixels(Kind::Dock).0;
+            let (still, mut frames) = (middle(g), 0);
+            while g.app.row_moves() {
+                g.step(0.01);
+                g.draw();
+                frames += 1;
+                assert!((middle(g) - still).abs() <= 2 && frames < 300, "{frames}");
+            }
+            let (at, after) = (g.surface(Kind::Dock).at, g.pixels(Kind::Dock).0);
+            g.arrange();
+            assert!(g.surface(Kind::Dock).at == at && after != before && (frames > 10 || !unfolds));
+        }
+        (g.full_screen, g.app.state.place) = (was_full, place);
+        g.arrange();
         // The island becomes the window, and a new one comes out when that is done.
         if unfolds {
             let way = shell::UNFOLDS.iter().position(|style| *style == shell::BECOME).unwrap();

@@ -402,6 +402,18 @@ pub struct Item {
     pub play: Spring,
 }
 
+/// A program that has just left the dock, see `App::follow_row`.
+pub struct Ghost {
+    program: String,
+    icon: Option<ID2D1Bitmap>,
+    /// How many of the programs that are still there it stood after.
+    after: usize,
+    /// From 0 to 1 while it goes up in a puff.
+    t: f32,
+    /// How much of its place is left.
+    room: Spring,
+}
+
 /// One of the small icons that programs keep beside the clock.
 pub struct Small {
     pub key: (usize, u32),
@@ -671,6 +683,11 @@ pub struct App {
     /// It is open, so the dock does not write the name of the program in the same place.
     pub glancing: bool,
     pub tap: Option<Tap>,
+    /// The programs in the dock as they were last, with their icons. None before the first time.
+    stood: Option<Vec<(String, Option<ID2D1Bitmap>)>>,
+    /// Those that are on their way in, and how much of their place they have.
+    rooms: Vec<(String, Spring)>,
+    ghosts: Vec<Ghost>,
     /// The app in the dock that is being pulled to another place.
     pub carried: Option<usize>,
     pub tab: usize,
@@ -1070,6 +1087,9 @@ impl App {
             windows: vec![],
             glancing: false,
             tap: None,
+            stood: None,
+            rooms: vec![],
+            ghosts: vec![],
             carried: None,
             tab: page::HOME,
             sidebar: None,
@@ -1233,6 +1253,73 @@ impl App {
         }
         let others = self.fixed_width();
         (0..self.items.len()).filter(|&i| !self.state.away.contains(&self.items[i].program)).take(((self.room - others) / STEP).max(1.0) as usize).collect()
+    }
+
+    /// Notices which programs have come to the dock or left it since the last time, so that they grow or go up in a puff.
+    /// Returns true if any has.
+    pub fn follow_row(&mut self, animated: bool) -> bool {
+        let now: Vec<(String, Option<ID2D1Bitmap>)> = self.shown_items().into_iter().map(|i| (self.items[i].program.clone(), self.items[i].big.clone())).collect();
+        if !animated {
+            (self.rooms, self.ghosts) = (vec![], vec![]);
+        }
+        let Some(before) = self.stood.replace(now) else { return false };
+        let now = self.stood.as_ref().unwrap();
+        let has = |row: &[(String, Option<ID2D1Bitmap>)], program: &str| row.iter().any(|p| p.0 == program);
+        if before.iter().all(|p| has(now, &p.0)) && now.iter().all(|p| has(&before, &p.0)) {
+            return before.len() != now.len();
+        }
+        if !animated {
+            return true;
+        }
+        for (program, _) in now.iter().filter(|p| !has(&before, &p.0)) {
+            // One that comes back before it has gone takes the place it has left.
+            let ghost = self.ghosts.iter().position(|ghost| ghost.program == *program).map(|i| self.ghosts.remove(i));
+            self.rooms.push((program.clone(), ghost.map_or(Spring::default(), |ghost| ghost.room)));
+        }
+        let place = |program: &str| now.iter().position(|p| p.0 == program).map(|i| i + 1);
+        for ghost in &mut self.ghosts {
+            ghost.after = before[..ghost.after.min(before.len())].iter().rev().find_map(|p| place(&p.0)).unwrap_or(0);
+        }
+        let mut after = 0;
+        for (program, icon) in before {
+            if let Some(place) = place(&program) {
+                after = place;
+                continue;
+            }
+            let room = self.rooms.iter().position(|r| r.0 == program).map_or(Spring::resting(1.0), |i| self.rooms.remove(i).1);
+            self.ghosts.push(Ghost { program, icon, after, t: 0.0, room });
+        }
+        true
+    }
+
+    /// Lets the row in the dock close or open by `time` seconds. True while it moves.
+    pub fn move_row(&mut self, time: f32) -> bool {
+        if !self.row_moves() {
+            return false;
+        }
+        self.rooms.retain_mut(|(_, room)| room.step(1.0, crate::logic::SOFT, time));
+        self.ghosts.retain_mut(|ghost| {
+            ghost.t = (ghost.t + time / 0.45).min(1.0);
+            // The others wait until the puff is seen.
+            let closing = ghost.t > 0.3 && ghost.room.step(0.0, crate::logic::SOFT, time);
+            closing || ghost.t < 1.0
+        });
+        true
+    }
+
+    pub fn row_moves(&self) -> bool {
+        !self.rooms.is_empty() || !self.ghosts.is_empty()
+    }
+
+    /// How much of a place a program in the dock has: 1, or less on its way in.
+    fn room_of(&self, program: &str) -> f32 {
+        self.rooms.iter().find(|r| r.0 == program).map_or(1.0, |r| r.1.at.max(0.0))
+    }
+
+    /// The length of all the programs in the dock.
+    fn row_width(&self) -> f32 {
+        let here: f32 = self.shown_items().into_iter().map(|i| self.room_of(&self.items[i].program)).sum();
+        (here + self.ghosts.iter().map(|ghost| ghost.room.at.max(0.0)).sum::<f32>()) * STEP
     }
 
     pub fn find(&mut self, g: &Gfx, programs: &[Program]) {
@@ -1721,7 +1808,7 @@ impl App {
     }
 
     fn dock_width(&self) -> f32 {
-        self.fixed_width() + self.shown_items().len() as f32 * STEP
+        self.fixed_width() + self.row_width()
     }
 
     /// Everything at the far end of the dock.
@@ -1754,11 +1841,12 @@ impl App {
         };
         let ink = |alpha: f32| look.ink(alpha);
         // Where everything begins, along the dock: Start and search, the apps, and the symbols at the far end.
-        let (apps, system, gap) = (self.shown_items().len() as f32 * STEP, self.system_width(), self.gap());
+        let (apps, system, gap) = (self.row_width(), self.system_width(), self.gap());
         let end = if stands { height } else { width - SIDE } - 6.0 - system;
         let lead = self.start_width() + 4.0 + self.field();
         let first = if stands { 6.0 } else if self.state.wide == 2 && wide {
-            ((width - lead - gap - apps) / 2.0).min(end - lead - 2.0 * gap - apps).max(SIDE + 6.0).floor()
+            let middle = ((width - lead - gap - apps) / 2.0).min(end - lead - 2.0 * gap - apps).max(SIDE + 6.0);
+            if self.row_moves() { middle } else { middle.floor() }
         } else { SIDE + 6.0 };
         let apps_at = first + lead + gap;
         let system_at = if stands || wide { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
@@ -1840,11 +1928,12 @@ impl App {
             let (gap, out) = if slot { (0.0, 4.0) } else { (((wide - 36.0) / 2.0).clamp(1.0, 4.0), 0.0) };
             let tile = if stands { rect(area.left - out, area.top + gap, area.right - area.left + 2.0 * out, wide - 2.0 * gap) }
                 else { rect(area.left + gap, area.top - out, wide - 2.0 * gap, area.bottom - area.top + 2.0 * out) };
-            if !special && !own && (app || !look.only_apps && (start || compact && matches!(action, Action::Search))) {
+            // Too narrow for a tile while the program is on its way in.
+            if !special && !own && wide > 16.0 && (app || !look.only_apps && (start || compact && matches!(action, Action::Search))) {
                 let (open, front) = if let Action::Item(i) = action { (!self.items[i].windows.is_empty(), self.items[i].windows.contains(&self.front)) } else { (false, false) };
                 look.tile(g, tile, open, front);
             }
-            if self.pointed(Kind::Dock, &hit) && !self.state.no_hover && !matches!(action, Action::Search) {
+            if self.pointed(Kind::Dock, &hit) && !self.state.no_hover && wide > 16.0 && !matches!(action, Action::Search) {
                 match self.state.behind() {
                     1 | 2 if app => {
                         let d = 36.0f32.min(depth - 4.0);
@@ -1908,9 +1997,18 @@ impl App {
 
         // An icon that grows under the pointer is drawn last, so that the marks around its neighbours and itself do not cut through it.
         let mut lifted: Vec<Box<dyn Fn() + '_>> = vec![];
-        for i in self.shown_items() {
+        let row = self.shown_items();
+        let mut puffs = vec![];
+        let mut pass = |x: &mut f32, after: usize| for ghost in self.ghosts.iter().filter(|ghost| ghost.after.min(row.len()) == after) {
+            let wide = ghost.room.at.max(0.0) * STEP;
+            puffs.push((*x + wide / 2.0, ghost));
+            *x += wide;
+        };
+        for (n, &i) in row.iter().enumerate() {
+            pass(&mut x, n);
             let item = &self.items[i];
-            let area = button(&mut x, STEP, Action::Item(i), None);
+            let grown = self.room_of(&item.program);
+            let area = button(&mut x, STEP * grown, Action::Item(i), None);
             let active = item.windows.contains(&self.front);
             let middle = along(&area);
             // Grows away from the edge of the screen under the pointer. Above 1 it is hopping, because its program has just been started.
@@ -1922,7 +2020,7 @@ impl App {
             let size = if slim { 22.0 } else { ICON };
             let baseline = (depth - 2.0 * inset + size) / 2.0;
             let (wide, high, away) = (pose.wide * size / ICON, pose.high * size / ICON, pose.away * size / ICON);
-            let side = if still { (middle - size / 2.0).round() } else { middle - wide / 2.0 + pose.along };
+            let side = if still && !self.row_moves() { (middle - size / 2.0).round() } else { middle - wide / 2.0 + pose.along };
             let place = match edge {
                 0 => rect(side, area.top + baseline - high - away, wide, high),
                 1 => rect(side, area.bottom - baseline + away, wide, high),
@@ -1939,6 +2037,7 @@ impl App {
                 }
                 _ => (0.0, 0.0, 1.0),
             };
+            let squash = squash * grown.min(1.0);
             let place = if (rise, aside, squash) == (0.0, 0.0, 1.0) {
                 place
             } else {
@@ -1963,7 +2062,9 @@ impl App {
                 g.reflection(area, floor, icon);
             }
             if still { icon() } else { lifted.push(Box::new(icon)) }
-            if !item.windows.is_empty() && !own {
+            if grown < 0.5 {
+                // No room for a mark yet.
+            } else if !item.windows.is_empty() && !own {
                 look.mark(g, if shelf { Rect { top: area.top + 2.0, bottom: area.bottom + 2.0, ..area } } else { area }, edge, active);
             } else if !item.windows.is_empty() {
                 let wide = if active { 16.0 } else { 5.0 };
@@ -1977,6 +2078,24 @@ impl App {
             }
         }
         lifted.iter().for_each(|icon| icon());
+        pass(&mut x, row.len());
+        // What has left shrinks and becomes a small cloud that spreads and thins out.
+        for (middle, ghost) in puffs {
+            let (t, across) = (ghost.t, if stands { dock_left } else { dock_top } + depth / 2.0);
+            let (cx, cy) = if stands { (across, middle) } else { (middle, across) };
+            let size = if slim { 22.0 } else { ICON } * (1.0 + 0.6 * t - 5.5 * t * t).max(0.0);
+            if let Some(icon) = ghost.icon.as_ref().filter(|_| size > 1.0) {
+                g.picture(icon, rect(cx - size / 2.0, cy - size / 2.0, size, size), 0.0, (1.0 - 1.6 * t).clamp(0.0, 1.0));
+            }
+            let spread = 1.0 - (1.0 - t).powi(3);
+            let smoke = |alpha: f32| ink(alpha * (t * 4.0).min(1.0) * (1.0 - t));
+            g.glow(cx, cy, 10.0 + 10.0 * spread, smoke(0.6));
+            for i in 0..7 {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / 7.0 + 0.3).sin_cos();
+                let (away, r) = ((4.0 + 13.0 * spread) * [1.0, 0.75, 0.9][i % 3], 7.0 + 5.0 * spread * [0.6, 1.0][i % 2]);
+                g.glow(cx + cos * away, cy + sin * away, r, smoke(0.75));
+            }
+        }
         x = system_at;
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
             let pad = if slim { 3.0 } else { 5.0 };
@@ -4845,6 +4964,42 @@ mod tests {
         app.state.away.insert(gone.clone());
         assert!(app.dock_width() == wide - STEP && app.shown_items()[0] == 1);
         app.state.away.remove(&gone);
+        // One leaves in a puff, and the row closes without a jump. Another one comes back before it has gone.
+        let draw = |app: &App, file: &str| {
+            let ((w, h), mut hits) = (app.size(Kind::Dock), vec![]);
+            let paint = |g: &Gfx| {
+                g.fill(rect(0.0, 0.0, w, h), 0.0, tone([0.3, 0.4, 0.5], 1.0));
+                hits = app.paint(g, Kind::Dock);
+            };
+            g.canvas((2.0 * w) as i32, (2.0 * h) as i32, 2.0, paint, |_, pixels| save_png(&g.images, file, (2.0 * w) as u32, (2.0 * h) as u32, pixels)).unwrap();
+            hits
+        };
+        assert!(!app.follow_row(true) && !app.row_moves(), "nothing has come the first time");
+        app.state.away.insert(gone.clone());
+        assert!(app.follow_row(true) && !app.follow_row(true) && app.dock_width() == wide, "it keeps its place at first");
+        let mut last = wide;
+        for step in 0..200 {
+            if !app.move_row(0.016) {
+                break;
+            }
+            assert!(step < 100 && app.dock_width() <= last + 0.01 && last - app.dock_width() < 9.0, "smoothly: {last} to {}", app.dock_width());
+            last = app.dock_width();
+            if [4, 10, 16].contains(&step) {
+                let hits = draw(&app, &format!("glimt-docka-puff-{step}.png"));
+                assert!(hits.iter().all(|h| h.1 != Action::Item(0)), "nothing to click");
+            }
+        }
+        assert!(app.dock_width() == wide - STEP && !app.row_moves());
+        app.state.away.remove(&gone);
+        assert!(app.follow_row(true) && app.dock_width() == wide - STEP, "it starts without a place");
+        (0..5).for_each(|_| _ = app.move_row(0.016));
+        draw(&app, "glimt-docka-in.png");
+        let halfway = app.dock_width();
+        app.state.away.insert(gone.clone());
+        assert!(app.follow_row(true) && app.dock_width() == halfway && halfway > wide - STEP && app.rooms.is_empty());
+        app.state.away.remove(&gone);
+        assert!(app.follow_row(true) && app.dock_width() == halfway && app.ghosts.is_empty(), "back from where it was");
+        assert!(!app.follow_row(false) && app.dock_width() == wide && !app.row_moves(), "at once without animations");
         app.status = Status { volume: Some(60), online: true, battery: None };
         (app.cpu, app.ram, app.note) = (23.0, 64.0, "Ring tandläkaren\nKöp kaffe".into());
         let song = Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![1, 2, 3], source: "Chrome".into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) };
@@ -5506,6 +5661,20 @@ mod tests {
         }
         app.menu = vec![("\u{E711}", "Stäng Google Chrome".into(), Action::CloseProgram), ("\u{E718}", "Fäst i dockan".into(), Action::Pin(true)), ("\u{E713}", "Inställningar".into(), Action::Settings), ("\u{E7E8}", "Avsluta Glimt".into(), Action::Quit)];
         draw(&app, &g, Kind::Menu, "glimt-meny.png");
+        // In the middle of a puff and of another program on its way in, in other places and styles.
+        let (plain, gone) = ((app.state.place, app.state.wide, app.state.look), app.items[1].program.clone());
+        for (file, edge, wide, look) in [("sidan", 2, 0, 0), ("hoger", 3, 0, 1), ("bred", 0, 2, 0), ("stil3", 0, 0, 3), ("stil5", 0, 0, 5), ("hylla", 0, 0, LOOKS.iter().position(|look| look.shape == Shape::Shelf).unwrap())] {
+            (app.state.place, app.state.wide, app.state.look) = (crate::logic::place_at(edge, 1), wide, look);
+            app.follow_row(false);
+            app.state.away.insert(gone.clone());
+            app.follow_row(true);
+            (0..9).for_each(|_| _ = app.move_row(0.016));
+            assert!(app.row_moves());
+            draw(&app, &g, Kind::Dock, &format!("glimt-puff-{file}.png"));
+            app.state.away.remove(&gone);
+        }
+        (app.state.place, app.state.wide, app.state.look) = plain;
+        app.follow_row(false);
         // The ring of wallpapers: the slices go round clockwise from the top, and the middle picks nothing.
         assert_eq!((ring_slice(0.0, -200.0), ring_slice(173.0, -100.0), ring_slice(0.0, 200.0), ring_slice(-173.0, -100.0), ring_slice(20.0, 30.0)), (Some(0), Some(1), Some(3), Some(5), None));
         assert!((0..RING).all(|slice| ring_scenes(slice).len() > 3), "every slice has wallpapers to turn through");

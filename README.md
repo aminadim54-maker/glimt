@@ -42,6 +42,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Nine ways for icons to move,** chosen in a list with an icon that shows each one.
 - **Six ways for the dock to answer a click,** in Dock → Icons: a drop of glass, a neon glow, a bounce, a ripple, a light that follows the pointer, or the icon lifting while its neighbours step aside.
 - **Put an app in the dock** by right-clicking it in Start.
+- **Apps come and go softly:** one that leaves the dock shrinks and goes up in a small puff while the others slide together, and a new one grows in and pushes them apart.
 - **Start from A to Z:** all apps in order with a letter for each group, and the letters at the side take you straight to one. The settings and the power button are beside the search field.
 - **Start finds Windows' own settings:** type settings, Bluetooth or display and the right page in Windows opens. Type a sum such as 12*8 and click the answer to copy it.
 - **Half the screen each:** right-click an open app in the dock and choose the left or the right half. Glimt then asks which open app goes on the other half.
