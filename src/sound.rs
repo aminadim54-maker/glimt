@@ -443,7 +443,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(81 + pentatonic(k)), 0.45, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (250.0, 1500.0, 0.50))
         }
-        "Silke" | "Band" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" => {
+        "Silke" | "Band" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" | "Räfflat ljus" => {
             hits.iter().for_each(|&(at, k)| [50, 57, 62, 66].into_iter().enumerate().for_each(|(n, note)| m.pluck(at + 0.05 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.8, 0.3 + 0.13 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
@@ -1084,6 +1084,15 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.add(i as f32 * SECONDS as f32 / 32.0, 0.6, some(i, 155), move |t| (TAU * hertz(note) * t).sin().signum() * (t * 200.0).min(1.0) * (-t * 6.5).exp() * 0.016);
             }
             m.room(0.8, 0.5);
+        }
+        // A quiet room with glass in the windows: soft, cold chords and a light hum.
+        "Räfflat ljus" => {
+            m.noise(161, (120.0, 380.0), 1.2, 0.6, 0.10);
+            for (i, chord) in [[45, 57, 64, 71], [43, 55, 62, 69], [41, 57, 60, 67], [40, 55, 62, 67]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 15.0, hertz(note), 0.15 + 0.22 * k as f32, if k == 0 { 0.030 } else { 0.040 }));
+                (0..3).for_each(|k| m.bell(i as f32 * 10.0 + 2.5 + 2.8 * k as f32, hertz(chord[1 + k] + 12), 1.6, 0.3 + 0.2 * k as f32, 0.030));
+            }
+            m.room(0.92, 1.0);
         }
         // Birds, insects and dripping leaves in the morning mist.
         "Djungel" => {

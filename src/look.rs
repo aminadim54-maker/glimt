@@ -205,10 +205,10 @@ const fn sheet(name: &'static str, group: usize, top: Color, bottom: Color, radi
 }
 
 /// The kinds that the settings sort the styles in, four of each.
-pub const GROUPS: [&str; 6] = ["Glas", "Som Windows", "Enkelt", "Rutor", "Djup", "Djärvt"];
+pub const GROUPS: [&str; 7] = ["Glas", "Som Windows", "Enkelt", "Rutor", "Djup", "Djärvt", "Frutiger"];
 
 /// The first is Glimt's own glass, which is drawn in another way.
-pub const LOOKS: [Look; 24] = [
+pub const LOOKS: [Look; 28] = [
     BASE,
     Look { card: card(c(0x1d222c, 0.66), c(0xffffff, 0.36), 1.2, 26.0, WHITE), made: Made::Lens, edge: c(0xffffff, 0.62), tile_radius: 18.0, front: c(0xffffff, 0.24), mark: Mark::Dot, ..sheet("Liquid Glass", 0, c(0xffffff, 0.26), c(0xffffff, 0.10), 22.0) },
     Look { card: card(c(0x121726, 0.84), c(0xffffff, 0.16), 1.0, 20.0, WHITE), parts: Parts::Three, edge: c(0xffffff, 0.16), front: c(0xffffff, 0.16), tile_radius: 9.0, ..sheet("Glass Islands", 0, c(0x1a2136, 0.70), c(0x0e1220, 0.78), 14.0) },
@@ -238,6 +238,11 @@ pub const LOOKS: [Look; 24] = [
     Look { accent: rgb(0x35ff70), card: card(c(0x030b05, 0.98), c(0x35ff70, 0.55), 1.0, 0.0, GREEN), made: Made::Lines, ink: GREEN, edge: c(0x35ff70, 0.55), mark: Mark::Corners, logo: Logo::Ink, field: Field::Under, typed: true, ..sheet("Terminal", 5, c(0x020a04, 0.96), c(0x020a04, 0.96), 0.0) },
     Look { accent: rgb(0x111111), card: card(c(0xfff6dc, 1.0), c(0x111111, 1.0), 2.5, 6.0, DARK), around: Around::Copy, edge_wide: 2.5, edge: c(0x111111, 1.0), ink: DARK, tile: c(0xfff04a, 1.0), tile_edge: c(0x111111, 1.0), tile_radius: 4.0, only_apps: true, front: c(0x5ef2c2, 1.0), front_edge: c(0x111111, 1.0), mark: Mark::Nothing, logo: Logo::Ink, field: Field::White, ..sheet("Brutal", 5, c(0xff5c9a, 1.0), c(0xff5c9a, 1.0), 6.0) },
     Look { accent: rgb(0xf7e11b), card: card(c(0x0d1218, 0.98), c(0xf7e11b, 0.90), 1.5, 0.0, WHITE), shape: Shape::Cut, tiles: Tile::Slant, tile: c(0x1d2b36, 0.95), front: c(0xf7e11b, 0.95), edge: c(0xf7e11b, 0.90), edge_wide: 1.5, only_apps: true, mark: Mark::Nothing, logo: Logo::Ink, field: Field::Under, ..sheet("Cyber", 5, c(0x0c1117, 0.94), c(0x121a22, 0.94), 12.0) },
+    // Glossy and clean, as computers looked around the year 2007: sky, gel, smoked glass and fresh green.
+    Look { accent: rgb(0x2cb7f5), card: card(c(0x0e3556, 0.86), c(0xffffff, 0.52), 1.2, 18.0, WHITE), made: Made::Gloss, around: Around::Shadow, tiles: Tile::Bubble, tile: c(0xe8fbff, 0.20), tile_edge: c(0xffffff, 0.78), tile_radius: 18.0, front: c(0x9feaff, 0.46), front_edge: c(0xffffff, 0.95), edge: c(0xffffff, 0.80), edge_wide: 1.2, mark: Mark::Dot, logo: Logo::Flag, ..sheet("Frutiger Aero", 6, c(0x9fe6ff, 0.64), c(0x168ad0, 0.76), 22.0) },
+    Look { accent: rgb(0x2a7de1), card: card(c(0xeef3f8, 0.97), c(0xffffff, 0.9), 1.0, 14.0, DARK), parts: Parts::Loose, made: Made::Gloss, around: Around::Shadow, ink: DARK, tiles: Tile::Bubble, tile: c(0x5aa8ff, 0.58), tile_edge: c(0xffffff, 0.85), tile_radius: 18.0, front: c(0x2f86ff, 0.50), front_edge: c(0xffffff, 0.95), edge: c(0xffffff, 0.92), mark: Mark::Ring, logo: Logo::Ink, field: Field::White, ..sheet("Aqua", 6, c(0xffffff, 0.84), c(0xcfdceb, 0.90), 16.0) },
+    Look { accent: rgb(0x3fa9f5), card: card(c(0x10151c, 0.90), c(0xffffff, 0.30), 1.0, 10.0, WHITE), made: Made::Gloss, around: Around::Glow, edge: c(0xffffff, 0.34), tile: c(0xffffff, 0.10), tile_edge: c(0xffffff, 0.30), tile_radius: 4.0, only_apps: true, front: c(0x9fd4ff, 0.30), front_edge: c(0xffffff, 0.75), mark: Mark::Line, logo: Logo::Flag, ..sheet("Vista", 6, c(0x34404e, 0.72), c(0x05080d, 0.86), 6.0) },
+    Look { accent: rgb(0x55d16a), card: card(c(0x0d3324, 0.88), c(0xffffff, 0.50), 1.2, 18.0, WHITE), parts: Parts::Three, made: Made::Gloss, around: Around::Shadow, tiles: Tile::Bubble, tile: c(0xf0fff0, 0.20), tile_edge: c(0xffffff, 0.75), tile_radius: 18.0, front: c(0xc8ff9a, 0.44), front_edge: c(0xffffff, 0.95), edge: c(0xffffff, 0.75), edge_wide: 1.2, mark: Mark::Dot, logo: Logo::Flag, ..sheet("Aurora", 6, c(0xbdf58e, 0.64), c(0x1f9a68, 0.76), 22.0) },
 ];
 
 /// The dock without anything behind it.
@@ -464,7 +469,7 @@ impl Look {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
         let radius = self.tile_radius.min(wide.min(high) / 2.0);
         let color = if front && self.front.a > 0.0 { self.front } else { self.tile };
-        if self.made == Made::Gloss && color.a > 0.0 {
+        if self.made == Made::Gloss && self.tiles != Tile::Bubble && color.a > 0.0 {
             if open {
                 g.sheen(r, 4.0, white(if front { 0.54 } else { 0.24 }), c(0x0e2e4c, 0.24), true);
                 g.glow_in(r, 4.0, ((r.left + r.right) * 0.5, r.bottom + 5.0), wide * 0.85, c(0x5bcaff, if front { 0.94 } else { 0.35 }));

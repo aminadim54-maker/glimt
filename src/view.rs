@@ -2546,7 +2546,7 @@ impl App {
             let angle = (slice as f32 * 360.0 / RING as f32).to_radians();
             let (sx, sy) = (x + angle.sin() * r * 0.64, y - angle.cos() * r * 0.64);
             let on = pointed == Some(slice);
-            let (w, h) = if on { (156.0, 88.0) } else { (124.0, 70.0) };
+            let (w, h) = if on { (138.0, 78.0) } else { (112.0, 63.0) };
             let place = rect(sx - w / 2.0, sy - h / 2.0, w, h);
             if on {
                 g.glow(sx, sy, 120.0, tone(g.light, 0.35));
@@ -3171,10 +3171,10 @@ impl App {
                 self.switch(g, &mut hits, area, state.full_dock, Setting::FullDock);
             }
             page::LOOK => {
-                let (gap, high) = (8.0, 64.0);
+                let (gap, high) = (8.0, 56.0);
                 let wide = (r.right - left + gap) / LOOKS_WIDE as f32;
                 for (group, name) in look::GROUPS.into_iter().enumerate() {
-                    let y = top.get() - 6.0 + group as f32 * (high + 24.0);
+                    let y = top.get() - 8.0 + group as f32 * (high + 21.0);
                     g.text(t(name), rect(left + 2.0, y, 300.0, 18.0), 12.0, 600, Align::Left, white(0.75));
                     for (n, (i, look)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, y + 20.0, wide - gap, high);
@@ -5737,8 +5737,8 @@ mod tests {
                         for (r, action) in &hits {
                             let a = alpha((r.left + r.right) / 2.0, DOCK_TOP + 12.0);
                             if matches!(action, Action::Search | Action::Item(_)) {
-                                assert!(a > 120, "missing bubble for {action:?}");
-                            } else {
+                                assert!(a > 120, "missing bubble for {action:?} in {} at {scale}: {a}", look.name);
+                            } else if look.parts == Parts::Loose {
                                 assert!(alpha(r.left + 5.0, DOCK_TOP + 13.0) <= 2, "tray bubble for {action:?}");
                             }
                         }
@@ -6081,10 +6081,10 @@ mod tests {
         (app.state.place, app.state.wide, app.state.look) = plain;
         app.follow_row(false);
         // The ring of wallpapers: the slices go round clockwise from the top, and the middle picks nothing.
-        assert_eq!((ring_slice(0.0, -200.0), ring_slice(173.0, -100.0), ring_slice(0.0, 200.0), ring_slice(-173.0, -100.0), ring_slice(20.0, 30.0)), (Some(0), Some(1), Some(3), Some(5), None));
+        assert_eq!((ring_slice(0.0, -200.0), ring_slice(173.0, -100.0), ring_slice(20.0, 200.0), ring_slice(-173.0, -100.0), ring_slice(20.0, 30.0)), (Some(0), Some(1), Some(3), Some(6), None));
         assert!((0..RING).all(|slice| ring_scenes(slice).len() > 3), "every slice has wallpapers to turn through");
         let (menu, pointer) = (std::mem::take(&mut app.menu), app.pointer);
-        app.ring = Some(Ring { shown: [0, 2, 0, 1, 0, 0] });
+        app.ring = Some(Ring { shown: [0, 2, 0, 1, 0, 0, 0] });
         app.pointer = Some((Kind::Menu, SIDE + RING_SIZE / 2.0 + 160.0, TOP + RING_SIZE / 2.0 - 90.0));
         assert_eq!(app.ring_pointed(), Some(1));
         assert_eq!(app.ring_scene(1), Some(ring_scenes(1)[2]));

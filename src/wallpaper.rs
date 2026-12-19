@@ -24,7 +24,7 @@ use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
 use crate::{sound, sys};
 
-pub const SCENES: [&str; 49] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall", "Hajen"];
+pub const SCENES: [&str; 50] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall", "Hajen", "Räfflat ljus"];
 /// Desktops saved with a wallpaper that Glimt no longer has get the first one instead.
 pub fn still_here(name: &str) -> &str {
     if matches!(name, "Manet" | "Fyren") { SCENES[0] } else { name }
@@ -32,12 +32,12 @@ pub fn still_here(name: &str) -> &str {
 
 /// How many pictures each family of stills has. Their shaders come after the scenes. Only add at the end, because saved desktops know them by number.
 /// Cloth, petals, light, hills, glass and waves were added last, and are shown first.
-pub const STILLS: [usize; 19] = [6, 8, 4, 6, 5, 5, 4, 5, 5, 8, 6, 6, 5, 5, 5, 4, 5, 5, 8];
+pub const STILLS: [usize; 20] = [6, 8, 4, 6, 5, 5, 4, 5, 5, 8, 6, 6, 5, 5, 5, 4, 5, 5, 8, 6];
 const NEWEST: usize = 12;
 /// What each family is called.
-pub const FAMILIES: [&str; STILLS.len()] = ["Band", "Bergskedjor", "Dyner", "Planetens kant", "Räfflat glas", "Höjdkurvor", "Kuber", "Papperslager", "Kulor", "Mjuka färger", "Bergssjö", "Ovan molnen", "Draperier", "Kronblad", "Strålar", "Mjuka kullar", "Glasvågor", "Färgvågor", "Pixelsjö"];
+pub const FAMILIES: [&str; STILLS.len()] = ["Band", "Bergskedjor", "Dyner", "Planetens kant", "Räfflat glas", "Höjdkurvor", "Kuber", "Papperslager", "Kulor", "Mjuka färger", "Bergssjö", "Ovan molnen", "Draperier", "Kronblad", "Strålar", "Mjuka kullar", "Glasvågor", "Färgvågor", "Pixelsjö", "Kallt ljus"];
 /// The kinds of wallpapers to choose between in the settings. The first one is for all of them.
-pub const KINDS: [&str; 7] = ["Alla", "Natur", "Stad och neon", "Rymden", "Abstrakt", "Motiv", "Pixlar"];
+pub const KINDS: [&str; 8] = ["Alla", "Natur", "Kallt", "Stad", "Rymden", "Abstrakt", "Motiv", "Pixlar"];
 
 /// One wallpaper in the settings: a scene, or a family of stills with all its colours.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,17 +58,19 @@ impl Motif {
     pub fn kind(self) -> usize {
         match self {
             Motif::Live(scene) => match SCENES[scene] {
-                "Neonstad" | "Regn" | "Regnväg" | "Stad från ovan" | "Solnedgång" => 2,
-                "Rymden" | "Svart hål" | "Planeten" | "Rymdfönster" => 3,
-                "Silke" | "Krom" | "Pastell" | "Bläck" | "Band" | "Flytande guld" | "Splittrad ring" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" => 4,
-                "Kod" | "Ögat" | "Blomman" | "Glastangenter" | "Svärdet" | "Skuggan" => 5,
-                name if name.starts_with("Pixel") => 6,
+                "Räfflat ljus" | "Silke" | "Krom" | "Veck" => 2,
+                "Neonstad" | "Regn" | "Regnväg" | "Stad från ovan" | "Solnedgång" => 3,
+                "Rymden" | "Svart hål" | "Planeten" | "Rymdfönster" => 4,
+                "Pastell" | "Bläck" | "Band" | "Flytande guld" | "Splittrad ring" | "Pappersvågor" | "Impasto" | "Glaskulor" => 5,
+                "Kod" | "Ögat" | "Blomman" | "Glastangenter" | "Svärdet" | "Skuggan" => 6,
+                name if name.starts_with("Pixel") => 7,
                 _ => 1,
             },
             Motif::Still(1 | 2 | 10 | 11) => 1,
-            Motif::Still(3) => 3,
-            Motif::Still(18) => 6,
-            Motif::Still(_) => 4,
+            Motif::Still(4 | 19) => 2,
+            Motif::Still(3) => 4,
+            Motif::Still(18) => 7,
+            Motif::Still(_) => 5,
         }
     }
 }
@@ -86,7 +88,7 @@ pub const SHEET: usize = 8;
 /// The size of `STILL_SHEET`, half of what `tests::look` draws.
 pub const SHEET_SIZE: (u32, u32) = (1920, 1890);
 /// Small pictures of them for the settings.
-pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg"), include_bytes!("../bilder/veck.jpg"), include_bytes!("../bilder/dalen.jpg"), include_bytes!("../bilder/pappersvagor.jpg"), include_bytes!("../bilder/pixeltradgard.jpg"), include_bytes!("../bilder/djungel.jpg"), include_bytes!("../bilder/impasto.jpg"), include_bytes!("../bilder/hostdal.jpg"), include_bytes!("../bilder/solnedgang.jpg"), include_bytes!("../bilder/toppar.jpg"), include_bytes!("../bilder/glaskulor.jpg"), include_bytes!("../bilder/pixelstad.jpg"), include_bytes!("../bilder/pixelhav.jpg"), include_bytes!("../bilder/pixelrymd.jpg"), include_bytes!("../bilder/pixelvinter.jpg"), include_bytes!("../bilder/pixelfall.jpg"), include_bytes!("../bilder/hajen.jpg")];
+pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg"), include_bytes!("../bilder/veck.jpg"), include_bytes!("../bilder/dalen.jpg"), include_bytes!("../bilder/pappersvagor.jpg"), include_bytes!("../bilder/pixeltradgard.jpg"), include_bytes!("../bilder/djungel.jpg"), include_bytes!("../bilder/impasto.jpg"), include_bytes!("../bilder/hostdal.jpg"), include_bytes!("../bilder/solnedgang.jpg"), include_bytes!("../bilder/toppar.jpg"), include_bytes!("../bilder/glaskulor.jpg"), include_bytes!("../bilder/pixelstad.jpg"), include_bytes!("../bilder/pixelhav.jpg"), include_bytes!("../bilder/pixelrymd.jpg"), include_bytes!("../bilder/pixelvinter.jpg"), include_bytes!("../bilder/pixelfall.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/rafflat-ljus.jpg")];
 const FRAME: Duration = Duration::from_millis(33);
 /// While the pointer moves over the desktop.
 const QUICK: Duration = Duration::from_millis(16);
@@ -500,7 +502,7 @@ fn in_focus(glimt: u32) -> bool {
 
 /// Two thirds is enough for soft pictures and more than halves the graphics memory. Others have outlines.
 pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
-    if matches!(SCENES[scene], "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman" | "Glastangenter" | "Stad från ovan" | "Bladverk" | "Rymdfönster" | "Röd skog" | "Drömträdet" | "Band" | "Splittrad ring" | "Svärdet" | "Pixelträdgård" | "Pixelstad" | "Pixelhav" | "Pixelrymd" | "Pixelvinter" | "Pixelfall" | "Hajen") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
+    if matches!(SCENES[scene], "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman" | "Glastangenter" | "Stad från ovan" | "Bladverk" | "Rymdfönster" | "Röd skog" | "Drömträdet" | "Band" | "Splittrad ring" | "Svärdet" | "Pixelträdgård" | "Pixelstad" | "Pixelhav" | "Pixelrymd" | "Pixelvinter" | "Pixelfall" | "Hajen" | "Räfflat ljus") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
 }
 
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
@@ -806,7 +808,7 @@ mod tests {
             path = vec![without; 30 * 10];
             assert!(painter.pulled(small, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap() == rest, "{} comes to rest", SCENES[scene]);
         }
-        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("eldflugor", 3, 21.0), ("rymden", 4, 22.0), ("svart-hal", 5, 22.0), ("neonstad", 6, 22.0), ("regn", 7, 22.0), ("sakura", 8, 18.0), ("paradis", 9, 18.0), ("lava", 10, 18.0), ("snostuga", 11, 18.0), ("krom", 12, 18.0), ("pastell", 13, 18.0), ("kod", 14, 18.0), ("planeten", 15, 18.0), ("sommarang", 16, 18.0), ("black", 17, 18.0), ("dimskog", 18, 18.0), ("ogat", 19, 18.0), ("blomman", 20, 18.0), ("glastangenter", 21, 18.0), ("regnvag", 22, 18.0), ("stad-fran-ovan", 23, 18.0), ("bladverk", 24, 18.0), ("rymdfonster", 25, 18.0), ("rod-skog", 26, 18.0), ("dromtradet", 27, 18.0), ("band", 28, 18.0), ("flytande-guld", 29, 18.0), ("splittrad-ring", 30, 18.0), ("svardet", 31, 18.0), ("skuggan", 32, 18.0), ("dalen", 34, 18.0), ("pixeltradgard", 36, 18.0), ("djungel", 37, 18.0), ("hostdal", 39, 18.0), ("solnedgang", 40, 18.0), ("toppar", 41, 18.0), ("pixelstad", 43, 18.0), ("pixelhav", 44, 18.0), ("pixelrymd", 45, 18.0), ("pixelvinter", 46, 18.0), ("pixelfall", 47, 18.0), ("hajen", 48, 13.0)] {
+        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("eldflugor", 3, 21.0), ("rymden", 4, 22.0), ("svart-hal", 5, 22.0), ("neonstad", 6, 22.0), ("regn", 7, 22.0), ("sakura", 8, 18.0), ("paradis", 9, 18.0), ("lava", 10, 18.0), ("snostuga", 11, 18.0), ("krom", 12, 18.0), ("pastell", 13, 18.0), ("kod", 14, 18.0), ("planeten", 15, 18.0), ("sommarang", 16, 18.0), ("black", 17, 18.0), ("dimskog", 18, 18.0), ("ogat", 19, 18.0), ("blomman", 20, 18.0), ("glastangenter", 21, 18.0), ("regnvag", 22, 18.0), ("stad-fran-ovan", 23, 18.0), ("bladverk", 24, 18.0), ("rymdfonster", 25, 18.0), ("rod-skog", 26, 18.0), ("dromtradet", 27, 18.0), ("band", 28, 18.0), ("flytande-guld", 29, 18.0), ("splittrad-ring", 30, 18.0), ("svardet", 31, 18.0), ("skuggan", 32, 18.0), ("dalen", 34, 18.0), ("pixeltradgard", 36, 18.0), ("djungel", 37, 18.0), ("hostdal", 39, 18.0), ("solnedgang", 40, 18.0), ("toppar", 41, 18.0), ("pixelstad", 43, 18.0), ("pixelhav", 44, 18.0), ("pixelrymd", 45, 18.0), ("pixelvinter", 46, 18.0), ("pixelfall", 47, 18.0), ("hajen", 48, 13.0), ("rafflat-ljus", 49, 18.0)] {
             let shot = |time: f32| painters[scene].still(size, time, hour).unwrap();
             let picture = shot(60.0);
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();

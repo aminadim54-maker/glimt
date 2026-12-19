@@ -4000,6 +4000,57 @@ float3 pixelFall(float2 p, float wide) {
     return color + lightUp(cell, q);
 }
 
+// ---------- Räfflat ljus ----------
+
+/// Soft light that moves slowly behind ribbed glass. The pointer carries a light of its own behind the glass, and a click spreads through it.
+float3 flutedLight(float2 p, float wide) {
+    const float many = 19;
+    float x = p.x * many, cell = floor(x), in_ = frac(x) - 0.5;
+    // Each rib is a small lens that shows a narrow strip of what lies behind it, turned around.
+    float2 q = float2((cell + 0.5 - in_ * 1.9) / many, p.y + 0.012 * in_);
+    float slow = time * 0.03;
+    float2 w = q + 0.16 * float2(sin(slow * 1.3 + q.y * 2.1), cos(slow * 1.1 + q.x * 1.7));
+    float2 c = w - float2(wide * (0.40 + 0.08 * sin(slow)), 0.52 + 0.06 * cos(slow * 0.8));
+    float bend = atan2(c.y, c.x);
+    float sweep = exp(-pow((length(c * float2(0.75, 1.1)) - 0.46 - 0.07 * sin(bend * 2 + slow * 2)) / 0.15, 2)) * smoothstep(-0.9, 0.6, sin(bend - 0.6 + slow));
+    float haze = clouds(w * 1.2 + float2(slow, -slow * 0.7), 4);
+    float light_ = saturate(0.10 + 0.95 * sweep + 0.70 * (haze - 0.42) + 0.30 * exp(-dot(c, c) * 1.6) + 0.35 * smoothstep(0.2, -0.5, q.x - wide * 0.15) * (1 - p.y));
+    float2 to = (q - pointer) * float2(1.0, 0.75);
+    light_ = saturate(light_ + alive * 0.85 * exp(-dot(to, to) * 16) + saturate(flow.z) * 0.3);
+    float3 color = lerp(hex(0x0a0b0e), hex(0x7c7f8c), smoothstep(0.04, 0.55, light_));
+    color = lerp(color, hex(0xf3f4f8), smoothstep(0.52, 0.96, light_));
+    // The rib is round: lighter in its middle and darker at its sides, with a thin bright edge and a dark groove between it and the next.
+    float round_ = sqrt(saturate(1 - 4 * in_ * in_));
+    color *= 0.70 + 0.40 * round_ + 0.06 * in_;
+    color += hex(0xffffff) * smoothstep(0.035, 0.0, abs(in_ + 0.37)) * (0.05 + 0.14 * light_);
+    color *= 1 - 0.40 * smoothstep(0.44, 0.5, abs(in_));
+    return color + max(ring(p), 0) * 0.20;
+}
+
+// ---------- stills: cold light ----------
+
+/// Daylight through blinds on a cool wall: a quiet, cold light, as in an office early in the day.
+float3 coldLight(float2 p, float wide, int n) {
+    const uint c[18] = { 0xdfe4ea, 0x9aa3ae, 0xffffff,  0x7f93ad, 0x2f3c52, 0xd6e6ff,  0x3a3d44, 0x15171b, 0xc8ccd4,  0xe9ebee, 0xb4bac2, 0xffffff,  0xcfe2dc, 0x7d968f, 0xf4fffb,  0x23324a, 0x0c121c, 0x9fb8e0 };
+    float3 wall = hex(c[n * 3]), shade = hex(c[n * 3 + 1]), sun = hex(c[n * 3 + 2]);
+    float2 lamp = float2(wide * (0.30 + 0.10 * (n % 3)), 0.95);
+    float3 color = lerp(shade, wall, saturate(1.1 - length((p - lamp) * float2(0.5, 0.8)) * 0.9));
+    // The window falls on the wall as a slanted patch, cut into slats.
+    float lean = 0.42 + 0.08 * (n % 2), x = p.x - wide * (0.22 + 0.06 * n) + (p.y - 0.5) * lean;
+    float inside = smoothstep(0.0, 0.025, x) * smoothstep(wide * 0.52, wide * 0.48, x) * smoothstep(0.08, 0.14, p.y) * smoothstep(0.96, 0.88, p.y);
+    float slat = frac((p.y + x * 0.10) * 15);
+    float light_ = inside * smoothstep(0.30, 0.38, slat) * smoothstep(0.92, 0.84, slat);
+    float blur = smoothstep(0.0, 0.6, p.y); // the shadow gets softer far from the window
+    light_ = lerp(light_, inside * 0.55, blur * 0.35);
+    color = lerp(color, lerp(color, sun, 0.75) * 1.08, light_);
+    // A leaf of a plant in the window, as a soft shadow.
+    float2 leaf = turned(p - float2(wide * (0.55 + 0.06 * n), 0.42), 0.6 + 0.3 * n);
+    float stem = abs(leaf.x - 0.04 * sin(leaf.y * 6)) - 0.004;
+    float blade = length(leaf / float2(0.06, 0.20)) - 1;
+    color *= 1 - 0.18 * smoothstep(0.04, -0.06, min(blade * 0.1, stem)) * step(n, 4) * inside;
+    return color * (0.985 + 0.03 * hash(floor(p * size.y)));
+}
+
 // ---------- stills in large dots ----------
 
 /// A lake below mountains in large dots, in eight colours of the sky.
@@ -4427,43 +4478,47 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 48
     float3 color = chubbyShark(p, wide);
 #elif SCENE == 49
-    float3 color = stillRibbons(p, wide, (int)time);
+    float3 color = flutedLight(p, wide);
 #elif SCENE == 50
-    float3 color = mountains(p, wide, (int)time);
+    float3 color = stillRibbons(p, wide, (int)time);
 #elif SCENE == 51
-    float3 color = dunes(p, wide, (int)time);
+    float3 color = mountains(p, wide, (int)time);
 #elif SCENE == 52
-    float3 color = limb(p, wide, (int)time);
+    float3 color = dunes(p, wide, (int)time);
 #elif SCENE == 53
-    float3 color = fluted(p, wide, (int)time);
+    float3 color = limb(p, wide, (int)time);
 #elif SCENE == 54
-    float3 color = heights(p, wide, (int)time);
+    float3 color = fluted(p, wide, (int)time);
 #elif SCENE == 55
-    float3 color = cubes(p, wide, (int)time);
+    float3 color = heights(p, wide, (int)time);
 #elif SCENE == 56
-    float3 color = paper(p, wide, (int)time);
+    float3 color = cubes(p, wide, (int)time);
 #elif SCENE == 57
-    float3 color = balls(p, wide, (int)time);
+    float3 color = paper(p, wide, (int)time);
 #elif SCENE == 58
-    float3 color = meshGradient(p, wide, (int)time);
+    float3 color = balls(p, wide, (int)time);
 #elif SCENE == 59
-    float3 color = lake(p, wide, (int)time);
+    float3 color = meshGradient(p, wide, (int)time);
 #elif SCENE == 60
-    float3 color = aboveClouds(p, wide, (int)time);
+    float3 color = lake(p, wide, (int)time);
 #elif SCENE == 61
-    float3 color = drapes(p, wide, (int)time);
+    float3 color = aboveClouds(p, wide, (int)time);
 #elif SCENE == 62
-    float3 color = petals(p, wide, (int)time);
+    float3 color = drapes(p, wide, (int)time);
 #elif SCENE == 63
-    float3 color = rays(p, wide, (int)time);
+    float3 color = petals(p, wide, (int)time);
 #elif SCENE == 64
-    float3 color = rolling(p, wide, (int)time);
+    float3 color = rays(p, wide, (int)time);
 #elif SCENE == 65
-    float3 color = glassWave(p, wide, (int)time);
+    float3 color = rolling(p, wide, (int)time);
 #elif SCENE == 66
-    float3 color = surge(p, wide, (int)time);
+    float3 color = glassWave(p, wide, (int)time);
 #elif SCENE == 67
+    float3 color = surge(p, wide, (int)time);
+#elif SCENE == 68
     float3 color = pixelLand(p, wide, (int)time);
+#elif SCENE == 69
+    float3 color = coldLight(p, wide, (int)time);
 #endif
 #if SCENE == 0 || SCENE == 11
     color += dust(p, float3(0.45, 1.00, 0.85));
