@@ -900,6 +900,7 @@ pub struct App {
     /// The button that the keyboard has reached.
     pub keyboard: Option<(Kind, usize)>,
     looks: HashMap<String, (String, Color)>,
+    pending_looks: Option<std::sync::mpsc::Receiver<Vec<(String, (String, Color))>>>,
 }
 
 /// Space around the glass for its shadow.
@@ -1337,6 +1338,7 @@ impl App {
             pointer: None,
             keyboard: None,
             looks: HashMap::new(),
+            pending_looks: None,
         }
     }
 
@@ -1824,12 +1826,34 @@ impl App {
 
     /// Names and colours of the programs in the trail, looked up once each.
     pub fn look_up_programs(&mut self) {
-        for path in &self.state.trail.apps {
-            if !self.looks.contains_key(path) {
-                let color = sys::icon(path, 32).map(|picture| main_color(&picture.pixels)).unwrap_or(white(0.7));
-                self.looks.insert(path.clone(), (sys::display_name(path), color));
-            }
+        if self.pending_looks.is_some() {
+            return;
         }
+        let missing: Vec<_> = self.state.trail.apps.iter().filter(|p| !self.looks.contains_key(*p)).cloned().collect();
+        if missing.is_empty() {
+            return;
+        }
+        let load = move || missing.into_iter().map(|path| {
+            let color = sys::icon(&path, 32).map(|picture| main_color(&picture.pixels)).unwrap_or(white(0.7));
+            let name = sys::display_name(&path);
+            (path, (name, color))
+        });
+        if let Some(loader) = &self.icon_loader {
+            let (send, receive) = std::sync::mpsc::channel();
+            if loader.send(Box::new(move |_| _ = send.send(load().collect()))).is_ok() {
+                self.pending_looks = Some(receive);
+            }
+        } else {
+            self.looks.extend(load());
+        }
+    }
+
+    pub fn finish_programs(&mut self) -> bool {
+        let Some(reply) = &self.pending_looks else { return false };
+        let Ok(found) = reply.try_recv() else { return false };
+        self.pending_looks = None;
+        self.looks.extend(found);
+        true
     }
 
     // ---------- parts ----------

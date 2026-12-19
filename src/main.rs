@@ -951,10 +951,18 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == GLANCE => with(|g| g.glance_step()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
         ICON_DONE => with(|g| {
-            if g.app.finish_icons(&g.g) {
+            let programs = g.app.finish_programs();
+            if programs {
+                g.stale(Kind::Screen);
+                g.stale(Kind::Trail);
+            }
+            let icons = g.app.finish_icons(&g.g);
+            if icons {
                 g.stale(Kind::Dock);
                 g.stale(Kind::Settings);
                 g.stale(Kind::Island);
+            }
+            if programs || icons {
                 g.draw();
             }
             After::Nothing
