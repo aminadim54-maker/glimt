@@ -5552,8 +5552,11 @@ mod tests {
         g.app.pointer = Some((Kind::Island, 10.0, 10.0));
         _ = g.glance_step();
         // A program leaves the dock and comes back: the window keeps its middle all the way, and stops where it would have been placed at once.
-        let (was_full, place) = (std::mem::replace(&mut g.full_screen, false), std::mem::replace(&mut g.app.state.place, 0));
-        (g.app.pointer, g.app.state.wide) = (None, 0);
+        let (was_full, place, wide) = (std::mem::replace(&mut g.full_screen, false), g.app.state.place, g.app.state.wide);
+        let dock = g.surface(Kind::Dock);
+        let was = (dock.visible, dock.shown, dock.wanted);
+        let moves = g.animated();
+        (g.app.pointer, g.app.state.place, g.app.state.wide) = (None, 0, 0);
         g.app.state.hidden.remove(Kind::Dock.name());
         (g.surface(Kind::Dock).visible, g.surface(Kind::Dock).shown, g.surface(Kind::Dock).wanted) = (true, true, true);
         for _ in 0..2 {
@@ -5561,7 +5564,7 @@ mod tests {
             g.arrange();
             let before = g.pixels(Kind::Dock).0;
             _ = g.set(Setting::App(0));
-            assert_eq!(g.app.row_moves(), unfolds, "only with animations");
+            assert_eq!(g.app.row_moves(), moves, "only with animations");
             let middle = |g: &mut Glimt| 2 * g.surface(Kind::Dock).at.0 + g.pixels(Kind::Dock).0;
             let (still, mut frames) = (middle(g), 0);
             while g.app.row_moves() {
@@ -5572,9 +5575,10 @@ mod tests {
             }
             let (at, after) = (g.surface(Kind::Dock).at, g.pixels(Kind::Dock).0);
             g.arrange();
-            assert!(g.surface(Kind::Dock).at == at && after != before && (frames > 10 || !unfolds));
+            assert!(g.surface(Kind::Dock).at == at && after != before && (frames > 10 || !moves));
         }
-        (g.full_screen, g.app.state.place) = (was_full, place);
+        (g.full_screen, g.app.state.place, g.app.state.wide) = (was_full, place, wide);
+        (g.surface(Kind::Dock).visible, g.surface(Kind::Dock).shown, g.surface(Kind::Dock).wanted) = was;
         g.arrange();
         // The island becomes the window, and a new one comes out when that is done.
         if unfolds {
