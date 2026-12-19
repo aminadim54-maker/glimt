@@ -4259,7 +4259,8 @@ impl Glimt {
             Action::Item(i) => {
                 let place = self.place_of(Kind::Dock, action).filter(|_| self.animated() && !self.full_screen);
                 let Some(item) = self.app.items.get(i) else { return After::Nothing };
-                let front = unsafe { GetForegroundWindow() };
+                // Once all is minimised Windows may leave the keyboard with a minimised window, which is then not in front for the user.
+                let front = Some(unsafe { GetForegroundWindow() }).filter(|w| !unsafe { IsIconic(*w) }.as_bool()).unwrap_or_default();
                 let after = match item.windows[..] {
                     [] => {
                         let (launch, name) = (item.launch.clone(), item.name.clone());
