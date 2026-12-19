@@ -1031,7 +1031,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         CAPTURED => with(|g| {
             let taken = g.captured.lock().unwrap().take();
-            if let Some(picture) = taken {
+            if g.behind.is_some() && let Some(picture) = taken {
                 g.g.set_backdrop(picture);
                 g.all_stale();
                 g.draw();
@@ -2518,6 +2518,9 @@ impl Glimt {
         }
         let behind = other.or(own);
         let bends = self.app.look().bends();
+        if bends != self.g.bends || behind != self.behind {
+            self.captured = Default::default(); // an older worker can only write to its own slot
+        }
         if bends != self.g.bends {
             self.g.bends = bends;
             self.copy_at = Instant::now(); // with more details, or fewer again
@@ -2540,6 +2543,7 @@ impl Glimt {
             self.copy_at = Instant::now() + Duration::from_secs(60);
             // Away from the dock, because the wallpaper can take a while to draw itself for it.
             let (width, height) = self.g.small_screen();
+            self.captured = Default::default();
             let (captured, window, own) = (self.captured.clone(), window.0 as isize, self.surfaces[0].window.0 as isize);
             std::thread::spawn(move || {
                 let picture = wallpaper::capture(HWND(window as _), width as i32, height as i32).map(draw::Backdrop::new);
@@ -6676,6 +6680,17 @@ mod tests {
         g = GLIMT.take().unwrap();
         assert_eq!(g.app.bright, Some(0.75));
         g.app.bright = old;
+
+        // A live wallpaper's last reply must not replace the still that took its place.
+        assert!(g.behind.is_none());
+        let stale = g.surface(Kind::Settings).stale;
+        g.surface(Kind::Settings).stale = false;
+        *g.captured.lock().unwrap() = Some(None);
+        GLIMT.set(Some(g));
+        on_message(window, CAPTURED, WPARAM(0), LPARAM(0));
+        g = GLIMT.take().unwrap();
+        assert!(!g.surface(Kind::Settings).stale);
+        g.surface(Kind::Settings).stale = stale;
         // Stand-ins for a game over the whole screen and an ordinary window, for what has the keyboard.
         let (game, small) = unsafe {
             let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
