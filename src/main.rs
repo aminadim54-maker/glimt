@@ -406,7 +406,7 @@ fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
 
 /// Put after what can take its time, see `slow`.
 #[track_caller]
-fn mark() {
+pub fn mark() {
     let (last, line, most) = STEP.get();
     let took = last.elapsed();
     STEP.set(if took > most { (Instant::now(), std::panic::Location::caller().line(), took) } else { (Instant::now(), line, most) });

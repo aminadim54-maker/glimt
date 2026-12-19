@@ -39,6 +39,7 @@ pub fn app_windows() -> Vec<(HWND, String)> {
     }
     let mut windows: Vec<HWND> = vec![];
     _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut windows as *mut _ as isize)) };
+    crate::mark();
     windows.into_iter().filter_map(|window| Some((window, sys::process_path(window)?))).collect()
 }
 
