@@ -5054,6 +5054,10 @@ mod tests {
             (make(WS_POPUP, (0, 0, screen.0, screen.1)), make(WS_OVERLAPPEDWINDOW, (100, 100, 500, 400)))
         };
         assert!(sys::fills_screen(game) && !sys::fills_screen(small));
+        let hidden = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
+        _ = unsafe { windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hidden, windows::Win32::Graphics::Dwm::DWMWA_CLOAK, &windows::core::BOOL(1) as *const _ as *const std::ffi::c_void, 4) };
+        assert!(!sys::fills_screen(hidden), "a hidden window over the whole screen, such as the touch keyboard of Windows, is no game");
+        _ = unsafe { DestroyWindow(hidden) };
         // With nothing in front the game stays while it is there, and the desktop comes back when it has ended.
         let ended = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
         FRONT.set(ended);

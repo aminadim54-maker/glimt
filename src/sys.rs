@@ -401,8 +401,11 @@ pub fn fills_screen(window: HWND) -> bool {
         let style = GetWindowLongW(window, GWL_STYLE) as u32;
         // Some programs draw their own title bar. Maximised, they fill the screen as well, but they can still be resized.
         let framed = style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0 && IsZoomed(window).as_bool();
+        // Windows keeps some of its own over the whole screen but hidden, such as the touch keyboard, which can have the keyboard once all is minimised.
+        let mut cloaked = 0u32;
+        _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(window, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
         let mut r = RECT::default();
-        !desktop && !framed && GetWindowRect(window, &mut r).is_ok()
+        !desktop && !framed && cloaked == 0 && GetWindowRect(window, &mut r).is_ok()
             && r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
     }
 }
