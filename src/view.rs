@@ -182,6 +182,10 @@ pub enum Action {
     Player,
     /// Opens the calendar in the island, or closes it.
     Days,
+    /// Turns the microphone of the call off or on.
+    CallMic,
+    /// Shows the program of the call.
+    CallOpen,
     /// Turns the calendar so many months, 0 back to today.
     Turn(i32),
     /// The line that shows how far the song has come.
@@ -250,6 +254,17 @@ enum Quick {
 pub enum Page {
     Devices,
     Networks,
+}
+
+/// The call that the user is in, see `calls`.
+pub struct Talk {
+    pub call: crate::calls::Call,
+    pub icon: Option<ID2D1Bitmap>,
+    pub muted: bool,
+    /// How loud the user or the others are, 0 to 1.
+    pub level: f32,
+    /// The island shows it by itself until then.
+    pub until: Instant,
 }
 
 /// The island opens by itself for a moment.
@@ -791,6 +806,7 @@ pub struct App {
     pub other_wallpaper: bool,
     /// The last window in use that belongs to a program in the dock.
     pub used: HWND,
+    pub talk: Option<Talk>,
     pub work: Work,
     pub work_since: Option<Instant>,
     /// Shows for a moment that the work is done.
@@ -1154,6 +1170,10 @@ const CHANNELS: usize = 9;
 // shortcut: two columns show 24 apps and the rest appear as those are removed, add scrolling if someone has more
 const CLEAN_ROWS: usize = 12;
 /// Width of the clock and of the open island with a song or a notification.
+/// What a call takes of the closed island, before and after the clock.
+const TALK: (f32, f32) = (72.0, 32.0);
+const TALKING: u32 = 0x30d158;
+const MUTED: u32 = 0xff6b5e;
 const ISLAND: (f32, f32) = (96.0, 460.0);
 const PLAYER: f32 = 158.0;
 /// How far the island grows around a notification, of the way to the player.
@@ -1227,6 +1247,7 @@ impl App {
             picture_note: String::new(),
             other_wallpaper: false,
             used: HWND::default(),
+            talk: None,
             work: Work::default(),
             dance: 0,
             timer: None,
@@ -4114,7 +4135,7 @@ impl App {
 
     /// Width that the closed island wants: the clock, the program in use and any AI at work.
     pub fn closed_pill(&self) -> f32 {
-        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 }
+        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 }
     }
 
     pub fn shows_load(&self) -> bool {
@@ -4124,10 +4145,18 @@ impl App {
     /// Width of the open island. Without anything to play it only has the date and the time.
     pub fn open_pill(&self) -> f32 {
         const SHORT: f32 = 320.0;
-        if self.song.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else { SHORT }
+        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else { SHORT }
+    }
+
+    /// Whether the open island is about the call and nothing else.
+    pub fn talks(&self) -> bool {
+        self.talk.is_some() && !self.player && !self.shelf_open && !self.days && self.peek.as_ref().is_none_or(|p| p.notice.is_none())
     }
 
     fn used_icon(&self) -> Option<&ID2D1Bitmap> {
+        if self.talk.is_some() {
+            return None; // the call has its place
+        }
         self.items.iter().find(|i| i.windows.contains(&self.used))?.icon.as_ref()
     }
 
@@ -4174,6 +4203,10 @@ impl App {
             hits.extend(self.notice_card(g, pill, notice, icon.as_ref()));
             return hits;
         }
+        if let Some(talk) = self.talk.as_ref().filter(|_| self.talks() && self.grow > 0.4 * TOLD) {
+            hits.extend(self.talk_card(g, pill, talk));
+            return hits;
+        }
         if self.grow > 0.4 {
             hits.extend(if self.days { self.days_card(g, pill) } else if self.shelf_open { self.shelf(g, pill) } else { self.player(g, pill) });
             return hits;
@@ -4182,7 +4215,7 @@ impl App {
         let news = self.peek.as_ref().and_then(|p| Some((p.notice.as_ref()?, &p.icon)));
         let (used, working) = (self.used_icon(), self.working().filter(|_| news.is_none() || shown < 0.3));
         let edge = middle - self.pill / 2.0;
-        let clock = rect(mix(edge + if used.is_some() { 24.0 } else { 0.0 }, if news.is_some() || self.song.is_none() { middle + wide / 2.0 - 80.0 } else { middle - ISLAND.0 / 2.0 }), pill.top, ISLAND.0, 38.0);
+        let clock = rect(mix(edge + if used.is_some() { 24.0 } else if self.talk.is_some() { TALK.0 } else { 0.0 }, if news.is_some() || self.song.is_none() { middle + wide / 2.0 - 80.0 } else { middle - ISLAND.0 / 2.0 }), pill.top, ISLAND.0, 38.0);
         match &self.timer {
             Some(timer) => {
                 let left = timer.until.saturating_duration_since(Instant::now()).as_secs();
@@ -4197,6 +4230,13 @@ impl App {
         if let Some(icon) = used.filter(|_| shown < 0.98) {
             g.picture(icon, rect(edge + 11.0, pill.top + 9.0, 20.0, 20.0), 0.0, 1.0 - shown);
         }
+        if let Some(talk) = self.talk.as_ref().filter(|_| shown < 0.98) {
+            g.clipped(pill, || {
+                g.symbol(if talk.muted { "\u{EC54}" } else { "\u{E717}" }, rect(edge + 11.0, pill.top + 10.0, 18.0, 18.0), 14.0, self.talk_color(talk.muted, 1.0 - shown));
+                g.text(&crate::calls::length(talk.call.since), rect(edge + 33.0, pill.top, TALK.0 - 22.0, 38.0), 13.0, 600, Align::Left, if talk.muted { self.talk_color(true, 1.0 - shown) } else { ink(1.0 - shown) });
+                self.voice(g, clock.right - 12.0, (pill.top + pill.bottom) / 2.0, talk, 1.0 - shown);
+            });
+        }
         if self.shows_load() && shown < 0.98 {
             g.clipped(pill, || {
                 for (i, (name, value)) in [("CPU", self.cpu), ("GPU", self.gpu), ("RAM", self.ram)].into_iter().enumerate() {
@@ -4207,7 +4247,7 @@ impl App {
             });
         }
         if let Some((name, busy)) = working {
-            let x = mix(clock.right - 12.0, middle + if self.song.is_some() { 49.0 } else { 34.0 });
+            let x = mix(clock.right - 12.0 + if self.talk.is_some() { TALK.1 } else { 0.0 }, middle + if self.song.is_some() { 49.0 } else { 34.0 });
             g.clipped(pill, || {
                 let place = rect(x, pill.top + 10.0, 18.0, 18.0);
                 match &self.work_icons[(name == "Codex") as usize] {
@@ -4224,7 +4264,7 @@ impl App {
                 }
             });
         }
-        if shown < 0.02 {
+        if shown < 0.02 || self.talks() {
             return hits;
         }
 
@@ -4347,6 +4387,80 @@ impl App {
         hits
     }
 
+    /// Green, or red while the microphone is off, and darker where the words are dark.
+    fn talk_color(&self, muted: bool, alpha: f32) -> Color {
+        let light = LOOKS[self.state.look].ink[1] < 0.5;
+        Color { a: alpha, ..hex(match (muted, light) { (false, false) => TALKING, (false, true) => 0x14873a, (true, false) => MUTED, (true, true) => 0xc9302c }) }
+    }
+
+    /// Five lines that follow the voices, and dots while nobody speaks.
+    fn voice(&self, g: &Gfx, x: f32, y: f32, talk: &Talk, alpha: f32) {
+        const SHAPES: [[f32; 5]; 4] = [[0.5, 0.9, 0.6, 1.0, 0.4], [0.8, 0.5, 1.0, 0.6, 0.7], [0.4, 1.0, 0.7, 0.8, 0.5], [0.7, 0.6, 0.9, 0.5, 0.9]];
+        for (i, part) in SHAPES[self.beat % 4].into_iter().enumerate() {
+            let high = 3.0 + 15.0 * talk.level.clamp(0.0, 1.0).sqrt() * part;
+            g.fill(rect(x + i as f32 * 5.0, y - high / 2.0, 3.0, high), 1.5, self.talk_color(talk.muted, alpha));
+        }
+    }
+
+    /// The call with its buttons, as on a phone.
+    fn talk_card(&self, g: &Gfx, pill: Rect, talk: &Talk) -> Hits {
+        let ink = self.island_ink();
+        let alpha = ((self.grow / TOLD - 0.4) / 0.5).clamp(0.0, 1.0);
+        let (left, right, y) = (pill.left + 20.0, pill.right - 18.0, (pill.top + pill.bottom) / 2.0);
+        let color = self.talk_color(talk.muted, alpha);
+        let mut hits = vec![];
+        g.clipped(pill, || {
+            let place = rect(left, y - 26.0, 52.0, 52.0);
+            match &talk.icon {
+                Some(icon) => g.picture(icon, place, 12.0, alpha),
+                None => g.symbol("\u{E717}", place, 30.0, color),
+            }
+            // Round buttons from the right. Nothing to open when it is in front already.
+            let mut buttons = vec![];
+            if !self.items.iter().any(|i| i.windows.contains(&self.front) && i.program.eq_ignore_ascii_case(&talk.call.program)) {
+                buttons.push(("\u{E8A7}", Action::CallOpen));
+            }
+            buttons.push((if talk.muted { "\u{EC54}" } else { "\u{E720}" }, Action::CallMic));
+            if self.song.is_some() {
+                buttons.push(("\u{E8D6}", Action::Player));
+            }
+            let mut x = right;
+            for (symbol, action) in buttons {
+                let area = rect(x - 46.0, y - 23.0, 46.0, 46.0);
+                x -= 56.0;
+                let on = self.pointed(Kind::Island, &area);
+                let (plate, sign) = match action {
+                    Action::CallOpen => (hex(TALKING), hex(0xffffff)),
+                    Action::CallMic if talk.muted => (hex(0xffffff), hex(MUTED)),
+                    _ => (ink(if on { 0.22 } else { 0.13 }), ink(1.0)),
+                };
+                g.fill(area, 23.0, Color { a: plate.a * alpha, ..plate });
+                g.symbol(symbol, area, 18.0, Color { a: alpha, ..sign });
+                if on {
+                    g.outline(area, 23.0, ink(0.5 * alpha), 1.5);
+                }
+                if alpha > 0.5 {
+                    hits.push((area, action));
+                }
+            }
+            let clock = rect(right - 46.0, pill.top + 5.0, 46.0, 16.0);
+            g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 12.0, 600, Align::Right, ink(0.75 * alpha));
+            if alpha > 0.5 {
+                hits.push((clock, Action::Days));
+            }
+            let text = left + 66.0;
+            let wide = x - text;
+            g.text(&talk.call.name, rect(text, y - 24.0, wide, 24.0), 16.0, 700, Align::Left, ink(alpha));
+            let time = crate::calls::length(talk.call.since);
+            g.text(&format!("{} · {time}", t(if talk.muted { "Mikrofonen är av" } else { "Samtal" })), rect(text, y + 2.0, wide, 20.0), 13.0, 600, Align::Left, color);
+            if !talk.muted {
+                let after = g.width(&format!("{} · {time}", t("Samtal")), 13.0, 600);
+                self.voice(g, text + after + 10.0, y + 12.0, talk, alpha);
+            }
+        });
+        hits
+    }
+
     /// The island at its largest.
     /// What an app has to say, with room to be read from a distance.
     fn notice_card(&self, g: &Gfx, pill: Rect, notice: &Notice, icon: Option<&ID2D1Bitmap>) -> Hits {
@@ -4362,7 +4476,12 @@ impl App {
             }
             let text = left + 62.0;
             let app = if notice.app.is_empty() { t("Aviseringar") } else { &notice.app };
-            g.text(app, rect(text, pill.top + 11.0, right - text - 90.0, 16.0), 12.0, 600, Align::Left, tone(g.light, alpha));
+            let calls = crate::calls::rings(&notice.title, &notice.text);
+            if calls {
+                g.fill(rect(place.right - 15.0, place.bottom - 15.0, 22.0, 22.0), 11.0, Color { a: alpha, ..hex(TALKING) });
+                g.symbol("\u{E717}", rect(place.right - 15.0, place.bottom - 15.0, 22.0, 22.0), 12.0, Color { a: alpha, ..hex(0xffffff) });
+            }
+            g.text(app, rect(text, pill.top + 11.0, right - text - 90.0, 16.0), 12.0, 600, Align::Left, if calls { self.talk_color(false, alpha) } else { tone(g.light, alpha) });
             g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(right - 84.0, pill.top + 11.0, 54.0, 16.0), 12.0, 600, Align::Right, ink(0.8 * alpha));
             let wide = right - text;
             let (first, second) = g.two_lines(&notice.text, wide, 13.0, 400);
@@ -6402,6 +6521,30 @@ mod tests {
             assert!(draw(&app, &g, Kind::Island, &format!("glimt-o-kalender-{file}.png")).contains(&Action::Turn(1)));
         }
         (app.days, app.turned, (app.open, app.grow, app.state.look)) = (false, 0, before);
+        // A call: closed, with the load of the computer, open, and with the microphone off.
+        let call = |since: u64| crate::calls::Call { program: r"C:\nowhere\Discord.exe".into(), name: "Discord".into(), since: Instant::now() - std::time::Duration::from_secs(since), device: String::new() };
+        app.talk = Some(Talk { call: call(754), icon: app.icon(&g, r"C:\Windows\regedit.exe", 52.0), muted: false, level: 0.5, until: Instant::now() });
+        for (file, game, seconds, look) in [("stangd", false, 754, 0), ("spel", true, 3847, 0), ("ljus", false, 37850, LOOKS.iter().position(|l| l.name == "Soft").unwrap())] {
+            (app.open, app.grow, app.game, app.state.look) = (0.0, 0.0, game, look);
+            app.talk.as_mut().unwrap().call = call(seconds);
+            app.pill = app.closed_pill();
+            assert_eq!(draw(&app, &g, Kind::Island, &format!("glimt-o-samtal-{file}.png")), [Action::Days]);
+        }
+        app.game = false;
+        app.pill = app.closed_pill();
+        for (file, grow, muted, look) in [("oppen", TOLD, false, 0), ("halv", TOLD * 0.6, false, 0), ("tyst", TOLD, true, 0), ("oppen-ljus", TOLD, false, LOOKS.iter().position(|l| l.name == "Soft").unwrap()), ("tyst-ljus", TOLD, true, LOOKS.iter().position(|l| l.name == "Soft").unwrap())] {
+            (app.open, app.grow, app.state.look) = (1.0, grow, look);
+            app.talk.as_mut().unwrap().muted = muted;
+            let hits = draw(&app, &g, Kind::Island, &format!("glimt-o-samtal-{file}.png"));
+            assert!(grow < TOLD || hits == [Action::CallOpen, Action::CallMic, Action::Days], "{hits:?}");
+        }
+        (app.talk, (app.open, app.grow, app.state.look)) = (None, before);
+        let mut ringing = notice("WhatsApp", "Sara", "Inkommande samtal", "nu");
+        ringing.target = r"shell:AppsFolder\WhatsApp".into();
+        app.peek = Some(Peek { notice: Some(ringing), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0), until: Instant::now(), battery: None, card: true });
+        app.grow = TOLD;
+        draw(&app, &g, Kind::Island, "glimt-o-samtal-ringer.png");
+        app.grow = 0.0;
         app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(82), card: false });
         draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
         let mut told = notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta och har bjudit in de andra också, så säg till om du hinner", "nu");

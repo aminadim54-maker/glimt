@@ -3,6 +3,7 @@
 
 mod ai;
 mod bright;
+mod calls;
 mod clean;
 mod desktop;
 mod draw;
@@ -271,6 +272,12 @@ struct Glimt {
     dancing: bool,
     /// The sound wave moves while something plays.
     waving: bool,
+    heard: calls::Shared,
+    calls: calls::Calls,
+    /// The microphone that Glimt has turned off, see `calls::note_file`.
+    hushed: Option<String>,
+    /// How loud the microphone and the speakers are during a call.
+    ears: Vec<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>,
     quiet: u32,
     meter: Option<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>,
     /// Processor time of each process at the last look, when that was, and what was found.
@@ -657,6 +664,10 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         }
         let work_wanted = Arc::new(AtomicBool::new(!state.no_work));
         let work = ai::start(main_window, WORK_CHANGED, work_wanted.clone());
+        let (heard, hushed) = (calls::Shared::default(), std::fs::read_to_string(calls::note_file(&folder)).ok());
+        if !cfg!(test) {
+            calls::start(heard.clone());
+        }
         // Orders a frame each time the screen is ready for one, whatever its speed, and sleeps when nothing moves.
         let moving = Arc::new(AtomicBool::new(false));
         let pacer = std::thread::spawn({
@@ -749,6 +760,10 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             beating: false,
             dancing: false,
             waving: false,
+            heard,
+            calls: Default::default(),
+            hushed,
+            ears: vec![],
             quiet: 0,
             meter: None,
             hogs: Arc::new(Mutex::new((HashMap::new(), Instant::now(), None))),
@@ -1091,6 +1106,7 @@ fn run(after: Option<After>) {
             None => {
                 _ = with(|g| {
                     g.stop_skipping_ads();
+                    g.hear_again();
                     After::Nothing
                 });
                 unsafe { PostQuitMessage(remove as i32) }
@@ -1971,6 +1987,7 @@ impl Glimt {
 
     fn second(&mut self) -> After {
         self.skip_ads();
+        self.look_for_calls();
         if !self.surface(Kind::Menu).visible {
             desktop::TURNS.store(false, Ordering::Relaxed); // or no program could be scrolled
         }
@@ -2976,6 +2993,11 @@ impl Glimt {
         let report = self.outside.lock().unwrap().clone();
         if self.app.outside.as_ref() != Some(&report) {
             let news = self.app.outside.as_ref().and_then(|before| report.news(before)).cloned();
+            // Someone who called has given up, or been answered.
+            if self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| !n.target.is_empty() && calls::rings(&n.title, &n.text) && !report.notices.iter().any(|r| (&r.title, &r.text) == (&n.title, &n.text)))).is_some() {
+                self.stale(Kind::Island);
+                self.start_moving();
+            }
             self.app.outside = Some(report);
             if let Some(notice) = news.filter(|_| !self.app.state.no_news && !self.quiet() && self.before_game.is_none()) {
                 self.peek(Some(notice));
@@ -3241,8 +3263,86 @@ impl Glimt {
         }
     }
 
+    /// Shows the call that the user is in, and what it became when it ends.
+    fn look_for_calls(&mut self) {
+        let Some(heard) = self.heard.lock().unwrap().clone() else { return };
+        let before = self.calls.now.clone();
+        let items = &self.app.items;
+        self.calls.step(&heard, Instant::now(), &|program| items.iter().filter(|i| i.program.eq_ignore_ascii_case(program)).flat_map(|i| &i.windows).map(|w| media::title_of(*w)).collect());
+        calls::CALLING.store(self.calls.now.is_some(), Ordering::Relaxed);
+        let Some(call) = self.calls.now.clone() else {
+            if self.calls.none() {
+                self.hear_again();
+            }
+            self.ears.clear();
+            if self.app.talk.take().is_some() {
+                self.stale(Kind::Island);
+                self.start_moving();
+                self.update_beat();
+                if let Some(call) = before.filter(|_| !self.app.state.no_news && !self.quiet()) {
+                    let mut notice = settings::Notice::own(&call.name, t("Samtalet är slut").into());
+                    notice.text = calls::length(call.since);
+                    self.peek(Some(notice));
+                }
+            }
+            return;
+        };
+        // While the program itself has let go of the microphone it is as it was.
+        let muted = heard.muted.iter().find(|m| m.0 == call.device).map_or_else(|| self.app.talk.as_ref().is_some_and(|t| t.muted), |m| m.1);
+        if self.app.talk.as_ref().is_none_or(|t| t.call.device != call.device) {
+            self.ears = calls::meter(&call.device).into_iter().chain(shell::meter()).collect();
+        }
+        match &mut self.app.talk {
+            Some(talk) => {
+                (talk.call, talk.muted) = (call, muted);
+                if talk.until <= Instant::now() && self.app.open > 0.0 {
+                    self.start_moving(); // it has shown itself long enough
+                }
+            }
+            None => {
+                let until = Instant::now() + Duration::from_secs(if self.quiet() { 0 } else { 4 });
+                let icon = self.app.icon(&self.g, &call.program, (52.0 * self.scale).round());
+                // Whoever called has been answered.
+                self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)));
+                self.app.talk = Some(view::Talk { call, icon, muted, level: 0.0, until });
+                self.start_moving();
+                self.update_beat();
+            }
+        }
+        self.stale(Kind::Island);
+    }
+
+    /// Turns the microphone off or on for every program, because only the program itself could do it for the call alone.
+    fn hush(&mut self) {
+        let Some(talk) = &mut self.app.talk else { return };
+        let (device, muted) = (talk.call.device.clone(), !talk.muted);
+        if !cfg!(test) {
+            if muted && std::fs::write(calls::note_file(&self.folder), &device).is_err() {
+                return; // it could stay off after a crash
+            }
+            if calls::mute(&device, muted).is_err() {
+                return;
+            }
+        }
+        talk.muted = muted;
+        if let Some(heard) = self.heard.lock().unwrap().as_mut() {
+            heard.muted.iter_mut().filter(|m| m.0 == device).for_each(|m| m.1 = muted);
+        }
+        if muted { self.hushed = Some(device) } else { self.hear_again() }
+        self.stale(Kind::Island);
+        self.draw();
+    }
+
+    /// Turns on the microphone that Glimt has turned off.
+    fn hear_again(&mut self) {
+        if let Some(device) = self.hushed.take_if(|device| cfg!(test) || calls::mute(device, false).is_ok()) && !device.is_empty() && !cfg!(test) {
+            _ = std::fs::remove_file(calls::note_file(&self.folder));
+        }
+    }
+
     fn update_beat(&mut self) {
-        let wanted = self.app.working().is_some_and(|w| w.1) && self.animated() && self.surface(Kind::Island).shown;
+        // Not for a call during a game, which needs the computer for itself.
+        let wanted = (self.app.working().is_some_and(|w| w.1) || self.app.talk.is_some() && !self.full_screen) && self.animated() && self.surface(Kind::Island).shown;
         if wanted != self.beating {
             self.beating = wanted;
             let window = Some(self.surfaces[0].window);
@@ -3263,6 +3363,9 @@ impl Glimt {
 
     fn beat(&mut self) -> After {
         self.app.beat = (self.app.beat + 1) % 4;
+        if let Some(talk) = &mut self.app.talk {
+            talk.level = self.ears.iter().skip(talk.muted as usize).filter_map(|ear| unsafe { ear.GetPeakValue() }.ok()).fold(0.0, f32::max);
+        }
         self.stale(Kind::Island);
         self.draw();
         After::Nothing
@@ -4009,7 +4112,7 @@ impl Glimt {
         // A game is not covered more than it has to be.
         let card = notice.as_ref().is_some_and(|n| !n.target.is_empty()) && !self.full_screen;
         let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round()));
-        self.app.peek = Some(Peek { until: now + Duration::from_secs(if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
+        self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)) { 25 } else if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
         self.stale(Kind::Island);
         self.start_moving();
     }
@@ -5086,6 +5189,13 @@ impl Glimt {
                 self.stale(Kind::Island);
                 self.start_moving();
             }
+            Action::CallMic => self.hush(),
+            Action::CallOpen => {
+                let Some(call) = self.app.talk.as_ref().map(|t| t.call.clone()) else { return After::Nothing };
+                // The window with the call itself, when a browser has more than one.
+                let window = self.app.items.iter().filter(|i| i.program.eq_ignore_ascii_case(&call.program)).flat_map(|i| &i.windows).copied().find(|w| media::title_of(*w).contains(call.name.trim_start_matches("Google ")));
+                return window.or_else(|| self.app.open_window(&call.program)).map_or(After::Launch(call.program), After::Show);
+            }
             Action::Turn(by) => {
                 self.app.turned = if by == 0 { 0 } else { (self.app.turned + by).clamp(-1200, 1200) };
                 self.stale(Kind::Island);
@@ -5301,11 +5411,11 @@ impl Glimt {
         let mut moving = false;
 
         let app = &mut self.app;
-        let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now()) || app.dropping;
+        let at_island = app.talk.as_ref().is_some_and(|t| t.until > Instant::now()) || app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now()) || app.dropping;
         app.player &= at_island && app.song.is_some();
         self.days_wanted &= at_island;
         self.shelf_wanted &= at_island && (app.dropping || !app.shelf.is_empty());
-        let card = at_island && app.peek.as_ref().is_some_and(|p| p.card);
+        let card = at_island && (app.peek.as_ref().is_some_and(|p| p.card) || app.talk.is_some() && app.peek.as_ref().is_none_or(|p| p.notice.is_none()));
         if self.shelf_wanted {
             app.shelf_open = true;
         } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player {
@@ -5525,7 +5635,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic => true,
             _ => false,
         }
     }
@@ -5879,6 +5989,28 @@ mod tests {
         g.app.pointer = None;
         rest(g);
         assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // A call comes to the island by itself, can be silenced there, and tells how long it was.
+        let was = (std::mem::replace(&mut g.full_screen, false), g.app.peek.take(), std::mem::take(&mut g.app.state.no_news), g.app.pointer.take(), g.app.player, g.days_wanted, g.shelf_wanted);
+        (g.app.player, g.days_wanted, g.shelf_wanted) = (false, false, false);
+        let discord = (r"C:\nowhere\Discord.exe".to_string(), "mic".to_string());
+        g.calls.now = Some(calls::Call { program: discord.0.clone(), name: "Discord".into(), since: Instant::now(), device: "mic".into() });
+        *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![discord], plays: vec![], muted: vec![("mic".into(), false)] });
+        g.look_for_calls();
+        assert!(g.app.talk.as_ref().is_some_and(|t| t.call.name == "Discord" && !t.muted) && g.app.talks());
+        _ = g.act(Action::CallMic);
+        g.look_for_calls();
+        assert!(g.app.talk.as_ref().is_some_and(|t| t.muted) && g.hushed.is_some());
+        g.app.talk.as_mut().unwrap().until = Instant::now();
+        rest(g);
+        assert!(g.app.open == 0.0 && g.app.grow == 0.0 && g.app.talk.is_some(), "small again, with the call in it");
+        *g.heard.lock().unwrap() = Some(Default::default());
+        g.look_for_calls();
+        assert!(g.app.talk.is_some(), "it may only be a moment");
+        (g.calls.now, g.calls) = (None, Default::default());
+        g.look_for_calls();
+        assert!(g.app.talk.is_none() && g.hushed.is_none(), "the microphone is on again");
+        *g.heard.lock().unwrap() = None;
+        (g.full_screen, g.app.peek, g.app.state.no_news, g.app.pointer, g.app.player, g.days_wanted, g.shelf_wanted) = was;
         // The ring lights up what the pointer is turned to, also outside of it.
         g.close(Kind::Settings);
         g.app.state.picker = 0;
