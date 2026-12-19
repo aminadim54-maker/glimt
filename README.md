@@ -35,8 +35,8 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Tune each live wallpaper:** its speed, light, colours and a mirrored version.
 - **Only Glimt's notices:** one switch hides the boxes of Windows, and the notices come out of the island as a card with the app, the sender and the text. Alarms and calls from Phone Link keep their boxes. Everything comes back when the switch is turned off, and when Glimt quits.
 - **See the windows before you click:** rest the pointer on an open app in the dock, and its windows show live above it. Click one to bring it forward, or close it there.
-- **Quiet in full screen:** while a game or film covers the screen, notices and new songs wait. Afterwards the island tells how many came, and a click shows them. One switch turns it off.
-- **Clipboard history:** write clipboard in Start, and the latest twelve texts that you copied are there. Click one to copy it again. It is off until you want it, the texts are only kept in memory, and what a password manager marks as secret is never kept.
+- **Quiet in full screen:** while a game or film covers the screen, the island waits with notices and new songs. Afterwards the island tells how many came, and a click shows them. One switch turns it off. The boxes of Windows are hidden by the switch above, or by Do not disturb in Windows.
+- **Clipboard history:** write clipboard in Start, and the latest texts that you copied are there. Write a word more to search among them. Click one to copy it again. It is off until you want it, the texts are only kept in memory, and what a password manager marks as secret is never kept.
 - **Widgets on the lock screen:** the calendar, world clock, countdown, moon or year below the clock on Glimt's own lock screen. Win+L shows the lock screen of Windows, where programs cannot put anything.
 - **Headphones in the island:** when something with Bluetooth connects, the island shows its name and how much battery it has.
 - **Nine ways for icons to move,** chosen in a list with an icon that shows each one.

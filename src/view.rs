@@ -1267,7 +1267,8 @@ impl App {
         search.lines.clear();
         let words = clip_query(&query);
         if let Some(words) = words.as_ref().filter(|_| self.state.clips) {
-            let shown = self.clips.iter().filter(|text| text.to_lowercase().contains(words));
+            const SHOWN: usize = 8; // no higher than Start with all the programs
+            let shown = self.clips.iter().filter(|text| text.to_lowercase().contains(words)).take(SHOWN);
             search.results = shown.map(|text| Found { name: text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect(), target: format!("{COPY}{text}"), icon: None, symbol: "\u{E8C8}" }).collect();
             search.results.push(if self.clips.is_empty() {
                 Found { name: t("Kopiera en text, så finns den här").into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" }
@@ -1295,14 +1296,14 @@ impl App {
             search.results.truncate(5);
             search.results.insert(0, Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" });
         }
-        // The whole word is asked for, the beginning of it can be a program too.
-        if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
-            let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
-            search.results.insert(if words.is_some() { 0 } else { search.results.len() }, Found { name: name.into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
-        }
         let address = encoded(&query);
         search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
         search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
+        // Last, so that Enter never turns it on by mistake.
+        if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
+            let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
+            search.results.push(Found { name: name.into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
+        }
     }
 
     /// The programs that have been in front the most. What already has an icon keeps it.
@@ -5352,7 +5353,7 @@ mod tests {
         let query = std::mem::take(&mut app.search.query);
         app.search.query = "Urklipp".into();
         app.find(&g, &programs);
-        assert!(app.search.results.len() == 3 && app.search.results[0].target == CLIPS, "it can be switched on from there");
+        assert!(app.search.results.len() == 3 && app.search.results[2].target == CLIPS, "it can be switched on from there, but not with Enter alone");
         app.state.clips = true;
         app.find(&g, &programs);
         assert!(app.search.results.len() == 1 && app.search.results[0].target == CLIPS, "nothing yet");

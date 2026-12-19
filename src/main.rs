@@ -3612,7 +3612,10 @@ impl Glimt {
                 state.no_boxes ^= true;
                 self.boxes = None; // now and not in half a minute
             }
-            Setting::Quiet => state.no_quiet ^= true,
+            Setting::Quiet => {
+                state.no_quiet ^= true;
+                self.before_game = None;
+            }
             Setting::LockPart(kind) => {
                 if !state.lock_parts.remove(kind.name()) {
                     state.lock_parts.insert(kind.name().into());

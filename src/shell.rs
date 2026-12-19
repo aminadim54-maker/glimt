@@ -871,7 +871,7 @@ unsafe fn is_secret() -> bool {
 }
 
 fn add_clip(clips: &mut Vec<String>, text: String) {
-    const MOST: usize = 12;
+    const MOST: usize = 20; // more than are shown, for those who search among them
     const LONGEST: usize = 100_000;
     if text.trim().is_empty() || text.len() > LONGEST {
         return;
@@ -1387,7 +1387,7 @@ mod tests {
         }
         assert_eq!(clips, ["a", "b"]);
         (0..50).for_each(|i| add_clip(&mut clips, i.to_string()));
-        assert!(clips.len() == 12 && clips[0] == "49");
+        assert!(clips.len() == 20 && clips[0] == "49");
     }
 
     /// Alone, with `--ignored`: the program gets a window station of its own, with a clipboard that is not the user's.
