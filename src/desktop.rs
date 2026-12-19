@@ -44,6 +44,7 @@ const MARKING: u8 = 3;
 /// A bit of its own, like LEFT and RIGHT, for what Windows has seen.
 const MIDDLE: u8 = 4;
 /// The middle button went down on the empty desktop, so its release belongs to the ring, wherever it is let go.
+pub static TURNS: AtomicBool = AtomicBool::new(false);
 static RINGING: AtomicBool = AtomicBool::new(false);
 /// The buttons whose release Windows must not see, because it has not seen them go down, or has seen them go up already.
 static OWED: AtomicU8 = AtomicU8::new(0);
@@ -175,6 +176,11 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         let event = unsafe { *(lparam.0 as *const MSLLHOOKSTRUCT) };
         // Not Glimt's own clicks, and not fingers and pens, which Windows turns into a mouse.
         let real = event.dwExtraInfo != OWN && event.dwExtraInfo as u32 & 0xFFFF_FF00 != 0xFF51_5700;
+        // While the ring or the row of wallpapers is open the wheel turns it, wherever the pointer is.
+        if real && wparam.0 as u32 == WM_MOUSEWHEEL && TURNS.load(Relaxed) {
+            _ = unsafe { PostMessageW(Some(HWND(MAIN.0.load(Relaxed) as _)), WM_MOUSEWHEEL, WPARAM(event.mouseData as usize & 0xFFFF_0000), LPARAM(0)) };
+            return LRESULT(1);
+        }
         if real && answer(wparam.0 as u32, event.pt) {
             return LRESULT(1);
         }

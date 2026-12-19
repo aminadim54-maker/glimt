@@ -120,6 +120,10 @@ pub enum Action {
     /// Opens the ring of wallpapers where the menu was, and picks from it.
     Ring,
     RingPick,
+    /// Goes to a place in the row of wallpapers, see `Strip`.
+    StripTo(i32),
+    /// Keeps the one in the middle of it.
+    StripKeep,
     Search,
     Item(usize),
     /// One of the windows in `App::windows`, and the button that closes it.
@@ -298,6 +302,8 @@ pub enum Setting {
     Unfold(usize),
     /// How the dock hides, see `logic::tuck_pieces`.
     Tuck(usize),
+    /// How a wallpaper is chosen on the desktop.
+    Picker(usize),
     Tap(usize),
     Wide(usize),
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
@@ -697,6 +703,8 @@ pub struct App {
     pub menu: Vec<(&'static str, String, Action)>,
     /// The ring of wallpapers that the menu shows instead, when it is open.
     pub ring: Option<Ring>,
+    /// The same for the row of them.
+    pub strip: Option<Strip>,
     pub ask: Option<Ask>,
     pub splash: Option<Splash>,
     /// What `Kind::Windows` shows, with the names of the windows.
@@ -900,6 +908,35 @@ const RING_SIZE: f32 = 500.0;
 /// The ring of wallpapers on the desktop, like the weapon wheel of a game. Which wallpaper of its kind each slice shows.
 pub struct Ring {
     pub shown: [usize; RING],
+}
+
+const STRIP: (f32, f32) = (920.0, 190.0);
+
+/// All the live wallpapers in a row that begins again when it ends. The desktop shows the one in the middle at once.
+pub struct Strip {
+    pub order: Vec<usize>,
+    /// Where it was when it opened, and where it is going.
+    pub began: i32,
+    pub chosen: i32,
+    pub at: Spring,
+    /// When it was last turned.
+    pub since: Instant,
+}
+
+impl Strip {
+    pub fn new(now: Option<usize>) -> Strip {
+        let order = ring_order();
+        let began = now.and_then(|scene| order.iter().position(|s| *s == scene)).unwrap_or(0) as i32;
+        Strip { order, began, chosen: began, at: Spring::resting(began as f32), since: Instant::now() }
+    }
+
+    pub fn scene(&self, place: i32) -> usize {
+        self.order[place.rem_euclid(self.order.len() as i32) as usize]
+    }
+}
+
+fn ring_order() -> Vec<usize> {
+    (0..RING).flat_map(ring_scenes).collect()
 }
 
 /// The live wallpapers of one slice.
@@ -1112,7 +1149,7 @@ impl App {
             nearby: Default::default(),
             connecting: String::new(),
             joining: None,
-            menu: vec![], ring: None,
+            menu: vec![], ring: None, strip: None,
             ask: None,
             splash: None,
             windows: vec![],
@@ -1598,6 +1635,7 @@ impl App {
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
+            Kind::Menu if self.strip.is_some() => (STRIP.0 + 2.0 * SIDE, TOP + STRIP.1 + SIDE),
             Kind::Menu if self.ring.is_some() => (RING_SIZE + 2.0 * SIDE, TOP + RING_SIZE + SIDE),
             Kind::Menu => (MENU + 2.0 * SIDE, TOP + 12.0 + self.menu.len() as f32 * LINE + SIDE),
             Kind::Ask => {
@@ -1701,6 +1739,7 @@ impl App {
             Kind::Notices => self.notices_panel(g),
             Kind::Tray => self.tray_panel(g),
             Kind::Settings => self.settings_panel(g),
+            Kind::Menu if let Some(strip) = &self.strip => self.strip_panel(g, strip),
             Kind::Menu if self.ring.is_some() => self.ring_panel(g),
             Kind::Menu => self.menu_panel(g),
             Kind::Ask => self.ask_panel(g),
@@ -2513,6 +2552,40 @@ impl App {
         vec![(round, Action::RingPick)]
     }
 
+    fn strip_panel(&self, g: &Gfx, strip: &Strip) -> Hits {
+        let r = self.card(g, Kind::Menu);
+        let (x, y) = ((r.left + r.right) / 2.0, r.top + 60.0);
+        let (mut hits, all) = (vec![], rect(r.left - 18.0, r.top - 14.0, r.right - r.left + 36.0, r.bottom - r.top + 28.0));
+        // From the ends to the middle, which lies on top.
+        let mut places: Vec<i32> = (-4..=4).map(|i| strip.at.at.round() as i32 + i).collect();
+        places.sort_by(|a, b| (*b as f32 - strip.at.at).abs().total_cmp(&(*a as f32 - strip.at.at).abs()));
+        g.clipped(all, || for i in places {
+            let away = i as f32 - strip.at.at;
+            let near = (1.0 - away.abs()).clamp(0.0, 1.0);
+            let alpha = (3.6 - away.abs()).clamp(0.0, 1.0) * (0.72 + 0.28 * near);
+            let (wide, middle) = (134.0 + 66.0 * near, x + away * 148.0 + 34.0 * away.clamp(-1.0, 1.0));
+            let high = wide * 9.0 / 16.0;
+            let place = rect(middle - wide / 2.0, y - high / 2.0, wide, high);
+            if alpha <= 0.0 || place.right < all.left || place.left > all.right {
+                continue;
+            }
+            if near > 0.0 {
+                g.glow(middle, y, wide * 0.8, tone(g.light, 0.28 * near));
+            }
+            let scene = strip.scene(i);
+            match self.scenes.get(scene) {
+                Some(bitmap) => g.picture(bitmap, place, 10.0, alpha),
+                None => g.fill(place, 10.0, white(0.08 * alpha)),
+            }
+            let pointed = self.pointed(Kind::Menu, &place);
+            g.outline(place, 10.0, if near > 0.5 { tone(g.light, 1.0) } else { white(if pointed { 0.8 } else { 0.2 } * alpha) }, if near > 0.5 { 2.5 } else { 1.2 });
+            g.text(t(SCENES[scene]), rect(middle - 72.0, y + high / 2.0 + 5.0, 144.0, 20.0), 11.5 + 2.5 * near, if near > 0.5 { 600 } else { 500 }, Align::Center, white((0.65 + 0.35 * near) * alpha));
+            hits.insert(0, (rect(place.left.max(all.left), place.top, place.right.min(all.right) - place.left.max(all.left), high), if i == strip.chosen { Action::StripKeep } else { Action::StripTo(i) }));
+        });
+        g.text(t("Rulla eller piltangenter · Enter behåller · Esc ångrar"), rect(r.left, r.bottom - 14.0, r.right - r.left, 18.0), 11.5, 400, Align::Center, white(0.6));
+        hits
+    }
+
     fn ask_panel(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Ask);
         let mut hits = vec![];
@@ -3016,6 +3089,8 @@ impl App {
             page::DESKTOP => {
                 let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
+                let area = row(t("Byta bakgrund på skrivbordet"), t("Mittenklicka på skrivbordet, eller Byt bakgrund i högerklicksmenyn"));
+                self.choice(g, &mut hits, area, &[t("Hjul"), t("Bildrad")], state.picker, Setting::Picker);
                 let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
                 self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
                 let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
@@ -3433,6 +3508,7 @@ impl App {
             Flight(_) => Some(Flight(s.flight)),
             Unfold(_) => Some(Unfold(s.unfold)),
             Tuck(_) => Some(Tuck(s.tuck)),
+            Picker(_) => Some(Picker(s.picker)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
             Change(_) => Some(Change(s.change)),
             Volume(_) => Some(Volume(s.volume)),
@@ -3475,7 +3551,7 @@ impl App {
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.deep, Deep), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
-            page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
+            page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.skip_ads, SkipAds)]),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.no_quiet, Quiet), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
@@ -5926,7 +6002,21 @@ mod tests {
         assert_eq!(app.ring_pointed(), Some(1));
         assert_eq!(app.ring_scene(1), Some(ring_scenes(1)[2]));
         assert_eq!(draw(&app, &g, Kind::Menu, "glimt-ring.png"), [Action::RingPick]);
-        (app.ring, app.menu, app.pointer) = (None, menu, pointer);
+        // The row of them: at rest, on its way, and in a light style.
+        let look = app.state.look;
+        (app.ring, app.strip, app.pointer) = (None, Some(Strip::new(Some(2))), None);
+        let all = app.strip.as_ref().unwrap().order.clone();
+        assert!((0..SCENES.len()).all(|scene| all.iter().filter(|s| **s == scene).count() == 1), "each is there once");
+        assert_eq!(app.strip.as_ref().unwrap().scene(app.strip.as_ref().unwrap().chosen), 2);
+        for (file, by, look) in [("stilla", 0.0, look), ("rullar", 0.45, look), ("ljus", 0.0, LOOKS.iter().position(|l| l.name == "Soft").unwrap())] {
+            app.state.look = look;
+            let strip = app.strip.as_mut().unwrap();
+            strip.at = Spring::resting(strip.chosen as f32 - by);
+            let hits = draw(&app, &g, Kind::Menu, &format!("glimt-bildrad-{file}.png"));
+            assert!(hits[0] == Action::StripKeep && hits.iter().filter(|h| matches!(h, Action::StripTo(_))).count() >= 4);
+        }
+        app.state.look = look;
+        (app.ring, app.strip, app.menu, app.pointer) = (None, None, menu, pointer);
         app.ask = Some(Ask { title: "Stänga av datorn?".into(), text: "Program med osparat arbete får fråga först.".into(), yes: t("Stäng av"), other: "" });
         assert!(draw(&app, &g, Kind::Ask, "glimt-fraga.png") == [Action::No, Action::Yes], "the careful answer first");
 

@@ -210,6 +210,8 @@ struct Glimt {
     shelf_wanted: bool,
     /// The same for the calendar and `App::days`.
     days_wanted: bool,
+    /// The wallpaper that only shows until the user has chosen, see `view::Strip`.
+    previewed: Option<usize>,
     /// The brightness that the screen has not been given yet, and whether a thread is busy with it.
     brightness: Arc<Mutex<(Option<f32>, bool)>>,
     /// How high the sound panel was when it got its place. What is in it comes and goes.
@@ -709,6 +711,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             carrying: false,
             shelf_wanted: false,
             days_wanted: false,
+            previewed: None,
             brightness: Default::default(),
             mixer_high: 0,
             graphics: None,
@@ -1429,6 +1432,11 @@ impl Glimt {
             Kind::Menu => {
                 self.app.menu.clear();
                 self.app.ring = None;
+                desktop::TURNS.store(false, Ordering::Relaxed);
+                if self.app.strip.take().is_some() {
+                    self.preview(None); // not chosen, so back to the one before
+                }
+                self.app.pointer.take_if(|p| p.0 == Kind::Menu);
                 self.stale(Kind::Dock);
             }
             _ => {}
@@ -1818,15 +1826,62 @@ impl Glimt {
         self.open(Kind::Menu)
     }
 
-    /// The ring of wallpapers, around the pointer on the desktop.
+    fn saved_scene(&self) -> Option<usize> {
+        wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper)
+    }
+
+    /// Shows a wallpaper without choosing it, or the chosen one again.
+    fn preview(&mut self, scene: Option<usize>) {
+        let before = self.previewed.or(self.saved_scene());
+        self.previewed = scene;
+        let after = scene.or(self.saved_scene());
+        if before != after {
+            if after.is_some() {
+                self.leave_wallpaper();
+            }
+            self.update_wallpaper();
+        }
+    }
+
+    /// Turns the row of wallpapers to this place.
+    fn turn_strip(&mut self, to: i32) {
+        let Some(strip) = &mut self.app.strip else { return };
+        (strip.chosen, strip.since) = (to, Instant::now());
+        self.stale(Kind::Menu);
+        self.start_moving();
+    }
+
+    fn keep_strip(&mut self) -> After {
+        let Some(strip) = self.app.strip.take() else { return After::Nothing };
+        self.close(Kind::Menu);
+        let scene = strip.scene(strip.chosen);
+        // Nothing to do for the one that was there all the time.
+        if strip.chosen == strip.began && self.saved_scene() == Some(scene) { After::Nothing } else { self.act(Action::Set(Setting::Wallpaper(scene + 1))) }
+    }
+
+    /// The pointer in the ring, also when it is outside of it: only the direction counts.
+    fn aim_ring(&mut self, at: POINT) {
+        let (zoom, place) = (self.zoom(Kind::Menu), self.surface(Kind::Menu).at);
+        self.point_at(Some((Kind::Menu, (at.x - place.0) as f32 / zoom, (at.y - place.1) as f32 / zoom)));
+    }
+
+    /// The ring of wallpapers around the pointer on the desktop, or the row of them.
     fn open_ring(&mut self, at: POINT) -> After {
+        self.close(Kind::Menu);
+        desktop::TURNS.store(!cfg!(test), Ordering::Relaxed);
+        self.start_moving(); // follows the pointer
         if self.app.scenes.is_empty() {
             self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
         }
         // Every slice starts at the wallpaper of today if it is of its kind.
         let now = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
         let shown = std::array::from_fn(|slice| now.and_then(|scene| view::ring_scenes(slice).iter().position(|s| *s == scene)).unwrap_or(0));
-        self.app.menu.clear();
+        if self.app.state.picker == 1 {
+            self.app.strip = Some(view::Strip::new(now));
+            self.menu_at = (self.screen.0 / 2, self.screen.1); // it comes from below
+            self.stale(Kind::Menu);
+            return self.open(Kind::Menu);
+        }
         self.app.ring = Some(view::Ring { shown });
         self.menu_at = (at.x, at.y);
         self.stale(Kind::Menu);
@@ -1834,6 +1889,10 @@ impl Glimt {
     }
 
     fn pick_ring(&mut self) -> After {
+        // The button was held while the row was turned. After a short click it stays open.
+        if self.app.strip.as_ref().is_some_and(|strip| strip.chosen != strip.began) {
+            return self.keep_strip();
+        }
         if self.app.ring.is_none() {
             return After::Nothing;
         }
@@ -2240,7 +2299,7 @@ impl Glimt {
             self.hung_since = None;
             self.wallpaper.take().into_iter().for_each(end);
         }
-        let scene = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
+        let scene = self.previewed.or(self.saved_scene());
         // Another wallpaper program always wins, and a game gets all of the memory back.
         if std::mem::replace(&mut self.app.other_wallpaper, other.is_some()) != other.is_some() {
             self.stale(Kind::Settings);
@@ -2268,7 +2327,7 @@ impl Glimt {
                 }
             }
             // After a failure it waits a while before the next attempt.
-            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state), wallpaper::look_of(&self.app.state)).ok(),
+            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state), wallpaper::look_of(&self.app.state, wallpaper::SCENES[scene])).ok(),
             Some(_) => {}
         }
         if !desktop::marking() {
@@ -2705,6 +2764,13 @@ impl Glimt {
         self.wheel += turn;
         let rows = self.wheel / NOTCH;
         self.wheel %= NOTCH;
+        if let Some(strip) = &self.app.strip {
+            let to = strip.chosen - rows;
+            if rows != 0 {
+                self.turn_strip(to);
+            }
+            return After::Nothing;
+        }
         // In the ring it turns through the wallpapers of the slice that is pointed at.
         if rows != 0 && let Some(slice) = self.app.ring_pointed() && let Some(ring) = &mut self.app.ring {
             ring.shown[slice] = (ring.shown[slice] as i32 - rows).rem_euclid(view::ring_scenes(slice).len().max(1) as i32) as usize;
@@ -3514,6 +3580,7 @@ impl Glimt {
             Setting::Opening(opening) => state.opening = opening,
             Setting::Flight(flight) => state.flight = flight,
             Setting::Unfold(unfold) => (state.unfold, self.app.preview.2) = (unfold, 0.0),
+            Setting::Picker(picker) => state.picker = picker,
             // The preview begins in its place and hides at once.
             Setting::Tuck(tuck) => (state.tuck, self.app.preview) = (tuck, (Spring::resting(1.0), Spring::default(), 0.9)),
             Setting::Tap(tap) => state.tap = tap,
@@ -3614,8 +3681,9 @@ impl Glimt {
                 }
                 let state = &mut self.app.state;
                 state.wallpaper = scene.checked_sub(1).map_or("", |i| wallpaper::SCENES[i]).into();
-                if scene > 0 {
-                    self.leave_wallpaper(); // the new one starts at once
+                // The new one starts at once, unless it is the one that already shows.
+                if self.previewed.take().is_none_or(|shown| shown + 1 != scene) && scene > 0 {
+                    self.leave_wallpaper();
                 }
                 self.update_wallpaper();
                 if scene > 0 && self.app.state.match_style && !self.dressing {
@@ -3867,7 +3935,7 @@ impl Glimt {
         if let Some(window) = wallpaper::running().0 {
             let state = &self.app.state;
             _ = unsafe { PostMessageW(Some(window), wallpaper::SOUND, WPARAM(wallpaper::loudness(state)), LPARAM(0)) };
-            _ = unsafe { PostMessageW(Some(window), wallpaper::LOOK, WPARAM(wallpaper::look_of(state)), LPARAM(0)) };
+            _ = unsafe { PostMessageW(Some(window), wallpaper::LOOK, WPARAM(wallpaper::look_of(state, &state.wallpaper)), LPARAM(0)) };
         }
     }
 
@@ -4164,6 +4232,7 @@ impl Glimt {
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
                 (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
+                (Kind::Menu, _) if self.app.strip.is_some() => (middle(w), (if edge == 1 { area.bottom - h + shadow } else { above_dock - h }).max(area.top)),
                 (Kind::Menu, _) if self.app.ring.is_some() => {
                     let (x, y) = self.menu_at;
                     (((x - w / 2).min(area.right - w)).max(area.left), ((y - h / 2).min(area.bottom - h)).max(area.top))
@@ -4310,6 +4379,9 @@ impl Glimt {
     }
 
     fn pointer_left(&mut self) -> After {
+        if self.app.ring.is_some() {
+            return After::Nothing; // it still has a direction
+        }
         // The pointer may already be over another part, whose move message came first.
         let at = pointer_now();
         let under = unsafe { WindowFromPoint(at) };
@@ -4325,9 +4397,14 @@ impl Glimt {
         if pointer == old {
             return;
         }
+        let slice = self.app.ring_pointed();
         let mut spot = |p: Option<(Kind, f32, f32)>| p.map(|(kind, x, y)| (kind, self.hit(kind, x, y).map(|(area, _)| (area.left, area.top))));
         let changed = spot(old) != spot(pointer);
         self.app.pointer = pointer;
+        // The ring is one place to click, but each of its slices lights up.
+        if self.app.ring.is_some() && self.app.ring_pointed() != slice {
+            self.stale(Kind::Menu);
+        }
         for (kind, ..) in old.into_iter().chain(pointer) {
             let spot = kind == Kind::Dock && self.app.state.tap == view::SPOT; // the light follows every move
             if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island | Kind::Focus)) {
@@ -4628,7 +4705,7 @@ impl Glimt {
 
     fn carry_out(&mut self, action: Action) -> After {
         // The menu has done its work, whatever was chosen.
-        if action != Action::RingPick {
+        if !matches!(action, Action::RingPick | Action::StripTo(_) | Action::StripKeep) {
             self.close(Kind::Menu); // the ring is in it, and closes it itself
         }
         let focus = &mut self.app.focus;
@@ -4672,6 +4749,8 @@ impl Glimt {
             Action::Screen => return After::Launch("ms-settings:display".into()),
             Action::Ring => return self.open_ring(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::RingPick => return self.pick_ring(),
+            Action::StripTo(place) => self.turn_strip(place),
+            Action::StripKeep => return self.keep_strip(),
             Action::ReadScreen => {
                 self.close(Kind::Mixer); // or it would be in the picture
                 if cfg!(test) {
@@ -5128,6 +5207,16 @@ impl Glimt {
             self.draw();
             return After::Nothing;
         }
+        if self.kind_of(window) == Some(Kind::Menu) && let Some(chosen) = self.app.strip.as_ref().map(|strip| strip.chosen) {
+            match key {
+                VK_LEFT | VK_UP => self.turn_strip(chosen - 1),
+                VK_RIGHT | VK_DOWN | VK_TAB => self.turn_strip(chosen + 1),
+                VK_RETURN | VK_SPACE => return self.keep_strip(),
+                VK_ESCAPE => return self.dismiss(Kind::Menu),
+                _ => {}
+            }
+            return After::Nothing;
+        }
         if self.kind_of(window) == Some(Kind::Settings) && self.app.naming.is_some() {
             if matches!(key, VK_RETURN | VK_ESCAPE) {
                 self.named();
@@ -5331,6 +5420,23 @@ impl Glimt {
             self.stale(Kind::Dock);
         }
 
+        if self.app.ring.is_some() && !cfg!(test) {
+            moving = true;
+            self.aim_ring(pointer_now());
+        }
+        if let Some(strip) = &mut self.app.strip {
+            const REST: Duration = Duration::from_millis(220); // not every one that is passed
+            let (turned, waits) = (go(&mut strip.at, strip.chosen as f32, SOFT), strip.since.elapsed() < REST);
+            let scene = (strip.chosen != strip.began).then(|| strip.scene(strip.chosen));
+            if turned {
+                self.stale(Kind::Menu);
+            }
+            moving |= turned || waits;
+            if !waits && scene != self.previewed {
+                self.preview(scene);
+            }
+        }
+
         if self.app.splash.as_mut().is_some_and(|splash| go(&mut splash.t, 1.0, SOFT)) {
             moving = true;
             self.place_splash();
@@ -5406,7 +5512,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) => true,
             _ => false,
         }
     }
@@ -5745,6 +5851,38 @@ mod tests {
         g.app.pointer = None;
         rest(g);
         assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // The ring lights up what the pointer is turned to, also outside of it.
+        g.close(Kind::Settings);
+        g.app.state.picker = 0;
+        _ = g.open_ring(POINT { x: g.screen.0 / 2, y: g.screen.1 / 2 });
+        let (at, (w, h)) = (g.surface(Kind::Menu).at, g.pixels(Kind::Menu));
+        let (x, y) = (at.0 + w / 2, at.1 + h / 2);
+        for (place, slice) in [(POINT { x, y: y - h / 3 }, 0), (POINT { x, y: y + h / 3 }, 3), (POINT { x, y: y - 3 * h }, 0)] {
+            g.surface(Kind::Menu).stale = false;
+            g.aim_ring(place);
+            assert_eq!(g.app.ring_pointed(), Some(slice));
+        }
+        g.close(Kind::Menu);
+        assert!(g.app.ring.is_none() && g.app.pointer.is_none());
+        // The row of wallpapers shows them without choosing, and goes back.
+        g.app.state.picker = 1;
+        let saved = g.app.state.wallpaper.clone();
+        _ = g.open_ring(POINT::default());
+        let window = g.surface(Kind::Menu).window;
+        assert!(g.app.strip.is_some() && g.surface(Kind::Menu).visible);
+        _ = g.pick_ring();
+        assert!(g.app.strip.is_some(), "a short click leaves it open");
+        _ = g.wheel_turned(-240);
+        _ = g.key(window, VK_LEFT);
+        let strip = g.app.strip.as_mut().unwrap();
+        assert_eq!(strip.chosen, strip.began + 1);
+        strip.since = Instant::now() - Duration::from_secs(1);
+        let shown = strip.scene(strip.chosen);
+        rest(g);
+        assert!(g.previewed == Some(shown) && g.app.state.wallpaper == saved && g.app.strip.as_ref().unwrap().at.at == g.app.strip.as_ref().unwrap().chosen as f32);
+        _ = g.key(window, VK_ESCAPE);
+        assert!(g.previewed.is_none() && g.app.strip.is_none() && g.app.state.wallpaper == saved && !g.surface(Kind::Menu).visible);
+        g.app.state.picker = 0;
         // An open panel covers the place of a name in the dock, which then is not shown.
         g.close(Kind::Settings);
         g.draw();

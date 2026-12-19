@@ -129,8 +129,8 @@ const SPEEDS: [f32; 3] = [0.5, 1.0, 2.0];
 const LIGHTS: [f32; 3] = [0.7, 1.0, 1.25];
 
 /// What the user has chosen for the live wallpaper that is on, in one number.
-pub fn look_of(state: &crate::logic::State) -> usize {
-    let [speed, light, hue, mirror, letters] = state.scene_looks.get(&state.wallpaper).copied().unwrap_or(PLAIN_LOOK);
+pub fn look_of(state: &crate::logic::State, scene: &str) -> usize {
+    let [speed, light, hue, mirror, letters] = state.scene_looks.get(scene).copied().unwrap_or(PLAIN_LOOK);
     speed + 3 * light + 9 * hue + 54 * mirror + 108 * letters
 }
 
