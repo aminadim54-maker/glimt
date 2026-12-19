@@ -214,7 +214,7 @@ fn watcher(selector: &HSTRING, tell: Arc<impl Fn(Device) + Send + Sync + 'static
     let watcher = DeviceInformation::CreateWatcherAqsFilterAndAdditionalProperties(selector, &wanted)?;
     // What is there at the start is known and not told about.
     let known: Arc<Mutex<HashMap<String, Device>>> = Default::default();
-    let added = known.clone();
+    let (added, removed) = (known.clone(), known.clone());
     watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, about| {
         if let Some(about) = about.as_ref() {
             let (id, name, properties) = (about.Id()?.to_string_lossy(), about.Name()?.to_string_lossy(), about.Properties()?);
@@ -231,6 +231,13 @@ fn watcher(selector: &HSTRING, tell: Arc<impl Fn(Device) + Send + Sync + 'static
                 drop(known);
                 tell(device);
             }
+        }
+        Ok(())
+    }))?;
+    // Without this one Windows may tell nothing at all after the start.
+    watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, about| {
+        if let Some(about) = about.as_ref() {
+            removed.lock().unwrap().remove(&about.Id()?.to_string_lossy());
         }
         Ok(())
     }))?;

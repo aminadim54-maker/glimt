@@ -480,7 +480,9 @@ impl Pictures {
         }
     }
 
+    /// The panel is shown by Windows a moment after it has been asked to, and would land on top.
     pub fn show(&self, clear: f32) {
+        _ = unsafe { SetWindowPos(self.stage, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_OPACITY, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, ..Default::default() };
         self.pictures.iter().for_each(|p| _ = unsafe { DwmUpdateThumbnailProperties(*p, &look) });
     }
@@ -1374,6 +1376,7 @@ mod tests {
             let pictures = Pictures::new(&[(white, RECT { left: 250, top: 400, right: 450, bottom: 600 })]).unwrap();
             wait(200);
             assert_eq!(seen(350, 500), dark, "nothing before it is shown");
+            SetWindowPos(black, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap(); // the panel came last
             pictures.show(1.0);
             wait(300);
             assert_eq!((seen(350, 500), seen(260, 490), seen(350, 430), seen(240, 500)), (light, light, dark, dark), "in the middle of its place, with its own shape");

@@ -942,6 +942,11 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_ENDSESSION => with(|g| {
             g.stop_skipping_ads();
             g.save();
+            if wparam.0 != 0 && g.app.state.no_boxes {
+                // Glimt may not start with the computer next time. If nothing ends after all, they are hidden again in half a minute.
+                _ = settings::hide_boxes(settings::REAL, &g.folder, false);
+                g.boxes = Some((true, Instant::now()));
+            }
             After::Nothing
         }),
         // Alt+F4, or taskkill without /f, would otherwise destroy a window that Glimt goes on using: then the dock or a panel is gone until Glimt starts again.
@@ -4166,8 +4171,14 @@ impl Glimt {
             }
         }
         // Windows come, go and get other names while they show.
-        if let Some(program) = self.glance.open.clone() && self.windows_of(&program) != self.app.windows {
-            self.start_glance(program);
+        if let Some(program) = self.glance.open.clone() {
+            let now = self.windows_of(&program);
+            if now.iter().map(|w| w.0).ne(self.app.windows.iter().map(|w| w.0)) {
+                self.start_glance(program);
+            } else if now != self.app.windows {
+                self.app.windows = now;
+                self.stale(Kind::Windows);
+            }
         }
         self.draw();
         After::Nothing
