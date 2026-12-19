@@ -12,7 +12,7 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, PostMessageW};
 use windows::core::Result;
 
 use crate::{shell, sys};
@@ -218,7 +218,9 @@ fn time(session: &GlobalSystemMediaTransportControlsSession, playing: bool) -> R
 /// A window of the program that plays, for the caller to bring forward at once. In a browser the right tab follows a moment later.
 pub fn source_window(song: &Song) -> Option<HWND> {
     let Song { title, artist, source, .. } = song.clone();
-    let windows: Vec<isize> = shell::app_windows().into_iter().filter(|(_, path)| plays(&source, path)).map(|w| w.0.0 as isize).collect();
+    let mut windows: Vec<isize> = shell::app_windows().into_iter().filter(|(_, path)| plays(&source, path)).map(|w| w.0.0 as isize).collect();
+    // The title of a browser is its tab in front, so the right window can often be told at once.
+    windows.sort_by_key(|window| std::cmp::Reverse(likeness(&title_of(HWND(*window as _)), &title, &artist)));
     let first = *windows.first()?;
     // Browsers with many tabs take their time.
     std::thread::spawn(move || {
@@ -235,11 +237,17 @@ pub fn source_window(song: &Song) -> Option<HWND> {
 }
 
 /// Whether the program at `path` is the one Windows calls `source`.
-fn plays(source: &str, path: &str) -> bool {
+pub fn plays(source: &str, path: &str) -> bool {
     let source = source.to_lowercase();
     let program = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
     // Firefox is only known by a number.
     source.contains(&program) || program == "firefox" && source.len() == 16 && source.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn title_of(window: HWND) -> String {
+    let mut text = [0u16; 256];
+    let length = unsafe { GetWindowTextW(window, &mut text) } as usize;
+    String::from_utf16_lossy(&text[..length])
 }
 
 /// How much the name of a tab says that the song comes from it. 0 for not at all.

@@ -163,16 +163,65 @@ pub const FLIGHTS: usize = 4;
 const POUR: usize = 0;
 const GENIE: usize = 1;
 const ZOOM: usize = 2;
+const FADE: usize = 3;
+/// These only come out of the island.
+const WARP: usize = FLIGHTS;
+/// The island grows into the window, and a new island comes afterwards.
+pub const BECOME: usize = FLIGHTS + 1;
+const DROP: usize = FLIGHTS + 2;
+const BLIND: usize = FLIGHTS + 3;
+/// The ways a window can come out of the island, in the order of the setting.
+pub const UNFOLDS: [usize; 6] = [WARP, BECOME, DROP, BLIND, ZOOM, FADE];
+
+/// The number of strips a window is cut into. More than a hundred, and a fast screen no longer keeps up.
+fn pieces(style: usize) -> usize {
+    match style {
+        GENIE => 28,
+        WARP => 96,
+        BECOME | DROP | BLIND => 33,
+        _ => 1,
+    }
+}
+
+/// How long a flight takes, in seconds.
+pub fn flight_time(style: usize, pace: usize) -> f32 {
+    [1.35, 1.0, 0.7][pace.min(2)] * match style { GENIE => 0.48, WARP | BLIND => 0.55, BECOME => 0.5, DROP => 0.75, _ => 0.28 }
+}
+
+/// Where the pieces of a window are after `t` of its way out, see `flight`.
+pub fn flight_out(style: usize, pieces: usize, large: RECT, icon: RECT, t: f32) -> Vec<(RECT, RECT, f32)> {
+    flight(style, pieces, large, icon, gone(style, true, t))
+}
+
+/// A part of a window of this size at `place` (left, top, right, bottom) with round corners, which are made of thin strips, because a picture from Windows has none.
+/// The part has the shape of the place, so nothing is stretched, and it is shown at least `least` of its own size. `middle` takes it from the middle of the window instead of the top.
+fn rounded(pieces: usize, (w, h): (i32, i32), place: (f32, f32, f32, f32), radius: f32, least: f32, middle: bool, clear: f32) -> Vec<(RECT, RECT, f32)> {
+    let (wide, high) = ((place.2 - place.0).max(1.0), (place.3 - place.1).max(1.0));
+    let size = (wide / w.max(1) as f32).max(high / h.max(1) as f32).max(least);
+    let (x, y) = ((w as f32 - wide / size) / 2.0, if middle { (h as f32 - high / size) / 2.0 } else { 0.0 });
+    let (radius, corner) = (radius.clamp(0.0, wide.min(high) / 2.0), pieces / 2);
+    // How far down the strips begin and end: some for the corners above, one between them, and some for those below.
+    let edge = |k: usize| if k <= corner { radius * k as f32 / corner as f32 } else { high - radius * (pieces - k) as f32 / corner as f32 };
+    (0..pieces).map(|k| {
+        let (from, to) = ((place.1 + edge(k)).round(), (place.1 + edge(k + 1)).round());
+        let up = radius - ((from + to) / 2.0 - place.1).min(place.3 - (from + to) / 2.0).clamp(0.0, radius);
+        let inset = radius - (radius * radius - up * up).max(0.0).sqrt();
+        let (left, right) = ((place.0 + inset).round(), (place.2 - inset).round());
+        let part = RECT { left: (x + (left - place.0) / size).floor() as i32, top: (y + (from - place.1) / size).floor() as i32, right: (x + (right - place.0) / size).ceil() as i32, bottom: (y + (to - place.1) / size).ceil() as i32 };
+        (RECT { left: part.left.max(0), top: part.top.max(0), right: part.right.min(w), bottom: part.bottom.min(h) }, RECT { left: left as i32, top: from as i32, right: right as i32, bottom: to as i32 }, clear)
+    }).collect()
+}
 
 /// Lets a window grow out of its icon in the dock, or shrink back into it, in the way `style` says. Windows does not know where that icon is.
-pub fn fly(window: HWND, icon: RECT, out: bool, style: usize, pace: usize) {
-    let window = window.0 as isize;
+/// It flies over everything, or just behind `under`.
+pub fn fly(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>) {
+    let (window, under) = (window.0 as isize, under.map(|w| w.0 as isize));
     std::thread::spawn(move || {
-        let window = HWND(window as _);
+        let (window, under) = (HWND(window as _), under.map(|w| HWND(w as _)));
         let calm = |on: bool| _ = unsafe { DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(on) as *const _ as *const c_void, 4) };
         calm(true);
         let change = || if out { show_window(window) } else { minimise(window) };
-        if fly_picture(window, icon, out, style, pace, change).is_err() {
+        if fly_picture(window, icon, out, style, pace, under, change).is_err() {
             change();
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -217,6 +266,51 @@ fn flight(style: usize, pieces: usize, large: RECT, icon: RECT, gone: f32) -> Ve
             let (hw, hh) = (w as f32 * scale / 2.0, h as f32 * scale / 2.0);
             vec![(whole, round(centre.0 - hw, centre.1 - hh, centre.0 + hw, centre.1 + hh), 1.0 - ease(0.5, 1.0, gone))]
         }
+        BECOME => {
+            // The sides go a little ahead, so that the island first gets wide, as if it opened.
+            let here = 1.0 - gone;
+            let down = here.powf(1.3);
+            let place = (between(icon.left, large.left, here), between(icon.top, large.top, down), between(icon.right, large.right, here), between(icon.bottom, large.bottom, down));
+            let radius = (icon.bottom - icon.top) as f32 / 2.0 * (1.0 + 1.5 * ease(0.0, 0.3, here)) * (1.0 - ease(0.6, 1.0, here));
+            rounded(pieces, (w, h), place, radius, 0.0, false, ease(0.0, 0.02, here))
+        }
+        DROP => {
+            // A drop falls to the middle of the window, stretched by the speed, and opens there.
+            let t = 1.0 - gone;
+            let (fall, open) = ((t / 0.4).min(1.0).powi(2), 1.0 - (1.0 - ((t - 0.36) / 0.64).max(0.0)).powi(3));
+            let (high, wide) = ((icon.bottom - icon.top) as f32, (icon.right - icon.left) as f32);
+            let large_drop = (w.min(h) as f32 * 0.14).max(high);
+            let across = wide + (high * 1.3 - wide) * ease(0.0, 0.18, t) + (large_drop - high * 1.3) * ease(0.15, 0.4, t);
+            let along = (high + (large_drop - high) * ease(0.1, 0.4, t)) * (1.0 + 0.7 * ease(0.05, 0.25, t) * (1.0 - ease(0.28, 0.42, t)));
+            let (x, y) = (between(icon.left + icon.right, large.left + large.right, fall) / 2.0, between(icon.top + icon.bottom, large.top + large.bottom, fall) / 2.0);
+            let to = |from: f32, to: i32| from + (to as f32 - from) * open;
+            let place = (to(x - across / 2.0, large.left), to(y - along / 2.0, large.top), to(x + across / 2.0, large.right), to(y + along / 2.0, large.bottom));
+            let round = across.min(along) / 2.0;
+            rounded(pieces, (w, h), place, round * (1.0 + open) * (1.0 - ease(0.3, 1.0, open)), 0.0, true, ease(0.0, 0.05, t))
+        }
+        BLIND => {
+            // First a bar as wide as the window, and then it is rolled down.
+            let t = 1.0 - gone;
+            let (out, down) = (1.0 - (1.0 - (t / 0.42).min(1.0)).powi(3), ease(0.28, 1.0, t));
+            let high = ((icon.bottom - icon.top) as f32).min(h as f32);
+            let top = between(icon.top, large.top, out);
+            let bottom = top + high;
+            let place = (between(icon.left, large.left, out), top, between(icon.right, large.right, out), bottom + (large.bottom as f32 - bottom) * down);
+            rounded(pieces, (w, h), place, high / 2.0 * (1.0 - ease(0.4, 1.0, t)), 1.0, false, ease(0.0, 0.05, t))
+        }
+        WARP => {
+            // It unfolds: the lower edge leads, and the sides follow it up to the island, where it is narrow the longest.
+            const BEHIND: f32 = 0.45;
+            let here = 1.0 - gone;
+            let (top, bottom) = (between(icon.top, large.top, ease(0.0, 1.0, here)), between(icon.bottom, large.bottom, here));
+            let strip = (bottom - top) / pieces as f32;
+            (0..pieces).map(|k| {
+                let down = (k as f32 + 0.5) / pieces as f32;
+                let open = ease(BEHIND * (1.0 - down), 1.0, here);
+                let (y, part) = (top + strip * k as f32, RECT { top: h * k as i32 / pieces as i32, bottom: h * (k as i32 + 1) / pieces as i32, ..whole });
+                (part, round(between(icon.left, large.left, open), y, between(icon.right, large.right, open), y + strip), ease(0.0, 0.12, here))
+            }).collect()
+        }
         POUR => {
             // The sides go first, so it looks poured out of the icon.
             let size = 1.0 - gone;
@@ -231,12 +325,23 @@ fn flight(style: usize, pieces: usize, large: RECT, icon: RECT, gone: f32) -> Ve
     }
 }
 
+/// How much of the window is in its icon after `t` of the time.
+fn gone(style: usize, out: bool, t: f32) -> f32 {
+    match style {
+        WARP if out => (1.0 - t.powf(1.2)).powi(3), // starts softly, so nobody sees it jump
+        DROP | BLIND => 1.0 - t, // have their own pace inside
+        _ if out => (1.0 - t).powi(3),
+        POUR => 1.0 - (1.0 - t).powi(2),
+        _ => t * t * (3.0 - 2.0 * t),
+    }
+}
+
 /// Moves a living picture of the window, and does `change` with the window itself where nobody sees it.
-fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, change: impl Fn()) -> Result<()> {
+fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>, change: impl Fn()) -> Result<()> {
     unsafe {
         let corner = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let mut large = RECT::default();
-        if out {
+        if out && IsIconic(window).as_bool() {
             let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             GetWindowPlacement(window, &mut place)?;
             let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -251,7 +356,7 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, c
         let style_ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
         let stage = CreateWindowExW(style_ex, w!("Static"), None, WS_POPUP, corner.0, corner.1, GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None)?;
         _ = SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA);
-        let pieces = if style == GENIE { 28 } else { 1 };
+        let pieces = pieces(style);
         let pictures: Vec<isize> = (0..pieces).map_while(|_| DwmRegisterThumbnail(stage, window).ok()).collect();
         if pictures.len() < pieces {
             pictures.iter().for_each(|p| _ = DwmUnregisterThumbnail(*p));
@@ -264,25 +369,25 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, c
             for (picture, (part, place, clear)) in pictures.iter().zip(flight(style, pieces, large, icon, gone)) {
                 let part = source.map_or(part, |s| {
                     let (fx, fy) = (s.cx as f32 / (large.right - large.left).max(1) as f32, s.cy as f32 / (large.bottom - large.top).max(1) as f32);
-                    RECT { left: (part.left as f32 * fx) as i32, top: (part.top as f32 * fy) as i32, right: (part.right as f32 * fx) as i32, bottom: (part.bottom as f32 * fy) as i32 }
+                    RECT { left: (part.left as f32 * fx) as i32, top: (part.top as f32 * fy) as i32, right: (part.right as f32 * fx).ceil() as i32, bottom: (part.bottom as f32 * fy).ceil() as i32 }
                 });
                 let place = RECT { left: place.left - corner.0, top: place.top - corner.1, right: place.right - corner.0, bottom: place.bottom - corner.1 };
-                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, fVisible: true.into(), ..Default::default() };
+                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, fVisible: (place.right > place.left && place.bottom > place.top).into(), ..Default::default() };
                 _ = DwmUpdateThumbnailProperties(*picture, &look);
             }
             _ = DwmFlush(); // waits for the screen
         };
         show(if out { 1.0 } else { 0.0 });
-        _ = ShowWindow(stage, SW_SHOWNOACTIVATE);
+        _ = SetWindowPos(stage, under, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if !out {
             _ = DwmFlush();
             change();
         }
-        let long = [1.35, 1.0, 0.7][pace.min(2)] * if style == GENIE { 0.48 } else { 0.28 };
+        let long = flight_time(style, pace);
         let since = std::time::Instant::now();
         loop {
             let t = (since.elapsed().as_secs_f32() / long).min(1.0);
-            show(if out { (1.0 - t).powi(3) } else if style == POUR { 1.0 - (1.0 - t).powi(2) } else { t * t * (3.0 - 2.0 * t) });
+            show(gone(style, out, t));
             if t == 1.0 {
                 break;
             }
@@ -304,13 +409,13 @@ mod flight_tests {
     #[test]
     fn every_flight_starts_on_the_window_and_ends_in_the_icon() {
         let (large, icon) = (RECT { left: 100, top: 100, right: 1100, bottom: 800 }, RECT { left: 500, top: 1000, right: 560, bottom: 1060 });
-        for style in 0..FLIGHTS {
-            let pieces = if style == GENIE { 28 } else { 1 };
+        for style in 0..=BLIND {
+            let pieces = pieces(style);
             let start = flight(style, pieces, large, icon, 0.0);
             assert!(start.iter().all(|(_, p, c)| *c > 0.99 && p.left >= large.left - 1 && p.right <= large.right + 1 && p.top >= large.top - 1 && p.bottom <= large.bottom + 1), "{style} starts on the window");
             let end = flight(style, pieces, large, icon, 1.0);
             assert!(end.iter().all(|(_, _, c)| *c < 0.01), "{style} is gone at the end");
-            if style != 3 {
+            if style != FADE {
                 assert!(end.iter().all(|(_, p, _)| p.left >= icon.left - 2 && p.right <= icon.right + 2 && p.top >= icon.top - 2 && p.bottom <= icon.bottom + 2), "{style} ends in the icon: {:?}", end.iter().map(|e| e.1).collect::<Vec<_>>());
             }
         }
@@ -318,6 +423,21 @@ mod flight_tests {
         let half = flight(GENIE, 28, large, icon, 0.4);
         assert!(half.windows(2).all(|p| p[0].1.bottom >= p[1].1.top));
         assert!(half[27].1.right - half[27].1.left < half[0].1.right - half[0].1.left);
+        // Out of the island above: no gaps between the strips, and never wider near it than further down.
+        let island = RECT { left: 560, top: 8, right: 680, bottom: 46 };
+        for gone in [0.9, 0.6, 0.3, 0.1] {
+            let open = flight(WARP, 96, large, island, gone);
+            assert!(open.windows(2).all(|p| p[0].1.bottom == p[1].1.top && p[0].1.right - p[0].1.left <= p[1].1.right - p[1].1.left), "{gone}");
+        }
+        // The round ones cover their place without gaps, and end as the whole window.
+        for style in [BECOME, DROP, BLIND] {
+            for step in 1..40 {
+                let all = flight_out(style, 33, large, island, step as f32 / 40.0);
+                assert!(all.windows(2).all(|p| p[0].1.bottom == p[1].1.top) && all.iter().all(|(part, p, _)| part.left >= 0 && part.top >= 0 && part.right <= 1000 && part.bottom <= 700 && (p.bottom <= p.top || part.bottom > part.top && part.right > part.left)), "{style} at {step}");
+            }
+            let end = flight_out(style, 33, large, island, 1.0);
+            assert!(end[16] == (RECT { left: 0, top: 0, right: 1000, bottom: 700 }, large, 1.0), "{style}: {:?}", end[16]);
+        }
         // A dock at the side.
         let side = flight(GENIE, 28, large, RECT { left: 1800, top: 400, right: 1860, bottom: 460 }, 0.4);
         assert!(side[27].1.bottom - side[27].1.top < side[0].1.bottom - side[0].1.top);

@@ -177,6 +177,10 @@ struct Glimt {
     over_window: bool,
     /// The island has moved aside for the pointer.
     aside: bool,
+    /// The island has become a window, and a new one comes at this time.
+    reborn: Option<Instant>,
+    /// The island fades where it is and grows out of its middle, instead of sliding in from above.
+    pops: bool,
     /// The button was held down already when the pointer came to the island, so something is being dragged.
     carrying: bool,
     /// The shelf should be open. `App::shelf_open` stays until it has closed.
@@ -306,6 +310,8 @@ enum After {
     Minimise(HWND),
     /// The same two with a movement out of the icon at this place, true for out.
     Fly(HWND, RECT, bool, usize, usize),
+    /// Lets a window unfold out of the island: the window, where the island is, its own window, the way and the pace.
+    Unfold(HWND, RECT, HWND, usize, usize),
     Power(Power),
     /// The file, and for the note on the desktop its lower right corner and its size.
     OpenNote(PathBuf, Option<((i32, i32), Option<(i32, i32)>)>),
@@ -654,6 +660,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             tucked: false,
             over_window: false,
             aside: false,
+            reborn: None,
+            pops: false,
             tray: None,
             tray_click: None,
             carrying: false,
@@ -946,7 +954,8 @@ fn run(after: Option<After>) {
         Some(After::ShowParts) => show_parts(),
         Some(After::Focus(window)) => focus(window),
         Some(After::Show(window)) => shell::show_window(window),
-        Some(After::Fly(window, icon, out, style, pace)) => shell::fly(window, icon, out, style, pace),
+        Some(After::Fly(window, icon, out, style, pace)) => shell::fly(window, icon, out, style, pace, None),
+        Some(After::Unfold(window, pill, island, style, pace)) => shell::fly(window, pill, true, style, pace, Some(island)),
         Some(After::Minimise(window)) => shell::minimise(window),
         Some(After::Power(power)) => settings::power(power, &with(|g| g.folder.clone()).unwrap_or_default()),
         Some(After::OpenNote(path, place)) => {
@@ -987,8 +996,7 @@ fn run(after: Option<After>) {
         Some(After::Carry(window, files)) => match shelf::carry(window, &files) {
             shelf::Carried::Clicked => {
                 if let [file] = &files[..] {
-                    let at = pointer_now();
-                    with(|g| g.start_splash_of(RECT { left: at.x, top: at.y, right: at.x, bottom: at.y }, file));
+                    with(|g| g.start_splash_of(g.island_pill(), file));
                     sys::launch(file);
                 }
             }
@@ -1119,7 +1127,7 @@ impl Glimt {
             // Slide Start as a single layer so reversing it never needs a scaled copy.
             let way = match kind {
                 Kind::Dock => self.app.look().depth() + 10.0,
-                Kind::Island => -60.0,
+                Kind::Island if !self.pops => -60.0,
                 Kind::Search => 6.0,
                 _ => 0.0,
             };
@@ -1131,6 +1139,7 @@ impl Glimt {
                 _ => (at.0, at.1 + way),
             };
             let grows = !settled && match kind {
+                Kind::Island if self.pops => wanted,
                 Kind::Dock | Kind::Island | Kind::Search => false,
                 Kind::Splash => !wanted,
                 _ => true,
@@ -1191,7 +1200,7 @@ impl Glimt {
         let searching = self.surface(Kind::Search).visible;
         // Search opened over a game brings the dock with it, before Windows has given Glimt the keyboard.
         let (island, own_front) = (!self.app.state.no_game_island, self.own_front || searching);
-        let (tucked, aside, full_dock) = (self.tucked, self.aside, self.app.state.full_dock);
+        let (tucked, aside, full_dock) = (self.tucked, self.aside || self.reborn.is_some(), self.app.state.full_dock);
         if searching != self.app.searching {
             self.app.searching = searching;
             self.stale(Kind::Dock);
@@ -3086,6 +3095,7 @@ impl Glimt {
                 step(now.pace != wanted.pace, Setting::Pace(wanted.pace));
                 step(now.opening != wanted.opening && State::has(worn, "opening"), Setting::Opening(wanted.opening));
                 step(now.flight != wanted.flight && State::has(worn, "flight"), Setting::Flight(wanted.flight));
+                step(now.unfold != wanted.unfold && State::has(worn, "unfold"), Setting::Unfold(wanted.unfold));
                 step(now.tap != wanted.tap && State::has(worn, "tap"), Setting::Tap(wanted.tap));
                 step(now.still != wanted.still, Setting::Still);
             }
@@ -3241,6 +3251,7 @@ impl Glimt {
             Setting::Pace(pace) => state.pace = pace,
             Setting::Opening(opening) => state.opening = opening,
             Setting::Flight(flight) => state.flight = flight,
+            Setting::Unfold(unfold) => (state.unfold, self.app.preview.2) = (unfold, 0.0),
             Setting::Tap(tap) => state.tap = tap,
             Setting::Watch => {
                 if self.app.watch_busy {
@@ -4115,14 +4126,34 @@ impl Glimt {
             self.launched = Some((Instant::now(), self.last_front, shell::app_windows().iter().map(|w| w.0.0 as isize).collect()));
         }
         match (after, from) {
+            // Also one that is only behind the others. The one in front has nowhere to come from.
+            (After::Show(window), Some((Kind::Island, _))) if window != self.last_front || unsafe { IsIconic(window) }.as_bool() => {
+                let (style, pace, pill) = (shell::UNFOLDS[self.app.state.unfold], self.app.state.pace, self.island_pill());
+                if style == shell::BECOME {
+                    self.reborn = Some(Instant::now() + Duration::from_secs_f32(shell::flight_time(style, pace) + 0.1));
+                    self.pops = true;
+                    self.surface(Kind::Island).from = Some(((pill.left + pill.right) as f32 / 2.0, (pill.top + pill.bottom) as f32 / 2.0));
+                    self.update_shown();
+                }
+                After::Unfold(window, pill, self.surface(Kind::Island).window, style, pace)
+            }
             // Windows would let it grow out of the taskbar, which is not there.
             (After::Show(window), Some((_, from))) if unsafe { IsIconic(window) }.as_bool() => After::Fly(window, from, true, self.app.state.flight, self.app.state.pace),
-            (After::Launch(target), Some((Kind::Island, from))) => {
-                self.start_splash_of(from, &target);
+            (After::Launch(target), Some((Kind::Island, _))) => {
+                self.start_splash_of(self.island_pill(), &target);
                 After::Launch(target)
             }
             (after, _) => after,
         }
+    }
+
+    /// Where the island is on the screen, a little narrower than it looks, so that what comes from behind it does not show at the round ends.
+    fn island_pill(&self) -> RECT {
+        let (Some(surface), zoom) = (self.surfaces.iter().find(|s| s.kind == Kind::Island), self.zoom(Kind::Island)) else { return RECT::default() };
+        let (middle, half) = (self.app.size(Kind::Island).0 / 2.0, (self.app.pill + (self.app.open_pill() - self.app.pill) * self.app.open) * 0.42);
+        let place = |x: f32, y: f32| (surface.at.0 + (x * zoom) as i32, surface.at.1 + (y * zoom) as i32);
+        let ((left, top), (right, bottom)) = (place(middle - half, 8.0), place(middle + half, 46.0));
+        RECT { left, top, right, bottom }
     }
 
     /// The splash for something that is known by its address only. Pages on the web and in the settings have no picture.
@@ -4459,7 +4490,8 @@ impl Glimt {
                 let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target).filter(|target| !target.is_empty());
                 self.stale(Kind::Island);
                 self.start_moving();
-                return target.map_or(After::Nothing, After::Launch);
+                let Some(target) = target else { return After::Nothing };
+                return self.app.open_window(&target).map_or(After::Launch(target), After::Show);
             }
             Action::Media(command) => {
                 _ = self.media.send(Some(command));
@@ -4731,15 +4763,19 @@ impl Glimt {
             }
             self.stale(Kind::Settings);
         }
-        // The moving icon in the settings: the pointer comes to it every 2.2 seconds.
-        if self.app.play_open && self.surface(Kind::Settings).visible {
+        if self.app.play_open && self.app.tab == view::page::ISLAND && self.surface(Kind::Settings).visible {
+            self.app.preview.2 = (self.app.preview.2 + time) % view::PREVIEW;
+            moving = true;
+            self.stale(Kind::Settings);
+        // The moving icon in the settings: the pointer comes to it again and again.
+        } else if self.app.play_open && self.surface(Kind::Settings).visible {
             let preview = &mut self.app.preview;
             if preview.2 == 0.0 {
                 view::kick(play, &mut preview.1);
             }
             preview.2 += time;
             let changed = go(&mut preview.0, if preview.2 < 1.3 { 1.0 } else { 0.0 }, LIVELY) | go(&mut preview.1, 0.0, view::swing_feel(play));
-            if preview.2 >= 2.2 {
+            if preview.2 >= view::PREVIEW {
                 preview.2 = 0.0;
             }
             moving = true;
@@ -4765,16 +4801,25 @@ impl Glimt {
             self.stale(Kind::Splash);
         }
 
-        let mut gone = vec![];
+        if self.reborn.is_some_and(|at| at <= Instant::now()) {
+            self.reborn = None;
+            self.update_shown();
+        }
+        moving |= self.reborn.is_some();
+        let (mut gone, pops) = (vec![], self.pops);
         for surface in self.surfaces.iter_mut().filter(|s| s.shown) {
             let feel = match surface.kind {
                 _ if !surface.wanted || surface.kind == Kind::Search => QUICK,
+                Kind::Island if pops => LIVELY,
                 Kind::Dock | Kind::Island => SOFT,
                 _ => LIVELY,
             };
             if go(&mut surface.progress, surface.wanted as u8 as f32, feel) {
                 (surface.moved, moving) = (true, true);
                 surface.stale |= surface.kind != Kind::Search && surface.progress == Spring::resting(1.0); // sharp again
+            }
+            if surface.kind == Kind::Island && surface.wanted && surface.progress == Spring::resting(1.0) {
+                self.pops = false;
             }
             if !surface.wanted && surface.progress.at < 0.02 {
                 (surface.shown, surface.progress, surface.snapshot) = (false, Spring::default(), None);
@@ -5074,6 +5119,37 @@ mod tests {
         g.tick_timer();
         assert!(g.app.timer.as_ref().is_some_and(|t| t.pause) && g.app.peek.as_ref().is_some_and(|p| p.notice.is_some()), "a pause follows the work");
         g.app.timer = None;
+        // A notice from a program that is open behind the others: its window unfolds out of the island.
+        let (scale, open) = (g.scale, HWND(77 as _));
+        g.app.set_windows(&g.g, scale, &[(open, r"C:\Apps\Discord.exe".into())], HWND::default());
+        g.app.peek.as_mut().unwrap().notice.as_mut().unwrap().target = r"shell:AppsFolder\com.squirrel.Discord.Discord".into();
+        g.surface(Kind::Island).shown = true;
+        g.surface(Kind::Island).hits = vec![(draw::rect(0.0, 0.0, 50.0, 30.0), Action::Peek)];
+        g.app.pointer = Some((Kind::Island, 10.0, 10.0));
+        let notice = g.app.peek.as_ref().unwrap().notice.clone();
+        let unfolds = g.animated() && !g.full_screen;
+        match g.act(Action::Peek) {
+            After::Unfold(window, pill, ..) => assert!(unfolds && window == open && pill.right > pill.left && pill.bottom > pill.top),
+            After::Show(window) => assert!(!unfolds && window == open),
+            _ => panic!("the notice opens nothing"),
+        }
+        // The island becomes the window, and a new one comes out when that is done.
+        if unfolds {
+            let way = shell::UNFOLDS.iter().position(|style| *style == shell::BECOME).unwrap();
+            _ = g.set(Setting::Unfold(way));
+            g.app.peek = Some(Peek { until: Instant::now() + Duration::from_secs(9), notice, icon: None });
+            g.surface(Kind::Island).hits = vec![(draw::rect(0.0, 0.0, 50.0, 30.0), Action::Peek)];
+            assert!(matches!(g.act(Action::Peek), After::Unfold(_, _, _, shell::BECOME, _)));
+            assert!(!g.surface(Kind::Island).wanted && g.reborn.is_some() && g.pops);
+            let since = Instant::now();
+            while (g.reborn.is_some() || g.pops) && since.elapsed() < Duration::from_secs(5) {
+                g.step(0.01);
+                g.draw();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(g.surface(Kind::Island).wanted && g.surface(Kind::Island).shown && !g.pops, "a new island comes");
+            _ = g.set(Setting::Unfold(0));
+        }
         (0..2).for_each(|_| _ = g.set(Setting::Bin));
         assert!(!g.app.state.no_bin);
         for kind in [Kind::Moon, Kind::Countdown, Kind::Buddy, Kind::Clock] {

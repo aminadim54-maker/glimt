@@ -262,6 +262,8 @@ pub enum Setting {
     /// Only the icon, the icon and its name, or a tile, while a program starts.
     Opening(usize),
     Flight(usize),
+    /// How windows come out of the island, a place in `shell::UNFOLDS`.
+    Unfold(usize),
     Tap(usize),
     Wide(usize),
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
@@ -877,6 +879,10 @@ pub const TAP_NAMES: [&str; crate::logic::TAPS] = ["Inget", "Glas", "Neon", "Stu
 /// A light that follows the pointer over the dock and flares at a click.
 pub const SPOT: usize = 5;
 pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
+/// The names of `shell::UNFOLDS`.
+const UNFOLD_NAMES: [&str; crate::shell::UNFOLDS.len()] = ["Vecklas ut", "Blir sidan", "Droppe", "Rullgardin", "Zooma", "Tona"];
+/// How long the small pictures of movements in the settings take, in seconds, before they begin again.
+pub const PREVIEW: f32 = 2.2;
 const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
 /// The height of that list.
 const PICKER: f32 = 134.0;
@@ -1123,6 +1129,12 @@ impl App {
             self.dock_icon(g, &launch, (size * scale).round())
         };
         Item { icon: picture(ICON), big: picture(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }), launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() }
+    }
+
+    /// A window of the program that Windows calls `target`, if it has one.
+    pub fn open_window(&self, target: &str) -> Option<HWND> {
+        let name = target.strip_prefix(r"shell:AppsFolder\");
+        self.items.iter().find(|i| i.launch == target || same_program(target, &i.program) || name.is_some_and(|name| crate::media::plays(name, &i.program))).and_then(|i| i.windows.first().copied())
     }
 
     /// Returns true if the dock looks different.
@@ -2879,6 +2891,21 @@ impl App {
                 self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
                 let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
+                let area = row(t("Fönster ur ön"), t("När du öppnar något från den"));
+                let open = rect(area.right - 160.0, area.top + 10.0, 160.0, 32.0);
+                self.button(g, Kind::Settings, &mut hits, open, t(UNFOLD_NAMES[state.unfold]), self.play_open, Some(Action::Set(Setting::PlayMenu)));
+                g.symbol(if self.play_open { "\u{E70E}" } else { "\u{E70D}" }, rect(open.right - 26.0, open.top, 20.0, 32.0), 10.0, if self.play_open { INK } else { white(0.8) });
+                if self.play_open {
+                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                    g.fill(plate, 11.0, white(0.05));
+                    let wide = (PICKER - 24.0) * 16.0 / 9.0;
+                    self.unfold_picture(g, rect(plate.left + 12.0, plate.top + 12.0, wide, PICKER - 24.0), self.preview.2);
+                    let (names, wide) = (plate.left + wide + 24.0, (r.right - left - wide - 32.0) / 2.0);
+                    for (n, name) in UNFOLD_NAMES.into_iter().enumerate() {
+                        let place = rect(names + (n % 2) as f32 * wide, plate.top + 14.0 + (n / 2) as f32 * 38.0, wide - 8.0, 32.0);
+                        self.button(g, Kind::Settings, &mut hits, place, t(name), state.unfold == n, Some(Action::Set(Setting::Unfold(n))));
+                    }
+                }
             }
             page::CLOCK => {
                 let (gap, across) = (8.0, 4);
@@ -3016,6 +3043,52 @@ impl App {
         if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
     }
 
+    /// A small screen where a window comes out of the island in the chosen way, `seconds` after it began. The pieces are those of the real flight.
+    fn unfold_picture(&self, g: &Gfx, stage: Rect, seconds: f32) {
+        use windows::Win32::Foundation::RECT;
+        const WINDOW: RECT = RECT { left: 300, top: 190, right: 2260, bottom: 1330 };
+        const PILL: RECT = RECT { left: 1080, top: 40, right: 1480, bottom: 130 };
+        let style = crate::shell::UNFOLDS[self.state.unfold];
+        let long = crate::shell::flight_time(style, self.state.pace);
+        let t = ((seconds - 0.3) / long).clamp(0.0, 1.0);
+        let size = (stage.right - stage.left) / 2560.0;
+        let at = |l: f32, t: f32, r: f32, b: f32| Rect { left: stage.left + l * size, top: stage.top + t * size, right: stage.left + r * size, bottom: stage.top + b * size };
+        let colour = tone(g.light, 1.0);
+        let grey = |light: f32| Color { r: light, g: light, b: light, a: 1.0 };
+        // What is in the window: where it is, and its colour.
+        let mut inside = vec![((0, 0, 1960, 1140), grey(0.95)), ((0, 0, 1960, 130), grey(0.80)), ((50, 35, 520, 130), grey(0.95)), ((0, 130, 420, 1140), grey(0.88)), ((520, 230, 1860, 560), colour)];
+        inside.extend((0..4).map(|i| ((60, 230 + i * 150, 360, 290 + i * 150), grey(0.72))));
+        inside.extend((0..3).map(|i| ((520 + i * 460, 650, 940 + i * 460, 1040), grey(0.78))));
+        g.clipped_round(stage, 8.0, || {
+            g.fill(stage, 0.0, Color { r: 0.16, g: 0.19, b: 0.29, a: 1.0 });
+            let away = ((seconds - PREVIEW + 0.25) / 0.2).clamp(0.0, 1.0); // gone before it begins again
+            if t > 0.0 && away < 1.0 {
+                let pieces = crate::shell::flight_out(style, 25, WINDOW, PILL, t);
+                // Each goes a little over the next one, so that no line shows between them.
+                let lowest = pieces.last().map_or(0, |p| p.1.bottom) as f32;
+                for (part, place, clear) in pieces.into_iter().filter(|p| p.1.bottom > p.1.top) {
+                    let (fx, fy) = ((place.right - place.left) as f32 / (part.right - part.left).max(1) as f32, (place.bottom - place.top) as f32 / (part.bottom - part.top).max(1) as f32);
+                    for ((l, t, r, b), colour) in &inside {
+                        let (l, t, r, b) = (part.left.max(*l), part.top.max(*t), part.right.min(*r), part.bottom.min(*b));
+                        if r > l && b > t {
+                            let (x, y) = (|x: i32| place.left as f32 + (x - part.left) as f32 * fx, |y: i32| place.top as f32 + (y - part.top) as f32 * fy);
+                            g.fill(at(x(l), y(t), x(r), (y(b) + 1.5 / size).min(lowest)), 0.0, Color { a: clear * (1.0 - away), ..*colour });
+                        }
+                    }
+                }
+            }
+            // The island: it goes into the window in that way, and comes out as a new one.
+            let (alpha, whole) = if style != crate::shell::BECOME || t == 0.0 { (1.0, 1.0) } else {
+                let new = ((seconds - 0.3 - long - 0.1) / 0.3).clamp(0.0, 1.0);
+                if new > 0.0 { (1.0, 1.0 + 2.7 * (new - 1.0).powi(3) + 1.7 * (new - 1.0).powi(2)) } else { (1.0 - (seconds - 0.3) / 0.1, 1.0) }
+            };
+            if alpha > 0.0 {
+                let (x, y, w, h) = (1280.0, 85.0, 200.0 * whole, 45.0 * whole);
+                g.fill(at(x - w, y - h, x + w, y + h), h * size, Color { r: 0.03, g: 0.03, b: 0.05, a: alpha });
+            }
+        });
+    }
+
     /// What takes this setting back to how it is now. None when it changes nothing, only looks around, or asks first.
     pub fn back_from(&self, setting: Setting) -> Option<Back> {
         use Setting::*;
@@ -3044,6 +3117,7 @@ impl App {
             Pace(_) => Some(Pace(s.pace)),
             Opening(_) => Some(Opening(s.opening)),
             Flight(_) => Some(Flight(s.flight)),
+            Unfold(_) => Some(Unfold(s.unfold)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
             Change(_) => Some(Change(s.change)),
             Volume(_) => Some(Volume(s.volume)),
@@ -3088,7 +3162,7 @@ impl App {
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0))]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
-            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work)]),
+            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
             _ => vec![],
@@ -4791,6 +4865,11 @@ mod tests {
 
     #[test]
     fn store_apps_are_known_by_their_folder() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let (g, mut dock) = (Gfx::new().unwrap(), App::new(State::new(), SYSTEMTIME::default()));
+        dock.set_windows(&g, 1.0, &[(HWND(7 as _), r"C:\Users\a\AppData\Local\Discord\app-1.0\Discord.exe".into())], HWND::default());
+        assert_eq!(dock.open_window(r"shell:AppsFolder\com.squirrel.Discord.Discord"), Some(HWND(7 as _)), "a notice brings the window that is open");
+        assert_eq!(dock.open_window(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), None);
         let spotify = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
         assert!(same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2.3.0_x64__zpdnekdrzrea0\Spotify.exe"));
         assert!(!same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusicBeta_1.0.0.0_x64__zpdnekdrzrea0\Spotify.exe"));
@@ -5135,7 +5214,20 @@ mod tests {
         app.preview.1 = Spring::resting(0.12);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-rorelser.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Play(_)))).count(), PLAYS);
-        (app.play_open, app.state.play) = (false, 0);
+        // The ways out of the island, and nine moments of each.
+        (app.tab, app.state.play, app.state.unfold, app.preview.2) = (page::ISLAND, 0, 1, 0.5);
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-ur-on.png");
+        assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Unfold(_)))).count(), crate::shell::UNFOLDS.len());
+        let moments = [0.08, 0.16, 0.25, 0.35, 0.48, 0.62, 0.8, 1.0, 1.5];
+        let count = crate::shell::UNFOLDS.len();
+        g.canvas(200 * moments.len() as i32, 113 * count as i32, 1.0, |g| for unfold in 0..count {
+            app.state.unfold = unfold;
+            let long = crate::shell::flight_time(crate::shell::UNFOLDS[unfold], app.state.pace);
+            for (i, t) in moments.iter().enumerate() {
+                app.unfold_picture(g, rect(i as f32 * 200.0 + 2.0, unfold as f32 * 113.0 + 2.0, 196.0, 110.0), 0.3 + long * t);
+            }
+        }, |_, pixels| save_png(&g.images, "glimt-ut-ur-on.png", 200 * moments.len() as u32, 113 * count as u32, pixels)).unwrap();
+        (app.play_open, app.state.unfold) = (false, 0);
         // Start and the settings in the style of the dock, for every style that has one for them.
         for (i, look) in LOOKS.iter().enumerate() {
             (app.state.look, app.tab) = (i, page::COLOUR);
