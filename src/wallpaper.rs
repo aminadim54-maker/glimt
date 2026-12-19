@@ -637,7 +637,7 @@ mod tests {
     #[ignore = "only for looking at"]
     fn look() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let images = Gfx::new().unwrap().images;
+        let images = Gfx::new().unwrap().images.clone();
         let wanted = std::env::var("GLIMT_LOOK").unwrap_or_default();
         let size = (1600, 900);
         for scene in wanted.split(',').filter_map(|n| n.parse::<usize>().ok()) {
@@ -779,7 +779,7 @@ mod tests {
             Err(error) if error.code() == DXGI_ERROR_UNSUPPORTED => return, // a computer without a graphics card
             other => other.unwrap(),
         };
-        let images = Gfx::new().unwrap().images;
+        let images = Gfx::new().unwrap().images.clone();
         let size = (1600, 900);
         for (file, scene, touch) in [
             ("eldflugor-pekare", 3, Touch { pointer: [0.9, 0.35], spot: [0.0, 0.0], since: 9.0, alive: 1.0, ..Default::default() }),

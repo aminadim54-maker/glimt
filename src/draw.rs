@@ -148,6 +148,13 @@ pub struct Gfx {
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
 }
 
+impl Drop for Gfx {
+    fn drop(&mut self) {
+        self.rest();
+        _ = unsafe { DeleteDC(self.dc) };
+    }
+}
+
 impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
@@ -1151,6 +1158,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn dropping_graphics_releases_the_canvas() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let (dc, bitmap) = g.canvas(32, 32, 1.0, |_| {}, |dc, _| Ok((dc, unsafe { GetCurrentObject(dc, OBJ_BITMAP) }))).unwrap();
+        let exists = || unsafe { GetObjectW(bitmap, size_of::<BITMAP>() as i32, Some(&mut BITMAP::default() as *mut _ as _)) != 0 };
+        assert!(exists());
+        drop(g);
+        assert!(!exists());
+        assert!(unsafe { GetCurrentObject(dc, OBJ_BITMAP) }.is_invalid());
+    }
 
     #[test]
     fn blur_keeps_flat_areas_and_softens_edges() {
