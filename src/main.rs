@@ -5858,6 +5858,16 @@ mod tests {
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
     /// GLIMT_SEED repeats a run.
     #[test]
+    fn invisible_windows_are_not_games() {
+        unsafe {
+            let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap();
+            let full = sys::fills_screen(window);
+            _ = DestroyWindow(window);
+            assert!(!full);
+        }
+    }
+
+    #[test]
     fn a_monkey_cannot_break_it() {
         let folder = std::env::temp_dir().join(format!("glimt-apa-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -6647,7 +6657,8 @@ mod tests {
         let bounds = |full: bool| unsafe {
             let (wide, high) = if full { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) } else { (640, 360) };
             _ = SetWindowPos(small, None, 0, 0, wide, high, SWP_NOACTIVATE | SWP_NOZORDER);
-            SetWindowLongW(small, GWL_STYLE, (if full { WS_POPUP } else { WS_OVERLAPPEDWINDOW }).0 as i32);
+            SetWindowLongW(small, GWL_STYLE, (WS_VISIBLE | if full { WS_POPUP } else { WS_OVERLAPPEDWINDOW }).0 as i32);
+            assert!(IsWindowVisible(small).as_bool());
         };
         FRONT.set(small);
         g.windows_changed();

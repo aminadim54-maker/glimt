@@ -486,7 +486,7 @@ pub fn fills_screen(window: HWND) -> bool {
         // Clicks go straight through what Discord, recorders and others lay over the whole screen, so nobody plays in that.
         let overlay = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
         let mut r = RECT::default();
-        !desktop && !framed && !overlay && cloaked == 0 && GetWindowRect(window, &mut r).is_ok()
+        !desktop && !framed && !overlay && cloaked == 0 && IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut r).is_ok()
             && r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
     }
 }
