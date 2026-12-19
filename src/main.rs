@@ -5636,6 +5636,21 @@ mod tests {
         }
         g.set(Setting::Menu(view::MENU_PLAY));
         assert_eq!(g.app.list_open, 0);
+        // The other lists with a small picture, each on its page, with the picture moving.
+        for (tab, menu) in [(view::page::ICONS, view::MENU_ICONS), (view::page::ICONS, view::MENU_TAP), (view::page::ISLAND, view::MENU_UNFOLD), (view::page::SHAPE, view::MENU_TUCK)] {
+            g.set(Setting::Tab(tab));
+            g.set(Setting::Menu(menu));
+            assert!(g.app.list_open == menu && g.app.small_dock.is_some() == (menu == view::MENU_TUCK));
+            for _ in 0..40 {
+                g.step(0.06);
+                g.draw();
+            }
+        }
+        for look in (0..logic::ICON_LOOKS).rev() {
+            g.set(Setting::IconLook(look));
+            assert_eq!(g.app.state.icon_look, look);
+            g.draw();
+        }
         // Every shape of the dock and every way for it to show, at each side of the screen. From edge to edge it lies down.
         g.set(Setting::Tab(view::page::DOCK));
         for edge in [1, 2, 3, 0] {
@@ -5872,7 +5887,7 @@ mod tests {
         let (x, y) = (at.0 + w / 2, at.1 + h / 2);
         g.surface(Kind::Menu).progress = Spring::resting(1.0);
         g.draw();
-        for (place, slice) in [(POINT { x, y: y - h / 3 }, 0), (POINT { x, y: y + h / 3 }, 3), (POINT { x, y: y - 3 * h }, 0)] {
+        for (place, slice) in [(POINT { x, y: y - h / 3 }, 0), (POINT { x: x + w / 12, y: y + h / 3 }, 3), (POINT { x, y: y - 3 * h }, 0)] {
             g.surface(Kind::Menu).hits.clear(); // only painting it again fills them
             g.aim_ring(place);
             assert!(g.app.ring_pointed() == Some(slice) && !g.surface(Kind::Menu).hits.is_empty());
