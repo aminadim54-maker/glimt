@@ -407,6 +407,14 @@ mod flight_tests {
     use super::*;
 
     #[test]
+    fn pictures_of_windows_keep_their_shape() {
+        let place = RECT { left: 100, top: 100, right: 300, bottom: 220 };
+        assert_eq!(fitted((2000, 1000), place), RECT { left: 100, top: 110, right: 300, bottom: 210 });
+        assert_eq!(fitted((500, 1200), place), RECT { left: 175, top: 100, right: 225, bottom: 220 });
+        assert_eq!(fitted((40, 20), place), RECT { left: 180, top: 150, right: 220, bottom: 170 });
+    }
+
+    #[test]
     fn every_flight_starts_on_the_window_and_ends_in_the_icon() {
         let (large, icon) = (RECT { left: 100, top: 100, right: 1100, bottom: 800 }, RECT { left: 500, top: 1000, right: 560, bottom: 1060 });
         for style in 0..=BLIND {
@@ -444,6 +452,55 @@ mod flight_tests {
     }
 }
 
+/// Living pictures of windows, on a stage of their own over the panel that frames them. Clicks go through it.
+pub struct Pictures {
+    stage: HWND,
+    pictures: Vec<isize>,
+}
+
+impl Pictures {
+    /// Each window is shown as large as fits in its place on the screen. Invisible until `show`.
+    pub fn new(windows: &[(HWND, RECT)]) -> Result<Self> {
+        unsafe {
+            let whole = windows.iter().map(|w| w.1).reduce(|a, b| RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }).unwrap_or_default();
+            let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
+            let stage = CreateWindowExW(style, w!("Static"), None, WS_POPUP, whole.left, whole.top, whole.right - whole.left, whole.bottom - whole.top, None, None, None, None)?;
+            _ = SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA);
+            let mut all = Pictures { stage, pictures: vec![] };
+            for (window, place) in windows {
+                let Ok(picture) = DwmRegisterThumbnail(stage, *window) else { continue };
+                all.pictures.push(picture);
+                let Some(size) = DwmQueryThumbnailSourceSize(picture).ok().filter(|s| s.cx > 0 && s.cy > 0) else { continue };
+                let place = fitted((size.cx, size.cy), *place);
+                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: RECT { left: place.left - whole.left, top: place.top - whole.top, right: place.right - whole.left, bottom: place.bottom - whole.top }, opacity: 0, fVisible: true.into(), ..Default::default() };
+                _ = DwmUpdateThumbnailProperties(picture, &look);
+            }
+            _ = ShowWindow(stage, SW_SHOWNOACTIVATE);
+            Ok(all)
+        }
+    }
+
+    pub fn show(&self, clear: f32) {
+        let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_OPACITY, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, ..Default::default() };
+        self.pictures.iter().for_each(|p| _ = unsafe { DwmUpdateThumbnailProperties(*p, &look) });
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        self.pictures.iter().for_each(|p| _ = unsafe { DwmUnregisterThumbnail(*p) });
+        _ = unsafe { DestroyWindow(self.stage) };
+    }
+}
+
+/// The largest place with the shape of `size` in the middle of `place`. Nothing gets larger than it is.
+fn fitted((wide, high): (i32, i32), place: RECT) -> RECT {
+    let (w, h) = ((place.right - place.left) as f32, (place.bottom - place.top) as f32);
+    let scale = (w / wide as f32).min(h / high as f32).min(1.0);
+    let (x, y, hw, hh) = ((place.left + place.right) as f32 / 2.0, (place.top + place.bottom) as f32 / 2.0, wide as f32 * scale / 2.0, high as f32 * scale / 2.0);
+    RECT { left: (x - hw).round() as i32, top: (y - hh).round() as i32, right: (x + hw).round() as i32, bottom: (y + hh).round() as i32 }
+}
+
 pub fn close(window: HWND) {
     _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }; // the program may still ask about unsaved work
 }
@@ -475,14 +532,25 @@ pub fn quit(windows: Vec<HWND>) {
     let ids: Vec<u32> = windows.iter().map(|window| { let mut id = 0; unsafe { GetWindowThreadProcessId(*window, Some(&mut id)) }; id }).filter(|id| *id != 0).collect();
     let windows: Vec<isize> = windows.iter().map(|w| w.0 as isize).collect();
     std::thread::spawn(move || {
+        let before = processes(true);
         std::thread::sleep(std::time::Duration::from_millis(2500));
-        let all = processes(true);
         let still = windows.iter().any(|w| unsafe { IsWindow(Some(HWND(*w as _))).as_bool() && IsWindowVisible(HWND(*w as _)).as_bool() });
         // A program that asked about unsaved work is left alone.
         if still {
             return;
         }
-        let tops: std::collections::BTreeSet<u32> = ids.iter().map(|id| top(&all, *id)).collect();
+        // It may be saving without its window. What lives in the tray stays until then and is ended after that.
+        let same = |all: &[Process], id: u32| before.iter().any(|b| b.0 .0 == id && all.iter().any(|p| p.0 .0 == id && p.2 == b.2));
+        let mut all = processes(true);
+        for _ in 0..10 {
+            if !ids.iter().any(|id| same(&all, *id)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            all = processes(true);
+        }
+        // Windows gives the number of a program that has ended to another.
+        let tops: std::collections::BTreeSet<u32> = ids.iter().filter(|id| same(&all, **id)).map(|id| top(&all, *id)).collect();
         for id in tops {
             for (child, _) in family(&all, id, &shows_window) {
                 end(child);
@@ -1281,6 +1349,40 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let now = processes(true);
         assert!(tree.iter().all(|p| !now.iter().any(|q| q.0 .0 == p.0 && q.2 == all.iter().find(|a| a.0 .0 == p.0).unwrap().2)), "all of it ended");
+    }
+
+    /// A white window is shown small on top of a black one, both made here.
+    #[test]
+    #[ignore = "shows two windows on the screen for a second"]
+    fn a_window_is_seen_in_its_picture() {
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel};
+        unsafe {
+            let plain = |colour: u32, x, y, w, h| CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(colour), x, y, w, h, None, None, None, None).unwrap();
+            let (black, white) = (plain(4, 100, 300, 500, 400), plain(6, 700, 300, 600, 300));
+            let wait = |ms: u64| {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                let mut message = MSG::default();
+                while std::time::Instant::now() < until {
+                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&message); }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            let seen = |x, y| GetPixel(GetDC(None), x, y).0;
+            wait(400);
+            let (dark, light) = (seen(350, 500), seen(1000, 400));
+            assert_ne!(dark, light);
+            let pictures = Pictures::new(&[(white, RECT { left: 250, top: 400, right: 450, bottom: 600 })]).unwrap();
+            wait(200);
+            assert_eq!(seen(350, 500), dark, "nothing before it is shown");
+            pictures.show(1.0);
+            wait(300);
+            assert_eq!((seen(350, 500), seen(260, 490), seen(350, 430), seen(240, 500)), (light, light, dark, dark), "in the middle of its place, with its own shape");
+            assert!(WindowFromPoint(POINT { x: 350, y: 500 }) != pictures.stage, "clicks go through");
+            drop(pictures);
+            wait(300);
+            assert_eq!(seen(350, 500), dark);
+            _ = (DestroyWindow(white), DestroyWindow(black));
+        }
     }
 
     /// Opens Notepad for a moment, to see that Explorer started it.

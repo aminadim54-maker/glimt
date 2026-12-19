@@ -507,8 +507,6 @@ Snabb	Quick	Schnell	Rápida
 Högerklicka på en app för att lägga den i dockan	Right-click an app to put it in the dock	Rechtsklick auf eine App legt sie ins Dock	Clic derecho en una app para ponerla en el dock
 Lägg {} i dockan	Put {} in the dock	{} ins Dock legen	Poner {} en el dock
 Bara Glimts notiser	Only Glimt's notifications	Nur Glimts Benachrichtigungen	Solo las notificaciones de Glimt
-Slå på Stör ej i Windows, så visas notiserna bara här i ön	Turn on Do not disturb in Windows, and the notifications show only here in the island	Schalte Nicht stören in Windows ein, dann erscheinen die Benachrichtigungen nur hier auf der Insel	Activa No molestar en Windows y las notificaciones solo aparecen aquí en la isla
-Stör ej…	Do not disturb…	Nicht stören…	No molestar…
 Justera…	Adjust…	Anpassen…	Ajustar…
 Fart	Speed	Tempo	Velocidad
 Bara för den här bakgrunden	Only for this wallpaper	Nur für diesen Hintergrund	Solo para este fondo
@@ -750,3 +748,8 @@ Vecklas ut	Unfolds	Entfaltet sich	Se despliega
 Blir sidan	Becomes the page	Wird zur Seite	Se vuelve la página
 Droppe	Drop	Tropfen	Gota
 Rullgardin	Roller blind	Rollo	Persiana
+Fönster	Windows	Fenster	Ventanas
+Se fönstren i dockan	See the windows in the dock	Fenster im Dock sehen	Ver las ventanas en el dock
+Peka på en öppen app en stund, så visas dess fönster levande	Point at an open app for a moment, and its windows show live	Zeige kurz auf eine offene App, dann erscheinen ihre Fenster live	Señala un momento una app abierta y verás sus ventanas en vivo
+Batteri {}%	Battery {}%	Akku {}%	Batería {}%
+Göm Windows egna rutor, så kommer notiserna tydligt ur ön i stället	Hide the boxes of Windows, so the notifications come out of the island instead	Die Fenster von Windows ausblenden, dann kommen die Benachrichtigungen aus der Insel	Oculta los cuadros de Windows y las notificaciones salen de la isla

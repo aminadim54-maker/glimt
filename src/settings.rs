@@ -22,7 +22,7 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::logic::{CONTENT, TWEAKS, Tweak};
 
@@ -218,6 +218,57 @@ pub fn turn_off(root: &str, tweak: &Tweak, before: Option<&Vec<Option<u32>>>) ->
     Ok(())
 }
 
+const SENDERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
+const BOX: &str = "ShowBanner";
+/// The programs whose boxes Glimt has turned off, one on each line.
+const BOXES: &str = "boxes.txt";
+/// Alarms and calls need their buttons.
+const URGENT: [&str; 2] = ["microsoft.windowsalarms_", "microsoft.yourphone_"];
+
+/// Turns off the box that Windows shows for a notification, for every program that has sent one, or gives back those that Glimt has turned off.
+/// The notifications still come to the island and to the list in Windows.
+pub fn hide_boxes(root: &str, folder: &Path, hidden: bool) -> Result<()> {
+    let file = folder.join(BOXES);
+    let mut ours: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().lines().map(String::from).collect();
+    let place = |sender: &str| format!(r"{SENDERS}\{sender}");
+    if !hidden {
+        for sender in &ours {
+            if value(root, &place(sender), BOX) == Some(0) {
+                set_value(root, &place(sender), BOX, None)?;
+            }
+        }
+        if file.exists() {
+            std::fs::remove_file(&file)?;
+        }
+        return Ok(());
+    }
+    let new: Vec<String> = senders(root).into_iter().filter(|s| !URGENT.iter().any(|u| s.to_lowercase().starts_with(u)) && value(root, &place(s), BOX) != Some(0)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    ours.extend(new.iter().filter(|s| !ours.contains(s)).cloned().collect::<Vec<_>>());
+    std::fs::write(&file, ours.join("\n"))?; // first, so that they can always be given back
+    new.iter().try_for_each(|sender| set_value(root, &place(sender), BOX, Some(0)))
+}
+
+/// The keys of the programs that have sent notifications.
+fn senders(root: &str) -> Vec<String> {
+    let (mut key, mut found) = (HKEY::default(), vec![]);
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{SENDERS}")), None, KEY_READ, &mut key).is_ok() {
+            loop {
+                let (mut name, mut length) = ([0u16; 256], 256);
+                if RegEnumKeyExW(key, found.len() as u32, Some(PWSTR(name.as_mut_ptr())), &mut length, None, None, None, None).is_err() {
+                    break;
+                }
+                found.push(String::from_utf16_lossy(&name[..length as usize]));
+            }
+            _ = RegCloseKey(key);
+        }
+    }
+    found
+}
+
 /// Makes open windows, such as File Explorer, change at once.
 pub fn announce() {
     std::thread::spawn(|| unsafe {
@@ -366,6 +417,7 @@ pub fn remove(folder: &Path, changed: &BTreeMap<String, Vec<Option<u32>>>) -> Re
             turn_off(REAL, tweak, Some(before))?;
         }
     }
+    hide_boxes(REAL, folder, false)?;
     announce();
     _ = crate::pictures::leave(folder); // must not stand in the way of the rest
     if folder.join(LOCK_BEFORE).exists() {
@@ -535,6 +587,31 @@ mod tests {
             assert!(!is_on(ROOT, tweak));
         }
         clear();
+    }
+
+    #[test]
+    fn the_boxes_of_windows_come_back() {
+        const ROOT: &str = r"Software\GlimtTestBoxes\";
+        let clear = || _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\GlimtTestBoxes")) };
+        clear();
+        let folder = std::env::temp_dir().join(format!("glimt-rutor-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let place = |sender: &str| format!(r"{SENDERS}\{sender}");
+        let all = ["Discord", "Own choice", "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App"];
+        let now = || all.map(|s| value(ROOT, &place(s), BOX));
+        all.iter().for_each(|s| set_value(ROOT, &place(s), "Enabled", Some(1)).unwrap());
+        set_value(ROOT, &place(all[1]), BOX, Some(0)).unwrap(); // the user turned this one off
+        hide_boxes(ROOT, &folder, true).unwrap();
+        assert_eq!(now(), [Some(0), Some(0), None], "an alarm keeps its box");
+        set_value(ROOT, &place("New"), "Enabled", Some(1)).unwrap();
+        hide_boxes(ROOT, &folder, true).unwrap();
+        assert_eq!(value(ROOT, &place("New"), BOX), Some(0));
+        hide_boxes(ROOT, &folder, false).unwrap();
+        assert_eq!(now(), [None, Some(0), None], "what the user chose stays");
+        assert!(value(ROOT, &place("New"), BOX).is_none() && !folder.join(BOXES).exists());
+        hide_boxes(ROOT, &folder, false).unwrap(); // nothing to do
+        clear();
+        _ = std::fs::remove_dir_all(folder);
     }
 
     /// Only looks. Switching a radio here could cut the user's connection.

@@ -33,7 +33,9 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Tells you about a new Glimt:** once a day it asks GitHub which version is the newest and says so in the island. Nothing about you is sent, and it does not ask at all while notifications in the island are off.
 - **Text from the screen:** mark a piece of the screen and its text is copied. Windows' own reader does it, on the computer.
 - **Tune each live wallpaper:** its speed, light, colours and a mirrored version.
-- **Only Glimt's notices:** turn on Do not disturb in Windows, and the notices show only in the island.
+- **Only Glimt's notices:** one switch hides the boxes of Windows, and the notices come out of the island as a card with the app, the sender and the text. Alarms and calls from Phone Link keep their boxes. Everything comes back when the switch is turned off, and when Glimt quits.
+- **See the windows before you click:** rest the pointer on an open app in the dock, and its windows show live above it. Click one to bring it forward, or close it there.
+- **Headphones in the island:** when something with Bluetooth connects, the island shows its name and how much battery it has.
 - **Nine ways for icons to move,** chosen in a list with an icon that shows each one.
 - **Six ways for the dock to answer a click,** in Dock → Icons: a drop of glass, a neon glow, a bounce, a ripple, a light that follows the pointer, or the icon lifting while its neighbours step aside.
 - **Put an app in the dock** by right-clicking it in Start.

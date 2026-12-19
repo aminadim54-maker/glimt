@@ -35,6 +35,8 @@ pub struct Skipper {
     quiet: bool,
     restarted: Option<Instant>,
     played: bool,
+    /// A game is in front, and a Spotify that starts would come up over it.
+    pub gaming: bool,
 }
 
 impl Skipper {
@@ -50,7 +52,7 @@ impl Skipper {
                 self.quiet = true;
                 return Do::Quiet;
             }
-            if now - since >= WAIT && self.restarted.is_none_or(|at| now - at >= AGAIN) {
+            if !self.gaming && now - since >= WAIT && self.restarted.is_none_or(|at| now - at >= AGAIN) {
                 (self.restarted, self.since, self.played) = (Some(now), None, false);
                 return Do::Restart;
             }
@@ -103,6 +105,8 @@ mod tests {
         assert_eq!(skip.next(None, at(7)), Do::Loud);
         assert_eq!(skip.next(Some(&song("Song", "Artist", false)), at(10)), Do::Play);
         assert_eq!(skip.next(Some(&song("Song", "Artist", false)), at(11)), Do::Nothing, "told once");
+        let mut game = Skipper { gaming: true, ..Default::default() };
+        assert_eq!([at(0), at(60)].map(|now| game.next(Some(&ad), now)), [Do::Quiet, Do::Nothing], "only quiet during a game");
         // An ad that comes back at once is only quiet, never a new start in a row.
         assert_eq!(skip.next(Some(&ad), at(20)), Do::Quiet);
         assert_eq!(skip.next(Some(&ad), at(40)), Do::Nothing);

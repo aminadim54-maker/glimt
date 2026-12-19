@@ -12,7 +12,7 @@ use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::*;
-use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
+use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -274,8 +274,23 @@ pub fn desktop_files() -> Vec<(String, bool)> {
             let data = entry.metadata().ok()?;
             (data.file_attributes() & 0x6 == 0).then(|| (entry.path().to_string_lossy().into_owned(), data.is_dir()))
         }).collect();
-    files.sort_by_key(|(path, _)| display_name(path).to_lowercase());
+    files.sort_by_cached_key(|(path, _)| display_name(path).to_lowercase());
     files
+}
+
+/// Whether a file is on another computer, which can take half a minute to answer that it is not there.
+pub fn far(path: &str) -> bool {
+    path.starts_with(r"\\") || path.get(..3).is_some_and(|root| unsafe { GetDriveTypeW(&HSTRING::from(root)) } == DRIVE_REMOTE)
+}
+
+/// Programs such as Discord get a new folder, app-1.2.3, with every version. The same file in the newest one.
+pub fn newest(path: &str) -> Option<String> {
+    let file = std::path::Path::new(path);
+    let folder = file.parent()?;
+    let version = |name: &str| name.strip_prefix("app-").map(|v| v.split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>());
+    version(&folder.file_name()?.to_string_lossy())?;
+    let found = std::fs::read_dir(folder.parent()?).ok()?.flatten().filter_map(|e| Some((version(&e.file_name().to_string_lossy())?, e.path().join(file.file_name()?)))).filter(|f| f.1.exists()).max()?;
+    Some(found.1.to_string_lossy().into_owned())
 }
 
 pub fn launch(path: &str) {
@@ -452,6 +467,20 @@ fn zones_found(city: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pin_follows_to_the_newest_version() {
+        let folder = std::env::temp_dir().join(format!("glimt-version-{}", std::process::id()));
+        for version in ["app-1.0.9", "app-1.0.10", "app-1.0.11", "packages"] {
+            std::fs::create_dir_all(folder.join(version)).unwrap();
+        }
+        ["app-1.0.9", "app-1.0.10"].iter().for_each(|v| std::fs::write(folder.join(v).join("X.exe"), "").unwrap());
+        let path = |version: &str| folder.join(version).join("X.exe").to_string_lossy().into_owned();
+        assert_eq!(newest(&path("app-1.0.8")), Some(path("app-1.0.10")), "the last one is not complete");
+        assert_eq!((newest(&path("packages")), newest(r"shell:AppsFolder\X!App")), (None, None));
+        assert!(far(r"\\server\share\a.txt") && !far(r"C:\Windows\a.txt"));
+        _ = std::fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn the_keyboard_languages_have_names() {

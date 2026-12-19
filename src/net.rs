@@ -1,12 +1,13 @@
 //! Bluetooth devices and networks for the quick panel. Windows often takes its time here, so every job has a thread of its own.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
-use windows::Devices::Enumeration::DeviceInformation;
-use windows::Foundation::Collections::IIterable;
-use windows::Foundation::IReference;
+use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
+use windows::Foundation::Collections::{IIterable, IMapView};
+use windows::Foundation::{IReference, TypedEventHandler};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::Audio::*;
@@ -25,6 +26,8 @@ pub struct Device {
     pub connected: bool,
     /// Has sound, so Windows lets programs connect it. Everything else connects by itself when it is turned on.
     pub sound: bool,
+    /// In percent, for what tells it to Windows while it is connected.
+    pub battery: Option<u8>,
     container: GUID,
 }
 
@@ -137,21 +140,102 @@ fn devices() -> Vec<Device> {
             }
         }
     }
+    found.iter_mut().filter(|d| d.connected).for_each(|d| d.battery = battery(d.container));
     found.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
     found
 }
 
 fn paired(selector: &HSTRING) -> Result<Vec<Device>> {
-    const CONNECTED: &str = "System.Devices.Aep.IsConnected";
-    const CONTAINER: &str = "System.Devices.Aep.ContainerId";
     let wanted: IIterable<HSTRING> = vec![HSTRING::from(CONNECTED), HSTRING::from(CONTAINER)].into();
     let found = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(selector, &wanted)?.join()?;
     Ok(found.into_iter().filter_map(|about| {
         let (name, properties) = (about.Name().ok()?.to_string_lossy(), about.Properties().ok()?);
-        let connected = properties.Lookup(&HSTRING::from(CONNECTED)).and_then(|v| v.cast::<IReference<bool>>()?.Value()).unwrap_or(false);
         let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value()).ok()?;
-        (!name.is_empty()).then_some(Device { name, connected, sound: false, container })
+        (!name.is_empty()).then_some(Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container })
     }).collect())
+}
+
+const CONNECTED: &str = "System.Devices.Aep.IsConnected";
+const CONTAINER: &str = "System.Devices.Aep.ContainerId";
+
+/// None when they do not say.
+fn connected(properties: &IMapView<HSTRING, windows::core::IInspectable>) -> Option<bool> {
+    properties.Lookup(&HSTRING::from(CONNECTED)).and_then(|v| v.cast::<IReference<bool>>()?.Value()).ok()
+}
+
+/// What Windows shows in its own settings. One of the parts of the thing knows it.
+fn battery(container: GUID) -> Option<u8> {
+    const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+    let selector = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from(BATTERY)].into();
+    let parts = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&selector, &wanted, DeviceInformationKind::Device).ok()?.join().ok()?;
+    parts.into_iter().filter_map(|part| part.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?.cast::<IReference<u8>>().ok()?.Value().ok()).find(|percent| *percent <= 100)
+}
+
+/// Something that has just been connected: its name and its battery.
+pub type Arrived = Arc<Mutex<Vec<(String, Option<u8>)>>>;
+
+/// Puts what connects from now on in `arrived`, and posts `message` to `window` each time.
+pub fn watch(window: HWND, message: u32, arrived: Arrived) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        // The same thing can be there twice, once for each kind of Bluetooth, and is only told about once.
+        let told: Arc<Mutex<HashMap<GUID, Instant>>> = Default::default();
+        let tell = move |device: Device| {
+            let before = told.lock().unwrap().insert(device.container, Instant::now());
+            if before.is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
+                return;
+            }
+            let arrived = arrived.clone();
+            std::thread::spawn(move || {
+                _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                // The battery comes a moment after the connection.
+                let mut percent = None;
+                wait_for(4, || {
+                    std::thread::sleep(Duration::from_millis(700));
+                    percent = battery(device.container);
+                    percent.is_some()
+                });
+                arrived.lock().unwrap().push((device.name, percent));
+                _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+            });
+        };
+        let tell = Arc::new(tell);
+        let watchers: Vec<_> = [BluetoothDevice::GetDeviceSelectorFromPairingState(true), BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)].into_iter().flatten().filter_map(|selector| watcher(&selector, tell.clone()).ok()).collect();
+        while !watchers.is_empty() {
+            std::thread::park(); // they live as long as Glimt
+        }
+    });
+}
+
+fn watcher(selector: &HSTRING, tell: Arc<impl Fn(Device) + Send + Sync + 'static>) -> Result<DeviceWatcher> {
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from(CONNECTED), HSTRING::from(CONTAINER)].into();
+    let watcher = DeviceInformation::CreateWatcherAqsFilterAndAdditionalProperties(selector, &wanted)?;
+    // What is there at the start is known and not told about.
+    let known: Arc<Mutex<HashMap<String, Device>>> = Default::default();
+    let added = known.clone();
+    watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, about| {
+        if let Some(about) = about.as_ref() {
+            let (id, name, properties) = (about.Id()?.to_string_lossy(), about.Name()?.to_string_lossy(), about.Properties()?);
+            let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value())?;
+            added.lock().unwrap().insert(id, Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container });
+        }
+        Ok(())
+    }))?;
+    watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, about| {
+        if let Some(about) = about.as_ref() && let Some(now) = connected(&about.Properties()?) {
+            let mut known = known.lock().unwrap();
+            if let Some(device) = known.get_mut(&about.Id()?.to_string_lossy()) && std::mem::replace(&mut device.connected, now) != now && now && !device.name.is_empty() {
+                let device = device.clone();
+                drop(known);
+                tell(device);
+            }
+        }
+        Ok(())
+    }))?;
+    watcher.Start()?;
+    Ok(watcher)
 }
 
 /// Everything with sound, also what is not connected, and the thing it belongs to.
@@ -374,7 +458,7 @@ fn leave() -> std::result::Result<(), &'static str> {
 pub fn made_up() -> Nearby {
     let network = |name: &str, signal, lock, connected, profile: &str| Network { name: name.into(), ssid: name.into(), signal, lock, connected, profile: profile.into() };
     let password = Lock::Password("WPA2PSK", "AES");
-    let device = |name: &str, connected, sound| Device { name: name.into(), connected, sound, container: GUID::default() };
+    let device = |name: &str, connected, sound| Device { name: name.into(), connected, sound, battery: connected.then_some(82), container: GUID::default() };
     Nearby {
         devices: Some(vec![device("Hörlurar", true, true), device("Högtalare", false, true), device("Handkontroll", false, false)]),
         networks: Some(vec![network("Hemma", 92, password, true, "Hemma"), network("Grannen", 61, password, false, ""), network("Kafé", 38, Lock::Open, false, ""), network("Jobbet", 20, Lock::Other, false, "")]),
@@ -422,6 +506,13 @@ mod tests {
     }
 
     /// Only looks, so it is safe to run anywhere. Prints how many, never the names.
+    #[test]
+    #[ignore = "asks the devices of this computer"]
+    fn real_batteries() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        for d in devices() { println!("device: connected {} sound {} battery {:?}", d.connected, d.sound, battery(d.container)); }
+    }
+
     #[test]
     fn looks_around() {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };

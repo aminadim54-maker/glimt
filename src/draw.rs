@@ -703,6 +703,16 @@ impl Gfx {
         room.width
     }
 
+    /// The text in two lines that each fit in `wide`, parted between words. The rest of it stays in the second, which ends with dots when it is drawn.
+    pub fn two_lines<'a>(&self, text: &'a str, wide: f32, size: f32, weight: i32) -> (&'a str, &'a str) {
+        let text = text.trim();
+        if self.width(text, size, weight) <= wide {
+            return (text, "");
+        }
+        let at = text.match_indices(char::is_whitespace).map(|m| m.0).take_while(|at| self.width(&text[..*at], size, weight) <= wide).last();
+        at.map_or((text, ""), |at| (&text[..at], text[at..].trim_start()))
+    }
+
     /// One line with `gap` between its letters, and what is seen of it exactly in the middle of `r`, whatever room the font leaves beside the first and the last one.
     /// It gets smaller rather than wider than `r`. The colours are painted on top of each other, each with its own offset.
     pub fn centred(&self, text: &str, r: Rect, size: f32, weight: i32, gap: f32, colours: &[(f32, f32, Color)]) -> Result<()> {

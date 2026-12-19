@@ -90,7 +90,8 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
     let (result, window, wake) = (shared.clone(), window.0 as isize, sender.clone());
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|m| m.join()).ok();
+        let ask = || GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|m| m.join()).ok();
+        let (mut manager, mut asked) = (ask(), Instant::now());
         let mut last: Option<Song> = None;
         // A song that has been paused for long is not playing any more.
         let mut heard: Option<Instant> = None;
@@ -101,7 +102,18 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
         // When the player went quiet, when the title was new, and whether the cover is still the one before.
         let (mut quiet, mut new, mut borrowed) = (None, Instant::now(), false);
         loop {
-            let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+            // Windows may not be ready when Glimt starts with it, and its service can start again later.
+            if manager.is_none() && asked.elapsed() > Duration::from_secs(10) {
+                (manager, asked) = (ask(), Instant::now());
+            }
+            let session = match manager.as_ref().map(|m| m.GetCurrentSession()) {
+                Some(Ok(session)) => Some(session),
+                Some(Err(error)) if error.code().is_err() => {
+                    manager = None;
+                    None
+                }
+                _ => None, // nothing plays
+            };
             let source = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|id| id.to_string_lossy());
             if watched.as_ref().map(|w| &w.0) != source.as_ref() {
                 watched = source.zip(session.clone());
@@ -216,7 +228,9 @@ fn time(session: &GlobalSystemMediaTransportControlsSession, playing: bool) -> R
 // ---------- the program that plays ----------
 
 /// A window of the program that plays, for the caller to bring forward at once. In a browser the right tab follows a moment later.
-pub fn source_window(song: &Song) -> Option<HWND> {
+/// `flight` is how long it takes for the window that is shown at once to come.
+pub fn source_window(song: &Song, flight: Duration) -> Option<HWND> {
+    let clicked = Instant::now();
     let Song { title, artist, source, .. } = song.clone();
     let mut windows: Vec<isize> = shell::app_windows().into_iter().filter(|(_, path)| plays(&source, path)).map(|w| w.0.0 as isize).collect();
     // The title of a browser is its tab in front, so the right window can often be told at once.
@@ -229,6 +243,7 @@ pub fn source_window(song: &Song) -> Option<HWND> {
         if let Some((_, window, tab)) = best {
             _ = unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|tab| tab.Select()) };
             if window != first {
+                std::thread::sleep(flight.saturating_sub(clicked.elapsed())); // or the first one would land on top of it
                 shell::show_window(HWND(window as _));
             }
         }
@@ -238,6 +253,10 @@ pub fn source_window(song: &Song) -> Option<HWND> {
 
 /// Whether the program at `path` is the one Windows calls `source`.
 pub fn plays(source: &str, path: &str) -> bool {
+    // An app from the Store that has been pinned has its whole name in Windows instead of a file.
+    if let Some(id) = path.strip_prefix(r"shell:AppsFolder\") {
+        return id.eq_ignore_ascii_case(source);
+    }
     let source = source.to_lowercase();
     let program = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
     // Firefox is only known by a number.
@@ -256,7 +275,7 @@ fn shows(song: &Song, path: &str, window_title: &str) -> bool {
     plays(&song.source, path) && (!BROWSERS.contains(&program.as_str()) || !song.title.is_empty() && window_title.contains(&song.title))
 }
 
-fn title_of(window: HWND) -> String {
+pub fn title_of(window: HWND) -> String {
     let mut text = [0u16; 256];
     let length = unsafe { GetWindowTextW(window, &mut text) } as usize;
     String::from_utf16_lossy(&text[..length])
@@ -304,6 +323,8 @@ mod tests {
         assert_eq!(likeness("Nyheter", "", ""), 0);
         assert!(plays("Chrome", r"C:\x\chrome.exe") && plays("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", r"C:\x\Spotify.exe") && plays("308046B0AF4A39CB", r"C:\x\firefox.exe"));
         assert!(!plays("Chrome", r"C:\x\msedge.exe"));
+        let terminal = r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+        assert!(plays("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", terminal) && !plays("Microsoft.ScreenSketch_8wekyb3d8bbwe!App", terminal));
         let song = |source: &str| Song { title: "Blinding Lights".into(), artist: "The Weeknd".into(), playing: true, cover: vec![], source: source.into(), time: None };
         assert!(shows(&song("Chrome"), r"C:\x\chrome.exe", "(3) Blinding Lights - YouTube - Google Chrome"));
         assert!(!shows(&song("Chrome"), r"C:\x\chrome.exe", "Nyheter - Google Chrome"), "another tab is in front");

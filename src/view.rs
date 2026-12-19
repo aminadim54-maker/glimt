@@ -52,13 +52,15 @@ pub enum Kind {
     Menu,
     Ask,
     Splash,
+    /// The open windows of the program in the dock that the pointer rests on.
+    Windows,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 34] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 35] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
-        self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
+        self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash | Kind::Windows)
     }
 
     /// Closes by itself when the user goes on with something else.
@@ -106,6 +108,7 @@ impl Kind {
             Kind::Menu => "Meny",
             Kind::Ask => "Fråga",
             Kind::Splash => "Öppnar",
+            Kind::Windows => "Fönster",
         }
     }
 }
@@ -117,6 +120,9 @@ pub enum Action {
     RingPick,
     Search,
     Item(usize),
+    /// One of the windows in `App::windows`, and the button that closes it.
+    Window(usize),
+    CloseWindow(usize),
     Tray,
     TrayIcon(usize),
     Notices,
@@ -189,7 +195,8 @@ pub enum Action {
     /// What Windows has about the screen.
     Screen,
     /// The page of Windows with Do not disturb.
-    Quiet,
+    /// The notification in the island goes away without being opened.
+    PeekAway,
     /// Text from a piece of the screen, with Windows' snipping tool and its reader.
     ReadScreen,
     /// The menu that Windows itself has for the desktop.
@@ -226,6 +233,10 @@ pub struct Peek {
     pub notice: Option<Notice>,
     pub icon: Option<ID2D1Bitmap>,
     pub until: Instant,
+    /// Of something that was just connected, in percent.
+    pub battery: Option<u8>,
+    /// The island grows into a card around it, for what an app has to say.
+    pub card: bool,
 }
 
 /// What can be changed in the settings.
@@ -323,7 +334,11 @@ pub enum Setting {
     Language(usize),
     Part(Kind),
     GameIsland,
+    /// The windows of a program show over the dock.
+    Glance,
     News,
+    /// The boxes of Windows for notifications.
+    Boxes,
     Work,
     PauseTrail,
     ClearTrail,
@@ -525,6 +540,17 @@ fn windows_settings(query: &str) -> Vec<(String, String)> {
     found
 }
 
+/// The size of the picture of a window over the dock.
+pub const PICTURE: (f32, f32) = (208.0, 124.0);
+const PICTURE_GAP: f32 = 10.0;
+/// More windows of one program than this are left to the program.
+pub const PICTURES: usize = 6;
+
+/// Where the picture of window `i` is in its panel.
+pub fn picture_place(i: usize) -> Rect {
+    rect(SIDE + 14.0 + i as f32 * (PICTURE.0 + PICTURE_GAP), TOP + 40.0, PICTURE.0, PICTURE.1)
+}
+
 pub struct Splash {
     pub icon: Option<ID2D1Bitmap>,
     pub name: String,
@@ -616,6 +642,10 @@ pub struct App {
     pub ring: Option<Ring>,
     pub ask: Option<Ask>,
     pub splash: Option<Splash>,
+    /// What `Kind::Windows` shows, with the names of the windows.
+    pub windows: Vec<(HWND, String)>,
+    /// It is open, so the dock does not write the name of the program in the same place.
+    pub glancing: bool,
     pub tap: Option<Tap>,
     /// The app in the dock that is being pulled to another place.
     pub carried: Option<usize>,
@@ -916,7 +946,7 @@ pub fn pose(play: usize, round: bool, lift: f32, swing: f32) -> Pose {
 }
 
 /// Whether a window of `program` belongs to the item for `own`. An app from the Store is started by its name in Windows, and runs from its folder in WindowsApps, whose name begins with the same.
-fn same_program(own: &str, program: &str) -> bool {
+pub fn same_program(own: &str, program: &str) -> bool {
     if own.eq_ignore_ascii_case(program) {
         return true;
     }
@@ -980,6 +1010,8 @@ const CLEAN_ROWS: usize = 12;
 /// Width of the clock and of the open island with a song or a notification.
 const ISLAND: (f32, f32) = (96.0, 460.0);
 const PLAYER: f32 = 158.0;
+/// How far the island grows around a notification, of the way to the player.
+pub const TOLD: f32 = 0.5;
 const BAR: f32 = 4.0;
 
 /// In capitals so that `capitalised` can write them the way they are needed.
@@ -1009,6 +1041,8 @@ impl App {
             menu: vec![], ring: None,
             ask: None,
             splash: None,
+            windows: vec![],
+            glancing: false,
             tap: None,
             carried: None,
             tab: page::HOME,
@@ -1116,6 +1150,9 @@ impl App {
 
     /// Puts the pinned programs in the dock. The running ones are added by `set_windows`.
     pub fn load_pins(&mut self, g: &Gfx, scale: f32) {
+        for pin in self.state.pins.iter_mut().flatten() {
+            *pin = sys::newest(pin).unwrap_or(std::mem::take(pin));
+        }
         let pins = self.state.pins.clone().unwrap_or_else(sys::pinned_apps);
         self.items = pins.into_iter().map(|path| self.item(g, scale, path, true)).collect();
     }
@@ -1134,7 +1171,10 @@ impl App {
     /// A window of the program that Windows calls `target`, if it has one.
     pub fn open_window(&self, target: &str) -> Option<HWND> {
         let name = target.strip_prefix(r"shell:AppsFolder\");
-        self.items.iter().find(|i| i.launch == target || same_program(target, &i.program) || name.is_some_and(|name| crate::media::plays(name, &i.program))).and_then(|i| i.windows.first().copied())
+        let open = || self.items.iter().filter(|i| !i.windows.is_empty());
+        // The program itself before one that only has its name in the target.
+        let item = open().find(|i| i.launch == target || same_program(target, &i.program)).or_else(|| open().find(|i| name.is_some_and(|name| crate::media::plays(name, &i.program))))?;
+        item.windows.first().copied()
     }
 
     /// Returns true if the dock looks different.
@@ -1198,10 +1238,6 @@ impl App {
         }
         (search.pins, search.scroll) = (0, 0);
         search.lines.clear();
-        if let Some(answer) = sum(&query).map(plain_number) {
-            search.results = vec![Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" }];
-            return;
-        }
         let settings = windows_settings(&query);
         // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
@@ -1215,6 +1251,11 @@ impl App {
             // Someone who has only written "win" can mean any program.
             let at = if whole && !"windows".starts_with(&query.to_lowercase()) { 0 } else { search.results.len() };
             search.results.insert(at, result);
+        }
+        // A date or a telephone number looks like a sum too, so the rest is there as well.
+        if let Some(answer) = sum(&query).map(plain_number) {
+            search.results.truncate(5);
+            search.results.insert(0, Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" });
         }
         let address = encoded(&query);
         search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
@@ -1398,7 +1439,8 @@ impl App {
                 (ASK + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
-            Kind::Island => (ISLAND.1 + 2.0 * (SHELF + 7.0 + 20.0), if self.player || self.shelf_open || self.grow > 0.0 { PLAYER + 28.0 } else { 66.0 }),
+            Kind::Windows => (2.0 * SIDE + 28.0 + self.windows.len().max(1) as f32 * (PICTURE.0 + PICTURE_GAP) - PICTURE_GAP, TOP + 54.0 + PICTURE.1 + SIDE),
+            Kind::Island => (ISLAND.1 + 2.0 * (SHELF + 7.0 + 20.0), if self.player || self.shelf_open || self.grow > 0.0 || self.peek.as_ref().is_some_and(|p| p.card) { PLAYER + 28.0 } else { 66.0 }),
             Kind::Computer => card(196.0),
             Kind::Month => card(206.0),
             Kind::Focus => card(190.0),
@@ -1496,6 +1538,7 @@ impl App {
             Kind::Menu => self.menu_panel(g),
             Kind::Ask => self.ask_panel(g),
             Kind::Splash => self.splash(g),
+            Kind::Windows => self.windows_panel(g),
         };
         if let Some((at, index)) = self.keyboard
             && at == kind
@@ -1974,7 +2017,7 @@ impl App {
             }
         }
         // The dock lies above a menu, so its name would cover the menu.
-        if let Some((middle, name)) = label.filter(|_| self.menu.is_empty()) {
+        if let Some((middle, name)) = label.filter(|_| self.menu.is_empty() && !self.glancing) {
             let wide = name.chars().count() as f32 * 7.2 + 24.0;
             let r = if stands {
                 let wide = wide.min(NAME - 14.0);
@@ -2144,6 +2187,28 @@ impl App {
             hits.push((place, Action::TrayIcon(i)));
         }
         g.text(tip, rect(r.left, r.bottom - 18.0, r.right - r.left, 18.0), 12.0, 500, Align::Center, white(0.75));
+        hits
+    }
+
+    /// The frames around the pictures of the windows, which Windows itself paints on top.
+    fn windows_panel(&self, g: &Gfx) -> Hits {
+        self.card(g, Kind::Windows);
+        let mut hits = vec![];
+        for (i, (window, title)) in self.windows.iter().enumerate() {
+            let place = picture_place(i);
+            let whole = rect(place.left - 5.0, place.top - 32.0, PICTURE.0 + 10.0, PICTURE.1 + 37.0);
+            let close = rect(place.right - 22.0, place.top - 28.0, 24.0, 24.0);
+            let pointed = self.pointed(Kind::Windows, &whole);
+            if pointed || *window == self.front {
+                g.fill(whole, 10.0, white(if pointed { 0.14 } else { 0.06 }));
+            }
+            g.text(title, rect(place.left + 4.0, place.top - 29.0, PICTURE.0 - 32.0, 26.0), 12.0, 500, Align::Left, white(0.95));
+            g.fill(place, 7.0, white(0.05));
+            if pointed {
+                self.button(g, Kind::Windows, &mut hits, close, "\u{E711}", false, Some(Action::CloseWindow(i)));
+            }
+            hits.push((whole, Action::Window(i)));
+        }
         hits
     }
 
@@ -2881,9 +2946,8 @@ impl App {
                 let area = row(t("Notiser i ön"), t("Meddelanden från appar visas en stund där uppe"));
                 self.switch(g, &mut hits, area, !state.no_news, Setting::News);
                 if !state.no_news {
-                    // Windows draws its boxes inside the shell, where nothing else can hide them, but it leaves them out under Do not disturb.
-                    let area = row(t("Bara Glimts notiser"), t("Slå på Stör ej i Windows, så visas notiserna bara här i ön"));
-                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Stör ej…"), false, Some(Action::Quiet));
+                    let area = row(t("Bara Glimts notiser"), t("Göm Windows egna rutor, så kommer notiserna tydligt ur ön i stället"));
+                    self.switch(g, &mut hits, area, state.no_boxes, Setting::Boxes);
                 }
                 let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
                 self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
@@ -3023,6 +3087,8 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
                 let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
                 self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
+                let area = row(t("Se fönstren i dockan"), t("Peka på en öppen app en stund, så visas dess fönster levande"));
+                self.switch(g, &mut hits, area, !state.no_glance, Setting::Glance);
             }
         }
         hits
@@ -3043,14 +3109,18 @@ impl App {
         if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
     }
 
+    /// How far the window in the preview has come, `seconds` after it began.
+    pub fn unfolded(&self, seconds: f32) -> f32 {
+        ((seconds - 0.3) / crate::shell::flight_time(crate::shell::UNFOLDS[self.state.unfold], self.state.pace)).clamp(0.0, 1.0)
+    }
+
     /// A small screen where a window comes out of the island in the chosen way, `seconds` after it began. The pieces are those of the real flight.
     fn unfold_picture(&self, g: &Gfx, stage: Rect, seconds: f32) {
         use windows::Win32::Foundation::RECT;
         const WINDOW: RECT = RECT { left: 300, top: 190, right: 2260, bottom: 1330 };
         const PILL: RECT = RECT { left: 1080, top: 40, right: 1480, bottom: 130 };
         let style = crate::shell::UNFOLDS[self.state.unfold];
-        let long = crate::shell::flight_time(style, self.state.pace);
-        let t = ((seconds - 0.3) / long).clamp(0.0, 1.0);
+        let t = self.unfolded(seconds);
         let size = (stage.right - stage.left) / 2560.0;
         let at = |l: f32, t: f32, r: f32, b: f32| Rect { left: stage.left + l * size, top: stage.top + t * size, right: stage.left + r * size, bottom: stage.top + b * size };
         let colour = tone(g.light, 1.0);
@@ -3079,7 +3149,7 @@ impl App {
             }
             // The island: it goes into the window in that way, and comes out as a new one.
             let (alpha, whole) = if style != crate::shell::BECOME || t == 0.0 { (1.0, 1.0) } else {
-                let new = ((seconds - 0.3 - long - 0.1) / 0.3).clamp(0.0, 1.0);
+                let new = ((seconds - 0.3 - crate::shell::flight_time(style, self.state.pace) - 0.1) / 0.3).clamp(0.0, 1.0);
                 if new > 0.0 { (1.0, 1.0 + 2.7 * (new - 1.0).powi(3) + 1.7 * (new - 1.0).powi(2)) } else { (1.0 - (seconds - 0.3) / 0.1, 1.0) }
             };
             if alpha > 0.0 {
@@ -3134,7 +3204,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -3159,10 +3229,10 @@ impl App {
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.deep, Deep), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0))]),
+            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
-            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
+            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
             _ => vec![],
@@ -3360,12 +3430,13 @@ impl App {
         self.button(g, Kind::Mixer, &mut hits, foot, more, false, Some(Action::More));
 
         // Symbol, name, detail and button.
-        let mut rows: Vec<(&str, &str, &str, Option<(&str, Action)>)> = vec![];
+        let mut rows: Vec<(&str, &str, String, Option<(&str, Action)>)> = vec![];
         let order = |connected: bool| if connected { t("Koppla från") } else { t("Anslut") };
         match page {
             _ if off => {}
             Page::Devices => for (i, d) in near.devices.iter().flatten().enumerate() {
                 let detail = if d.connected { t("Ansluten") } else if d.sound { t("Inte ansluten") } else { t("Ansluter själv när den slås på") };
+                let detail = d.battery.map_or(detail.into(), |percent| format!("{detail} · {}", fill("Batteri {}%", &percent.to_string())));
                 rows.push((if d.sound { "\u{E7F6}" } else { "\u{E702}" }, &d.name, detail, d.sound.then_some((order(d.connected), Action::Device(i)))));
             },
             Page::Networks => for (i, n) in near.networks.iter().flatten().enumerate() {
@@ -3377,7 +3448,7 @@ impl App {
                     Lock::Password(..) => (t("Lösenord"), (order(false), Action::Network(i))),
                     Lock::Other => (t("Kräver mer än ett lösenord"), ("Windows…", Action::More)),
                 };
-                rows.push((symbol, &n.name, detail, Some(button)));
+                rows.push((symbol, &n.name, detail.into(), Some(button)));
             },
         }
         if rows.is_empty() {
@@ -3402,7 +3473,7 @@ impl App {
             g.symbol(symbol, rect(row.left + 6.0, row.top, 32.0, NEAR - 4.0), 16.0, tone(g.light, 1.0));
             let space = wide - 44.0 - if button.is_some() { 108.0 } else { 0.0 };
             g.text(name, rect(row.left + 44.0, row.top + 5.0, space, 18.0), 13.5, 500, Align::Left, white(0.97));
-            g.text(detail, rect(row.left + 44.0, row.top + 23.0, space, 16.0), 11.5, 400, Align::Left, white(0.65));
+            g.text(&detail, rect(row.left + 44.0, row.top + 23.0, space, 16.0), 11.5, 400, Align::Left, white(0.65));
             if let Some((text, action)) = button {
                 self.button(g, Kind::Mixer, &mut hits, rect(row.right - 106.0, row.top + 8.0, 98.0, 28.0), text, false, self.connecting.is_empty().then_some(action));
             }
@@ -3593,6 +3664,10 @@ impl App {
             g.text(&self.shelf.len().to_string(), rect(ball.left, ball.top + 20.0, SHELF, 13.0), 10.5, 600, Align::Center, ink(0.95));
             hits.push((ball, Action::Shelf));
         }
+        if !self.player && !self.shelf_open && let Some(Peek { notice: Some(notice), icon, card: true, .. }) = &self.peek {
+            hits.extend(self.notice_card(g, pill, notice, icon.as_ref()));
+            return hits;
+        }
         if self.grow > 0.4 {
             hits.extend(if self.shelf_open { self.shelf(g, pill) } else { self.player(g, pill) });
             return hits;
@@ -3653,12 +3728,20 @@ impl App {
                 let place = rect(left + 9.0, pill.top + 7.0, 24.0, 24.0);
                 match icon {
                     Some(icon) => g.picture(icon, place, 5.0, shown),
-                    None => g.symbol("\u{EA8F}", place, 15.0, tone(g.light, shown)),
+                    None => g.symbol(if notice.app == "Bluetooth" { "\u{E702}" } else { "\u{EA8F}" }, place, 15.0, tone(g.light, shown)),
                 }
                 let line = |y, size, weight, text: &str, alpha: f32| g.text(text, rect(left + 42.0, pill.top + y, 336.0, 16.0), size, weight, Align::Left, ink(alpha * shown));
-                let title = if notice.app.is_empty() { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
+                let title = if notice.app.is_empty() || notice.app == "Bluetooth" { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
                 line(if notice.text.is_empty() { 11.0 } else { 4.0 }, 12.0, 600, &title, 1.0);
                 line(19.0, 11.0, 400, &notice.text, 0.8);
+                if let Some(percent) = self.peek.as_ref().and_then(|p| p.battery) {
+                    let (body, part) = (rect(clock.left - 34.0, pill.top + 13.0, 26.0, 12.0), percent as f32 / 100.0);
+                    let color = if percent <= 20 { hex(0xff6b5e) } else { hex(0x7fd88f) };
+                    g.outline(body, 4.0, ink(0.55 * shown), 1.2);
+                    g.fill(rect(body.right + 1.0, body.top + 4.0, 2.0, 4.0), 1.0, ink(0.55 * shown));
+                    g.fill(rect(body.left + 2.0, body.top + 2.0, (22.0 * part).max(2.0), 8.0), 2.5, Color { a: shown, ..color });
+                    g.text(&format!("{percent}%"), rect(body.left - 48.0, pill.top, 42.0, 38.0), 12.5, 600, Align::Right, ink(shown));
+                }
                 if !notice.target.is_empty() {
                     hits.insert(0, (pill, Action::Peek)); // before the clock
                 }
@@ -3759,6 +3842,37 @@ impl App {
     }
 
     /// The island at its largest.
+    /// What an app has to say, with room to be read from a distance.
+    fn notice_card(&self, g: &Gfx, pill: Rect, notice: &Notice, icon: Option<&ID2D1Bitmap>) -> Hits {
+        let ink = self.island_ink();
+        let alpha = ((self.grow / TOLD - 0.4) / 0.5).clamp(0.0, 1.0);
+        let (left, right) = (pill.left + 16.0, pill.right - 16.0);
+        let mut hits = vec![];
+        g.clipped(pill, || {
+            let place = rect(left, pill.top + 26.0, 46.0, 46.0);
+            match icon {
+                Some(icon) => g.picture(icon, place, 10.0, alpha),
+                None => g.symbol("\u{EA8F}", place, 28.0, tone(g.light, alpha)),
+            }
+            let text = left + 62.0;
+            let app = if notice.app.is_empty() { t("Aviseringar") } else { &notice.app };
+            g.text(app, rect(text, pill.top + 11.0, right - text - 90.0, 16.0), 12.0, 600, Align::Left, tone(g.light, alpha));
+            g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(right - 84.0, pill.top + 11.0, 54.0, 16.0), 12.0, 600, Align::Right, ink(0.8 * alpha));
+            let wide = right - text;
+            let (first, second) = g.two_lines(&notice.text, wide, 13.0, 400);
+            g.text(&notice.title, rect(text, pill.top + if first.is_empty() { 42.0 } else if second.is_empty() { 34.0 } else { 29.0 }, wide, 21.0), 15.5, 700, Align::Left, ink(alpha));
+            for (i, line) in [first, second].into_iter().enumerate().filter(|l| !l.1.is_empty()) {
+                g.text(line, rect(text, pill.top + if second.is_empty() { 57.0 } else { 51.0 } + i as f32 * 18.0, wide, 18.0), 13.0, 400, Align::Left, ink(0.88 * alpha));
+            }
+            if alpha > 0.5 {
+                self.button(g, Kind::Island, &mut hits, rect(right - 24.0, pill.top + 7.0, 24.0, 24.0), "\u{E711}", false, Some(Action::PeekAway));
+            }
+        });
+        g.outline(pill, LOOKS[0].radius + 5.0 * self.grow, tone(g.light, 0.75 * alpha), 1.8);
+        hits.push((pill, if notice.target.is_empty() { Action::PeekAway } else { Action::Peek }));
+        hits
+    }
+
     fn player(&self, g: &Gfx, pill: Rect) -> Hits {
         let ink = self.island_ink();
         let (Some(song), alpha) = (&self.song, ((self.grow - 0.4) / 0.5).clamp(0.0, 1.0)) else { return vec![] };
@@ -5566,6 +5680,11 @@ mod tests {
         (app.player, app.grow) = (true, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare.png");
         assert!([Action::Source, Action::Seek, Action::Media(Command::Toggle)].iter().all(|a| hits.contains(a)));
+        // Windows of a program over the dock, one of them in front and one pointed at.
+        (app.windows, app.pointer) = (vec![(app.front, "Anteckningar – Handla till helgen.txt".into()), (HWND(91 as _), "Glimt på GitHub och ett namn som är alldeles för långt".into())], Some((Kind::Windows, 330.0, 80.0)));
+        let shown = draw(&app, &g, Kind::Windows, "glimt-fonster.png");
+        assert!(shown.contains(&Action::Window(0)) && shown.contains(&Action::Window(1)) && shown.contains(&Action::CloseWindow(1)) && !shown.contains(&Action::CloseWindow(0)));
+        (app.windows, app.pointer) = (vec![], None);
         // The program that plays is in front, so there is nothing to open.
         let (before, program) = (app.song.clone(), std::path::Path::new(&app.items.iter().find(|i| i.windows.contains(&app.front)).unwrap().program).file_stem().unwrap().to_string_lossy().into_owned());
         app.song.as_mut().unwrap().source = program;
@@ -5594,7 +5713,16 @@ mod tests {
         (app.dropping, app.shelf, app.shelf_open, app.grow) = (false, vec![], false, 0.0);
         app.open = 1.0;
         assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-tyst.png"), [Action::ShowParts], "no buttons without anything to play");
-        app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now() });
+        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(82), card: false });
+        draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
+        let mut told = notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta och har bjudit in de andra också, så säg till om du hinner", "nu");
+        told.target = r"shell:AppsFolder\Discord".into();
+        app.peek = Some(Peek { notice: Some(told), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0), until: Instant::now(), battery: None, card: true });
+        app.grow = TOLD;
+        let shown = draw(&app, &g, Kind::Island, "glimt-o-notis-stor.png");
+        assert!(shown == [Action::PeekAway, Action::Peek], "a cross, and the rest opens it");
+        app.grow = 0.0;
+        app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now(), battery: None, card: false });
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
         assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
         assert_eq!(*crate::lang::SWEDISH_SHOWN.lock().unwrap(), [""; 0], "drawn in Swedish although English is chosen");
