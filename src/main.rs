@@ -118,6 +118,8 @@ struct Surface {
     progress: Spring,
     /// What it looks like while it grows or shrinks.
     snapshot: Option<ID2D1Bitmap>,
+    /// Where the dock begins and ends along its edge in that picture.
+    ends: (f32, f32),
     /// Middle of the button that it grows out of, if there is one.
     from: Option<(f32, f32)>,
     /// `progress` changed since it was last drawn.
@@ -638,7 +640,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                 };
             let title = HSTRING::from(format!("Glimt – {}", kind.name()));
             let window = CreateWindowExW(style, w!("Glimt"), &title, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
-            surfaces.push(Surface { kind, window, at: (0, 0), visible: if kind == Kind::Clock { state.clock > 0 } else { !kind.is_panel() && !state.hidden.contains(kind.name()) }, shown: false, wanted: false, stale: true, progress: Spring::default(), snapshot: None, from: None, moved: false, hits: vec![] });
+            surfaces.push(Surface { kind, window, at: (0, 0), visible: if kind == Kind::Clock { state.clock > 0 } else { !kind.is_panel() && !state.hidden.contains(kind.name()) }, shown: false, wanted: false, stale: true, progress: Spring::default(), snapshot: None, ends: (0.0, 0.0), from: None, moved: false, hits: vec![] });
         }
         let edge = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("Glimt"), None, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
         SetLayeredWindowAttributes(edge, COLORREF(0), 1, LWA_ALPHA)?; // as good as invisible, but it feels the pointer
@@ -1138,6 +1140,16 @@ fn show_parts() {
 }
 
 
+/// Slower than other things that leave, so that one sees how the dock does it.
+const TUCKING: logic::Feel = (330.0, 35.0);
+
+/// Where something begins and ends in a picture, across or from top to bottom. Shadows do not count.
+fn ends(picture: &Picture, stands: bool, zoom: f32) -> (f32, f32) {
+    let solid = picture.pixels.chunks_exact(4).enumerate().filter(|(_, pixel)| pixel[3] > 100);
+    let (first, last) = solid.map(|(i, _)| if stands { i as u32 / picture.width } else { i as u32 % picture.width }).fold((u32::MAX, 0), |(a, b), n| (a.min(n), b.max(n)));
+    if first > last { (0.0, if stands { picture.height } else { picture.width } as f32 / zoom) } else { (first as f32 / zoom, (last + 1) as f32 / zoom) }
+}
+
 /// Stands for the brightness among the programs whose sound is changed by pulling.
 const SCREEN: &str = "\0screen";
 
@@ -1202,6 +1214,8 @@ impl Glimt {
             let settled = wanted && t == 1.0;
             let opacity = if settled { 1.0 } else { (t * 1.7).clamp(0.0, 1.0) };
             // Slide Start as a single layer so reversing it never needs a scaled copy.
+            // The dock has ways of its own to hide, which take its picture apart.
+            let tucks = kind == Kind::Dock && !settled && self.app.state.tuck != logic::GLIDE;
             let way = match kind {
                 Kind::Dock => self.app.look().depth() + 10.0,
                 Kind::Island if !self.pops => -60.0,
@@ -1217,7 +1231,8 @@ impl Glimt {
             };
             let grows = !settled && match kind {
                 Kind::Island if self.pops => wanted,
-                Kind::Dock | Kind::Island | Kind::Search => false,
+                Kind::Dock => tucks,
+                Kind::Island | Kind::Search => false,
                 Kind::Splash => !wanted,
                 _ => true,
             };
@@ -1244,12 +1259,26 @@ impl Glimt {
                 self.sheet_at(at, zoom);
                 let mut hits = vec![];
                 let picture = self.g.canvas(size.0, size.1, zoom, |g| hits = self.app.paint(g, kind), |_, pixels| Ok(Picture { width: size.0 as u32, height: size.1 as u32, pixels: pixels.to_vec() }));
+                let edge = self.app.state.edge();
                 let surface = &mut self.surfaces[i];
+                if tucks && let Ok(picture) = &picture {
+                    surface.ends = ends(picture, edge >= 2, zoom);
+                }
                 surface.snapshot = picture.and_then(|picture| self.g.bitmap(&picture)).ok();
                 surface.stale = false;
                 if wanted {
                     surface.hits = hits;
+                } else if tucks {
+                    surface.hits.clear(); // nothing is where it was
                 }
+            }
+            if tucks {
+                let deep = self.app.look().depth() + 18.0;
+                let pieces = logic::tuck_pieces(self.app.state.tuck, self.app.state.edge(), (size.0 as f32 / zoom, size.1 as f32 / zoom), self.surfaces[i].ends, deep, t);
+                if let Some(snapshot) = &self.surfaces[i].snapshot {
+                    _ = self.g.show(window, at, size, zoom, 1.0, |g| g.pieces(snapshot, zoom, pieces));
+                }
+                continue;
             }
             // What has a place it belongs to grows all the way out of it.
             let from = self.surfaces[i].from;
@@ -3311,6 +3340,7 @@ impl Glimt {
                 step(now.opening != wanted.opening && State::has(worn, "opening"), Setting::Opening(wanted.opening));
                 step(now.flight != wanted.flight && State::has(worn, "flight"), Setting::Flight(wanted.flight));
                 step(now.unfold != wanted.unfold && State::has(worn, "unfold"), Setting::Unfold(wanted.unfold));
+                step(now.tuck != wanted.tuck && State::has(worn, "tuck"), Setting::Tuck(wanted.tuck));
                 step(now.tap != wanted.tap && State::has(worn, "tap"), Setting::Tap(wanted.tap));
                 step(now.still != wanted.still, Setting::Still);
             }
@@ -3460,6 +3490,12 @@ impl Glimt {
             Setting::Wheel => state.no_wheel ^= true,
             Setting::PlayMenu => {
                 self.app.play_open ^= true;
+                let (w, h) = (view::SMALL_DOCK.0 as i32 * 2, view::SMALL_DOCK.1 as i32 * 2);
+                self.app.small_dock = if self.app.play_open && self.app.tab == view::page::SHAPE {
+                    self.g.canvas(w, h, 2.0, |g| self.app.paint_small_dock(g), |_, pixels| self.g.bitmap(&Picture { width: w as u32, height: h as u32, pixels: pixels.to_vec() })).ok().map(|dock| (dock, 2.0))
+                } else {
+                    None
+                };
                 self.app.preview = (Spring::default(), Spring::default(), 0.0);
                 self.start_moving();
             }
@@ -3467,6 +3503,8 @@ impl Glimt {
             Setting::Opening(opening) => state.opening = opening,
             Setting::Flight(flight) => state.flight = flight,
             Setting::Unfold(unfold) => (state.unfold, self.app.preview.2) = (unfold, 0.0),
+            // The preview begins in its place and hides at once.
+            Setting::Tuck(tuck) => (state.tuck, self.app.preview) = (tuck, (Spring::resting(1.0), Spring::default(), 0.9)),
             Setting::Tap(tap) => state.tap = tap,
             Setting::Watch => {
                 if self.app.watch_busy {
@@ -3497,7 +3535,10 @@ impl Glimt {
                 self.arrange();
                 self.draw();
             }
-            Setting::Night(night) => state.night = night,
+            Setting::Night(night) => {
+                state.night = night;
+                self.stale(Kind::Mixer); // has a tile for it
+            }
             Setting::NightStrength(strength) => state.night_strength = strength,
             Setting::Panels(size) => {
                 state.panels = size;
@@ -3977,6 +4018,7 @@ impl Glimt {
         self.app.set_song(&self.g, song);
         self.stale(Kind::Island);
         self.stale(Kind::Music);
+        self.stale(Kind::Mixer);
         if self.app.state.dock_song {
             self.stale(Kind::Dock);
         }
@@ -5243,6 +5285,14 @@ impl Glimt {
                 self.stale(Kind::Settings); // all of the settings are painted again, so not while the window lies still
             }
         // The moving icon in the settings: the pointer comes to it again and again.
+        } else if self.app.play_open && self.app.tab == view::page::SHAPE && self.surface(Kind::Settings).shown {
+            let preview = &mut self.app.preview;
+            preview.2 = (preview.2 + time) % view::PREVIEW;
+            let there = preview.2 < 1.2;
+            moving = true;
+            if go(&mut preview.0, there as u8 as f32, if there { SOFT } else { TUCKING }) {
+                self.stale(Kind::Settings);
+            }
         } else if self.app.play_open && self.surface(Kind::Settings).shown {
             let preview = &mut self.app.preview;
             if preview.2 == 0.0 {
@@ -5281,9 +5331,10 @@ impl Glimt {
             self.update_shown();
         }
         moving |= self.reborn.is_some();
-        let (mut gone, pops) = (vec![], self.pops);
+        let (mut gone, pops, tuck) = (vec![], self.pops, self.app.state.tuck);
         for surface in self.surfaces.iter_mut().filter(|s| s.shown) {
             let feel = match surface.kind {
+                Kind::Dock if tuck != logic::GLIDE => if surface.wanted { SOFT } else { TUCKING },
                 _ if !surface.wanted || surface.kind == Kind::Search => QUICK,
                 Kind::Island if pops => LIVELY,
                 Kind::Dock | Kind::Island => SOFT,
@@ -5683,6 +5734,36 @@ mod tests {
         g.app.pointer = None;
         rest(g);
         assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // The dock hides in every way, also when it changes its mind halfway.
+        let (edge, tuck) = (g.app.state.place, g.app.state.tuck);
+        for (way, place) in (0..logic::TUCKS).flat_map(|way| [0, 3].map(|place| (way, place))) {
+            (g.app.state.place, g.app.state.tuck, g.tucked) = (place, way, false);
+            g.arrange();
+            g.update_shown();
+            rest(g);
+            g.draw();
+            let count = g.surface(Kind::Dock).hits.len();
+            assert!(g.surface(Kind::Dock).progress.at == 1.0 && count > 0);
+            let turn = |g: &mut Glimt, tucked: bool, steps: usize| {
+                g.tucked = tucked;
+                g.update_shown();
+                for _ in 0..steps {
+                    g.step(0.01);
+                    g.draw();
+                }
+            };
+            if g.animated() {
+                turn(g, true, 8);
+                assert!(g.surface(Kind::Dock).shown && (way == logic::GLIDE || g.surface(Kind::Dock).hits.is_empty() && g.surface(Kind::Dock).snapshot.is_some()));
+                turn(g, false, 200);
+                assert!(g.surface(Kind::Dock).progress.at == 1.0 && g.surface(Kind::Dock).hits.len() == count && g.surface(Kind::Dock).snapshot.is_none(), "way {way} came back");
+            }
+            turn(g, true, 200);
+            assert!(!g.surface(Kind::Dock).shown);
+        }
+        (g.app.state.place, g.app.state.tuck, g.tucked) = (edge, tuck, false);
+        g.arrange();
+        g.update_shown();
         // The bar for the screen is pulled, and moved with the keys.
         g.close(Kind::Mixer);
         (g.app.bright, g.app.page) = (Some(0.5), None);

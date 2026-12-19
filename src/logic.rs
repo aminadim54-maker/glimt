@@ -417,6 +417,99 @@ pub fn wave(places: f32) -> f32 {
     near * near * (3.0 - 2.0 * near)
 }
 
+// ---------- how the dock hides ----------
+
+/// The ways it hides, see `view::TUCK_NAMES`.
+pub const TUCKS: usize = 7;
+/// It slides off as one piece, which needs no picture of it.
+pub const GLIDE: usize = 5;
+
+/// A part of a picture, where it goes, and how much of it shows. Left, top, right and bottom.
+pub type Piece = ([f32; 4], [f32; 4], f32);
+
+/// The dock on its way over the edge of the screen: `t` is 1 in its place and 0 when it is gone.
+/// `size` is its picture, `ends` where it begins and ends along the edge, and `deep` how far it goes to be out of sight.
+pub fn tuck_pieces(way: usize, edge: usize, size: (f32, f32), ends: (f32, f32), deep: f32, t: f32) -> Vec<Piece> {
+    // Softly from 0 to 1 while `now` goes from `from` to 1.
+    let part = |from: f32, now: f32| {
+        let x = ((now - from) / (1.0 - from)).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let gone = (1.0 - t).clamp(0.0, 1.0);
+    // Measured along the edge and away from it, so that every edge is the same.
+    let (long, high) = if edge < 2 { size } else { (size.1, size.0) };
+    let (middle, half) = ((ends.0 + ends.1) / 2.0, (ends.1 - ends.0) / 2.0);
+    let mut pieces: Vec<Piece> = vec![];
+    // Upwards it stretches and stays at the edge, or a taskbar would leave a gap.
+    let sunk = |low: f32, by: f32| if by < 0.0 && low == 0.0 { 0.0 } else { low - by };
+    match way {
+        // Into a point at the edge, like a sheet through a funnel.
+        2 => {
+            let rows = high.ceil();
+            let sink = part(0.5, gone) * deep;
+            for row in 0..rows as usize {
+                let (low, top) = (row as f32 * high / rows, (row + 1) as f32 * high / rows);
+                // The lowest go first.
+                let narrow = 1.0 - 0.97 * part(0.0, (gone * 1.75 - 0.45 * (low / deep).min(1.0)).clamp(0.0, 1.0));
+                let x = |a: f32| middle + (a - middle) * narrow;
+                pieces.push(([0.0, low, long, top], [x(0.0), low - sink, x(long), top - sink], 1.0));
+            }
+        }
+        // A wave runs along it and takes it down.
+        1 => {
+            let count = (long / 5.0).ceil();
+            for i in 0..count as usize {
+                let (a, b) = (i as f32 * long / count, (i + 1) as f32 * long / count);
+                let along = ((a - ends.0) / (ends.1 - ends.0).max(1.0)).clamp(0.0, 1.0);
+                let k = (gone * 1.8 - 0.8 * along).clamp(0.0, 1.0);
+                let by = k * k * (2.9 * k - 1.9) * deep;
+                pieces.push(([a, 0.0, b, high], [a, sunk(0.0, by), b, high - by], 1.0));
+            }
+        }
+        // The ends go together in the middle, and what is left goes down.
+        0 => {
+            let cap = (deep * 0.6).min(half);
+            let now = half + ((deep * 0.8).min(half) - half) * part(0.0, gone / 0.75);
+            let (by, sink) = (half - now, part(0.55, gone) * deep);
+            let mut add = |a: f32, b: f32, by: f32| if b > a { pieces.push(([a, 0.0, b, high], [a + by, -sink, b + by, high - sink], 1.0)) };
+            add(middle - now + cap, middle + now - cap, 0.0);
+            add(0.0, middle - half + cap, by);
+            add(middle + half - cap, long, -by);
+        }
+        // It takes off and dives, and gets thin from the speed.
+        3 => {
+            let (by, thin) = (gone * gone * (4.4 * gone - 3.4) * deep, 1.0 - 0.16 * part(0.3, gone));
+            let x = |a: f32| middle + (a - middle) * thin;
+            pieces.push(([0.0, 0.0, long, high], [x(0.0), sunk(0.0, by), x(long), high - by], 1.0));
+        }
+        // It falls to pieces.
+        4 => {
+            let side = (long / 110.0).max(8.0);
+            let chance = |n: usize| ((n as f32 * 12.9898).sin() * 43758.547).rem_euclid(1.0);
+            for n in 0..((long / side).ceil() * (high / side).ceil()) as usize {
+                let columns = (long / side).ceil() as usize;
+                let (a, low) = ((n % columns) as f32 * side, (n / columns) as f32 * side);
+                let (b, top) = ((a + side).min(long), (low + side).min(high));
+                if low > deep || b < ends.0 - 10.0 || a > ends.1 + 10.0 {
+                    continue;
+                }
+                let k = (gone * 1.6 - 0.6 * chance(n)).clamp(0.0, 1.0);
+                let (x, y, size) = ((a + b) / 2.0 + (chance(n + 977) - 0.5) * 50.0 * k, (low + top) / 2.0 - k * k * deep + 14.0 * k * (1.0 - k), 0.5 - 0.3 * k);
+                pieces.push(([a, low, b, top], [x - (b - a) * size, y - (top - low) * size, x + (b - a) * size, y + (top - low) * size], 1.0 - k * k * k));
+            }
+        }
+        GLIDE => pieces.push(([0.0, 0.0, long, high], [0.0, -gone * deep, long, high - gone * deep], 1.0)),
+        _ => pieces.push(([0.0, 0.0, long, high], [0.0, 0.0, long, high], 1.0 - gone)),
+    }
+    let turn = |[a, low, b, top]: [f32; 4]| match edge {
+        0 => [a, size.1 - top, b, size.1 - low],
+        1 => [a, low, b, top],
+        2 => [low, a, top, b],
+        _ => [size.0 - top, a, size.0 - low, b],
+    };
+    pieces.into_iter().filter(|p| p.2 > 0.0 && p.1[3] > 0.0 && p.1[2] > p.1[0]).map(|(part, place, shows)| (turn(part), turn(place), shows)).collect()
+}
+
 // ---------- places ----------
 
 /// Left, top, right and bottom.
@@ -488,6 +581,8 @@ pub struct State {
     pub flight: usize,
     /// How a window comes out of the island, a place in `shell::UNFOLDS`.
     pub unfold: usize,
+    /// How the dock hides and comes back, see `tuck_pieces`.
+    pub tuck: usize,
     /// What a click in the dock does, see `view::TAP_NAMES`.
     pub tap: usize,
     /// 0 for a dock that floats, or a lying one from one end of the screen to the other like the taskbar of Windows: 1 with the apps at the left, 2 with them in the middle.
@@ -577,7 +672,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -629,6 +724,7 @@ impl State {
                 "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "opening" => state.opening = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "unfold" => state.unfold = rest.parse().ok().filter(|n| *n < crate::shell::UNFOLDS.len()).unwrap_or(0),
+                "tuck" => state.tuck = rest.parse().ok().filter(|n| *n < TUCKS).unwrap_or(0),
                 "flight" => state.flight = rest.parse().ok().filter(|n| *n < crate::shell::FLIGHTS).unwrap_or(0),
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
                 "wide" => wide = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
@@ -752,7 +848,7 @@ impl State {
         const KEYS: &[&str] = &[
             "wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "square", "deep",
             "no_hover", "dock_song", "bar", "full_dock", "keep_dock", "auto_dock", "hide_dock", "no_tiles", "no_apps",
-            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "flight", "unfold", "tap",
+            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "flight", "unfold", "tuck", "tap",
         ];
         let part = |name: &str| Kind::WIDGETS.iter().chain(&[Kind::Island]).any(|kind| kind.name() == name);
         let text = self.to_text();
@@ -773,7 +869,7 @@ impl State {
     }
 
     /// Settings that came after desktops could be saved. A desktop saved before one of them leaves it as it is.
-    pub const LATER: &[&str] = &["opening", "tap", "flight", "unfold"];
+    pub const LATER: &[&str] = &["opening", "tap", "flight", "unfold", "tuck"];
 
     /// Whether a saved desktop has this setting of `LATER` in it.
     pub fn has(worn: &str, key: &str) -> bool {
@@ -856,7 +952,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -1039,6 +1135,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_dock_hides_in_every_way_at_every_edge() {
+        for (way, edge) in (0..TUCKS).flat_map(|way| (0..4).map(move |edge| (way, edge))) {
+            let size = if edge < 2 { (900.0, 110.0) } else { (110.0, 900.0) };
+            let at = |t: f32| tuck_pieces(way, edge, size, (100.0, 800.0), 74.0, t);
+            assert!(at(1.0).iter().all(|(part, place, shows)| *shows == 1.0 && part.iter().zip(place).all(|(a, b)| (a - b).abs() < 0.01)), "way {way} begins in its place");
+            assert!((0..=20).all(|i| at(i as f32 / 20.0).iter().all(|p| p.0.iter().chain(&p.1).all(|n| n.is_finite()))));
+            // What is left when it is gone came from above the dock, where its picture is empty.
+            for ([l, t, r, b], place, shows) in at(0.0) {
+                let (from_edge, place) = match edge { 0 => (size.1 - t, size.1 - place[1]), 1 => (b, place[3]), 2 => (r, place[2]), _ => (size.0 - l, size.0 - place[0]) };
+                assert!(shows == 0.0 || from_edge - place > 73.9, "way {way} at edge {edge} leaves something behind");
+            }
+        }
+        // Where a taskbar meets the edge there is never a gap.
+        for (way, t) in [1, 3].into_iter().flat_map(|way| (0..=20).map(move |i| (way, i as f32 / 20.0))) {
+            assert!(tuck_pieces(way, 0, (900.0, 60.0), (0.0, 900.0), 60.0, t).iter().all(|p| p.1[3] >= 60.0));
+        }
+    }
+
+    #[test]
     fn months_can_be_turned() {
         assert_eq!((month_after(2026, 12, 0), month_after(2026, 12, 1), month_after(2027, 1, -1)), ((2026, 12, 1), (2027, 1, 4), (2026, 12, 1)));
         assert_eq!((month_after(2026, 12, 14), month_after(2026, 12, -10)), ((2028, 2, 1), (2026, 2, 6)));
@@ -1070,9 +1185,9 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, unfold: 5, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, unfold: 5, tuck: 6, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
-        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.flight, changed.unfold, changed.tap, changed.wide), (1, 2, 2, 3, 5, 4, 2));
+        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.flight, changed.unfold, changed.tuck, changed.tap, changed.wide), (1, 2, 2, 3, 5, 6, 4, 2));
         assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
         // A pink picture with a little grey gets a pink colour, a blue one a blue colour.
         for (bgra, wanted) in [([180u8, 90, 235, 255], 0), ([235, 120, 40, 255], 2)] {

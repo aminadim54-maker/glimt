@@ -623,6 +623,18 @@ impl Gfx {
         unsafe { self.target.CreateBitmapBrush(bitmap, Some(&look), Some(&D2D1_BRUSH_PROPERTIES { opacity, transform })) }
     }
 
+    /// Parts of a picture that has `scale` pixels to a unit. Their sides are not softened, or lines would show between them.
+    pub fn pieces(&self, bitmap: &ID2D1Bitmap, scale: f32, pieces: Vec<crate::logic::Piece>) {
+        unsafe {
+            self.target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            for (part, [left, top, right, bottom], shows) in pieces {
+                let [l, t, r, b] = part.map(|n| n * scale);
+                self.target.DrawBitmap(bitmap, Some(&Rect { left, top, right, bottom }), shows, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&Rect { left: l, top: t, right: r, bottom: b }));
+            }
+            self.target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
     pub fn picture(&self, bitmap: &ID2D1Bitmap, r: Rect, radius: f32, opacity: f32) {
         unsafe {
             let size = bitmap.GetSize();

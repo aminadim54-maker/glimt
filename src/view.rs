@@ -296,6 +296,8 @@ pub enum Setting {
     Flight(usize),
     /// How windows come out of the island, a place in `shell::UNFOLDS`.
     Unfold(usize),
+    /// How the dock hides, see `logic::tuck_pieces`.
+    Tuck(usize),
     Tap(usize),
     Wide(usize),
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
@@ -661,6 +663,8 @@ pub struct App {
     pub play_open: bool,
     /// The moving icon in that list: how much it is lifted, how much it swings, and seconds since it started.
     pub preview: (Spring, Spring, f32),
+    /// A small dock in the chosen style, for the ways to hide, and how many pixels it has to a unit.
+    pub small_dock: Option<(ID2D1Bitmap, f32)>,
     /// The open part of the advanced settings.
     /// The speed, light and colour of the live wallpaper are shown instead of the wallpapers.
     pub adjusting: bool,
@@ -974,10 +978,13 @@ pub const TAP_NAMES: [&str; crate::logic::TAPS] = ["Inget", "Glas", "Neon", "Stu
 /// A light that follows the pointer over the dock and flares at a click.
 pub const SPOT: usize = 5;
 pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
+const TUCK_NAMES: [&str; TUCKS] = ["Fälls ihop", "Våg", "Sugs in", "Hoppar", "Smulas", "Glider", "Tona"];
+
 /// The names of `shell::UNFOLDS`.
 const UNFOLD_NAMES: [&str; crate::shell::UNFOLDS.len()] = ["Vecklas ut", "Blir sidan", "Droppe", "Rullgardin", "Zooma", "Tona"];
 /// How long the small pictures of movements in the settings take, in seconds, before they begin again.
 pub const PREVIEW: f32 = 2.2;
+pub const SMALL_DOCK: (f32, f32) = (230.0, 80.0);
 const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
 /// The height of that list.
 const PICKER: f32 = 134.0;
@@ -1137,6 +1144,7 @@ impl App {
             last_scene: 1,
             row: 0,
             play_open: false,
+            small_dock: None,
             preview: (Spring::default(), Spring::default(), 0.0),
             adjusting: false,
             finding: String::new(),
@@ -3288,6 +3296,20 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
                 let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
                 self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
+                let area = row(t("När dockan göms"), if state.keep_dock { t("Du har valt att dockan alltid syns, så det märks bara när den kommer tillbaka") } else { t("Och när den kommer fram. Klicka för att prova dem.") });
+                let open = rect(area.right - 160.0, area.top + 10.0, 160.0, 32.0);
+                self.button(g, Kind::Settings, &mut hits, open, t(TUCK_NAMES[state.tuck]), self.play_open, Some(Action::Set(Setting::PlayMenu)));
+                g.symbol(if self.play_open { "\u{E70E}" } else { "\u{E70D}" }, rect(open.right - 26.0, open.top, 20.0, 32.0), 10.0, if self.play_open { INK } else { white(0.8) });
+                if self.play_open {
+                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                    g.fill(plate, 11.0, white(0.05));
+                    self.tuck_picture(g, rect(plate.left + 12.0, plate.top + 12.0, SMALL_DOCK.0, PICKER - 24.0), self.preview.0.at);
+                    let (names, wide) = (plate.left + SMALL_DOCK.0 + 24.0, (r.right - left - SMALL_DOCK.0 - 32.0) / 3.0);
+                    for (n, name) in TUCK_NAMES.into_iter().enumerate() {
+                        let place = rect(names + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
+                        self.button(g, Kind::Settings, &mut hits, place, t(name), state.tuck == n, Some(Action::Set(Setting::Tuck(n))));
+                    }
+                }
                 let area = row(t("Se fönstren i dockan"), t("Peka på en öppen app en stund, så visas dess fönster levande"));
                 self.switch(g, &mut hits, area, !state.no_glance, Setting::Glance);
             }
@@ -3308,6 +3330,21 @@ impl App {
             None => g.symbol("\u{E7C3}", place, 18.0 * size, tone(g.light, 1.0)),
         };
         if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() }
+    }
+
+    /// The dock for `tuck_picture`, at the lower edge of its picture.
+    pub fn paint_small_dock(&self, g: &Gfx) {
+        LOOKS[self.state.look].sample(g, rect(16.0, SMALL_DOCK.1 - 8.0 - 36.0, SMALL_DOCK.0 - 32.0, 36.0));
+    }
+
+    /// The lower part of a small screen, where the dock hides in the chosen way. The pieces are those of the real one.
+    fn tuck_picture(&self, g: &Gfx, stage: Rect, t: f32) {
+        g.clipped_round(stage, 8.0, || {
+            g.sheen(stage, 0.0, hex(0x2b3a5c), hex(0x8fa4c8), false);
+            let Some((dock, scale)) = &self.small_dock else { return };
+            let pieces = tuck_pieces(self.state.tuck, 0, SMALL_DOCK, (16.0, SMALL_DOCK.0 - 16.0), 54.0, t);
+            g.smaller(stage.left, stage.bottom - SMALL_DOCK.1, 1.0, || g.pieces(dock, *scale, pieces));
+        });
     }
 
     /// How far the window in the preview has come, `seconds` after it began.
@@ -3389,6 +3426,7 @@ impl App {
             Opening(_) => Some(Opening(s.opening)),
             Flight(_) => Some(Flight(s.flight)),
             Unfold(_) => Some(Unfold(s.unfold)),
+            Tuck(_) => Some(Tuck(s.tuck)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
             Change(_) => Some(Change(s.change)),
             Volume(_) => Some(Volume(s.volume)),
@@ -3430,7 +3468,7 @@ impl App {
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.deep, Deep), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.no_glance, Glance)]),
+            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.skip_ads, SkipAds)]),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.no_quiet, Quiet), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
@@ -5751,7 +5789,23 @@ mod tests {
                 app.unfold_picture(g, rect(i as f32 * 200.0 + 2.0, unfold as f32 * 113.0 + 2.0, 196.0, 110.0), 0.3 + long * t);
             }
         }, |_, pixels| save_png(&g.images, "glimt-ut-ur-on.png", 200 * moments.len() as u32, 113 * count as u32, pixels)).unwrap();
-        (app.play_open, app.state.unfold) = (false, 0);
+        // The ways the dock hides: in the settings, and moments of the real one in each.
+        app.small_dock = g.canvas(460, 160, 2.0, |g| app.paint_small_dock(g), |_, pixels| g.bitmap(&Picture { width: 460, height: 160, pixels: pixels.to_vec() })).ok().map(|dock| (dock, 2.0));
+        (app.tab, app.state.unfold, app.preview.0) = (page::SHAPE, 0, Spring::resting(0.6));
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-gomma.png");
+        assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Tuck(_)))).count(), TUCKS);
+        assert!(hits.contains(&Action::Set(Setting::Glance)), "there is room for the last row below the open list");
+        let (w, h) = app.size(Kind::Dock);
+        let dock = g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Dock), |_, pixels| g.bitmap(&Picture { width: w as u32, height: h as u32, pixels: pixels.to_vec() })).unwrap();
+        let moments = [0.95, 0.85, 0.7, 0.55, 0.4, 0.25, 0.1];
+        g.canvas(w as i32 * TUCKS as i32 / 2, (h as i32 + 6) * 7, 1.0, |g| for way in 0..TUCKS {
+            for (i, t) in moments.iter().enumerate() {
+                let place = rect(way as f32 * w / 2.0, i as f32 * (h + 6.0), w / 2.0 - 4.0, h);
+                g.fill(place, 0.0, hex(0x5a6e82));
+                g.clipped(place, || g.smaller(place.left, place.top + h / 2.0, 0.49, || g.pieces(&dock, 1.0, tuck_pieces(way, 0, (w, h), (SIDE, w - SIDE), app.look().depth() + 18.0, *t))));
+            }
+        }, |_, pixels| save_png(&g.images, "glimt-gomma.png", (w as i32 * TUCKS as i32 / 2) as u32, ((h as i32 + 6) * 7) as u32, pixels)).unwrap();
+        (app.play_open, app.small_dock) = (false, None);
         // Start and the settings in the style of the dock, for every style that has one for them.
         for (i, look) in LOOKS.iter().enumerate() {
             (app.state.look, app.tab) = (i, page::COLOUR);
