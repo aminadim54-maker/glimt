@@ -69,6 +69,8 @@ pub type Shared = Arc<Mutex<Option<Song>>>;
 const PAUSE: Duration = Duration::from_secs(120);
 /// Between two songs a player may say nothing at all for this long.
 const GAP: Duration = Duration::from_secs(3);
+/// So long after a command the player is asked how it went.
+pub const SETTLES: Duration = Duration::from_millis(1500);
 /// The title often changes before the cover does.
 const COVER: Duration = Duration::from_secs(3);
 
@@ -153,7 +155,7 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
             match commands.recv_timeout(Duration::from_millis(if settled.is_some() || quiet.is_some_and(|at: Instant| at.elapsed() < GAP) { 100 } else { 1000 })) {
                 Ok(Some(command)) => {
                     send(session.as_ref(), command);
-                    settled = Some(Instant::now() + Duration::from_millis(1500));
+                    settled = Some(Instant::now() + SETTLES);
                 }
                 // Several changes often come at once.
                 Ok(None) => std::thread::sleep(Duration::from_millis(30)),

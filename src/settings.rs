@@ -567,7 +567,11 @@ mod tests {
     #[test]
     fn the_picture_on_the_lock_screen_is_found() {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let now = lock_picture_now().unwrap();
+        let now = match lock_picture_now() {
+            Ok(now) => now,
+            Err(error) if error.code().is_ok() => return println!("Windows does not say which picture it has"),
+            Err(error) => panic!("{error}"),
+        };
         println!("lock screen: {now}");
         assert!(Path::new(&now).is_file(), "{now}");
         StorageFile::GetFileFromPathAsync(&HSTRING::from(now)).unwrap().join().unwrap();

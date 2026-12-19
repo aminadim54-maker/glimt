@@ -269,13 +269,11 @@ pub fn desktop_folders() -> [Option<String>; 2] {
 /// What lies on the desktop, as paths and whether each is a folder, by name. Hidden and system files such as desktop.ini are left out.
 pub fn desktop_files() -> Vec<(String, bool)> {
     use std::os::windows::fs::MetadataExt;
-    let mut files: Vec<(String, bool)> = desktop_folders().into_iter().flatten().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten()
+    desktop_folders().into_iter().flatten().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten()
         .filter_map(|entry| {
             let data = entry.metadata().ok()?;
             (data.file_attributes() & 0x6 == 0).then(|| (entry.path().to_string_lossy().into_owned(), data.is_dir()))
-        }).collect();
-    files.sort_by_cached_key(|(path, _)| display_name(path).to_lowercase());
-    files
+        }).collect()
 }
 
 /// Whether a file is on another computer, which can take half a minute to answer that it is not there.
@@ -299,18 +297,42 @@ pub fn launch(path: &str) {
     _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     std::thread::spawn(move || {
         _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
-        if crate::shell::launch_by_explorer(&path).is_err() {
+        let found = opens(&path);
+        if found.as_ref().is_some_and(|found| crate::shell::launch_by_explorer(found).is_err()) {
             launch_here(&path);
+        } else if found.is_none() && path.contains('!') {
+            could_not_open(&path); // an app that has been removed
         }
     });
+}
+
+/// What to open for a name that a notice or a song came with. Windows itself and some programs send under names that are no apps,
+/// and Explorer would only say that it cannot find them. None if there is nothing to open.
+fn opens(path: &str) -> Option<String> {
+    let Some(id) = path.strip_prefix(r"shell:AppsFolder\") else { return Some(path.into()) };
+    if unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path), None::<&IBindCtx>) }.is_ok() {
+        return Some(path.into());
+    }
+    let id = id.to_lowercase();
+    if ["windows.", "microsoft.windows."].iter().any(|own| id.starts_with(own)) && !id.contains('!') {
+        let pages = [("defender", "windowsdefender:"), ("securityandmaintenance", "windowsdefender:"), ("lowdisk", "ms-settings:storagesense"), ("wifi", "ms-settings:network-wifi"), ("startupapp", "ms-settings:startupapps"), ("autoplay", "ms-settings:autoplay"), ("inputswitch", "ms-settings:regionlanguage")];
+        return Some(pages.iter().find(|page| id.contains(page.0)).map_or("ms-settings:", |page| page.1).into());
+    }
+    // "Spotify.exe" or "velopack.Medal": the program that runs under that name.
+    let name = id.strip_suffix(".exe").unwrap_or(&id).rsplit(['.', '/', '\\']).next()?.to_string();
+    crate::shell::running(&name)
+}
+
+fn could_not_open(path: &str) {
+    let text = crate::lang::fill("Kunde inte öppna {}.", display_name(path));
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Glimt"), MB_ICONWARNING) };
 }
 
 fn launch_here(path: &str) {
     unsafe {
         let result = ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
         if result.0 as isize <= 32 && GetLastError() != ERROR_CANCELLED {
-            let text = crate::lang::fill("Kunde inte öppna {}.", display_name(path));
-            MessageBoxW(None, &HSTRING::from(text), w!("Glimt"), MB_ICONWARNING);
+            could_not_open(path);
         }
     }
 }
@@ -480,6 +502,21 @@ mod tests {
         assert_eq!((newest(&path("packages")), newest(r"shell:AppsFolder\X!App")), (None, None));
         assert!(far(r"\\server\share\a.txt") && !far(r"C:\Windows\a.txt"));
         _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn what_a_notice_points_at_can_be_opened() {
+        let of = |id: &str| opens(&format!(r"shell:AppsFolder\{id}"));
+        unsafe { _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        assert_eq!(of("Windows.Defender.SecurityCenter").as_deref(), Some("windowsdefender:"), "it is no app, and Explorer said that it could not find it");
+        assert_eq!(of("Windows.SystemToast.LowDisk").as_deref(), Some("ms-settings:storagesense"));
+        assert_eq!(of("Windows.SystemToast.Something").as_deref(), Some("ms-settings:"));
+        // What is there is opened as it is.
+        let calculator = r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        assert_eq!((opens(calculator).as_deref(), opens(r"C:\a b.exe").as_deref()), (Some(calculator), Some(r"C:\a b.exe")));
+        // A program by the name it runs under, and nothing for what is gone.
+        assert!(of("explorer.exe").is_some_and(|p| p.to_lowercase().ends_with(r"\explorer.exe")));
+        assert_eq!((of("NotifyIconGeneratedAumid_4859798742271064279"), of("Gone.App_8wekyb3d8bbwe!App")), (None, None));
     }
 
     #[test]

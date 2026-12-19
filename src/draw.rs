@@ -133,6 +133,8 @@ pub struct Gfx {
     pub theme: Cell<Option<Theme>>,
     /// Words are written like in an old terminal.
     pub typed: Cell<bool>,
+    /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
+    canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
 }
 
 impl Gfx {
@@ -173,6 +175,7 @@ impl Gfx {
                 corners: Cell::new(1.0),
                 theme: Cell::new(None),
                 typed: Cell::new(false),
+                canvases: RefCell::new(vec![]),
             })
         }
     }
@@ -186,8 +189,15 @@ impl Gfx {
     /// Runs `paint` on a new canvas of the given pixel size, then hands over the finished bitmap.
     pub fn canvas<R>(&self, width: i32, height: i32, scale: f32, paint: impl FnOnce(&Self), finish: impl FnOnce(HDC, &mut [u8]) -> Result<R>) -> Result<R> {
         unsafe {
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let found = self.canvases.borrow().iter().position(|c| (c.0, c.1) == (width, height));
+            let kept = found.map(|i| self.canvases.borrow_mut().remove(i));
+            let (bitmap, bits) = match kept {
+                Some((_, _, bitmap, bits)) => (bitmap, bits),
+                None => {
+                    let mut bits: *mut c_void = std::ptr::null_mut();
+                    (CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?, bits)
+                }
+            };
             let old = SelectObject(self.dc, bitmap.into());
             let result = (|| {
                 self.target.BindDC(self.dc, &RECT { left: 0, top: 0, right: width, bottom: height })?;
@@ -198,13 +208,22 @@ impl Gfx {
                 paint(self);
                 self.target.EndDraw(None, None)?;
                 _ = GdiFlush();
-                // SAFETY: the bitmap is width * height * 4 bytes and lives until DeleteObject below.
+                // SAFETY: the bitmap is width * height * 4 bytes, and only `rest` and the lines below delete it.
                 finish(self.dc, std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize))
             })();
             SelectObject(self.dc, old);
-            _ = DeleteObject(bitmap.into());
+            let mut canvases = self.canvases.borrow_mut();
+            canvases.push((width, height, bitmap, bits));
+            if canvases.len() > 3 {
+                _ = DeleteObject(canvases.remove(0).2.into());
+            }
             result
         }
+    }
+
+    /// Gives back the memory of the canvases, when nothing moves any more.
+    pub fn rest(&self) {
+        self.canvases.borrow_mut().drain(..).for_each(|c| _ = unsafe { DeleteObject(c.2.into()) });
     }
 
     pub fn show(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self)) -> Result<()> {
@@ -505,12 +524,31 @@ impl Gfx {
     /// A sheet of glass lit from the current direction of the light.
     pub fn glass(&self, r: Rect, radius: f32) {
         const SHADOW: i32 = 14;
-        for i in 1..=SHADOW {
+        self.beside(r, radius, || for i in 1..=SHADOW {
             let grow = i as f32;
             let moved = rect(r.left - grow - self.side * 4.0, r.top - grow + 4.0, r.right - r.left + 2.0 * grow, r.bottom - r.top + 2.0 * grow);
             self.fill(moved, radius + grow, Color { a: 0.018, ..Default::default() });
-        }
+        });
         _ = self.try_glass(r, radius);
+    }
+
+    /// Paints a shadow, but not where `r` will cover it: many layers as large as a panel took longer than everything on it.
+    pub fn beside(&self, r: Rect, radius: f32, paint: impl Fn()) {
+        const FAR: f32 = 64.0;
+        let inset = radius * 0.3 + 2.0; // the corners are round
+        let (left, top, right, bottom) = (r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
+        if right - left < 40.0 || bottom - top < 40.0 {
+            return paint();
+        }
+        let outside = Rect { left: r.left - FAR, top: r.top - FAR, right: r.right + FAR, bottom: r.bottom + FAR };
+        for part in [Rect { bottom: top, ..outside }, Rect { top: bottom, ..outside }, Rect { top, bottom, right: left, ..outside }, Rect { top, bottom, left: right, ..outside }] {
+            unsafe {
+                // Sides that are not softened meet without a line between them.
+                self.target.PushAxisAlignedClip(&part, D2D1_ANTIALIAS_MODE_ALIASED);
+                paint();
+                self.target.PopAxisAlignedClip();
+            }
+        }
     }
 
     /// The blurred wallpaper, as if this place were a window to it.

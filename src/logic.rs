@@ -236,6 +236,30 @@ pub fn rank(name: &str, query: &str) -> Option<usize> {
     }
 }
 
+/// How many slips of the finger there are between a name and a misspelt query, or None if it can hardly be meant. One letter too many, too few,
+/// wrong or in the wrong order is a slip. The query may be only the beginning, of the name or of one of its words.
+pub fn slips(name: &str, query: &str) -> Option<usize> {
+    let (name, query) = (name.to_lowercase(), query.trim().to_lowercase());
+    let query: Vec<char> = query.chars().collect();
+    let most = match query.len() { ..4 => return None, 4 | 5 => 1, _ => 2 };
+    let words = std::iter::once(name.as_str()).chain(name.split([' ', '-', '_', '.']).skip(1));
+    words.filter_map(|word| {
+        let word: Vec<char> = word.chars().take(query.len() + most).collect();
+        let (mut before, mut last, mut line) = (vec![0; word.len() + 1], vec![0; word.len() + 1], (0..=word.len()).collect::<Vec<usize>>());
+        for i in 1..=query.len() {
+            (before, last, line) = (last, line, before);
+            line[0] = i;
+            for j in 1..=word.len() {
+                line[j] = (last[j] + 1).min(line[j - 1] + 1).min(last[j - 1] + (query[i - 1] != word[j - 1]) as usize);
+                if i > 1 && j > 1 && query[i - 1] == word[j - 2] && query[i - 2] == word[j - 1] {
+                    line[j] = line[j].min(before[j - 2] + 1);
+                }
+            }
+        }
+        line.into_iter().min()
+    }).min().filter(|slips| *slips <= most)
+}
+
 /// The answer to a sum such as 12*8 or (3,5 + 2) / 4. None for everything else, also for a number alone.
 pub fn sum(text: &str) -> Option<f64> {
     let mut signs = vec![];
@@ -1422,6 +1446,13 @@ mod tests {
         let found = |name| rank(name, " Code ");
         assert_eq!((found("CodeBlocks"), found("Visual Studio Code"), found("Barcode"), found("Paint")), (Some(0), Some(1), Some(2), None));
         assert_eq!(rank("Övrigt", "öv"), Some(0));
+        // Misspelt, from one wrong letter to two that have changed places, also before the whole name is written.
+        for (name, query) in [("Discord", "dsicord"), ("Discord", "discrod"), ("Discord", "diskord"), ("Google Chrome", "crome"), ("Google Chrome", "gogle chrome"), ("Spotify", "spotfy"), ("Spotify", "sptoi"), ("Steam", "steem"), ("Minecraft Launcher", "minecrfat"), ("Visual Studio Code", "visaul studio"), ("Roblox Player", "robloks")] {
+            assert!(slips(name, query).is_some(), "{query} means {name}");
+        }
+        for (name, query) in [("Discord", "spotify"), ("Paint", "point of view"), ("Word", "xyz"), ("Steam", "stylus"), ("Excel", "edge"), ("Calculator", "chrome")] {
+            assert_eq!(slips(name, query), None, "{query} does not mean {name}");
+        }
         assert_eq!(encoded(" å&b=c \"x "), "%C3%A5%26b%3Dc%20%22x");
     }
 

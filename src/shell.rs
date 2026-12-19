@@ -715,6 +715,11 @@ fn processes(started: bool) -> Vec<Process> {
     all
 }
 
+/// Where the program with this name lies, if it runs.
+pub fn running(name: &str) -> Option<String> {
+    processes(false).iter().find(|p| p.1.to_lowercase().strip_suffix(".exe") == Some(name)).and_then(|p| sys::path_of_process(p.0.0))
+}
+
 /// Whether `child` was started by `parent`: Windows gives a dead parent's id to new processes.
 fn started_by(child: &Process, parent: &Process) -> bool {
     child.0 .1 == parent.0 .0 && child.0 .0 != parent.0 .0 && (child.2 == 0 || parent.2 == 0 || child.2 >= parent.2)

@@ -368,10 +368,10 @@ impl Look {
         }
         let radius = if flush { 0.0 } else { self.radius.min(high.min(wide) / 2.0) };
         match self.around {
-            Around::Shadow => (1..=7).for_each(|i| {
+            Around::Shadow => g.beside(r, radius, || (1..=7).for_each(|i| {
                 let s = i as f32;
                 g.fill(rect(r.left - s * 0.6, r.top + 2.0, wide + s * 1.2, high + s * 0.7), radius + s * 0.6, c(0x000000, 0.045));
-            }),
+            })),
             Around::Copy if !flush => g.fill(rect(r.left + 4.0, r.top + 4.0, wide, high), radius, c(0x111111, 1.0)),
             Around::Glow => (1..=8).for_each(|i| {
                 let s = i as f32;
@@ -398,7 +398,7 @@ impl Look {
                 g.fill(rect(r.left, r.top + 1.0, wide, 1.0), 0.0, white(0.44));
             }
             Made::Lens => {
-                g.fill(rect(r.left + 2.0, r.top + 2.0, wide - 4.0, high * 0.42), (radius - 2.0).clamp(0.0, high * 0.21), white(0.15));
+                g.sheen(rect(r.left + 2.0, r.top + 2.0, wide - 4.0, high * 0.6), (radius - 2.0).max(0.0), white(0.20), white(0.0), false);
                 for (i, alpha) in [(1.5, 0.30), (3.0, 0.16), (5.0, 0.07)] {
                     g.outline(rect(r.left + i, r.top + i, wide - 2.0 * i, high - 2.0 * i), (radius - i).max(0.0), white(alpha), 1.5);
                 }
@@ -432,7 +432,7 @@ impl Look {
             return self.sheet(g, r, false, false);
         }
         // Without a sheet it is one large tile.
-        let (wide, high) = (r.right - r.left, r.bottom - r.top);
+        let wide = r.right - r.left;
         let radius = if self.tiles == Tile::Bubble { 19.0 } else { self.tile_radius };
         if self.tiles == Tile::Soft {
             soft(g, r, radius);
@@ -440,7 +440,7 @@ impl Look {
         g.frost(r, radius);
         g.fill(r, radius, Color { a: self.tile.a.max(0.8), ..self.tile });
         match self.tiles {
-            Tile::Bubble => g.fill(rect(r.left + 9.0, r.top + 3.0, wide - 18.0, 11f32.min(high / 3.0)), 5.5, white(0.16)),
+            Tile::Bubble => g.sheen(r, radius, white(0.14), white(0.0), false),
             Tile::Soft => g.glow_in(r, radius, (r.left + wide * 0.3, r.top), wide * 0.5, white(0.35)),
             _ => {}
         }
@@ -532,9 +532,8 @@ impl Look {
         }
         match self.tiles {
             Tile::Bubble => {
-                let side = (wide * 0.2).min(9.0);
                 g.glow_in(r, radius, ((r.left + r.right) / 2.0, r.bottom), wide * 0.6, tone(g.light, 0.28));
-                g.fill(rect(r.left + side, r.top + 2.5, wide - 2.0 * side, high * 0.26), high * 0.13, white(if wide > 2.0 * high { 0.16 } else { 0.30 })); // the light of a window in it
+                g.sheen(r, radius, white(0.22), white(0.0), false); // light from above, without an edge of its own
             }
             Tile::Soft if color.a > 0.0 => g.glow_in(r, radius, (r.left + wide * 0.3, r.top + high * 0.2), wide * 0.6, white(0.40)),
             _ => {}

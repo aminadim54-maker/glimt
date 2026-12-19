@@ -66,6 +66,8 @@ const CARET: usize = 5;
 const DANCE: usize = 6;
 const WAVE: usize = 7;
 const GLANCE: usize = 8;
+const GLIDE: usize = 9;
+const LATE: usize = 10;
 const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
@@ -247,6 +249,14 @@ struct Glimt {
     drag: Option<(Kind, i32, i32)>,
     /// Volume being dragged: the program and its slider.
     sliding: Option<(String, draw::Rect)>,
+    /// When the song was moved to another place. See `song_changed`.
+    sought: Option<Instant>,
+    /// The files on the desktop and the boxes that were shown, when they were last put in them.
+    on_desktop: Option<(Vec<(String, bool)>, Vec<usize>)>,
+    /// What is done every second waits for a movement to end.
+    late: bool,
+    /// How far the bar of the song had come when it was drawn. See `glide`.
+    glided: f32,
     cpu: sys::Cpu,
     media: Sender<Option<media::Command>>,
     song: media::Shared,
@@ -374,18 +384,32 @@ enum After {
 
 thread_local! {
     static GLIMT: RefCell<Option<Glimt>> = const { RefCell::new(None) };
+    /// When the latest step ended, and the line and the length of the longest one.
+    static STEP: std::cell::Cell<(Instant, u32, Duration)> = std::cell::Cell::new((Instant::now(), 0, Duration::ZERO));
 }
 
 /// None while Glimt is already busy with another message.
 #[track_caller]
 fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
     let (began, line) = (Instant::now(), std::panic::Location::caller().line());
-    let result = GLIMT.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(run));
+    let result = GLIMT.with(|cell| {
+        let mut cell = cell.try_borrow_mut().ok()?;
+        STEP.set((began, 0, Duration::ZERO));
+        cell.as_mut().map(run)
+    });
     slow(line, began.elapsed());
     result
 }
 
-/// Every moment the dock could not answer, by the line in this file that asked, so that a lag can be found afterwards.
+/// Put after what can take its time, see `slow`.
+#[track_caller]
+fn mark() {
+    let (last, line, most) = STEP.get();
+    let took = last.elapsed();
+    STEP.set(if took > most { (Instant::now(), std::panic::Location::caller().line(), took) } else { (Instant::now(), line, most) });
+}
+
+/// Every moment the dock could not answer, by the line in this file that asked and the line after the longest step, so that a lag can be found afterwards.
 fn slow(line: u32, took: Duration) {
     const MOST: u64 = 64 * 1024;
     if cfg!(test) || took < Duration::from_millis(40) {
@@ -394,7 +418,7 @@ fn slow(line: u32, took: Duration) {
     let file = data_folder().join("slow.txt");
     if std::fs::metadata(&file).map_or(true, |m| m.len() < MOST) {
         let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {line} {}\n", took.as_millis()).as_bytes()));
+        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {line} {} {} {}\n", took.as_millis(), STEP.get().1, STEP.get().2.as_millis()).as_bytes()));
     }
 }
 
@@ -743,6 +767,10 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             followed: (0, HWINEVENTHOOK::default()),
             drag: None,
             sliding: None,
+            sought: None,
+            glided: 0.0,
+            on_desktop: None,
+            late: false,
             cpu: Default::default(),
             media,
             song,
@@ -821,6 +849,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_MOUSEMOVE => with(|g| {
             // Windows never tells when something else has taken the pointer in the middle of a drag.
             if wparam.0 & 1 == 0 && (g.drag.is_some() || g.sliding.is_some()) {
+                g.app.scrub = None; // the song goes on from where it is
                 _ = g.released();
             }
             if wparam.0 & 1 == 0 && g.holding.take().is_some() {
@@ -858,7 +887,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }
         AGAIN => with(|g| if g.kind_of(window).is_some_and(|kind| g.surface(kind).visible) { After::Focus(window) } else { After::Nothing }),
         WM_KILLFOCUS => with(|g| g.focus_lost(window, HWND(wparam.0 as _))),
-        WM_TIMER if wparam.0 == SECOND => with(|g| g.second()),
+        // It takes longer than a frame, and would be seen as a jerk in the middle of a movement.
+        WM_TIMER if wparam.0 == SECOND => with(|g| if g.moving.load(Ordering::Acquire) && !g.late {
+            g.late = true;
+            _ = unsafe { SetTimer(Some(window), LATE, 600, None) };
+            After::Nothing
+        } else {
+            g.second_now()
+        }),
+        WM_TIMER if wparam.0 == LATE => with(|g| g.second_now()),
         WATCH_DONE => with(|g| {
             g.app.watch_busy = false;
             g.app.watch_on = watch::on();
@@ -879,6 +916,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         WM_TIMER if wparam.0 == BEAT => with(|g| g.beat()),
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
+        WM_TIMER if wparam.0 == GLIDE => with(|g| g.glide()),
         WM_TIMER if wparam.0 == GLANCE => with(|g| g.glance_step()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
         BRIGHT_DONE => with(|g| {
@@ -1171,6 +1209,8 @@ fn ends(picture: &Picture, stands: bool, zoom: f32) -> (f32, f32) {
 
 /// Stands for the brightness among the programs whose sound is changed by pulling.
 const SCREEN: &str = "\0screen";
+/// And this for the place in the song.
+const SONG: &str = "\0song";
 
 /// Any number below `most`, another one every time.
 fn any(most: usize) -> usize {
@@ -1229,6 +1269,7 @@ impl Glimt {
             if !shown || !stale && !moved {
                 continue;
             }
+            mark();
             let (t, zoom, size) = (progress.at, self.zoom(kind), self.pixels(kind));
             if kind == Kind::Dock && stale {
                 self.app.over_dock = self.surfaces.iter().filter(|s| s.kind.is_panel() && s.wanted).map(|s| {
@@ -1274,6 +1315,7 @@ impl Glimt {
                         hits.iter().map(|hit| hit.0).collect()
                     });
                     self.surfaces[i].hits = hits;
+                    mark();
                     self.surfaces[i].stale = drawn.is_err(); // for example while the screen is locked: try again next time
                 } else if moved {
                     _ = Gfx::fade(window, place, opacity);
@@ -1376,7 +1418,10 @@ impl Glimt {
     /// Gives back the memory of a panel that is out of sight.
     fn forget(&mut self, kind: Kind) {
         match kind {
-            Kind::Search => self.app.search = Default::default(),
+            Kind::Search => {
+                self.app.search = Default::default();
+                self.app.bitmaps = Default::default(); // made again from the icons of `programs` in a moment
+            }
             Kind::Splash => self.app.splash = None,
             Kind::Windows => self.app.windows.clear(),
             Kind::Settings => {
@@ -1435,7 +1480,7 @@ impl Glimt {
         }
         match kind {
             Kind::Mixer => {
-                self.sliding = None;
+                self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
                 (self.app.page, self.app.joining) = (None, None);
             }
             Kind::Ask => (self.question, self.pinning) = (None, None),
@@ -1985,19 +2030,31 @@ impl Glimt {
 
     // ---------- time ----------
 
+    fn second_now(&mut self) -> After {
+        if std::mem::take(&mut self.late) {
+            _ = unsafe { KillTimer(Some(self.surfaces[0].window), LATE) };
+        }
+        self.second()
+    }
+
     fn second(&mut self) -> After {
         self.skip_ads();
+        mark();
         self.look_for_calls();
+        mark();
         if !self.surface(Kind::Menu).visible {
             desktop::TURNS.store(false, Ordering::Relaxed); // or no program could be scrolled
         }
         if self.app.now.wSecond.is_multiple_of(3) {
             self.fill_boxes(); // files come and go on the desktop all the time
+            mark();
         }
         self.look_for_update();
         self.update_dance(); // the friend may have been shown, hidden or covered
+        mark();
         self.update_wave();
         self.tick_timer();
+        mark();
         // Windows changes the wallpaper a moment after it has been asked to, so the still that is marked can be an old one.
         if self.surface(Kind::Settings).visible && self.app.tab == view::page::WALLPAPER && self.app.gallery == 0 {
             let now = pictures::still_now(&self.folder);
@@ -2037,13 +2094,19 @@ impl Glimt {
         if self.rearrange {
             self.rearrange = false;
             self.place_everything();
+            mark();
         }
         if before.wMinute != now.wMinute {
             self.set_light();
+            mark();
             self.fill_widgets();
+            mark();
             self.all_stale();
+            mark();
             self.save();
+            mark();
             self.change_by_itself();
+            mark();
         }
 
         // Nothing is recorded while neither Ljusspåret nor the screen time is shown.
@@ -2060,6 +2123,7 @@ impl Glimt {
             let (day, _) = self.app.day_and_minute();
             let paths = self.app.state.trail.totals(day).iter().take(4).map(|t| self.app.state.trail.apps[t.0].clone()).collect();
             self.load_small_icons(paths);
+            mark();
         }
         if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
             self.app.state.use_program(&sys::display_name(&program), sys::seconds());
@@ -2067,8 +2131,10 @@ impl Glimt {
             self.unsaved = true;
         }
         self.app.look_up_programs();
+        mark();
 
         let load = (self.cpu.read().round(), sys::ram().round());
+        mark();
         self.app.loads.push_back(load);
         if self.app.loads.len() > view::LOADS {
             self.app.loads.pop_front();
@@ -2093,6 +2159,7 @@ impl Glimt {
             }
         } else if self.graphics.is_none() {
             self.graphics = sys::Graphics::new();
+            mark();
         }
 
         if let Some(end) = self.app.focus.end {
@@ -2111,9 +2178,11 @@ impl Glimt {
         }
 
         self.read_note();
+        mark();
 
         let online = self.app.status.online;
         let mut status = shell::status(now.wSecond % 5 == 0 || before.wYear == 0);
+        mark();
         if now.wSecond % 5 != 0 {
             status.online = online;
         }
@@ -2127,12 +2196,14 @@ impl Glimt {
         }
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
+            mark();
             if self.app.timer.is_some() {
                 self.stale(Kind::Mixer);
             }
         }
         if now.wSecond.is_multiple_of(3) {
             self.measure_hogs();
+            mark();
         }
         // Asking takes a tenth of a second of the processor, so only twice a minute.
         if (now.wSecond.is_multiple_of(30) || before.wYear == 0) && !self.app.state.no_bin && !cfg!(test) && !self.binning.swap(true, Ordering::AcqRel) {
@@ -2142,12 +2213,18 @@ impl Glimt {
         if now.wSecond.is_multiple_of(4) && (self.surface(Kind::Mixer).visible || self.surface(Kind::Notices).visible) {
             self.ask_windows(Job::Look);
             self.look_around(false);
+            mark();
         }
         // What comes during a game is counted when it is over.
         if now.wSecond.is_multiple_of(2) && !self.app.state.no_news && self.surface(Kind::Island).shown && !self.quiet() {
             self.ask_windows(Job::Listen);
         }
         self.keep_boxes();
+        self.update_glide();
+        mark();
+        if !self.moving.load(Ordering::Acquire) {
+            self.g.rest();
+        }
         if self.app.player {
             self.stale(Kind::Island); // the time goes on
         }
@@ -2155,7 +2232,9 @@ impl Glimt {
             self.start_moving(); // it closes again
         }
         self.windows_changed();
+        mark();
         self.update_wallpaper();
+        mark();
         self.read_watch()
     }
 
@@ -2230,7 +2309,14 @@ impl Glimt {
         if shown.is_empty() {
             return;
         }
-        let files = sys::desktop_files();
+        let mut files = sys::desktop_files();
+        // The names take the shell a twentieth of a second, so it is only asked when something has come or gone.
+        let now = (files.clone(), shown.clone());
+        if self.on_desktop.as_ref() == Some(&now) {
+            return;
+        }
+        self.on_desktop = Some(now);
+        files.sort_by_cached_key(|(path, _)| sys::display_name(path).to_lowercase());
         let size = (32.0 * self.scale).round();
         for b in shown {
             let paths: Vec<&(String, bool)> = files.iter().filter(|(path, folder)| logic::box_of(path, *folder) == b).collect();
@@ -2412,6 +2498,7 @@ impl Glimt {
         let front = front_window();
         if wallpaper::is_desktop(front) {
             self.over_desktop(front);
+            mark();
         }
         // The right one comes in a moment, and until then nothing should flash up over a game.
         // Only nothing in front after a game that has ended is the desktop: Windows does not always pick a window then.
@@ -2422,6 +2509,7 @@ impl Glimt {
         let panel = sys::is_shell_panel(front);
         self.own_front = self.kind_of(front).is_some() || panel;
         self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
+        mark();
         if !self.own_front || panel {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
             if (self.full_screen || self.app.pointer.is_none()) && self.popup_since.elapsed() > Duration::from_millis(700) {
@@ -2432,10 +2520,13 @@ impl Glimt {
             self.last_front = front;
             // Games are left alone completely.
             self.follow(if self.full_screen || !self.fills() { HWND::default() } else { front });
+            mark();
         }
         self.end_splash(front);
+        mark();
         if std::mem::replace(&mut self.app.game, self.full_screen) != self.full_screen {
             shortcuts(self.surfaces[0].window, !self.full_screen);
+            mark();
             // One that ends and begins again before anything could be told goes on as the same.
             if self.quiet() && self.before_game.is_none() {
                 self.before_game = self.app.outside.clone();
@@ -2449,9 +2540,12 @@ impl Glimt {
             self.tray = Some(tray::start(self.surfaces[0].window, TRAY_CHANGED));
         }
         self.update_shown();
+        mark();
         self.let_clicks_through();
+        mark();
         if !self.full_screen {
             shell::show_taskbar(!self.replaces_taskbar()); // Windows sometimes shows it again by itself
+            mark();
             let whole = RECT { left: 0, top: 0, right: self.screen.0, bottom: self.screen.1 };
             let space = if self.fills() {
                 Some(whole)
@@ -2470,12 +2564,15 @@ impl Glimt {
             if space.is_some() || self.filled {
                 self.filled = space.is_some();
                 shell::fill_screen(space);
+                mark();
                 if space.is_some() {
                     shell::fill_halves(self.app.items.iter().flat_map(|i| i.windows.iter().copied()));
+                    mark();
                 }
             }
             if self.app.state.no_desktop_icons {
                 shell::show_desktop_icons(false); // Explorer shows them again when it restarts
+                mark();
             } else {
                 // A dock at the left or at the top would lie on the first icons.
                 let dock = self.dock_area();
@@ -2484,6 +2581,7 @@ impl Glimt {
                     2 if self.fills() && !self.app.state.hide_dock => (dock.right, 0),
                     _ => (0, 0),
                 });
+                mark();
             }
         }
         if self.full_screen && self.app.state.full_dock {
@@ -2492,9 +2590,12 @@ impl Glimt {
         }
         if !self.full_screen || self.own_front || self.app.state.full_dock {
             let windows = shell::app_windows();
+            mark();
             self.others = windows.iter().map(|w| w.0).chain(note::windows()).collect();
+            mark();
             let places = self.app.items.len();
             if self.app.set_windows(&self.g, self.zoom(Kind::Dock), &windows, front) {
+                mark();
                 self.stale(Kind::Dock);
                 self.stale(Kind::Island); // it shows the program in use
                 self.start_moving();
@@ -2505,15 +2606,21 @@ impl Glimt {
             if self.follow_row() {
                 self.arrange();
             }
+            mark();
             if !self.full_screen {
                 self.bring_launched(&windows, front);
+                mark();
                 self.theme_windows(&windows);
+                mark();
                 self.tile(&windows);
+                mark();
             }
         }
         self.tuck();
+        mark();
         let area = self.dock_area();
         self.front_reaches = shell::reaches(self.last_front, &area);
+        mark();
         self.draw();
     }
 
@@ -3101,6 +3208,13 @@ impl Glimt {
         if let Some((program, slider)) = self.sliding.clone() {
             if program == SCREEN {
                 return self.set_brightness(level_at(&slider, x));
+            }
+            // Only shown until it is let go: a player that jumps at every movement stutters.
+            if program == SONG {
+                self.app.scrub = Some(level_at(&slider, x));
+                self.stale(Kind::Island);
+                self.stale(Kind::Music);
+                return self.draw();
             }
             self.change_sound(&program, |sound| (sound.level, sound.muted) = (level_at(&slider, x), false));
         }
@@ -4198,7 +4312,16 @@ impl Glimt {
 
     fn song_changed(&mut self) -> After {
         self.skip_ads();
-        let song = self.song.lock().unwrap().clone();
+        let mut song = self.song.lock().unwrap().clone();
+        let same = song.as_ref().zip(self.app.song.as_ref()).is_some_and(|(new, old)| (&new.title, &new.artist, &new.source) == (&old.title, &old.artist, &old.source));
+        if !same && self.app.scrub.take().is_some() {
+            self.sliding = None; // the place belonged to the song before
+            _ = unsafe { ReleaseCapture() };
+        }
+        // Until the player has moved it still tells the old place, and the bar would jump back and forth. What it says after that is how it went.
+        if same && self.sought.is_some_and(|at| at.elapsed() < media::SETTLES - Duration::from_millis(100)) && let Some(new) = &mut song {
+            new.time = self.app.song.as_ref().and_then(|old| old.time);
+        }
         if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) && !self.quiet() {
             self.peek(None);
         }
@@ -4214,7 +4337,31 @@ impl Glimt {
             self.arrange();
             self.windows_changed(); // the bar follows the dock
         }
+        self.update_glide();
         self.draw();
+        After::Nothing
+    }
+
+    /// The bar of the song moves on between the seconds too, while somebody can see it.
+    fn update_glide(&mut self) {
+        let seen = (self.app.player || self.surface(Kind::Music).visible) && !self.full_screen && self.animated();
+        let window = Some(self.surfaces[0].window);
+        unsafe { if seen && self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some()) { SetTimer(window, GLIDE, 100, None); } else { _ = KillTimer(window, GLIDE); } }
+    }
+
+    /// Draws it again only when it has come half a pixel further, so a few times a second for an ordinary song.
+    fn glide(&mut self) -> After {
+        const WIDE: f32 = 420.0; // about as wide as the larger of the two bars
+        let Some((now, length)) = self.app.song.as_ref().and_then(|s| s.position()).filter(|p| p.1 > 0.0) else { return After::Nothing };
+        let at = now / length * WIDE;
+        if (at - self.glided).abs() >= 0.5 && self.app.scrub.is_none() {
+            self.glided = at;
+            if self.app.player {
+                self.stale(Kind::Island);
+            }
+            self.stale(Kind::Music);
+            self.draw();
+        }
         After::Nothing
     }
 
@@ -4522,7 +4669,7 @@ impl Glimt {
         }
         for (kind, ..) in old.into_iter().chain(pointer) {
             let spot = kind == Kind::Dock && self.app.state.tap == view::SPOT; // the light follows every move
-            if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island | Kind::Focus)) {
+            if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island) || Kind::WIDGETS.contains(&kind)) {
                 self.stale(kind);
             }
         }
@@ -4676,11 +4823,12 @@ impl Glimt {
         (self.holding, self.app.carried) = (None, None); // a new press, so an old hold is over
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
-            if action == Action::Seek && let Some((_, length)) = self.app.song.as_ref().and_then(|s| s.position()) {
-                return self.act(Action::Media(media::Command::Seek(length * (at.0 - area.left) / (area.right - area.left))));
-            }
-            if matches!(action, Action::Level(_) | Action::Bright) {
-                let program = if let Action::Level(i) = action { self.app.mixer.get(i).map(|m| m.sound.program.clone()) } else { Some(SCREEN.into()) };
+            if matches!(action, Action::Level(_) | Action::Bright | Action::Seek) {
+                let program = match action {
+                    Action::Level(i) => self.app.mixer.get(i).map(|m| m.sound.program.clone()),
+                    Action::Seek => Some(SONG.into()),
+                    _ => Some(SCREEN.into()),
+                };
                 let Some(program) = program else { return After::Nothing };
                 self.sliding = Some((program, area));
                 unsafe { SetCapture(window) };
@@ -4714,6 +4862,15 @@ impl Glimt {
     fn released(&mut self) -> After {
         if self.sliding.take().is_some() {
             _ = unsafe { ReleaseCapture() };
+            let place = self.app.scrub.take().zip(self.app.song.as_ref().and_then(|s| s.position()));
+            _ = self.pointer_left(); // the pointer may have been let go outside
+            self.start_moving();
+            if let Some((part, (_, length))) = place {
+                return self.act(Action::Media(media::Command::Seek(length * part)));
+            }
+            self.stale(Kind::Island);
+            self.stale(Kind::Music);
+            self.draw();
         }
         if let Some((launch, _, pulled)) = self.holding.take() {
             _ = unsafe { ReleaseCapture() };
@@ -5179,6 +5336,9 @@ impl Glimt {
                     }
                     song.playing ^= command == media::Command::Toggle;
                 }
+                if matches!(command, media::Command::Seek(_)) {
+                    self.sought = Some(Instant::now());
+                }
                 self.stale(Kind::Music);
                 self.stale(Kind::Island);
                 self.stale(Kind::Dock);
@@ -5203,6 +5363,7 @@ impl Glimt {
             }
             Action::Player => {
                 self.app.player ^= true;
+                self.update_glide();
                 self.days_wanted = false;
                 self.stale(Kind::Island);
                 self.start_moving();
@@ -5411,7 +5572,7 @@ impl Glimt {
         let mut moving = false;
 
         let app = &mut self.app;
-        let at_island = app.talk.as_ref().is_some_and(|t| t.until > Instant::now()) || app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now()) || app.dropping;
+        let at_island = app.talk.as_ref().is_some_and(|t| t.until > Instant::now()) || app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.scrub.is_some() && app.player || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now()) || app.dropping;
         app.player &= at_island && app.song.is_some();
         self.days_wanted &= at_island;
         self.shelf_wanted &= at_island && (app.dropping || !app.shelf.is_empty());
@@ -5613,6 +5774,12 @@ impl Glimt {
             self.moving.store(false, Ordering::Release);
         }
         self.draw();
+        if !self.moving.load(Ordering::Acquire) {
+            self.g.rest();
+            if self.late {
+                return self.second_now();
+            }
+        }
         After::Nothing
     }
 }
@@ -5653,6 +5820,147 @@ mod tests {
             move || monkey(folder, seed, steps)
         }).join().unwrap();
         _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// The place in the song is pulled, and only goes to the player when it is let go.
+    fn pull_the_song(g: &mut Glimt) {
+        let song = |title: &str, at: f32| media::Song { title: title.into(), artist: "B".into(), playing: false, cover: vec![], source: "x".into(), time: Some(media::Time { at, seen: Instant::now(), length: 200.0 }) };
+        let kept = (std::mem::replace(&mut g.app.song, Some(song("A", 10.0))), g.song.lock().unwrap().take(), g.app.pointer);
+        // Instead of the real player.
+        let (sender, commands) = std::sync::mpsc::channel();
+        let real = std::mem::replace(&mut g.media, sender);
+        let (window, zoom) = (g.surface(Kind::Music).window, g.zoom(Kind::Music));
+        let was = (g.surface(Kind::Music).visible, std::mem::take(&mut g.surface(Kind::Music).hits));
+        g.surface(Kind::Music).visible = true;
+        g.stale(Kind::Music);
+        g.draw();
+        let bar = g.surface(Kind::Music).hits.iter().find(|h| matches!(h.1, Action::Seek)).unwrap().0;
+        let at = |part: f32| (((bar.left + (bar.right - bar.left) * part) * zoom).round() as i32, ((bar.top + bar.bottom) / 2.0 * zoom) as i32);
+        let press = |g: &mut Glimt| _ = g.pressed(window, at(0.25));
+        let now = |g: &Glimt| g.app.song.as_ref().unwrap().position().unwrap().0;
+
+        press(g);
+        assert!((g.app.scrub.unwrap() - 0.25).abs() < 0.01);
+        _ = g.pointer_moved(window, at(0.5));
+        _ = g.pointer_moved(window, at(0.75));
+        assert!((g.app.scrub.unwrap() - 0.75).abs() < 0.01 && commands.try_recv().is_err(), "the player hears nothing yet");
+        // A panel that closes in the middle of it does not let go of the bar.
+        g.close(Kind::Mixer);
+        assert!(g.sliding.is_some());
+        _ = g.released();
+        assert!(matches!(commands.try_recv(), Ok(Some(media::Command::Seek(to))) if (to - 150.0).abs() < 2.0) && commands.try_recv().is_err());
+        assert!((now(g) - 150.0).abs() < 2.0 && g.app.scrub.is_none() && g.sliding.is_none());
+        // The player has not moved yet when it tells where it is, and the bar stays.
+        *g.song.lock().unwrap() = Some(song("A", 10.0));
+        _ = g.song_changed();
+        assert!((now(g) - 150.0).abs() < 2.0, "the bar jumped back");
+        // What it says later is how it went.
+        g.sought = Some(Instant::now() - media::SETTLES);
+        _ = g.song_changed();
+        assert!((now(g) - 10.0).abs() < 2.0);
+        // Another song in the middle of it: the place meant the one before.
+        press(g);
+        *g.song.lock().unwrap() = Some(song("C", 0.0));
+        _ = g.song_changed();
+        assert!(g.app.scrub.is_none() && g.sliding.is_none());
+        _ = g.released();
+        assert!(commands.try_recv().is_err());
+
+        (g.media, g.app.song, g.app.pointer, g.sought) = (real, kept.0, kept.2, None);
+        *g.song.lock().unwrap() = kept.1;
+        (g.surface(Kind::Music).visible, g.surface(Kind::Music).hits) = was;
+        // Every widget with something to point at is drawn again at once.
+        for kind in [Kind::Often, Kind::Hogs, Kind::Music, Kind::Box(0)] {
+            let before = (g.surface(kind).shown, std::mem::replace(&mut g.surface(kind).hits, vec![(bar, Action::Player)]));
+            (g.surface(kind).shown, g.surface(kind).stale, g.app.pointer) = (false, false, None); // not shown, so that `draw` leaves it
+            g.point_at(Some((kind, 150.0, 10.0)));
+            assert!(g.surface(kind).stale, "{kind:?} lights up first when something else draws it");
+            (g.surface(kind).shown, g.surface(kind).hits, g.app.pointer) = (before.0, before.1, None);
+        }
+    }
+
+    /// What every surface costs to paint, in thousandths of a second. A screen of 180 Hz leaves 5.5 of them.
+    #[test]
+    #[ignore = "only measures"]
+    fn what_a_picture_costs() {
+        std::thread::spawn(|| {
+            unsafe {
+                let hidden = CreateDesktopW(w!("GlimtTimes"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+                SetThreadDesktop(hidden).unwrap();
+                OleInitialize(None).unwrap();
+            }
+            let folder = std::env::temp_dir().join("glimt-tid");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
+            g.place_everything();
+            // What happens every second or when the user switches window. The most is what is felt.
+            fn often<R>(name: &str, mut run: impl FnMut() -> R) {
+                let mut times: Vec<f32> = (0..60).map(|_| { let at = Instant::now(); _ = run(); std::thread::sleep(Duration::from_millis(5)); at.elapsed().as_secs_f32() * 1000.0 - 5.0 }).collect();
+                times.sort_by(f32::total_cmp);
+                println!("{name}: {:.2} ms, at most {:.2} ms", times[30], times[59]);
+            }
+            often("sleeping", || ());
+            often("app_windows", shell::app_windows);
+            often("status", || shell::status(false));
+            often("status with the network", || shell::status(true));
+            often("program_in_use", sys::program_in_use);
+            often("wallpaper running", wallpaper::running);
+            often("sounds", shell::sounds);
+            often("guarded", shell::guarded);
+            often("desktop files", sys::desktop_files);
+            often("watch log", || std::fs::metadata(watch::log()));
+            often("ram", sys::ram);
+            let mut cpu = sys::Cpu::default();
+            often("cpu", || cpu.read());
+            let graphics = sys::Graphics::new();
+            often("graphics", || graphics.as_ref().map(|g| g.read()));
+            often("icon", || sys::icon(r"C:\Windows\explorer.exe", 256));
+            if std::env::var("GLIMT_DELAR").is_ok() {
+                for look in [0, look::named("Bubbles").unwrap()] {
+                    _ = g.set(Setting::Look(look));
+                    let (size, zoom, window) = (g.pixels(Kind::Settings), g.zoom(Kind::Settings), g.surface(Kind::Settings).window);
+                    let (w, h) = (size.0 as f32 / zoom, size.1 as f32 / zoom);
+                    let measure = |name: &str, run: &mut dyn FnMut()| {
+                        run();
+                        let began = Instant::now();
+                        (0..30).for_each(|_| run());
+                        println!("{name}: {:.2} ms", began.elapsed().as_secs_f32() * 1000.0 / 30.0);
+                    };
+                    measure("empty canvas", &mut || _ = g.g.canvas(size.0, size.1, zoom, |_| {}, |_, _| Ok(())));
+                    measure("to the window", &mut || _ = g.g.show(window, (0, 0), size, zoom, 1.0, |_| {}));
+                    measure("to the window, cleared", &mut || _ = g.g.show_clear(window, (0, 0), size, zoom, 1.0, |_| vec![]));
+                    measure("the card", &mut || _ = g.g.canvas(size.0, size.1, zoom, |gfx| _ = g.app.card(gfx, Kind::Settings), |_, _| Ok(())));
+                    measure("everything", &mut || _ = g.g.canvas(size.0, size.1, zoom, |gfx| _ = g.app.paint(gfx, Kind::Settings), |_, _| Ok(())));
+                    measure("everything to the window, cleared", &mut || _ = g.g.show_clear(window, (0, 0), size, zoom, 1.0, |gfx| g.app.paint(gfx, Kind::Settings).iter().map(|h| h.0).collect()));
+                    let picture = g.g.canvas(size.0, size.1, zoom, |gfx| _ = g.app.paint(gfx, Kind::Settings), |_, pixels| Ok(Picture { width: size.0 as u32, height: size.1 as u32, pixels: pixels.to_vec() })).unwrap();
+                    let snapshot = g.g.bitmap(&picture).unwrap();
+                    measure("stretched while it opens", &mut || _ = g.g.show(window, (0, 0), size, zoom, 0.5, |gfx| gfx.picture(&snapshot, rect(0.3, 0.3, w * 0.9, h * 0.9), 0.0, 1.0)));
+                    measure("only moved and faded", &mut || _ = Gfx::fade(window, (0, 0), 0.5));
+                }
+                return;
+            }
+            for look in [0, look::named("Bubbles").unwrap(), look::named("Soft").unwrap()] {
+                _ = g.set(Setting::Look(look));
+                (g.app.song, g.app.player) = (Some(media::Song { title: "En låt".into(), artist: "Någon".into(), playing: true, cover: vec![], source: "x".into(), time: Some(media::Time { at: 10.0, seen: Instant::now(), length: 200.0 }) }), false);
+                for (kind, open) in [(Kind::Dock, false), (Kind::Island, false), (Kind::Island, true), (Kind::Search, false), (Kind::Mixer, false), (Kind::Settings, false), (Kind::Music, false), (Kind::Month, false), (Kind::Clock, false)] {
+                    (g.app.player, g.app.grow, g.app.open) = (open, open as u8 as f32, open as u8 as f32);
+                    let (size, zoom, window) = (g.pixels(kind), g.zoom(kind), g.surface(kind).window);
+                    let (mut paint, mut all) = (0.0, 0.0);
+                    const TIMES: usize = 40;
+                    for _ in 0..TIMES {
+                        let began = Instant::now();
+                        _ = g.g.show_clear(window, (0, 0), size, zoom, 1.0, |gfx| {
+                            let at = Instant::now();
+                            let hits = g.app.paint(gfx, kind);
+                            paint += at.elapsed().as_secs_f32();
+                            hits.iter().map(|h| h.0).collect()
+                        });
+                        all += began.elapsed().as_secs_f32();
+                    }
+                    println!("{:12} {kind:?}{} {}x{}: {:.2} ms, {:.2} of them painting calls", look::LOOKS[look].name, if open { " open" } else { "" }, size.0, size.1, all * 1000.0 / TIMES as f32, paint * 1000.0 / TIMES as f32);
+                }
+            }
+        }).join().unwrap();
     }
 
     /// Saves a desktop, changes everything in it, and gets all of it back.
@@ -6088,6 +6396,7 @@ mod tests {
         g.app.keyboard = None;
         _ = g.act(Action::Power(Power::Lock));
         assert!(!g.surface(Kind::Mixer).visible, "out of the way");
+        pull_the_song(g);
         (g.full_screen, g.app.bright) = (was_full, None);
         // A program leaves the dock and comes back: the window keeps its middle all the way, and stops where it would have been placed at once.
         let (was_full, place, wide) = (std::mem::replace(&mut g.full_screen, false), g.app.state.place, g.app.state.wide);

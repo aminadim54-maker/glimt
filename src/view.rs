@@ -603,13 +603,14 @@ fn windows_settings(query: &str) -> Vec<(String, String)> {
     const WORDS: [&str; 5] = ["Inställningar", "Settings", "Einstellungen", "Ajustes", "Configuración"];
     let starts = |name: String| name.to_lowercase().starts_with(&query);
     let mut found = vec![];
-    if WORDS.iter().any(|word| starts(word.to_string()) || starts(format!("Windows {word}")) || starts(format!("Windows-{word}"))) {
+    if WORDS.iter().any(|word| starts(word.to_string()) || starts(format!("Windows {word}")) || starts(format!("Windows-{word}")) || query.chars().count() > 5 && slips(word, &query).is_some()) {
         found.push((t("Windows inställningar").to_string(), WINDOWS_SETTINGS.to_string()));
     }
     // "bluetooth settings" means the same as "bluetooth".
     let rest = query.split_whitespace().filter(|word| *word != "windows" && !WORDS.iter().any(|own| own.to_lowercase() == *word)).collect::<Vec<_>>().join(" ");
     if rest.chars().count() >= 3 {
-        let mut pages: Vec<_> = WINDOWS_PAGES.iter().enumerate().filter_map(|(i, (name, words, _))| Some(([t(name), name].into_iter().chain(words.split('|')).filter_map(|text| rank(text, &rest)).min().filter(|r| *r < 2)?, i))).collect();
+        let pages = |fits: &dyn Fn(&str) -> Option<usize>| WINDOWS_PAGES.iter().enumerate().filter_map(|(i, (name, words, _))| Some(([t(name), name].into_iter().chain(words.split('|')).filter_map(fits).min()?, i))).collect::<Vec<_>>();
+        let mut pages = Some(pages(&|text| rank(text, &rest).filter(|r| *r < 2))).filter(|p| !p.is_empty()).unwrap_or_else(|| if found.is_empty() { pages(&|text| slips(text, &rest)) } else { vec![] });
         pages.sort();
         found.extend(pages.into_iter().take(2).map(|(_, i)| (format!("{} · {}", t(WINDOWS_PAGES[i].0), t("Windows inställningar")), format!("{WINDOWS_SETTINGS}{}", WINDOWS_PAGES[i].2))));
     }
@@ -830,6 +831,8 @@ pub struct App {
     /// The mark where the next letter comes is lit.
     pub caret: bool,
     pub song: Option<Song>,
+    /// Where in the song the pointer holds the bar, from 0 to 1.
+    pub scrub: Option<f32>,
     pub cover: Option<ID2D1Bitmap>,
     /// The colour that stands out most in the cover.
     pub cover_color: Option<Color>,
@@ -1103,6 +1106,13 @@ const SMALL: f32 = 46.0;
 /// Room beside a standing dock for the name of what the pointer is at.
 pub const NAME: f32 = 220.0;
 const SETTING: f32 = 52.0;
+/// The widgets as the settings show them, with their symbols.
+const GROUPS: [(&str, &[(Kind, &str)]); 4] = [
+    ("Tid", &[(Kind::Month, "\u{E787}"), (Kind::World, "\u{E774}"), (Kind::Countdown, "\u{E916}"), (Kind::Focus, "\u{E823}"), (Kind::Year, "\u{E163}"), (Kind::Moon, "\u{E708}")]),
+    ("Datorn", &[(Kind::Computer, "\u{E7F4}"), (Kind::Graph, "\u{E9D9}"), (Kind::Disks, "\u{EDA2}"), (Kind::Hogs, "\u{EC4A}"), (Kind::Screen, "\u{E917}"), (Kind::Trail, "\u{E81C}")]),
+    ("Annat", &[(Kind::Music, "\u{E8D6}"), (Kind::Wave, "\u{F61F}"), (Kind::Frame, "\u{E91B}"), (Kind::Note, "\u{E70B}"), (Kind::Often, "\u{E734}"), (Kind::Buddy, "\u{E99A}")]),
+    ("Skrivbordets filer", &[(Kind::Box(0), "\u{E71D}"), (Kind::Box(1), "\u{E8B7}"), (Kind::Box(2), "\u{E8A5}"), (Kind::Box(3), "\u{EB9F}")]),
+];
 const BUDDY: (f32, f32) = (280.0, 220.0);
 pub const DANCE_STEP: u32 = 60;
 /// Small, normal and large.
@@ -1243,6 +1253,7 @@ impl App {
             tray: vec![],
             caret: true,
             song: None,
+            scrub: None,
             cover: None,
             cover_color: None,
             shelf: vec![],
@@ -1462,6 +1473,9 @@ impl App {
         // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
         let mut ranked: Vec<_> = programs.iter().enumerate().filter(|(_, p)| settings.is_empty() || !own(p)).filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
+        if ranked.is_empty() && settings.iter().all(|s| s.1 != WINDOWS_SETTINGS) {
+            ranked = programs.iter().enumerate().filter_map(|(i, p)| Some((slips(&p.name, &query)?, p.name.len(), i))).collect(); // misspelt
+        }
         ranked.sort();
         search.results = ranked.into_iter().take(6 - settings.len()).map(|(_, _, i)| found(&programs[i])).collect();
         for (name, target) in settings {
@@ -1674,15 +1688,15 @@ impl App {
             Kind::Trail => (BARS as f32 * BAR + 40.0 + 2.0 * SIDE, TOP + 108.0 + SIDE),
             Kind::Clock => CLOCK_SIZES[self.state.clock],
             Kind::Music => card(154.0),
-            Kind::Graph => card(138.0),
+            Kind::Graph => card(114.0),
             Kind::Disks => card(52.0 + 36.0 * self.disks.len().clamp(1, DISKS) as f32),
-            Kind::World => card(52.0 + 4.0 * 33.0),
+            Kind::World => card(24.0 + 4.0 * 31.0),
             Kind::Year => card(186.0),
-            Kind::Often => card(142.0),
+            Kind::Often => card(118.0),
             Kind::Frame => (FRAME.0 + 2.0 * SIDE, TOP + FRAME.1 + SIDE),
             Kind::Buddy => (BUDDY.0, BUDDY.1),
-            Kind::Countdown => card(150.0),
-            Kind::Moon => card(196.0),
+            Kind::Countdown => card(130.0),
+            Kind::Moon => card(156.0),
             Kind::Screen => (CARD + 60.0 + 2.0 * SIDE, TOP + 176.0 + SIDE),
             Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
             Kind::Wave => card(120.0),
@@ -1810,7 +1824,7 @@ impl App {
         }
     }
 
-    fn card(&self, g: &Gfx, kind: Kind) -> Rect {
+    pub fn card(&self, g: &Gfx, kind: Kind) -> Rect {
         let (width, height) = self.size(kind);
         self.widget_sheet(g, kind, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE));
         rect(SIDE + 18.0, TOP + 14.0, width - 2.0 * SIDE - 36.0, height - TOP - SIDE - 28.0)
@@ -3294,22 +3308,41 @@ impl App {
                 }
             }
             page::PARTS => {
-                // Four beside each other. The clock has a page of its own.
-                let (start, wide) = (top.get(), (r.right - left - 3.0 * GAP) / 4.0);
-                for (i, kind) in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).enumerate() {
-                    let plate = rect(left + (i % 4) as f32 * (wide + GAP), start + (i / 4) as f32 * (SETTING + GAP), wide, SETTING);
-                    g.fill(plate, 11.0, white(0.05));
-                    let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
-                    g.text(t(kind.name()), rect(area.left, area.top, wide - 80.0, SETTING), 13.5, 500, Align::Left, white(0.97));
-                    self.switch(g, &mut hits, area, on(kind), Setting::Part(kind));
-                    top.set(plate.bottom + GAP);
+                // One click on a picture shows the widget or takes it away. The clock has a page of its own.
+                const HIGH: f32 = 60.0;
+                let wide = (r.right - left - 5.0 * GAP) / 6.0;
+                for (name, kinds) in GROUPS {
+                    g.text(t(name), rect(left + 2.0, top.get() + 2.0, 300.0, 18.0), 12.0, 600, Align::Left, white(0.65));
+                    for (i, (kind, symbol)) in kinds.iter().enumerate() {
+                        let plate = rect(left + i as f32 * (wide + GAP), top.get() + 23.0, wide, HIGH);
+                        let (on, pointed) = (on(*kind), self.pointed(Kind::Settings, &plate));
+                        g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
+                        if on {
+                            g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(g.light, 0.9), 1.5);
+                        }
+                        g.symbol(symbol, rect(plate.left, plate.top + 9.0, wide, 22.0), 17.0, if on { tone(g.light, 1.0) } else { white(0.75) });
+                        let name = t(kind.name());
+                        let name = name.split_once(": ").map_or(name, |box_| box_.1);
+                        g.text(name, rect(plate.left + 4.0, plate.top + 35.0, wide - 8.0, 18.0), 12.0, if on { 600 } else { 500 }, Align::Center, white(if on { 1.0 } else { 0.8 }));
+                        hits.push((plate, Action::Set(Setting::Part(*kind))));
+                        let mut seen = self.seen_rows.borrow_mut();
+                        if !seen.iter().any(|s| s.0 == self.tab && s.1 == t(kind.name())) {
+                            seen.push((self.tab, t(kind.name()).into(), String::new()));
+                        }
+                    }
+                    top.set(top.get() + 23.0 + HIGH + 7.0);
                 }
-                let area = row(t("Städer i världsklockan"), t("Klicka för nästa stad"));
-                for (i, city) in state.cities.iter().enumerate() {
-                    let place = rect(area.right - (4 - i) as f32 * 104.0, area.top + 10.0, 98.0, 32.0);
-                    self.button(g, Kind::Settings, &mut hits, place, sys::CITIES[city % sys::CITIES.len()].0, false, Some(Action::Set(Setting::City(i))));
+                top.set(top.get() + 4.0);
+                // What belongs to a widget is only here while it is shown.
+                if on(Kind::World) {
+                    let area = row(t("Städer i världsklockan"), t("Klicka för nästa stad"));
+                    for (i, city) in state.cities.iter().enumerate() {
+                        let place = rect(area.right - (4 - i) as f32 * 104.0, area.top + 10.0, 98.0, 32.0);
+                        self.button(g, Kind::Settings, &mut hits, place, sys::CITIES[city % sys::CITIES.len()].0, false, Some(Action::Set(Setting::City(i))));
+                    }
                 }
-                let area = row(t("Nedräkning till"), t("Högerklicka på en widget för storlek och utseende"));
+                if on(Kind::Countdown) {
+                let area = row(t("Nedräkning till"), "");
                 let (month, day) = state.countdown;
                 let label = format!("{day} {}", capitalised(MONTHS[month as usize - 1]));
                 g.text(&label, rect(area.right - 300.0, area.top, 150.0, SETTING), 14.0, 600, Align::Center, white(0.95));
@@ -3319,10 +3352,14 @@ impl App {
                 for (i, (x, text)) in [(area.right - 100.0, "−"), (area.right - 56.0, "+")].into_iter().enumerate() {
                     self.button(g, Kind::Settings, &mut hits, rect(x, area.top + 10.0, 40.0, 32.0), text, false, Some(Action::Set(Setting::Countdown(2 + i))));
                 }
-                let area = row(t("Pausa Ljusspåret"), t("Det visar vilka program du använt idag"));
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Rensa…"), false, Some(Action::Set(Setting::ClearTrail)));
-                self.switch(g, &mut hits, area, state.paused, Setting::PauseTrail);
-                let area = row(t("Lås alla delars plats"), t("Högerklicka på en del för att bara låsa den"));
+                }
+                // Screen time counts the same.
+                if on(Kind::Trail) || on(Kind::Screen) || state.paused {
+                    let area = row(t("Pausa Ljusspåret"), t("Det visar vilka program du använt idag"));
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Rensa…"), false, Some(Action::Set(Setting::ClearTrail)));
+                    self.switch(g, &mut hits, area, state.paused, Setting::PauseTrail);
+                }
+                let area = row(t("Lås alla delars plats"), t("Högerklicka på en widget för storlek, utseende och lås"));
                 self.switch(g, &mut hits, area, Kind::WIDGETS.iter().all(|k| state.locked.contains(k.name())), Setting::LockAll);
             }
             page::GENERAL => {
@@ -3601,7 +3638,11 @@ impl App {
         if query.is_empty() {
             return vec![];
         }
-        let has = |text: &str| text.to_lowercase().contains(&query);
+        let found = self.settings_with(&|text| text.to_lowercase().contains(&query));
+        if found.is_empty() { self.settings_with(&|text| slips(text, &query).is_some()) } else { found } // misspelt
+    }
+
+    fn settings_with(&self, has: &dyn Fn(&str) -> bool) -> Vec<(usize, String, String)> {
         let pages = PARTS.iter().flat_map(|part| part.3.iter().map(move |p| (p.0, p.2, part.1)));
         let page_name = |page: usize| pages.clone().find(|p| p.0 == page).map_or(String::new(), |p| format!("{} · {}", t(p.2), t(p.1)));
         let mut found: Vec<(usize, String, String)> = pages.clone().filter(|p| p.0 != page::HOME && (has(t(p.1)) || has(t(p.2)))).map(|p| (p.0, t(p.1).to_string(), t(p.2).to_string())).collect();
@@ -3690,13 +3731,6 @@ impl App {
             active.right = old.right + (target.right - old.right) * progress;
         }
         let pill = rect(active.left + 2.5, track.top + 2.5, active.right - active.left - 5.0, radius * 2.0 - 5.0);
-        // Keep the hover flush against the selection, with no second rounded button between the labels.
-        if let Some((place, ..)) = controls.iter().find(|c| c.2 != chosen && self.pointed(Kind::Settings, &c.0)) {
-            let mut hover = *place;
-            if place.right == target.left { hover.right += radius; }
-            if place.left == target.right { hover.left -= radius; }
-            g.clipped_round(track, radius, || g.fill(hover, 0.0, white(0.085)));
-        }
         g.fill(pill, radius - 2.5, tone(g.light, 1.0));
         for &(place, name, setting) in controls {
             let label = |color| g.text(name, place, size, 600, Align::Center, color);
@@ -3708,7 +3742,7 @@ impl App {
                     label(INK);
                 }
             } else {
-                label(white(if self.pointed(Kind::Settings, &place) { 1.0 } else { 0.84 }));
+                label(white(if self.pointed(Kind::Settings, &place) { 1.0 } else { 0.74 })); // only the words light up, so nothing sticks out from under the chosen one
             }
             hits.push((place, Action::Set(setting)));
         }
@@ -4495,17 +4529,12 @@ impl App {
                 g.symbol(symbol, r, 16.0, if strong { Color { a: alpha, ..INK } } else { ink(0.95 * alpha) });
                 hits.push((r, Action::Media(command)));
             }
-            let Some((now, length)) = song.position() else { return };
+            let Some((now, length)) = self.place_in_song() else { return };
             let clock = |seconds: f32| format!("{}:{:02}", seconds as u32 / 60, seconds as u32 % 60);
             let bar = rect(left + 46.0, pill.top + 117.0, right - left - 92.0, 24.0);
-            let (y, wide) = (bar.top + 12.0, bar.right - bar.left);
             g.text(&clock(now), rect(left, bar.top, 40.0, 24.0), 11.5, 500, Align::Left, ink(0.75 * alpha));
             g.text(&clock(length), rect(right - 40.0, bar.top, 40.0, 24.0), 11.5, 500, Align::Right, ink(0.75 * alpha));
-            g.fill(rect(bar.left, y - 2.5, wide, 5.0), 2.5, ink(0.16 * alpha));
-            g.fill(rect(bar.left, y - 2.5, wide * now / length, 5.0), 2.5, tone(g.light, alpha));
-            if self.pointed(Kind::Island, &bar) {
-                g.fill(rect(bar.left + wide * now / length - 6.0, y - 6.0, 12.0, 12.0), 6.0, ink(alpha));
-            }
+            self.song_bar(g, Kind::Island, &bar, bar.top + 12.0, now / length, &|a| ink(a * alpha), tone(g.light, alpha));
             hits.push((bar, Action::Seek));
         });
         hits
@@ -4805,11 +4834,36 @@ impl App {
 
     fn note(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Note);
-        self.heading(g, r, t("Anteckning"));
-        let page = rect(r.left, r.top + 24.0, r.right - r.left, r.bottom - r.top - 24.0);
         let empty = self.note.trim().is_empty();
+        // What is written says itself what it is.
+        if empty {
+            self.heading(g, r, t("Anteckning"));
+        }
+        let page = if empty { Rect { top: r.top + 24.0, ..r } } else { r };
         g.text(if empty { t("Klicka för att skriva") } else { &self.note }, page, 14.0, 400, Align::Page, white(if empty { 0.6 } else { 0.95 }));
         vec![(page, Action::OpenNote)]
+    }
+
+    /// Seconds into the song and its length: what the player says, or where the pointer holds the bar.
+    fn place_in_song(&self) -> Option<(f32, f32)> {
+        let (now, length) = self.song.as_ref()?.position().filter(|(_, length)| *length > 0.0)?;
+        Some((self.scrub.map_or(now, |part| part * length), length))
+    }
+
+    /// How far the song has come. It swells and gets something to hold when the pointer is there.
+    #[allow(clippy::too_many_arguments)]
+    fn song_bar(&self, g: &Gfx, kind: Kind, bar: &Rect, y: f32, part: f32, ink: &dyn Fn(f32) -> Color, full: Color) {
+        let (held, near) = (self.scrub.is_some(), self.scrub.is_some() || self.pointed(kind, bar));
+        let (wide, half) = (bar.right - bar.left, if near { 3.0 } else { 2.0 });
+        let come = wide * part.clamp(0.0, 1.0);
+        g.fill(rect(bar.left, y - half, wide, 2.0 * half), half, ink(0.16));
+        if come > 0.5 {
+            g.fill(rect(bar.left, y - half, come, 2.0 * half), half.min(come / 2.0), full);
+        }
+        if near {
+            let r = if held { 7.5 } else { 6.0 };
+            g.fill(rect(bar.left + come - r, y - r, 2.0 * r, 2.0 * r), r, ink(1.0));
+        }
     }
 
     fn music(&self, g: &Gfx) -> Hits {
@@ -4830,10 +4884,9 @@ impl App {
         g.text(&song.title, rect(r.left + 68.0, r.top + 8.0, r.right - r.left - 68.0, 22.0), 14.0, 600, Align::Left, white(1.0));
         g.text(&song.artist, rect(r.left + 68.0, r.top + 30.0, r.right - r.left - 68.0, 18.0), 12.0, 400, Align::Left, white(0.75));
         let mut hits = vec![(cover, Action::Player)];
-        if let Some((now, length)) = song.position().filter(|(_, length)| *length > 0.0) {
+        if let Some((now, length)) = self.place_in_song() {
             let bar = rect(r.left, r.top + 62.0, r.right - r.left, 18.0);
-            g.fill(rect(bar.left, bar.top + 7.0, r.right - r.left, 4.0), 2.0, white(0.16));
-            g.fill(rect(bar.left, bar.top + 7.0, (r.right - r.left) * (now / length).clamp(0.0, 1.0), 4.0), 2.0, tone(g.light, 1.0));
+            self.song_bar(g, Kind::Music, &bar, bar.top + 9.0, now / length, &white, tone(g.light, 1.0));
             hits.push((bar, Action::Seek));
         }
         let middle = (r.left + r.right) / 2.0;
@@ -4850,8 +4903,7 @@ impl App {
     /// The last minute, the processor as bars and the memory as a line above them.
     fn graph(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Graph);
-        self.heading(g, r, t("Belastning"));
-        let area = rect(r.left, r.top + 26.0, r.right - r.left, 56.0);
+        let area = rect(r.left, r.top + 2.0, r.right - r.left, 56.0);
         let step = (area.right - area.left) / LOADS as f32;
         for (i, (cpu, ram)) in self.loads.iter().rev().take(LOADS).enumerate() {
             let x = area.right - (i + 1) as f32 * step;
@@ -4883,18 +4935,16 @@ impl App {
 
     fn world(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::World);
-        self.heading(g, r, t("Världsklocka"));
         for (i, (place, time)) in sys::world(self.state.cities).into_iter().enumerate() {
-            let y = r.top + 24.0 + i as f32 * 33.0;
+            let y = r.top - 2.0 + i as f32 * 31.0;
+            // Only a day that is another than here is worth a word.
             let day = match (time.wDayOfWeek + 7 - self.now.wDayOfWeek) % 7 {
-                0 => t("Idag"),
+                0 => "",
                 1 => t("Imorgon"),
                 _ => t("Igår"),
             };
-            g.text(place, rect(r.left, y, 110.0, 18.0), 13.0, 600, Align::Left, white(0.97));
+            g.text(place, rect(r.left, y, 110.0, if day.is_empty() { 30.0 } else { 18.0 }), 13.0, 600, Align::Left, white(0.97));
             g.text(day, rect(r.left, y + 15.0, 110.0, 15.0), 10.5, 400, Align::Left, white(0.6));
-            // The sun or the moon there.
-            g.symbol(if (6..19).contains(&time.wHour) { "\u{E706}" } else { "\u{E708}" }, rect(r.right - 70.0, y + 2.0, 16.0, 26.0), 10.0, tone(g.light, 0.9));
             g.text(&format!("{:02}:{:02}", time.wHour, time.wMinute), rect(r.right - 60.0, y + 2.0, 60.0, 26.0), 16.0, 600, Align::Right, white(1.0));
         }
         vec![]
@@ -5072,7 +5122,7 @@ impl App {
                 if self.pointed(Kind::Hogs, &close) {
                     g.fill(close, 11.0, Color { r: 0.9, g: 0.3, b: 0.3, a: 0.8 });
                 }
-                g.symbol("\u{E711}", close, 10.0, white(0.85));
+                g.symbol("\u{E711}", close, 10.0, white(if self.pointed(Kind::Hogs, &close) { 1.0 } else { 0.4 }));
                 hits.push((close, Action::EndHog(i)));
             }
         }
@@ -5082,8 +5132,10 @@ impl App {
     /// Bars that dance to what the computer plays.
     fn wave(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Wave);
-        self.heading(g, r, &self.song.as_ref().map_or(t("Ljudvåg").to_string(), |s| s.title.clone()));
-        let area = rect(r.left, r.top + 24.0, r.right - r.left, r.bottom - r.top - 24.0);
+        let title = self.song.as_ref().map_or("", |s| &s.title);
+        self.heading(g, r, title);
+        let top = if title.is_empty() { r.top } else { r.top + 24.0 };
+        let area = rect(r.left, top, r.right - r.left, r.bottom - top);
         let (step, middle) = ((area.right - area.left) / WAVE as f32, (area.top + area.bottom) / 2.0);
         for i in 0..WAVE {
             // The newest in the middle, older outwards on both sides.
@@ -5105,10 +5157,6 @@ impl App {
         let wide = r.right - r.left;
         g.text(&left.to_string(), rect(r.left, r.top + 16.0, wide, 66.0), 56.0, 700, Align::Center, white(0.98));
         g.text(if left == 0 { t("Idag!") } else { t("dagar kvar") }, rect(r.left, r.top + 80.0, wide, 18.0), 12.5, 600, Align::Center, tone(g.light, 1.0));
-        // How much of the year before it has gone.
-        let gone = 1.0 - left as f32 / 365.0;
-        g.fill(rect(r.left, r.bottom - 6.0, wide, 6.0), 3.0, white(0.12));
-        g.fill(rect(r.left, r.bottom - 6.0, (wide * gone).max(6.0), 6.0), 3.0, tone(g.light, 1.0));
         vec![]
     }
 
@@ -5116,24 +5164,19 @@ impl App {
     fn moon(&self, g: &Gfx) -> Hits {
         const NAMES: [&str; 8] = ["Nymåne", "Tilltagande skära", "Första kvarteret", "Tilltagande måne", "Fullmåne", "Avtagande måne", "Sista kvarteret", "Avtagande skära"];
         let (r, n) = (self.card(g, Kind::Moon), &self.now);
-        self.heading(g, r, t("Månen"));
         let phase = moon_phase(n.wYear.max(2000), n.wMonth.clamp(1, 12), n.wDay.max(1), n.wHour as f32 + n.wMinute as f32 / 60.0);
-        let (x, y, radius) = ((r.left + r.right) / 2.0, r.top + 74.0, 48.0);
+        let (x, y, radius) = ((r.left + r.right) / 2.0, r.top + 50.0, 48.0);
         let light = Color { r: 0.96, g: 0.94, b: 0.86, a: 1.0 };
         g.fill(rect(x - radius - 6.0, y - radius - 6.0, 2.0 * radius + 12.0, 2.0 * radius + 12.0), radius + 6.0, Color { a: 0.10 * (1.0 - (phase * 2.0 - 1.0).abs()), ..light });
         let turn = (phase * std::f32::consts::TAU).cos();
         g.fill(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, white(0.09));
-        // Whole pixels that overlap, so that no seams show between the rows.
-        for row in (-radius as i32)..(radius as i32) {
-            let edge = (radius * radius - (row as f32 + 0.5).powi(2)).max(0.0).sqrt();
-            let (from, to) = if phase < 0.5 { (turn * edge, edge) } else { (-edge, -turn * edge) };
-            if to > from {
-                g.fill(rect((x + from).floor(), (y + row as f32).floor(), (to - from).ceil(), 2.0), 0.0, light);
-            }
-        }
-        let lit = ((1.0 - turn) / 2.0 * 100.0).round();
-        g.text(t(NAMES[(phase * 8.0 + 0.5) as usize % 8]), rect(r.left, r.bottom - 34.0, r.right - r.left, 18.0), 13.0, 600, Align::Center, white(0.95));
-        g.text(&fill("{} % upplyst", &lit.to_string()), rect(r.left, r.bottom - 16.0, r.right - r.left, 16.0), 11.0, 400, Align::Center, white(0.65));
+        // Down along the rim of the moon, and up along the edge of the shadow.
+        const STEPS: usize = 48;
+        let side = if phase < 0.5 { 1.0 } else { -1.0 };
+        let arc = |i: usize, wide: f32| { let (sin, cos) = (i as f32 * std::f32::consts::PI / STEPS as f32).sin_cos(); (x + side * wide * radius * sin, y - radius * cos) };
+        let lit: Vec<(f32, f32)> = (0..=STEPS).map(|i| arc(i, 1.0)).chain((1..STEPS).rev().map(|i| arc(i, turn))).collect();
+        g.shape(&lit, light, light, false);
+        g.text(t(NAMES[(phase * 8.0 + 0.5) as usize % 8]), rect(r.left, r.bottom - 18.0, r.right - r.left, 18.0), 13.0, 600, Align::Center, white(0.95));
         vec![]
     }
 
@@ -5156,13 +5199,12 @@ impl App {
 
     fn often(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Often);
-        self.heading(g, r, t("Mest använda"));
         if self.often.is_empty() {
-            g.text(t("Fylls på när du använder datorn"), rect(r.left, r.top + 34.0, r.right - r.left, 44.0), 12.5, 400, Align::Page, white(0.7));
+            g.text(t("Fylls på när du använder datorn"), rect(r.left, r.top + 20.0, r.right - r.left, 44.0), 12.5, 400, Align::Page, white(0.7));
         }
         let step = (r.right - r.left) / 4.0;
         self.often.iter().take(OFTEN).enumerate().map(|(i, program)| {
-            let place = rect(r.left + (i % 4) as f32 * step, r.top + 24.0 + (i / 4) as f32 * 45.0, step, 45.0);
+            let place = rect(r.left + (i % 4) as f32 * step, r.top + (i / 4) as f32 * 45.0, step, 45.0);
             let pointed = self.pointed(Kind::Often, &place);
             if pointed {
                 g.fill(place, 10.0, white(0.14));
@@ -5186,7 +5228,6 @@ impl App {
         let files = &self.boxes[b];
         let name = t(kind.name());
         self.heading(g, rect(r.left + 4.0, r.top, r.right - r.left - 40.0, 18.0), name.split_once(": ").map_or(name, |n| n.1));
-        g.text(&files.len().to_string(), rect(r.right - 40.0, r.top, 36.0, 18.0), 12.0, 500, Align::Right, white(0.5));
         if files.is_empty() {
             g.text(t("Inget här på skrivbordet"), rect(r.left, r.top + 34.0, r.right - r.left, BOX_ROW - 10.0), 12.5, 400, Align::Center, white(0.6));
             return vec![];
@@ -5249,7 +5290,8 @@ impl App {
                 format!("{}–{}   {}", clock(start(from)), clock((start(to) + BAR_MINUTES).min(minute)), self.looks.get(path).map_or(path.as_str(), |l| &l.0))
             }
             None if self.state.paused => t("Pausat").into(),
-            None => t("Klicka på ljuset för att hoppa tillbaka").into(),
+            None if self.pointer.is_some_and(|p| p.0 == Kind::Trail) => t("Klicka på ljuset för att hoppa tillbaka").into(),
+            None => String::new(),
         };
         g.text(&info, rect(r.left + 100.0, r.top, r.right - r.left - 100.0, 18.0), 12.0, 400, Align::Right, white(0.85));
 
@@ -5441,6 +5483,9 @@ mod tests {
         assert_eq!((first("bluetooth").1, first("display settings").1, first("wifi").1), ("ms-settings:bluetooth".into(), "ms-settings:display".into(), "ms-settings:network".into()));
         assert_eq!(first("12*8"), ("96 · Click to copy".into(), "copy:96".into()));
         assert!(!first("registered").1.starts_with(WINDOWS_SETTINGS));
+        // Misspelt: programs, the settings and the pages in them.
+        assert_eq!((first("piant").0, first("regsiter").0, first("kontrolpanel").0), ("Paint".into(), "Registereditorn".into(), "Kontrollpanelen".into()));
+        assert_eq!((first("setings").1, first("bluetoth").1), (WINDOWS_SETTINGS.into(), "ms-settings:bluetooth".into()));
 
         let path = sys::wallpaper_path();
         let wall = g.picture_from_file(&path, 1600, 900).and_then(|p| g.bitmap(&p)).ok();
