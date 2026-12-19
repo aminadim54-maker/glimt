@@ -703,6 +703,8 @@ pub struct App {
     pub windows: Vec<(HWND, String)>,
     /// It is open, so the dock does not write the name of the program in the same place.
     pub glancing: bool,
+    /// The panels that are open, measured like the dock. They lie above it.
+    pub over_dock: Vec<Rect>,
     pub tap: Option<Tap>,
     /// The programs in the dock as they were last, with their icons. None before the first time.
     stood: Option<Vec<(String, Option<ID2D1Bitmap>)>>,
@@ -1115,6 +1117,7 @@ impl App {
             splash: None,
             windows: vec![],
             glancing: false,
+            over_dock: vec![],
             tap: None,
             stood: None,
             rooms: vec![],
@@ -2224,6 +2227,9 @@ impl App {
                 let wide = wide.min(width - 2.0 * SIDE);
                 rect((middle - wide / 2.0).clamp(room(0), width - wide - room(2)), if edge == 1 { dock_top + depth + 8.0 } else { 4.0 }, wide, 26.0)
             };
+            if self.over_dock.iter().any(|p| p.left < r.right && r.left < p.right && p.top < r.bottom && r.top < p.bottom) {
+                return hits; // only its edge would stick out from behind the panel
+            }
             let (back, words) = if own { (Color { r: 0.075, g: 0.085, b: 0.11, a: 0.94 }, white(1.0)) } else { (Color { a: 0.97, ..look.card.back }, tone(look.card.ink, 1.0)) };
             let radius = 8.0 * if self.state.corners == 0 { 0.0 } else { (look.card.radius / 16.0).min(1.5) };
             g.floating.set(false);
@@ -5623,6 +5629,14 @@ mod tests {
         let (hover, _) = render(&app);
         let corner = |bytes: &[u8]| alpha(bytes, quick.left + 3.0, quick.top + 2.0);
         assert!(corner(&hover) > corner(&idle));
+        // Its name shows above it, unless a panel lies there.
+        let (name, side) = ((quick.left + quick.right) / 2.0, rect(0.0, -200.0, 40.0, 220.0));
+        assert!(alpha(&hover, name, 17.0) > 200);
+        app.over_dock = vec![side];
+        assert!(alpha(&render(&app).0, name, 17.0) > 200, "one further away hides nothing");
+        app.over_dock.push(rect(quick.left - 100.0, -200.0, 300.0, 220.0));
+        assert_eq!(alpha(&render(&app).0, name, 17.0), 0);
+        app.over_dock.clear();
         app.state.no_hover = true;
         assert_eq!(corner(&render(&app).0), corner(&idle));
     }

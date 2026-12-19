@@ -1211,6 +1211,13 @@ impl Glimt {
                 continue;
             }
             let (t, zoom, size) = (progress.at, self.zoom(kind), self.pixels(kind));
+            if kind == Kind::Dock && stale {
+                self.app.over_dock = self.surfaces.iter().filter(|s| s.kind.is_panel() && s.wanted).map(|s| {
+                    let ((w, h), size) = (self.app.size(s.kind), self.zoom(s.kind));
+                    let to = |from: i32, dock: i32, n: f32| ((from - dock) as f32 + n * size) / zoom;
+                    draw::Rect { left: to(s.at.0, at.0, view::SIDE), top: to(s.at.1, at.1, view::TOP), right: to(s.at.0, at.0, w - view::SIDE), bottom: to(s.at.1, at.1, h - view::SIDE) }
+                }).collect();
+            }
             let settled = wanted && t == 1.0;
             let opacity = if settled { 1.0 } else { (t * 1.7).clamp(0.0, 1.0) };
             // Slide Start as a single layer so reversing it never needs a scaled copy.
@@ -1311,7 +1318,7 @@ impl Glimt {
             self.app.searching = searching;
             self.stale(Kind::Dock);
         }
-        let mut gone = vec![];
+        let (mut gone, mut panels) = (vec![], false);
         let dock_was_up = self.surface(Kind::Dock).wanted;
         for surface in &mut self.surfaces {
             let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
@@ -1319,6 +1326,7 @@ impl Glimt {
                 surface.progress.speed = 0.0;
             }
             surface.stale |= show && !surface.wanted;
+            panels |= surface.kind.is_panel() && show != surface.wanted;
             surface.wanted = show;
             if show && !surface.shown {
                 (surface.shown, surface.stale, surface.progress) = (true, true, Spring::resting(if animated { 0.0 } else { 1.0 }));
@@ -1334,6 +1342,9 @@ impl Glimt {
             }
         }
         gone.into_iter().for_each(|kind| self.forget(kind));
+        if panels {
+            self.stale(Kind::Dock); // a name in it may be in their way
+        }
         if self.app.state.edge() == 1 && self.surface(Kind::Dock).wanted != dock_was_up {
             self.arrange(); // the island moves out of the way of the dock, or back
         }
@@ -5734,6 +5745,15 @@ mod tests {
         g.app.pointer = None;
         rest(g);
         assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // An open panel covers the place of a name in the dock, which then is not shown.
+        g.close(Kind::Settings);
+        g.draw();
+        assert!(g.app.over_dock.is_empty());
+        _ = g.act(Action::SettingsAt(None));
+        g.draw();
+        let (dock, panel) = (g.dock_area(), g.surface(Kind::Settings).at);
+        assert!(g.app.over_dock.len() == 1 && (g.app.over_dock[0].top < 0.0) == (panel.1 < dock.top));
+        g.close(Kind::Settings);
         // The dock hides in every way, also when it changes its mind halfway.
         let (edge, tuck) = (g.app.state.place, g.app.state.tuck);
         for (way, place) in (0..logic::TUCKS).flat_map(|way| [0, 3].map(|place| (way, place))) {
