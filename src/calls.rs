@@ -22,8 +22,8 @@ const BROWSERS: [&str; 8] = ["chrome", "msedge", "firefox", "brave", "opera", "v
 /// What the title of a browser says during a call.
 const PAGES: [(&str, &str); 8] = [("Meet", "Google Meet"), ("Microsoft Teams", "Microsoft Teams"), ("Discord", "Discord"), ("Zoom", "Zoom"), ("WhatsApp", "WhatsApp"), ("Messenger", "Messenger"), ("Slack", "Slack"), ("Webex", "Webex")];
 
-/// A browser also listens for a moment to a search that is spoken.
-const SURE: Duration = Duration::from_secs(4);
+/// Spoken messages and searches use the microphone too, but not for long.
+const SURE: Duration = Duration::from_secs(5);
 /// A program can let go of the microphone for a moment, for example when the user changes headset.
 const LOST: Duration = Duration::from_secs(4);
 
@@ -34,6 +34,8 @@ pub type Use = (String, String);
 pub struct Heard {
     pub listens: Vec<Use>,
     pub plays: Vec<Use>,
+    /// The microphones in use, and whether each is turned off in Windows.
+    pub muted: Vec<(String, bool)>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -106,7 +108,7 @@ impl Calls {
             _ => now,
         };
         self.maybe = Some((program.clone(), since));
-        if !is_browser(program) || now - since >= SURE {
+        if now - since >= SURE {
             self.now = Some(Call { program: program.clone(), name, since, device: device.clone() });
         }
     }
@@ -165,7 +167,9 @@ fn in_use(flow: EDataFlow) -> Result<Vec<Use>> {
 pub static CALLING: AtomicBool = AtomicBool::new(false);
 
 fn look(calling: bool) -> Heard {
-    Heard { listens: in_use(eCapture).unwrap_or_default(), plays: if calling { in_use(eRender).unwrap_or_default() } else { vec![] } }
+    let listens = in_use(eCapture).unwrap_or_default();
+    let muted = listens.iter().filter_map(|u| Some((u.1.clone(), is_muted(&u.1)?))).collect();
+    Heard { listens, plays: if calling { in_use(eRender).unwrap_or_default() } else { vec![] }, muted }
 }
 
 /// What was heard last, None until it has looked once.
@@ -187,7 +191,7 @@ pub fn meter(id: &str) -> Option<IAudioMeterInformation> {
     unsafe { device(id).ok()?.Activate(CLSCTX_ALL, None).ok() }
 }
 
-pub fn is_muted(id: &str) -> Option<bool> {
+fn is_muted(id: &str) -> Option<bool> {
     unsafe { device(id).ok()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?.GetMute().ok().map(|m| m.as_bool()) }
 }
 
@@ -212,6 +216,12 @@ mod tests {
             let at = Instant::now();
             let heard = look(true);
             let short = |all: &[Use]| all.iter().map(|u| stem(&u.0)).collect::<Vec<_>>();
+            // The same questions about a microphone as in a call. Told to be as it already is, nothing changes.
+            let first = unsafe { || -> Result<String> { Ok(devices()?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?.Item(0)?.GetId()?.to_string().unwrap_or_default()) }() }.unwrap();
+            let muted = is_muted(&first).unwrap();
+            mute(&first, muted).unwrap();
+            assert_eq!(is_muted(&first), Some(muted));
+            println!("microphone: muted {muted}, level {:?}", unsafe { meter(&first).unwrap().GetPeakValue() }.unwrap());
             println!("{:?}: listens {:?} plays {:?}", at.elapsed(), short(&heard.listens), short(&heard.plays));
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -222,16 +232,18 @@ mod tests {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let uses = |names: &[&str]| names.iter().map(|n| (format!(r"C:\x\{n}.exe"), "mic".to_string())).collect::<Vec<_>>();
-        let heard = |listens: &[&str], plays: &[&str]| Heard { listens: uses(listens), plays: uses(plays) };
+        let heard = |listens: &[&str], plays: &[&str]| Heard { listens: uses(listens), plays: uses(plays), muted: vec![] };
         let none = |_: &str| vec![];
         let mut calls = Calls::default();
         // Games and recorders are no calls, and neither is a program that only plays.
         calls.step(&heard(&["cs2", "MedalEncoder"], &["Discord"]), at(0), &none);
         assert!(calls.now.is_none());
         calls.step(&heard(&["cs2", "Discord"], &["Discord"]), at(1), &none);
+        assert!(calls.now.is_none(), "it can be a spoken message");
+        calls.step(&heard(&["cs2", "Discord"], &["Discord"]), at(6), &none);
         assert_eq!(calls.now.as_ref().map(|c| (c.name.as_str(), c.since)), Some(("Discord", at(1))));
         // With the microphone off in Discord the others are still heard.
-        for second in 2..60 {
+        for second in 7..60 {
             calls.step(&heard(&[], &["Discord"]), at(second), &none);
         }
         assert!(calls.now.is_some());
@@ -250,10 +262,10 @@ mod tests {
         calls.step(&heard(&["chrome"], &[]), at(73), &meet);
         calls.step(&heard(&["chrome"], &[]), at(76), &meet);
         assert!(calls.now.is_none(), "a spoken search");
-        calls.step(&heard(&["chrome"], &[]), at(77), &meet);
+        calls.step(&heard(&["chrome"], &[]), at(78), &meet);
         assert_eq!(calls.now.as_ref().map(|c| (c.name.as_str(), c.since)), Some(("Google Meet", at(73))));
-        calls.step(&heard(&[], &["chrome"]), at(78), &meet);
-        calls.step(&heard(&[], &["chrome"]), at(82), &meet);
+        calls.step(&heard(&[], &["chrome"]), at(79), &meet);
+        calls.step(&heard(&[], &["chrome"]), at(83), &meet);
         assert!(calls.now.is_none());
         assert!(rings("Sara", "Inkommande samtal") && rings("Anna is calling", "") && !rings("Sara", "Missat samtal") && !rings("Sara", "Ska vi ringas?"));
         assert_eq!((length(Instant::now() - Duration::from_secs(247)), length(Instant::now() - Duration::from_secs(3847))), ("4:07".into(), "1:04:07".into()));

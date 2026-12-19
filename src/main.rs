@@ -2994,7 +2994,10 @@ impl Glimt {
         if self.app.outside.as_ref() != Some(&report) {
             let news = self.app.outside.as_ref().and_then(|before| report.news(before)).cloned();
             // Someone who called has given up, or been answered.
-            self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| !n.target.is_empty() && calls::rings(&n.title, &n.text) && !report.notices.iter().any(|r| (&r.title, &r.text) == (&n.title, &n.text))));
+            if self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| !n.target.is_empty() && calls::rings(&n.title, &n.text) && !report.notices.iter().any(|r| (&r.title, &r.text) == (&n.title, &n.text)))).is_some() {
+                self.stale(Kind::Island);
+                self.start_moving();
+            }
             self.app.outside = Some(report);
             if let Some(notice) = news.filter(|_| !self.app.state.no_news && !self.quiet() && self.before_game.is_none()) {
                 self.peek(Some(notice));
@@ -3284,7 +3287,8 @@ impl Glimt {
             }
             return;
         };
-        let muted = if cfg!(test) { self.app.talk.as_ref().is_some_and(|t| t.muted) } else { calls::is_muted(&call.device).unwrap_or(false) };
+        // While the program itself has let go of the microphone it is as it was.
+        let muted = heard.muted.iter().find(|m| m.0 == call.device).map_or_else(|| self.app.talk.as_ref().is_some_and(|t| t.muted), |m| m.1);
         if self.app.talk.as_ref().is_none_or(|t| t.call.device != call.device) {
             self.ears = calls::meter(&call.device).into_iter().chain(shell::meter()).collect();
         }
@@ -3321,6 +3325,9 @@ impl Glimt {
             }
         }
         talk.muted = muted;
+        if let Some(heard) = self.heard.lock().unwrap().as_mut() {
+            heard.muted.iter_mut().filter(|m| m.0 == device).for_each(|m| m.1 = muted);
+        }
         if muted { self.hushed = Some(device) } else { self.hear_again() }
         self.stale(Kind::Island);
         self.draw();
@@ -5970,7 +5977,8 @@ mod tests {
         let was = (std::mem::replace(&mut g.full_screen, false), g.app.peek.take(), std::mem::take(&mut g.app.state.no_news), g.app.pointer.take(), g.app.player, g.days_wanted, g.shelf_wanted);
         (g.app.player, g.days_wanted, g.shelf_wanted) = (false, false, false);
         let discord = (r"C:\nowhere\Discord.exe".to_string(), "mic".to_string());
-        *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![discord], plays: vec![] });
+        g.calls.now = Some(calls::Call { program: discord.0.clone(), name: "Discord".into(), since: Instant::now(), device: "mic".into() });
+        *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![discord], plays: vec![], muted: vec![("mic".into(), false)] });
         g.look_for_calls();
         assert!(g.app.talk.as_ref().is_some_and(|t| t.call.name == "Discord" && !t.muted) && g.app.talks());
         _ = g.act(Action::CallMic);
