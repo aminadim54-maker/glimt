@@ -219,6 +219,7 @@ struct Glimt {
     previewed: Option<usize>,
     /// The brightness that the screen has not been given yet, and whether a thread is busy with it.
     brightness: Arc<Mutex<(Option<f32>, bool)>>,
+    bright_request: isize,
     /// How high the sound panel was when it got its place. What is in it comes and goes.
     mixer_high: i32,
     /// Reads the graphics card while that is shown.
@@ -769,6 +770,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             days_wanted: false,
             previewed: None,
             brightness: Default::default(),
+            bright_request: 0,
             mixer_high: 0,
             graphics: None,
             opening_graphics: None,
@@ -959,8 +961,8 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         BRIGHT_DONE => with(|g| {
             // What is being chosen right now is newer than the answer.
-            if g.sliding.is_none() && !g.brightness.lock().unwrap().1 {
-                g.app.bright = (lparam.0 == 1).then(|| f32::from_bits(wparam.0 as u32));
+            if lparam.0 >> 1 == g.bright_request && g.sliding.is_none() && !g.brightness.lock().unwrap().1 {
+                g.app.bright = (lparam.0 & 1 != 0).then(|| f32::from_bits(wparam.0 as u32));
                 g.stale(Kind::Mixer);
                 g.draw();
             }
@@ -3239,19 +3241,22 @@ impl Glimt {
     }
 
     /// Asks in a thread of its own, because a screen takes its time.
-    fn read_brightness(&self) {
+    fn read_brightness(&mut self) {
+        self.bright_request += 1;
+        let request = self.bright_request;
         if cfg!(test) {
             return;
         }
         let window = self.surfaces[0].window.0 as isize;
         std::thread::spawn(move || {
             let level = bright::read();
-            _ = unsafe { PostMessageW(Some(HWND(window as _)), BRIGHT_DONE, WPARAM(level.unwrap_or(0.0).to_bits() as usize), LPARAM(level.is_some() as isize)) };
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), BRIGHT_DONE, WPARAM(level.unwrap_or(0.0).to_bits() as usize), LPARAM((request << 1) | level.is_some() as isize)) };
         });
     }
 
     /// Shown at once. The screen gets the latest one as soon as it has taken the one before.
     fn set_brightness(&mut self, level: f32) {
+        self.bright_request += 1;
         self.app.bright = Some(level);
         self.stale(Kind::Mixer);
         self.draw();
@@ -6652,6 +6657,17 @@ mod tests {
         // Glimt takes the place of the taskbar as for a user, which tests may: they never touch the real one, see `shell::fill_screen`.
         let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
         g.guarded = true;
+        // A read begun before the slider moved can arrive after the write has finished.
+        let old = g.app.bright;
+        g.read_brightness();
+        let reply = LPARAM((g.bright_request << 1) | 1);
+        g.set_brightness(0.75);
+        let window = g.surfaces[0].window;
+        GLIMT.set(Some(g));
+        on_message(window, BRIGHT_DONE, WPARAM(0.25f32.to_bits() as usize), reply);
+        g = GLIMT.take().unwrap();
+        assert_eq!(g.app.bright, Some(0.75));
+        g.app.bright = old;
         // Stand-ins for a game over the whole screen and an ordinary window, for what has the keyboard.
         let (game, small) = unsafe {
             let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
