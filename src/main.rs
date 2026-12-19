@@ -75,6 +75,7 @@ const BIN_DONE: u32 = WM_APP + 17;
 const WATCH_DONE: u32 = WM_APP + 19;
 /// The screen has told its brightness, as the bits of a number.
 const BRIGHT_DONE: u32 = WM_APP + 20;
+const ICON_DONE: u32 = WM_APP + 21;
 /// The time of the latest read of Discord's login that Glimt has told about.
 const WATCH_SEEN: &str = "discord-seen.txt";
 const KEYBOARD: i32 = 1;
@@ -716,9 +717,22 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                 }
             }
         });
+        let mut app = App::new(state, sys::now());
+        let (send, jobs) = std::sync::mpsc::channel::<view::LoadIcon>();
+        app.icon_loader = Some(send);
+        let window = main_window.0 as isize;
+        std::thread::spawn(move || {
+            _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if let Ok(g) = Gfx::new() {
+                for job in jobs {
+                    job(&g);
+                    _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
         Ok(Glimt {
             g: Gfx::new()?,
-            app: App::new(state, sys::now()),
+            app,
             watch_seen: None,
             watch_since: None,
             ads: ads::Skipper::default(),
@@ -934,6 +948,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == GLIDE => with(|g| g.glide()),
         WM_TIMER if wparam.0 == GLANCE => with(|g| g.glance_step()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
+        ICON_DONE => with(|g| {
+            if g.app.finish_icons(&g.g) {
+                g.stale(Kind::Dock);
+                g.stale(Kind::Settings);
+                g.stale(Kind::Island);
+                g.draw();
+            }
+            After::Nothing
+        }),
         BRIGHT_DONE => with(|g| {
             // What is being chosen right now is newer than the answer.
             if g.sliding.is_none() && !g.brightness.lock().unwrap().1 {
@@ -1064,7 +1087,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
+    let busy = after.is_none() && matches!(message, ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
