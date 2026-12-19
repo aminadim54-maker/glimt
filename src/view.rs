@@ -5748,7 +5748,7 @@ mod tests {
         app.state.look = 0;
         for (language, name) in [(2, "de"), (3, "es")] {
             lang::choose(language);
-            for tab in [page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL] {
+            for tab in [page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP] {
                 app.tab = tab;
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }

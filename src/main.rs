@@ -1896,6 +1896,9 @@ impl Glimt {
         if self.app.ring.is_none() {
             return After::Nothing;
         }
+        if !cfg!(test) {
+            self.aim_ring(pointer_now()); // may have moved since the last frame
+        }
         let scene = self.app.ring_pointed().and_then(|slice| self.app.ring_scene(slice));
         self.close(Kind::Menu);
         match scene {
@@ -1968,6 +1971,9 @@ impl Glimt {
 
     fn second(&mut self) -> After {
         self.skip_ads();
+        if !self.surface(Kind::Menu).visible {
+            desktop::TURNS.store(false, Ordering::Relaxed); // or no program could be scrolled
+        }
         if self.app.now.wSecond.is_multiple_of(3) {
             self.fill_boxes(); // files come and go on the desktop all the time
         }
@@ -4313,6 +4319,12 @@ impl Glimt {
             return self.reach();
         }
         let Some(kind) = self.kind_of(window) else { return After::Nothing };
+        if self.app.ring.is_some() {
+            // Whatever part of Glimt lies under the pointer, it still belongs to the ring.
+            let place = self.surface(kind).at;
+            self.aim_ring(POINT { x: place.0 + x, y: place.1 + y });
+            return After::Nothing;
+        }
         if let Some((launch, from, pulled)) = self.holding.clone() {
             let Some(mut item) = self.app.items.iter().position(|i| i.launch == launch) else { return After::Nothing };
             if !pulled && (x - from.0).abs().max((y - from.1).abs()) < (8.0 * self.scale) as i32 {
@@ -5857,11 +5869,17 @@ mod tests {
         _ = g.open_ring(POINT { x: g.screen.0 / 2, y: g.screen.1 / 2 });
         let (at, (w, h)) = (g.surface(Kind::Menu).at, g.pixels(Kind::Menu));
         let (x, y) = (at.0 + w / 2, at.1 + h / 2);
+        g.surface(Kind::Menu).progress = Spring::resting(1.0);
+        g.draw();
         for (place, slice) in [(POINT { x, y: y - h / 3 }, 0), (POINT { x, y: y + h / 3 }, 3), (POINT { x, y: y - 3 * h }, 0)] {
-            g.surface(Kind::Menu).stale = false;
+            g.surface(Kind::Menu).hits.clear(); // only painting it again fills them
             g.aim_ring(place);
-            assert_eq!(g.app.ring_pointed(), Some(slice));
+            assert!(g.app.ring_pointed() == Some(slice) && !g.surface(Kind::Menu).hits.is_empty());
         }
+        // Also when the pointer is over another part of Glimt.
+        let dock = g.surface(Kind::Dock).window;
+        _ = g.pointer_moved(dock, (5, 5));
+        assert!(g.app.pointer.is_some_and(|p| p.0 == Kind::Menu) && g.app.ring_pointed().is_some());
         g.close(Kind::Menu);
         assert!(g.app.ring.is_none() && g.app.pointer.is_none());
         // The row of wallpapers shows them without choosing, and goes back.
