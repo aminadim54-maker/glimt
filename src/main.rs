@@ -1347,7 +1347,9 @@ impl Glimt {
                 if tucks && let Ok(picture) = &picture {
                     surface.ends = ends(picture, edge >= 2, zoom);
                 }
+                mark();
                 surface.snapshot = picture.and_then(|picture| self.g.bitmap(&picture)).ok();
+                mark();
                 surface.stale = false;
                 if wanted {
                     surface.hits = hits;
@@ -1360,6 +1362,7 @@ impl Glimt {
                 let pieces = logic::tuck_pieces(self.app.state.tuck, self.app.state.edge(), (size.0 as f32 / zoom, size.1 as f32 / zoom), self.surfaces[i].ends, deep, t);
                 if let Some(snapshot) = &self.surfaces[i].snapshot {
                     _ = self.g.show(window, at, size, zoom, 1.0, |g| g.pieces(snapshot, zoom, pieces));
+                    mark();
                 }
                 continue;
             }
@@ -1372,6 +1375,7 @@ impl Glimt {
             let (w, h) = (size.0 as f32 / zoom, size.1 as f32 / zoom);
             if let Some(snapshot) = &self.surfaces[i].snapshot {
                 _ = self.g.show(window, place, size, zoom, opacity, |g| g.picture(snapshot, rect(x.fract().abs() / zoom, y.fract().abs() / zoom, w * factor, h * factor), 0.0, 1.0));
+                mark();
             }
         }
     }
