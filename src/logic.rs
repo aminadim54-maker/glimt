@@ -750,7 +750,7 @@ impl State {
                 "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "opening" => state.opening = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "unfold" => state.unfold = rest.parse().ok().filter(|n| *n < crate::shell::UNFOLDS.len()).unwrap_or(0),
-                "picker" => state.picker = rest.parse().ok().filter(|n| *n < 2).unwrap_or(0),
+                "picker" => state.picker = rest.parse().ok().filter(|n| *n < crate::view::PICKERS.len()).unwrap_or(0),
                 "tuck" => state.tuck = rest.parse().ok().filter(|n| *n < TUCKS).unwrap_or(0),
                 "flight" => state.flight = rest.parse().ok().filter(|n| *n < crate::shell::FLIGHTS).unwrap_or(0),
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
@@ -1212,9 +1212,9 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, unfold: 5, tuck: 6, picker: 1, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, unfold: 5, tuck: 6, picker: 4, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
-        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.flight, changed.unfold, changed.tuck, changed.picker, changed.tap, changed.wide), (1, 2, 2, 3, 5, 6, 1, 4, 2));
+        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.flight, changed.unfold, changed.tuck, changed.picker, changed.tap, changed.wide), (1, 2, 2, 3, 5, 6, 4, 4, 2));
         assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
         // A pink picture with a little grey gets a pink colour, a blue one a blue colour.
         for (bgra, wanted) in [([180u8, 90, 235, 255], 0), ([235, 120, 40, 255], 2)] {

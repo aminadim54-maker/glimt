@@ -794,6 +794,8 @@ pub struct App {
     /// How loud it has played lately, the newest last.
     pub wave: VecDeque<f32>,
     pub bin_full: bool,
+    /// A window reaches in under the dock.
+    pub covered: bool,
     /// Small icons of the programs in the screen time and the top apps, by file.
     pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
     /// The Discord watch is on, and is being turned on or off while Windows asks.
@@ -930,6 +932,19 @@ pub struct Ring {
 }
 
 const STRIP: (f32, f32) = (920.0, 190.0);
+/// The ways to change the wallpaper on the desktop. All but the first are a `Strip`.
+pub const PICKERS: [&str; 5] = ["Hjul", "Bildrad", "Kortlek", "Glaskulor", "Tunnel"];
+pub const DEPTH: usize = 4;
+
+/// How much room a `Strip` needs when it is shown in this way.
+fn stage(picker: usize) -> (f32, f32) {
+    match picker {
+        2 => (1060.0, 372.0),
+        3 => (1060.0, 300.0),
+        DEPTH => (720.0, 510.0),
+        _ => STRIP,
+    }
+}
 
 /// All the live wallpapers in a row that begins again when it ends. The desktop shows the one in the middle at once.
 pub struct Strip {
@@ -940,13 +955,15 @@ pub struct Strip {
     pub at: Spring,
     /// When it was last turned.
     pub since: Instant,
+    /// The wallpapers in balls of glass that have been seen.
+    orbs: std::cell::RefCell<HashMap<usize, Option<ID2D1Bitmap>>>,
 }
 
 impl Strip {
     pub fn new(now: Option<usize>) -> Strip {
         let order = ring_order();
         let began = now.and_then(|scene| order.iter().position(|s| *s == scene)).unwrap_or(0) as i32;
-        Strip { order, began, chosen: began, at: Spring::resting(began as f32), since: Instant::now() }
+        Strip { order, began, chosen: began, at: Spring::resting(began as f32), since: Instant::now(), orbs: Default::default() }
     }
 
     pub fn scene(&self, place: i32) -> usize {
@@ -1231,6 +1248,7 @@ impl App {
             hogs: vec![],
             wave: VecDeque::new(),
             bin_full: false,
+            covered: false,
             small_icons: HashMap::new(),
             watch_on: false,
             watch_busy: false,
@@ -1672,7 +1690,10 @@ impl App {
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
-            Kind::Menu if self.strip.is_some() => (STRIP.0 + 2.0 * SIDE, TOP + STRIP.1 + SIDE),
+            Kind::Menu if self.strip.is_some() => {
+                let (wide, high) = stage(self.state.picker);
+                (wide + 2.0 * SIDE, TOP + high + SIDE)
+            }
             Kind::Menu if self.ring.is_some() => (RING_SIZE + 2.0 * SIDE, TOP + RING_SIZE + SIDE),
             Kind::Menu => (MENU + 2.0 * SIDE, TOP + 12.0 + self.menu.len() as f32 * LINE + SIDE),
             Kind::Ask => {
@@ -1739,7 +1760,9 @@ impl App {
         // What stands by itself on the wallpaper has no panel behind its words.
         let loose = matches!(kind, Kind::Clock | Kind::Buddy) || kind == Kind::Splash && self.state.opening != 2;
         let card = if self.state.style_all { look.card.ink } else { [1.0; 3] };
-        g.floating.set(on_dock && look.is_airy());
+        // Windows can lie behind the dock and the panels, and then words would be lost in clear glass.
+        g.clear.set(look.bends() && (kind == Kind::Dock && !self.covered || Kind::WIDGETS.contains(&kind) && self.state.style_all));
+        g.floating.set(on_dock && look.is_airy() || g.clear.get());
         g.typed.set(on_dock && look.typed);
         // The dock and the island write in the ink of their style themselves.
         let chosen = (self.state.colour > 0).then_some(g.light);
@@ -1776,7 +1799,12 @@ impl App {
             Kind::Notices => self.notices_panel(g),
             Kind::Tray => self.tray_panel(g),
             Kind::Settings => self.settings_panel(g),
-            Kind::Menu if let Some(strip) = &self.strip => self.strip_panel(g, strip),
+            Kind::Menu if let Some(strip) = &self.strip => match self.state.picker {
+                2 => self.cards(g, strip),
+                3 => self.orbs(g, strip),
+                DEPTH => self.depth(g, strip),
+                _ => self.strip_panel(g, strip),
+            },
             Kind::Menu if self.ring.is_some() => self.ring_panel(g),
             Kind::Menu => self.menu_panel(g),
             Kind::Ask => self.ask_panel(g),
@@ -2622,6 +2650,173 @@ impl App {
         hits
     }
 
+    /// Those that can be seen around the chosen one, with how far from the middle they are. What comes last lies on top.
+    fn around(strip: &Strip, before: i32, after: i32) -> Vec<(i32, f32)> {
+        let middle = strip.at.at.round() as i32;
+        let mut all: Vec<_> = (middle - before..=middle + after).map(|i| (i, i as f32 - strip.at.at)).collect();
+        all.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+        all
+    }
+
+    /// The part of a place in the row that the window has room for.
+    fn within(&self, r: &Rect) -> Rect {
+        let (wide, high) = self.size(Kind::Menu);
+        Rect { left: r.left.clamp(0.0, wide), top: r.top.clamp(0.0, high), right: r.right.clamp(0.0, wide), bottom: r.bottom.clamp(0.0, high) }
+    }
+
+    fn strip_action(strip: &Strip, i: i32) -> Action {
+        if i == strip.chosen { Action::StripKeep } else { Action::StripTo(i) }
+    }
+
+    /// What the chosen one is called and how to go on, on a plate of their own because only the desktop lies behind.
+    fn strip_foot(&self, g: &Gfx, strip: &Strip, y: f32) {
+        let x = self.size(Kind::Menu).0 / 2.0;
+        let plate = rect(x - 190.0, y, 380.0, 46.0);
+        g.fill(plate, 23.0, Color { r: 0.03, g: 0.035, b: 0.05, a: 0.74 });
+        g.outline(plate, 23.0, white(0.16), 1.0);
+        let count = format!("{}  ·  {} / {}", t(SCENES[strip.scene(strip.chosen)]), strip.chosen.rem_euclid(strip.order.len() as i32) + 1, strip.order.len());
+        g.text(&count, rect(plate.left + 12.0, y + 5.0, 356.0, 20.0), 14.0, 600, Align::Center, white(1.0));
+        g.text(t("Rulla eller piltangenter · Enter behåller · Esc ångrar"), rect(plate.left + 12.0, y + 24.0, 356.0, 17.0), 11.0, 400, Align::Center, white(0.62));
+    }
+
+    /// The wallpapers as a hand of cards. The chosen one is pulled up out of it.
+    fn cards(&self, g: &Gfx, strip: &Strip) -> Hits {
+        const FAR: f32 = 780.0; // to where the hand holds them
+        let (x, mut hits) = (self.size(Kind::Menu).0 / 2.0, vec![]);
+        for (i, away) in Self::around(strip, 5, 5) {
+            let near = (1.0 - away.abs()).clamp(0.0, 1.0);
+            let alpha = (4.5 - away.abs()).clamp(0.0, 1.0);
+            let degrees = away * 6.6 + away.clamp(-1.0, 1.0) * 2.4;
+            let turn = degrees.to_radians();
+            let (wide, high) = (138.0 + 26.0 * near, 196.0 + 37.0 * near);
+            let (cx, cy) = (x + turn.sin() * FAR, TOP + 168.0 + (1.0 - turn.cos()) * FAR - 36.0 * near);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let place = rect(cx - wide / 2.0, cy - high / 2.0, wide, high);
+            let pointed = self.pointed(Kind::Menu, &place);
+            g.tilted(degrees, cx, cy, || {
+                for s in 1..=6 {
+                    let s = s as f32 * 1.6;
+                    g.fill(rect(place.left - s, place.top + 3.0 - s, wide + 2.0 * s, high + 2.0 * s), 14.0 + s, Color { a: 0.055 * alpha, ..Default::default() });
+                }
+                g.fill(place, 14.0, Color { r: 0.96, g: 0.96, b: 0.97, a: alpha });
+                let inner = rect(place.left + 5.0, place.top + 5.0, wide - 10.0, high - 10.0);
+                if let Some(bitmap) = self.scenes.get(strip.scene(i)) {
+                    g.cut_out(bitmap, inner, 10.0, alpha);
+                }
+                if near < 1.0 && !pointed {
+                    g.fill(place, 14.0, Color { a: 0.30 * (1.0 - near) * alpha, ..Default::default() });
+                }
+                if near > 0.0 {
+                    g.outline(rect(place.left - 2.0, place.top - 2.0, wide + 4.0, high + 4.0), 16.0, tone(g.light, near), 2.5);
+                }
+            });
+            hits.insert(0, (self.within(&place), Self::strip_action(strip, i)));
+        }
+        self.strip_foot(g, strip, TOP + stage(2).1 - 48.0);
+        hits
+    }
+
+    /// The wallpapers in balls of glass that bob beside each other.
+    fn orbs(&self, g: &Gfx, strip: &Strip) -> Hits {
+        let (x, mut hits) = (self.size(Kind::Menu).0 / 2.0, vec![]);
+        for (i, away) in Self::around(strip, 5, 5) {
+            let near = (1.0 - away.abs()).clamp(0.0, 1.0);
+            let alpha = (4.5 - away.abs()).clamp(0.0, 1.0);
+            let radius = 62.0 - 4.5 * away.abs() + 46.0 * near;
+            let (cx, cy) = (x + away * 103.0 + away.clamp(-1.0, 1.0) * 62.0, TOP + 118.0 + (away * 1.5).sin() * 15.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            if near > 0.0 {
+                g.glow(cx, cy, radius * 1.3, tone(g.light, 0.45 * near));
+            }
+            let place = rect(cx - radius, cy - radius, 2.0 * radius, 2.0 * radius);
+            g.glow(cx, cy + radius * 0.92, radius * 0.95, Color { a: 0.5 * alpha, ..Default::default() });
+            let scene = strip.scene(i);
+            // Made when it is first seen. All of them at once would take too long.
+            let mut orbs = strip.orbs.borrow_mut();
+            let ball = orbs.entry(scene).or_insert_with(|| g.bitmap(&crate::draw::orb(&g.picture_from_bytes(wallpaper::PICTURES[scene], 376, 212).ok()?, 216)).ok());
+            if let Some(ball) = ball {
+                g.picture(ball, place, 0.0, alpha);
+            }
+            if self.pointed(Kind::Menu, &place) {
+                g.outline(place, radius, tone(g.light, 0.9 * alpha), 2.0);
+            }
+            hits.insert(0, (self.within(&place), Self::strip_action(strip, i)));
+        }
+        self.strip_foot(g, strip, TOP + stage(3).1 - 48.0);
+        hits
+    }
+
+    /// The wallpapers behind each other. Those that are passed fly by, past the one who looks.
+    fn depth(&self, g: &Gfx, strip: &Strip) -> Hits {
+        let (x, mut hits) = (self.size(Kind::Menu).0 / 2.0, vec![]);
+        let mut all = Self::around(strip, 1, 6);
+        all.sort_by(|a, b| b.1.total_cmp(&a.1)); // the furthest away first
+        for (i, away) in all {
+            let (size, alpha) = if away >= 0.0 { (1.0 / (1.0 + 0.20 * away), (6.0 - away).clamp(0.0, 1.0)) } else { (1.0 - 0.45 * away, 1.0 + 1.25 * away) };
+            if alpha <= 0.0 {
+                continue;
+            }
+            let (wide, high) = (480.0 * size, 270.0 * size);
+            let cy = TOP + 292.0 - if away >= 0.0 { 330.0 * (1.0 - size) } else { 70.0 * away };
+            let place = rect(x - wide / 2.0, cy - high / 2.0, wide, high);
+            let radius = 16.0 * size;
+            for s in 1..=7 {
+                let s = s as f32 * 1.8 * size;
+                g.fill(rect(place.left - s, place.top - s, wide + 2.0 * s, high + 2.0 * s), radius + s, Color { a: 0.05 * alpha, ..Default::default() });
+            }
+            if let Some(bitmap) = self.scenes.get(strip.scene(i)) {
+                g.picture(bitmap, place, radius, alpha);
+            }
+            let front = 1.0 - away.abs().min(1.0);
+            let pointed = i != strip.chosen && self.pointed(Kind::Menu, &place);
+            g.fill(place, radius, Color { a: if pointed { 0.0 } else { (0.13 * away.max(0.0)).min(0.6) * alpha }, ..Default::default() });
+            g.outline(place, radius, if front > 0.5 { tone(g.light, alpha) } else { white(if pointed { 0.9 } else { 0.30 } * alpha) }, 1.0 + 1.5 * front);
+            // One that has flown by cannot be clicked.
+            if away > -0.5 {
+                hits.insert(0, (self.within(&place), Self::strip_action(strip, i)));
+            }
+        }
+        self.strip_foot(g, strip, TOP + stage(DEPTH).1 - 48.0);
+        hits
+    }
+
+    /// A small drawing of one of the `PICKERS`.
+    fn picker_sketch(g: &Gfx, picker: usize, x: f32, y: f32, ink: impl Fn(f32) -> Color) {
+        let card = |x: f32, y: f32, wide: f32, high: f32, alpha: f32| g.fill(rect(x - wide / 2.0, y - high / 2.0, wide, high), 2.5, ink(alpha));
+        match picker {
+            0 => {
+                g.outline(rect(x - 17.0, y - 17.0, 34.0, 34.0), 17.0, ink(0.6), 1.5);
+                for i in 0..RING {
+                    let turn = (i as f32 * 360.0 / RING as f32).to_radians();
+                    g.fill(rect(x + turn.sin() * 11.0 - 2.5, y - turn.cos() * 11.0 - 2.5, 5.0, 5.0), 2.5, ink(if i == 1 { 1.0 } else { 0.5 }));
+                }
+            }
+            1 => for (by, wide, high, alpha) in [(-27.0, 16.0, 10.0, 0.45), (27.0, 16.0, 10.0, 0.45), (0.0, 30.0, 19.0, 1.0)] {
+                card(x + by, y, wide, high, alpha);
+            },
+            2 => for i in [-2.0, 2.0, -1.0, 1.0, 0.0f32] {
+                let turn = (i * 14.0).to_radians();
+                let (cx, cy) = (x + turn.sin() * 46.0, y + 4.0 + (1.0 - turn.cos()) * 46.0 - if i == 0.0 { 5.0 } else { 0.0 });
+                g.tilted(i * 14.0, cx, cy, || {
+                    g.fill(rect(cx - 8.0, cy - 12.0, 16.0, 24.0), 3.0, Color { r: 0.1, g: 0.1, b: 0.13, a: 1.0 });
+                    g.fill(rect(cx - 7.0, cy - 11.0, 14.0, 22.0), 2.5, ink(if i == 0.0 { 1.0 } else { 0.5 }));
+                });
+            },
+            3 => for (by, radius, alpha) in [(-26.0, 8.0, 0.45), (26.0, 8.0, 0.45), (0.0, 15.0, 0.9)] {
+                g.fill(rect(x + by - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, ink(alpha * 0.5));
+                g.outline(rect(x + by - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, ink(alpha), 1.3);
+                g.glow(x + by - radius * 0.35, y - radius * 0.4, radius * 0.5, ink(alpha));
+            },
+            _ => for (up, size, alpha) in [(-14.0, 0.55, 0.3), (-7.0, 0.76, 0.55), (3.0, 1.0, 1.0)] {
+                card(x, y + up, 42.0 * size, 24.0 * size, alpha);
+            },
+        }
+    }
+
     fn ask_panel(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Ask);
         let mut hits = vec![];
@@ -3125,8 +3320,25 @@ impl App {
             page::DESKTOP => {
                 let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
-                let area = row(t("Byta bakgrund på skrivbordet"), t("Mittenklicka på skrivbordet, eller Byt bakgrund i högerklicksmenyn"));
-                self.choice(g, &mut hits, area, &[t("Hjul"), t("Bildrad")], state.picker, Setting::Picker);
+                _ = row(t("Byta bakgrund på skrivbordet"), t("Mittenklicka på skrivbordet, eller Byt bakgrund i högerklicksmenyn"));
+                const HIGH: f32 = 78.0;
+                let wide = (r.right - left - 4.0 * GAP) / PICKERS.len() as f32;
+                for (i, name) in PICKERS.into_iter().enumerate() {
+                    let plate = rect(left + i as f32 * (wide + GAP), top.get(), wide, HIGH);
+                    let (on, pointed) = (state.picker == i, self.pointed(Kind::Settings, &plate));
+                    g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
+                    if on {
+                        g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(g.light, 0.9), 1.5);
+                    }
+                    let light = g.light;
+                    Self::picker_sketch(g, i, plate.left + wide / 2.0, plate.top + 30.0, |a| if on { tone(light, a) } else { white(0.8 * a) });
+                    g.text(t(name), rect(plate.left + 4.0, plate.bottom - 24.0, wide - 8.0, 18.0), 12.0, if on { 600 } else { 500 }, Align::Center, white(if on { 1.0 } else { 0.8 }));
+                    hits.push((plate, Action::Set(Setting::Picker(i))));
+                }
+                top.set(top.get() + HIGH + GAP);
+                let how = if state.picker == 0 { t("Håll mittenknappen och peka, rulla för fler") } else { t("Bläddra med mushjulet eller pilarna, skrivbordet byts direkt") };
+                g.text(how, rect(left + 2.0, top.get(), r.right - left, 18.0), 11.5, 400, Align::Left, white(0.6));
+                top.set(top.get() + 24.0);
                 let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
                 self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
                 let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
@@ -5697,9 +5909,13 @@ mod tests {
         let mut g = Gfx::new().unwrap();
         g.screen = (1600.0, 900.0);
         let path = sys::wallpaper_path();
-        let wall = g.bitmap(&g.picture_from_bytes(crate::wallpaper::PICTURES[SCENES.iter().position(|s| *s == "Dalen").unwrap_or(0)], 1600, 900).unwrap()).unwrap();
+        // Another wallpaper and glass to look at: GLIMT_BILD=Paradis GLIMT_GLAS=0
+        let asked = |name: &str| std::env::var(name).ok();
+        let scene = SCENES.iter().position(|s| *s == asked("GLIMT_BILD").as_deref().unwrap_or("Dalen")).unwrap_or(0);
+        let wall = g.bitmap(&g.picture_from_bytes(crate::wallpaper::PICTURES[scene], 1600, 900).unwrap()).unwrap();
         g.load_wallpaper(&path);
-        g.set_blurred_wallpaper(g.picture_from_bytes(crate::wallpaper::PICTURES[SCENES.iter().position(|s| *s == "Dalen").unwrap_or(0)], 320, 180).ok().map(|mut p| { blur(&mut p, 6); p }));
+        g.set_wallpaper(g.picture_from_bytes(crate::wallpaper::PICTURES[scene], 960, 540).ok());
+        g.tint = TINTS[asked("GLIMT_GLAS").and_then(|n| n.parse().ok()).unwrap_or(1)];
         g.set_hour(16.7);
         let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 17, wDayOfWeek: 4, wHour: 16, wMinute: 42, ..Default::default() });
         app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe", r"System32\mspaint.exe", r"System32\control.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
@@ -6181,6 +6397,16 @@ mod tests {
             assert!(hits[0] == Action::StripKeep && hits.iter().filter(|h| matches!(h, Action::StripTo(_))).count() >= 4);
         }
         app.state.look = look;
+        for (picker, name) in PICKERS.iter().enumerate().skip(2) {
+            app.state.picker = picker;
+            for (file, by) in [("stilla", 0.0), ("rullar", 0.45)] {
+                let strip = app.strip.as_mut().unwrap();
+                strip.at = Spring::resting(strip.chosen as f32 - by);
+                let hits = draw(&app, &g, Kind::Menu, &format!("glimt-byte-{picker}-{file}.png"));
+                assert!(hits[0] == Action::StripKeep && hits.iter().filter(|h| matches!(h, Action::StripTo(_))).count() >= 4, "{name}");
+            }
+        }
+        app.state.picker = 0;
         (app.ring, app.strip, app.menu, app.pointer) = (None, None, menu, pointer);
         app.ask = Some(Ask { title: "Stänga av datorn?".into(), text: "Program med osparat arbete får fråga först.".into(), yes: t("Stäng av"), other: "" });
         assert!(draw(&app, &g, Kind::Ask, "glimt-fraga.png") == [Action::No, Action::Yes], "the careful answer first");

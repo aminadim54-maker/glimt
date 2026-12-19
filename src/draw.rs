@@ -126,6 +126,12 @@ pub struct Gfx {
     pub side: f32,
     /// How dark the glass is, 1 for the usual look.
     pub tint: f32,
+    /// The wallpaper with its details left, for glass that bends it. None while no style does.
+    sharp: Option<ID2D1Bitmap>,
+    /// The style bends the wallpaper, so a sharper copy of it is worth its memory.
+    pub bends: bool,
+    /// Only the wallpaper lies behind what is painted now, so the glass can be clear: what moves there is seen at once.
+    pub clear: Cell<bool>,
     /// Words and symbols get a soft shadow, because nothing lies between them and the wallpaper.
     pub floating: Cell<bool>,
     /// How round the corners are: 1 as they are written, 0 for right angles. Circles stay round.
@@ -171,6 +177,9 @@ impl Gfx {
                 light: [1.0; 3],
                 side: 0.0,
                 tint: 1.0,
+                sharp: None,
+                bends: false,
+                clear: Cell::new(false),
                 floating: Cell::new(false),
                 corners: Cell::new(1.0),
                 theme: Cell::new(None),
@@ -377,21 +386,20 @@ impl Gfx {
         self.set_wallpaper(self.picture_from_file(path, width, height).ok());
     }
 
-    /// Enough pixels for something that is blurred anyway.
+    /// Enough pixels for something that is blurred anyway, or more for glass that shows details.
     pub fn small_screen(&self) -> (u32, u32) {
-        (320, ((320.0 * self.screen.1 / self.screen.0) as u32).max(1))
+        let wide = if self.bends { 3 * SOFT } else { SOFT };
+        (wide, ((wide as f32 * self.screen.1 / self.screen.0) as u32).max(1))
     }
 
     /// None for a plain colour or an unreadable picture: the dark tint alone still works.
     pub fn set_wallpaper(&mut self, picture: Option<Picture>) {
-        self.set_blurred_wallpaper(picture.map(|mut picture| {
-            blur(&mut picture, 6);
-            picture
-        }));
+        self.set_backdrop(picture.map(Backdrop::new));
     }
 
-    pub fn set_blurred_wallpaper(&mut self, picture: Option<Picture>) {
-        self.wallpaper = picture.and_then(|picture| self.bitmap(&picture).ok());
+    pub fn set_backdrop(&mut self, backdrop: Option<Backdrop>) {
+        let bitmap = |picture: &Picture| self.bitmap(picture).ok();
+        (self.wallpaper, self.sharp) = backdrop.map_or((None, None), |b| (bitmap(&b.soft), b.sharp.as_ref().and_then(bitmap)));
     }
 
     // ---------- shapes ----------
@@ -564,10 +572,82 @@ impl Gfx {
 
     fn frost_brush(&self) -> Option<ID2D1BitmapBrush> {
         let wallpaper = self.wallpaper.as_ref()?;
+        self.picture_brush(wallpaper, self.behind(wallpaper), 1.0).ok()
+    }
+
+    /// Puts a picture of the whole screen where the screen is, seen from what is painted.
+    fn behind(&self, wallpaper: &ID2D1Bitmap) -> Matrix3x2 {
         let size = unsafe { wallpaper.GetSize() };
         let (x, y, small) = self.small.get();
-        let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0 - x, -self.origin.1 - y) * Matrix3x2::scale(1.0 / small, 1.0 / small);
-        self.picture_brush(wallpaper, place, 1.0).ok()
+        Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0 - x, -self.origin.1 - y) * Matrix3x2::scale(1.0 / small, 1.0 / small)
+    }
+
+    /// Thick, clear glass. What lies behind it is bent along the edge, where the glass is round.
+    pub fn lens(&self, r: Rect, radius: f32) {
+        let (wide, high) = (r.right - r.left, r.bottom - r.top);
+        let radius = radius.min(wide.min(high) / 2.0);
+        self.beside(r, radius, || (1..=10).for_each(|i| {
+            let s = i as f32;
+            self.fill(rect(r.left - s, r.top + 3.0 - s, wide + 2.0 * s, high + 2.0 * s), radius + s, Color { a: 0.016, ..Default::default() });
+        }));
+        let clear = self.clear.get();
+        if !clear {
+            self.frost(r, radius);
+        }
+        if let Some(wallpaper) = self.sharp.as_ref().or(self.wallpaper.as_ref()) {
+            self.bend(wallpaper, self.behind(wallpaper), r, radius, (wide.min(high) * 0.3).min(18.0));
+        }
+        // Three kinds of glass, as the user has chosen: the first is hardly there.
+        let dark = if clear { 0.24 } else { 0.50 } * self.tint.powi(if clear { 3 } else { 1 });
+        self.sheen(r, radius, Color { r: 0.05, g: 0.06, b: 0.085, a: dark * 0.85 }, Color { r: 0.035, g: 0.04, b: 0.06, a: (dark * 1.15).min(1.0) }, false);
+        self.shine(r, radius);
+    }
+
+    /// The light along the edge of something round and clear, from above at one side and weaker out again at the other.
+    fn shine(&self, r: Rect, radius: f32) {
+        let (wide, high) = (r.right - r.left, r.bottom - r.top);
+        let side = if self.side > 0.0 { (r.right, r.left) } else { (r.left, r.right) };
+        _ = (|| unsafe {
+            // In the whole shape, so that it has its corners, though it ends near the top.
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: r.left, y: r.top }, endPoint: Vector2 { x: r.left, y: r.top + (high * 0.5).min(34.0) } };
+            self.target.FillRoundedRectangle(&self.round(r, radius), &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(white(0.13), white(0.0))?)?);
+            for (from, to, light) in [((side.0, r.top), (r.left + wide / 2.0, r.bottom), 0.95), ((side.1, r.bottom), (r.left + wide / 2.0, r.top), 0.60)] {
+                let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: from.0, y: from.1 }, endPoint: Vector2 { x: to.0, y: to.1 } };
+                for (inset, thick, part) in [(0.6, 1.2, 1.0), (2.4, 2.4, 0.22)] {
+                    let brush = self.target.CreateLinearGradientBrush(&ends, None, &self.stops(white(light * part), white(0.05 * part))?)?;
+                    self.target.DrawRoundedRectangle(&self.round(rect(r.left + inset, r.top + inset, wide - 2.0 * inset, high - 2.0 * inset), (radius - inset).max(0.0)), &brush, thick, None);
+                }
+            }
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    /// Shows a picture along the inside of the edge as far as `deep`. The closer to the edge, the further in lies what is seen.
+    fn bend(&self, bitmap: &ID2D1Bitmap, place: Matrix3x2, r: Rect, radius: f32, deep: f32) {
+        const STEP: f32 = 1.5;
+        let (half_wide, half_high) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
+        let (x, y) = (r.left + half_wide, r.top + half_high);
+        for i in (0..(deep / STEP) as usize).rev() {
+            let inset = (i as f32 + 0.5) * STEP;
+            let near = 1.0 - inset / deep;
+            let by = 0.8 * deep * near * near;
+            // The picture is made larger to show what lies further in, around the middle of the glass.
+            let grow = |half: f32| half / (half - by).max(half * 0.3);
+            let bent = place * Matrix3x2::translation(-x, -y) * Matrix3x2::scale(grow(half_wide), grow(half_high)) * Matrix3x2::translation(x, y);
+            let Ok(brush) = self.picture_brush(bitmap, bent, (near * 2.5).min(1.0)) else { return };
+            let line = rect(r.left + inset, r.top + inset, 2.0 * (half_wide - inset), 2.0 * (half_high - inset));
+            unsafe { self.target.DrawRoundedRectangle(&self.round(line, (radius - inset).max(0.0)), &brush, STEP + 0.4, None) };
+        }
+    }
+
+    /// A picture that covers the whole place, whatever shape it has.
+    pub fn cut_out(&self, bitmap: &ID2D1Bitmap, r: Rect, radius: f32, opacity: f32) {
+        let (size, wide, high) = (unsafe { bitmap.GetSize() }, r.right - r.left, r.bottom - r.top);
+        let fit = (wide / size.width).max(high / size.height);
+        let place = Matrix3x2::scale(fit, fit) * Matrix3x2::translation(r.left + (wide - size.width * fit) / 2.0, r.top + (high - size.height * fit) / 2.0);
+        if let Ok(brush) = self.picture_brush(bitmap, place, opacity) {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r, radius), &brush) };
+        }
     }
 
     /// A colour that changes from top to bottom. With `gloss` the upper half is brighter, with a sharp limit.
@@ -864,6 +944,70 @@ fn blend(opacity: f32) -> BLENDFUNCTION {
 
 
 /// Three box blurs in each direction look like a Gaussian blur.
+/// How wide the blurred wallpaper is.
+const SOFT: u32 = 320;
+
+/// What glass shows of the wallpaper.
+pub struct Backdrop {
+    soft: Picture,
+    sharp: Option<Picture>,
+}
+
+impl Backdrop {
+    /// From a picture as large as `Gfx::small_screen` asks for.
+    pub fn new(mut picture: Picture) -> Backdrop {
+        if picture.width < 3 * SOFT {
+            blur(&mut picture, 6);
+            return Backdrop { soft: picture, sharp: None };
+        }
+        let mut soft = thirds(&picture);
+        blur(&mut soft, 6);
+        blur(&mut picture, 1);
+        Backdrop { soft, sharp: Some(picture) }
+    }
+}
+
+/// A ball of clear glass with the middle of a picture in it: large in its middle, and pressed together towards its edge.
+pub fn orb(picture: &Picture, size: u32) -> Picture {
+    let (wide, high, half) = (picture.width as f32, picture.height as f32, size as f32 / 2.0);
+    let pixel = |x: usize, y: usize, c: usize| picture.pixels[(y.min(picture.height as usize - 1) * picture.width as usize + x.min(picture.width as usize - 1)) * 4 + c] as f32;
+    let light = |x: f32, y: f32, at: (f32, f32), far: f32| (-((x - at.0).powi(2) + (y - at.1).powi(2)) / (far * far)).exp();
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for (row, col) in (0..size).flat_map(|row| (0..size).map(move |col| (row, col))) {
+        let (x, y) = ((col as f32 + 0.5 - half) / half, (row as f32 + 0.5 - half) / half);
+        let out = x.hypot(y);
+        let alpha = ((1.0 - out) * half + 0.5).clamp(0.0, 1.0);
+        if alpha == 0.0 {
+            pixels.extend([0; 4]);
+            continue;
+        }
+        let bent = 0.60 + 0.38 * out.powi(4);
+        let (px, py) = ((wide / 2.0 + x * bent * high / 2.0 - 0.5).max(0.0), (high / 2.0 + y * bent * high / 2.0 - 0.5).max(0.0));
+        let (left, top, right, down) = (px as usize, py as usize, px.fract(), py.fract());
+        // Darker where the glass turns away, and light from above that comes out again below.
+        let shade = 1.0 - 0.42 * out.powi(5);
+        let edge = ((out - 0.93) / 0.07).clamp(0.0, 1.0) * (0.22 + 0.60 * ((-x * 0.5 - y) / out.max(0.01)).max(0.0) + 0.35 * ((x * 0.5 + y) / out.max(0.01)).max(0.0));
+        let shine = (0.72 * light(x, y, (-0.38, -0.56), 0.24) + 0.24 * light(x, y, (0.42, 0.62), 0.30) + edge).min(1.0);
+        for c in 0..3 {
+            let seen = (pixel(left, top, c) * (1.0 - right) + pixel(left + 1, top, c) * right) * (1.0 - down) + (pixel(left, top + 1, c) * (1.0 - right) + pixel(left + 1, top + 1, c) * right) * down;
+            pixels.push(((seen * shade * (1.0 - shine) + 255.0 * shine) * alpha) as u8);
+        }
+        pixels.push((255.0 * alpha) as u8);
+    }
+    Picture { width: size, height: size, pixels }
+}
+
+/// The same picture with a third of the pixels each way.
+fn thirds(picture: &Picture) -> Picture {
+    let (wide, width, height) = (picture.width as usize, picture.width as usize / 3, (picture.height as usize / 3).max(1));
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for (y, x, c) in (0..height).flat_map(|y| (0..width).flat_map(move |x| (0..4).map(move |c| (y, x, c)))) {
+        // The middle one of each nine is enough for something that is blurred next.
+        pixels.push(picture.pixels[(((3 * y + 1).min(picture.height as usize - 1)) * wide + 3 * x + 1) * 4 + c]);
+    }
+    Picture { width: width as u32, height: height as u32, pixels }
+}
+
 pub fn blur(picture: &mut Picture, radius: usize) {
     let (w, h) = (picture.width as usize, picture.height as usize);
     for _ in 0..3 {
@@ -922,5 +1066,21 @@ mod tests {
         let mut edge = Picture { width: 20, height: 10, pixels: (0..800).map(|i| if i / 4 % 20 < 10 { 0 } else { 200 }).collect() };
         blur(&mut edge, 3);
         assert!((60..140).contains(&edge.pixels[10 * 4]) && edge.pixels[0] < 10);
+    }
+
+    #[test]
+    fn a_ball_is_round_and_shows_its_picture() {
+        let ball = orb(&Picture { width: 40, height: 20, pixels: [0, 0, 200, 255].repeat(800) }, 60);
+        let at = |x: usize, y: usize| &ball.pixels[(y * 60 + x) * 4..][..4];
+        assert!(at(0, 0) == [0; 4] && at(30, 30)[3] == 255 && at(30, 30)[2] > 180 && at(30, 30)[0] < 40);
+        assert!(ball.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "no colour is stronger than it is covered");
+    }
+
+    #[test]
+    fn glass_that_bends_gets_details() {
+        let made = |width: u32| Backdrop::new(Picture { width, height: width * 9 / 16, pixels: vec![90; (width * (width * 9 / 16) * 4) as usize] });
+        let (plain, bent) = (made(SOFT), made(3 * SOFT));
+        assert!(plain.sharp.is_none() && (bent.soft.width, bent.soft.height) == (plain.soft.width, plain.soft.height));
+        assert!(bent.sharp.is_some_and(|p| p.width == 960) && bent.soft.pixels.iter().all(|&p| p == 90));
     }
 }

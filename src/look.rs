@@ -299,6 +299,11 @@ impl Look {
         tone(self.ink, alpha)
     }
 
+    /// It bends what lies behind it, see `Gfx::lens`.
+    pub fn bends(&self) -> bool {
+        self.made == Made::Lens
+    }
+
     /// Nothing lies behind the words, or not behind all of them, so they need a shadow.
     pub fn is_airy(&self) -> bool {
         matches!(self.shape, Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
@@ -367,6 +372,9 @@ impl Look {
             _ => {}
         }
         let radius = if flush { 0.0 } else { self.radius.min(high.min(wide) / 2.0) };
+        if self.made == Made::Lens {
+            return g.lens(r, radius);
+        }
         match self.around {
             Around::Shadow => g.beside(r, radius, || (1..=7).for_each(|i| {
                 let s = i as f32;
@@ -384,7 +392,7 @@ impl Look {
         }
         g.sheen(r, radius, top_color, bottom_color, self.made == Made::Gloss);
         let paint = || match self.made {
-            Made::Plain => {}
+            Made::Plain | Made::Lens => {}
             Made::Gloss => {
                 // Reflected strips of light in the Aero glass.
                 if wide > high {
@@ -396,12 +404,6 @@ impl Look {
                     }
                 }
                 g.fill(rect(r.left, r.top + 1.0, wide, 1.0), 0.0, white(0.44));
-            }
-            Made::Lens => {
-                g.sheen(rect(r.left + 2.0, r.top + 2.0, wide - 4.0, high * 0.6), (radius - 2.0).max(0.0), white(0.20), white(0.0), false);
-                for (i, alpha) in [(1.5, 0.30), (3.0, 0.16), (5.0, 0.07)] {
-                    g.outline(rect(r.left + i, r.top + i, wide - 2.0 * i, high - 2.0 * i), (radius - i).max(0.0), white(alpha), 1.5);
-                }
             }
             Made::Bands => bands(g, r),
             Made::Wood => {
@@ -454,7 +456,7 @@ impl Look {
             return boxed(g, r, back, true);
         }
         let cut = self.shape == Shape::Cut && radius == self.card.radius;
-        Look { shape: if cut { Shape::Cut } else { Shape::Round }, made: Made::Plain, top: back, bottom: back, edge, edge_wide, radius: if cut { 18.0 } else { radius }, ..*self }.sheet(g, r, false, false);
+        Look { shape: if cut { Shape::Cut } else { Shape::Round }, made: if self.made == Made::Lens { Made::Lens } else { Made::Plain }, top: back, bottom: back, edge, edge_wide, radius: if cut { 18.0 } else { radius }, ..*self }.sheet(g, r, false, false);
     }
 
     // ---------- what is on them ----------
@@ -621,8 +623,8 @@ impl Look {
         let mut focus = (pill, round);
         match self.field {
             Field::Soft if self.made == Made::Lens => {
-                g.sheen(pill, round, c(0x121e32, 0.52), c(0x172134, 0.40), false);
-                frame(g, pill, round, white(if lit { 0.86 } else { 0.44 }), 1.0);
+                g.sheen(pill, round, c(0x0a0e16, 0.34), c(0x0a0e16, 0.22), false);
+                frame(g, pill, round, white(if lit { 0.70 } else { 0.26 }), 1.0);
             }
             Field::Soft if self.shape == Shape::Shelf => {
                 g.sheen(pill, round, white(0.12), c(0x07121f, 0.22), false);

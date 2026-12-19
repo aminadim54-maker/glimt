@@ -246,7 +246,7 @@ struct Glimt {
     /// Shows what is being marked on the desktop.
     marking: HWND,
     /// The live wallpaper for the glass, blurred already, once a thread has taken it.
-    captured: Arc<Mutex<Option<Option<Picture>>>>,
+    captured: Arc<Mutex<Option<Option<draw::Backdrop>>>>,
     followed: (u32, HWINEVENTHOOK),
     /// Surface being dragged, and the distance from its corner to the pointer.
     drag: Option<(Kind, i32, i32)>,
@@ -999,7 +999,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         CAPTURED => with(|g| {
             let taken = g.captured.lock().unwrap().take();
             if let Some(picture) = taken {
-                g.g.set_blurred_wallpaper(picture);
+                g.g.set_backdrop(picture);
                 g.all_stale();
                 g.draw();
             }
@@ -1603,6 +1603,9 @@ impl Glimt {
             || self.app.keyboard.is_some_and(|k| k.0 == Kind::Dock)
             || [Kind::Search, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Menu, Kind::Windows].into_iter().any(|kind| self.surface(kind).visible);
         self.reached = false;
+        if std::mem::replace(&mut self.app.covered, covered || self.front_reaches) != (covered || self.front_reaches) {
+            self.stale(Kind::Dock);
+        }
         let tucked = covered && !used;
         if tucked != self.tucked {
             self.tucked = tucked;
@@ -1964,7 +1967,7 @@ impl Glimt {
         // Every slice starts at the wallpaper of today if it is of its kind.
         let now = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
         let shown = std::array::from_fn(|slice| now.and_then(|scene| view::ring_scenes(slice).iter().position(|s| *s == scene)).unwrap_or(0));
-        if self.app.state.picker == 1 {
+        if self.app.state.picker > 0 {
             self.app.strip = Some(view::Strip::new(now));
             self.menu_at = (self.screen.0 / 2, self.screen.1); // it comes from below
             self.stale(Kind::Menu);
@@ -2477,6 +2480,16 @@ impl Glimt {
             return;
         }
         let behind = other.or(own);
+        let bends = self.app.look().bends();
+        if bends != self.g.bends {
+            self.g.bends = bends;
+            self.copy_at = Instant::now(); // with more details, or fewer again
+            if behind.is_none() {
+                self.g.load_wallpaper(&sys::wallpaper_path());
+                self.all_stale();
+                self.draw();
+            }
+        }
         if behind != self.behind {
             self.behind = behind;
             self.copy_at = Instant::now() + Duration::from_millis(1000); // when it has covered the one before
@@ -2492,10 +2505,7 @@ impl Glimt {
             let (width, height) = self.g.small_screen();
             let (captured, window, own) = (self.captured.clone(), window.0 as isize, self.surfaces[0].window.0 as isize);
             std::thread::spawn(move || {
-                let picture = wallpaper::capture(HWND(window as _), width as i32, height as i32).map(|mut picture| {
-                    draw::blur(&mut picture, 6);
-                    picture
-                });
+                let picture = wallpaper::capture(HWND(window as _), width as i32, height as i32).map(draw::Backdrop::new);
                 *captured.lock().unwrap() = Some(picture);
                 _ = unsafe { PostMessageW(Some(HWND(own as _)), CAPTURED, WPARAM(0), LPARAM(0)) };
             });
@@ -4521,6 +4531,7 @@ impl Glimt {
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
                 (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
+                (Kind::Menu, _) if self.app.strip.is_some() && self.app.state.picker == view::DEPTH => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
                 (Kind::Menu, _) if self.app.strip.is_some() => (middle(w), (if edge == 1 { area.bottom - h + shadow } else { above_dock - h }).max(area.top)),
                 (Kind::Menu, _) if self.app.ring.is_some() => {
                     let (x, y) = self.menu_at;
@@ -5948,6 +5959,17 @@ mod tests {
             let graphics = sys::Graphics::new();
             often("graphics", || graphics.as_ref().map(|g| g.read()));
             often("icon", || sys::icon(r"C:\Windows\explorer.exe", 256));
+            // What a game has beside it: ten looks at its size and one round of everything else each second.
+            let game = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
+            FRONT.set(game);
+            g.app.state.game_load = true;
+            g.windows_changed();
+            assert!(g.full_screen);
+            often("a look at the size of a game", || g.look_for_full_screen());
+            often("a second of a game", || { g.second_now(); g.draw(); });
+            FRONT.set(HWND::default());
+            _ = unsafe { DestroyWindow(game) };
+            g.windows_changed();
             if std::env::var("GLIMT_DELAR").is_ok() {
                 for look in [0, look::named("Bubbles").unwrap()] {
                     _ = g.set(Setting::Look(look));
@@ -5972,8 +5994,22 @@ mod tests {
                 }
                 return;
             }
-            for look in [0, look::named("Bubbles").unwrap(), look::named("Soft").unwrap()] {
+            for picker in 1..view::PICKERS.len() {
+                g.app.state.picker = picker;
+                _ = g.open_ring(POINT::default());
+                g.app.strip.as_mut().unwrap().at.at += 0.4;
+                let (size, zoom, window) = (g.pixels(Kind::Menu), g.zoom(Kind::Menu), g.surface(Kind::Menu).window);
+                let began = Instant::now();
+                (0..40).for_each(|_| _ = g.g.show_clear(window, (0, 0), size, zoom, 1.0, |gfx| g.app.paint(gfx, Kind::Menu).iter().map(|h| h.0).collect()));
+                println!("{:12} {}x{}: {:.2} ms", view::PICKERS[picker], size.0, size.1, began.elapsed().as_secs_f32() * 1000.0 / 40.0);
+                g.close(Kind::Menu);
+            }
+            for look in [0, look::named("Liquid Glass").unwrap(), look::named("Bubbles").unwrap(), look::named("Soft").unwrap()] {
                 _ = g.set(Setting::Look(look));
+                g.g.bends = g.app.look().bends();
+                let began = Instant::now();
+                g.g.load_wallpaper(&sys::wallpaper_path());
+                println!("the wallpaper for the glass: {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
                 (g.app.song, g.app.player) = (Some(media::Song { title: "En låt".into(), artist: "Någon".into(), playing: true, cover: vec![], source: "x".into(), time: Some(media::Time { at: 10.0, seen: Instant::now(), length: 200.0 }) }), false);
                 for (kind, open) in [(Kind::Dock, false), (Kind::Island, false), (Kind::Island, true), (Kind::Search, false), (Kind::Mixer, false), (Kind::Settings, false), (Kind::Music, false), (Kind::Month, false), (Kind::Clock, false)] {
                     (g.app.player, g.app.grow, g.app.open) = (open, open as u8 as f32, open as u8 as f32);
@@ -6373,6 +6409,18 @@ mod tests {
         assert!(g.previewed == Some(shown) && g.app.state.wallpaper == saved && g.app.strip.as_ref().unwrap().at.at == g.app.strip.as_ref().unwrap().chosen as f32);
         _ = g.key(window, VK_ESCAPE);
         assert!(g.previewed.is_none() && g.app.strip.is_none() && g.app.state.wallpaper == saved && !g.surface(Kind::Menu).visible);
+        // The other ways to turn through them work the same, each in a size of its own.
+        for picker in 2..view::PICKERS.len() {
+            g.app.state.picker = picker;
+            _ = g.open_ring(POINT::default());
+            let window = g.surface(Kind::Menu).window;
+            _ = g.wheel_turned(-120);
+            rest(g);
+            let strip = g.app.strip.as_ref().unwrap();
+            assert!(strip.chosen == strip.began + 1 && g.surface(Kind::Menu).hits.first().is_some_and(|h| h.1 == Action::StripKeep), "{}", view::PICKERS[picker]);
+            _ = g.key(window, VK_ESCAPE);
+            assert!(g.app.strip.is_none() && g.app.state.wallpaper == saved);
+        }
         g.app.state.picker = 0;
         // An open panel covers the place of a name in the dock, which then is not shown.
         g.close(Kind::Settings);
