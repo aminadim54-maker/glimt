@@ -537,6 +537,12 @@ pub struct State {
     pub no_news: bool,
     /// Windows does not show its own boxes, since the notifications are in the island.
     pub no_boxes: bool,
+    /// Notifications and songs are shown in the island while something covers the screen too, instead of being counted until afterwards.
+    pub no_quiet: bool,
+    /// The texts that were copied last can be found in Start. They are never saved.
+    pub clips: bool,
+    /// The widgets on Glimt's own lock screen, some of `Kind::ON_LOCK`.
+    pub lock_parts: BTreeSet<String>,
     /// Windows do not show when the pointer rests on their program in the dock.
     pub no_glance: bool,
     pub no_work: bool,
@@ -562,7 +568,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, deep: false, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -668,6 +674,9 @@ impl State {
                 "no_game_island" => state.no_game_island = true,
                 "no_news" => state.no_news = true,
                 "no_boxes" => state.no_boxes = true,
+                "no_quiet" => state.no_quiet = true,
+                "clips" => state.clips = true,
+                "lock_part" => _ = state.lock_parts.insert(rest.into()),
                 "no_glance" => state.no_glance = true,
                 "no_work" => state.no_work = true,
                 "keep_dock" => kept = Some(true),
@@ -783,6 +792,17 @@ impl State {
         format!("{}|{}|{}|{}|{}", self.wallpaper, self.colour, self.glass, crate::look::LOOKS[self.look].name, self.clock)
     }
 
+    /// Corners, what a click and the pointer do in the dock, the pace, and how programs open, go to the dock and come out of the island.
+    pub fn manners(&self) -> [usize; 7] {
+        [self.corners, self.tap, self.play, self.pace, self.opening, self.flight, self.unfold]
+    }
+
+    /// The theme in `READY` that everything is as in.
+    pub fn ready(&self) -> Option<usize> {
+        let outfit = self.outfit();
+        READY.iter().position(|(_, look, manners)| *look == outfit && *manners == self.manners())
+    }
+
     /// A program came to the front, or was started from Start.
     pub fn use_program(&mut self, name: &str, time: u64) {
         const MOST: usize = 300;
@@ -810,7 +830,10 @@ impl State {
         for name in &self.locked {
             text += &format!("locked {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.skip_ads, "skip_ads"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for name in &self.lock_parts {
+            text += &format!("lock_part {name}\n");
+        }
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.deep, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.game_load, "game_load"), (self.skip_ads, "skip_ads"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -904,18 +927,18 @@ pub const CLOCKS: usize = 18;
 /// Minutes until the next wallpaper, for those who want it to change.
 pub const CHANGES: [u16; 3] = [10, 30, 60];
 
-/// Ready-made desktops, written like `State::outfit`.
-pub const READY: [(&str, &str); 10] = [
-    ("Lugn", "Pastell|6|0|Line|3"),
-    ("Guldkust", "Paradis|5|1|Glass Islands|1"),
-    ("Blomning", "Sakura|4|1|Bubbles|1"),
-    ("Vinterkväll", "Snöstuga|5|1|Shelf|3"),
-    ("Rymdresa", "Svart hål|5|2|Liquid Glass|1"),
-    ("Neon", "Neonstad|3|2|Neon|2"),
-    ("Hacker", "Kod|1|2|Terminal|4"),
-    ("Flytande", "Krom|2|0|Liquid Glass|2"),
-    ("Drömmar", "Drömträdet|4|1|Clay|9"),
-    ("Spelrum", "Glastangenter|1|2|Keyboard|9"),
+/// Themes: the look written like `State::outfit`, and how everything moves as in `State::manners`.
+pub const READY: [(&str, &str, [usize; 7]); 10] = [
+    ("Lugn", "Pastell|6|0|Line|3", [2, 4, 0, 0, 0, 3, 5]),
+    ("Guldkust", "Paradis|5|1|Glass Islands|1", [2, 1, 3, 1, 1, 1, 0]),
+    ("Blomning", "Sakura|4|1|Bubbles|1", [2, 6, 8, 1, 0, 1, 2]),
+    ("Vinterkväll", "Snöstuga|5|1|Shelf|3", [1, 5, 2, 0, 1, 3, 3]),
+    ("Rymdresa", "Svart hål|5|2|Liquid Glass|1", [2, 5, 5, 1, 0, 0, 1]),
+    ("Neon", "Neonstad|3|2|Neon|2", [1, 2, 5, 2, 0, 2, 4]),
+    ("Hacker", "Kod|1|2|Terminal|4", [0, 2, 4, 2, 1, 3, 5]),
+    ("Flytande", "Krom|2|0|Liquid Glass|2", [2, 1, 8, 1, 0, 0, 2]),
+    ("Drömmar", "Drömträdet|4|1|Clay|9", [2, 6, 8, 0, 0, 3, 0]),
+    ("Spelrum", "Glastangenter|1|2|Keyboard|9", [1, 3, 1, 2, 0, 2, 4]),
 ];
 
 /// Places in the settings of everything in an outfit, the wallpaper counted from 1. None if it is damaged.
@@ -1128,11 +1151,12 @@ mod tests {
         (state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, 3, true, true, ["Klocka".into()].into());
         (state.dock_song, state.game_load, state.skip_ads, state.tiles, state.shelf) = (true, true, true, true, vec![r"C:\en fil.txt".into()]);
         state.use_program("Google Chrome", 77);
+        (state.no_quiet, state.clips, state.lock_parts) = (true, true, [Kind::Moon.name().into()].into());
         let worn = state.worn(Some("Semester"));
         state.presets.push(("Kväll med te".into(), worn.clone()));
         let (saved, picture) = State::from_worn(&worn);
         assert!(saved.worn(None) == worn && picture.is_none() && worn.contains("place 2") && worn.contains("position -5 40 Ljusspåret"));
-        assert!(!worn.contains("chrome") && !worn.contains("app ") && !worn.contains(".txt"), "only the look is saved");
+        assert!(!worn.contains("chrome") && !worn.contains("lock_part") && !worn.contains("clips") && !worn.contains("app ") && !worn.contains(".txt"), "only the look is saved");
         assert_eq!(State::from_worn(&State::new().worn(Some("Semester 1"))).1, Some("Semester 1"));
         let text = state.to_text();
         assert_eq!(State::parse(&text).to_text(), text);
@@ -1221,7 +1245,13 @@ mod tests {
 
     #[test]
     fn ready_made_desktops_can_be_worn() {
-        assert!(READY.iter().all(|(_, outfit)| pieces(outfit).is_some_and(|p| p[0] > 0 && p[4] > 0)));
+        assert!(READY.iter().all(|(_, outfit, _)| pieces(outfit).is_some_and(|p| p[0] > 0 && p[4] > 0)));
+        for (i, (name, _, manners)) in READY.iter().enumerate() {
+            let [corners, tap, play, pace, opening, flight, unfold] = *manners;
+            let state = State { corners, tap, play, pace, opening, flight, unfold, ..State::new() };
+            assert_eq!(State::parse(&state.to_text()).manners(), *manners, "{name} has a number that is not there");
+            assert!(READY[..i].iter().all(|r| r.2 != *manners), "{name} moves like another one");
+        }
         assert_eq!(pieces(&State::new().outfit()), Some([0, 0, 1, 0, 1]), "the way back");
         assert!(["", "x", "Kod|99|1|Glimt|1", "Kod|1|1|Glimt"].iter().all(|o| pieces(o).is_none()));
     }

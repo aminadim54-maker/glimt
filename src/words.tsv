@@ -321,7 +321,7 @@ Dag	Day	Tag	Día
 Staplad	Stacked	Gestapelt	Apilado
 Smal	Thin	Schmal	Fino
 Prickar	Dots	Punkte	Puntos
-Färdiga skrivbord	Ready desktops	Fertige Desktops	Escritorios listos
+Färdiga teman	Themes	Fertige Designs	Temas
 Tillbaka till mitt	Back to mine	Zurück zu meinem	Volver al mío
 Lugn	Calm	Ruhe	Calma
 Guldkust	Gold coast	Goldküste	Costa dorada
@@ -632,7 +632,7 @@ Dockan är gömd tills du pekar vid kanten	The dock hides until you point at the
 Dockan göms när en app behöver platsen	The dock hides when an app needs the space	Das Dock weicht, wenn eine App Platz braucht	El dock se oculta si una app necesita el sitio
 Dockan syns alltid, som i Windows	The dock always shows, like in Windows	Das Dock ist immer da, wie in Windows	El dock siempre se ve, como en Windows
 Byt allt på en gång	Change everything at once	Alles auf einmal ändern	Cambiar todo a la vez
-Bakgrund, färg och dockstil som passar ihop	Background, colour and dock style that fit	Hintergrund, Farbe und Stil, die passen	Fondo, color y estilo que combinan
+Teman med bakgrund, färg, dockstil, hörn och rörelser som passar ihop	Themes: wallpaper, colour, dock, corners and motion that fit together	Designs: Hintergrund, Farbe, Dock, Ecken und Bewegung passend	Temas: fondo, color, dock, esquinas y movimiento a juego
 Välj…	Choose…	Wählen…	Elegir…
 Rutorna bakom ikonerna är dolda, så hela stilen syns inte	The tiles behind the icons are hidden, so you miss a part of this style	Die Kacheln hinter den Symbolen sind aus, der Stil ist nicht ganz zu sehen	Los mosaicos tras los iconos están ocultos y falta parte del estilo
 Visa dem	Show them	Zeigen	Mostrarlos
@@ -753,3 +753,14 @@ Se fönstren i dockan	See the windows in the dock	Fenster im Dock sehen	Ver las 
 Peka på en öppen app en stund, så visas dess fönster levande	Point at an open app for a moment, and its windows show live	Zeige kurz auf eine offene App, dann erscheinen ihre Fenster live	Señala un momento una app abierta y verás sus ventanas en vivo
 Batteri {}%	Battery {}%	Akku {}%	Batería {}%
 Göm Windows egna rutor, så kommer notiserna tydligt ur ön i stället	Hide the boxes of Windows, so the notifications come out of the island instead	Die Fenster von Windows ausblenden, dann kommen die Benachrichtigungen aus der Insel	Oculta los cuadros de Windows y las notificaciones salen de la isla
+Tyst i helskärm	Quiet in full screen	Ruhe im Vollbild	Silencio en pantalla completa
+Notiser och nya låtar väntar medan du spelar eller ser på film	Notifications and new songs wait while you play or watch a film	Benachrichtigungen und neue Lieder warten, während du spielst oder schaust	Las notificaciones y canciones nuevas esperan mientras juegas o ves una película
+Medan skärmen var full	While the screen was full	Während des Vollbilds	Mientras la pantalla estaba llena
+{} nya notiser	{} new notifications	{} neue Benachrichtigungen	{} notificaciones nuevas
+Urklippshistorik	Clipboard history	Zwischenablageverlauf	Historial del portapapeles
+Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken	Type clipboard in Start for the latest texts. They are never saved to disk	Tippe Zwischenablage in Start für die letzten Texte. Nie auf der Festplatte	Escribe portapapeles en Inicio para los últimos textos. Nunca se guardan en el disco
+Slå på urklippshistoriken. Den finns bara i minnet	Turn on the clipboard history. It is only kept in memory	Zwischenablageverlauf einschalten. Er bleibt nur im Speicher	Activar el historial del portapapeles. Solo está en la memoria
+Kopiera en text, så finns den här	Copy a text and it will be here	Kopiere einen Text, dann ist er hier	Copia un texto y estará aquí
+Glöm allt som är kopierat	Forget everything that was copied	Alles Kopierte vergessen	Olvidar todo lo copiado
+Widgetar på låsskärmen	Lock screen widgets	Widgets auf der Sperre	Widgets del bloqueo
+Under Glimts klocka	Below Glimt's clock	Unter Glimts Uhr	Bajo el reloj de Glimt

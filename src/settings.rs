@@ -63,6 +63,11 @@ pub struct Report {
 }
 
 impl Report {
+    /// The notifications that were not there `before`, newest first, however old they are by now.
+    pub fn since(&self, before: &Report) -> Vec<&Notice> {
+        self.notices.iter().filter(|n| before.allowed && !before.notices.iter().any(|b| b.id == n.id)).collect()
+    }
+
     /// The newest notification that was not there `before`.
     pub fn news(&self, before: &Report) -> Option<&Notice> {
         // An old one can come back when it was dismissed while Windows was being asked.
@@ -159,7 +164,7 @@ fn read(notice: &UserNotification, now: i64, known: &[Notice]) -> Result<(i64, N
     }))
 }
 
-const NOW: &str = "nu";
+pub const NOW: &str = "nu";
 
 fn age(minutes: i64) -> String {
     match minutes {
@@ -544,6 +549,8 @@ mod tests {
         assert_eq!(now.news(&report(true, vec![notice(2, NOW)])).map(|n| n.id), Some(3));
         assert!(now.news(&now).is_none() && now.news(&report(true, vec![notice(3, NOW), notice(2, NOW)])).is_none(), "the old one is no news");
         assert!(now.news(&report(false, vec![])).is_none(), "everything looks new after Windows has refused");
+        assert_eq!(now.since(&report(true, vec![notice(1, "1 min")])).iter().map(|n| n.id).collect::<Vec<_>>(), [3, 2]);
+        assert!(now.since(&now).is_empty() && now.since(&report(false, vec![])).is_empty());
     }
 
     /// Looks only. Prints how many and how long it took, never what they say.

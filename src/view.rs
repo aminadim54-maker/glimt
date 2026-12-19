@@ -69,6 +69,8 @@ impl Kind {
     }
 
     pub const WIDGETS: [Kind; 23] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
+    /// Those that can be on the lock screen: they say nothing about the user and change once a minute at most.
+    pub const ON_LOCK: [Kind; 5] = [Kind::Month, Kind::World, Kind::Countdown, Kind::Moon, Kind::Year];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
     pub const ASKED_FOR: [Kind; 17] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
 
@@ -189,6 +191,8 @@ pub enum Action {
     Power(Power),
     /// Shows the choices for turning off the computer, or hides them.
     PowerMenu,
+    /// The texts that were copied last, in Start.
+    Clips,
     Settings,
     /// The settings from the menu of the desktop, on one of the pages.
     SettingsAt(Option<usize>),
@@ -339,6 +343,12 @@ pub enum Setting {
     News,
     /// The boxes of Windows for notifications.
     Boxes,
+    /// Notifications wait while something covers the screen.
+    Quiet,
+    /// What has been copied can be found in Start.
+    Clips,
+    /// A widget on the lock screen.
+    LockPart(Kind),
     Work,
     PauseTrail,
     ClearTrail,
@@ -492,8 +502,22 @@ pub struct Tap {
 }
 
 /// The tile that shows that a program is on its way.
+/// The target of a notice about many notifications: the list of them.
+pub const ALL_NOTICES: &str = "glimt:notices";
 /// What the address of a result in Start begins with when a click copies the rest.
 pub const COPY: &str = "copy:";
+/// The result in Start that opens the texts that were copied last, and the one that forgets them.
+pub const CLIPS: &str = "clips:";
+pub const FORGET: &str = "clips:forget";
+/// What to write in Start to find them, in the order of `lang::LANGUAGES`. Every one works in every language.
+pub const CLIP_WORDS: [&str; LANGUAGES.len()] = ["clipboard", "urklipp", "zwischenablage", "portapapeles"];
+
+/// The words after "clipboard", or None when it is something else that is searched for.
+fn clip_query(query: &str) -> Option<String> {
+    let query = query.trim().to_lowercase();
+    let (word, rest) = query.split_once(' ').unwrap_or((&query, ""));
+    CLIP_WORDS.contains(&word).then(|| rest.trim().into())
+}
 const WINDOWS_SETTINGS: &str = "ms-settings:";
 
 /// Pages in the settings of Windows that Start finds: the name, other words for it with | between them, and the address.
@@ -660,6 +684,8 @@ pub struct App {
     /// There is an earlier lock screen picture to go back to.
     pub lock_back: bool,
     pub own_lock: bool,
+    /// The texts that were copied last, newest first. Only here, never in the settings file.
+    pub clips: Vec<String>,
     pub opens_text: bool,
     /// The dock lies on a bar of its own instead of on glass.
     pub starts: bool,
@@ -877,7 +903,7 @@ type Part = (&'static str, &'static str, &'static str, &'static [(usize, usize, 
 const PARTS: [Part; 6] = [
     ("\u{E80F}", "Översikt", "Vanliga val", &[(page::HOME, 0, "Översikt")]),
     ("\u{E75B}", "Docka", "Form, stil och ikoner", &[(page::DOCK, 0, "Form och plats"), (page::LOOK, 0, "Stil"), (page::ICONS, 0, "Ikoner")]),
-    ("\u{E790}", "Utseende", "Färger och hörn", &[(page::COLOUR, 0, "Färger"), (page::SHAPE, 0, "Hörn och rörelse"), (page::READY, 0, "Färdiga skrivbord"), (page::READY, 1, "Mina skrivbord")]),
+    ("\u{E790}", "Utseende", "Färger och hörn", &[(page::COLOUR, 0, "Färger"), (page::SHAPE, 0, "Hörn och rörelse"), (page::READY, 0, "Färdiga teman"), (page::READY, 1, "Mina skrivbord")]),
     ("\u{E91B}", "Bakgrund", "Bilder och ljud", &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 1, "Egna bilder"), (page::DESKTOP, 0, "Beteende"), (page::SOUND, 0, "Ljud")]),
     ("\u{E7F4}", "På skärmen", "Ön, klocka och widgetar", &[(page::ISLAND, 0, "Ön"), (page::CLOCK, 0, "Klocka"), (page::PARTS, 0, "Widgetar")]),
     ("\u{E713}", "Dator", "Språk, start och Windows", &[(page::GENERAL, 0, "Allmänt"), (page::WINDOWS, 0, "Windows"), (page::DISCORD, 0, "Discord-vakt")]),
@@ -1053,6 +1079,7 @@ impl App {
             lock_note: "",
             lock_back: false,
             own_lock: false,
+            clips: vec![],
             opens_text: false,
             starts: false,
             scenes: vec![],
@@ -1238,6 +1265,17 @@ impl App {
         }
         (search.pins, search.scroll) = (0, 0);
         search.lines.clear();
+        let words = clip_query(&query);
+        if let Some(words) = words.as_ref().filter(|_| self.state.clips) {
+            let shown = self.clips.iter().filter(|text| text.to_lowercase().contains(words));
+            search.results = shown.map(|text| Found { name: text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect(), target: format!("{COPY}{text}"), icon: None, symbol: "\u{E8C8}" }).collect();
+            search.results.push(if self.clips.is_empty() {
+                Found { name: t("Kopiera en text, så finns den här").into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" }
+            } else {
+                Found { name: t("Glöm allt som är kopierat").into(), target: FORGET.into(), icon: None, symbol: "\u{E74D}" }
+            });
+            return;
+        }
         let settings = windows_settings(&query);
         // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
@@ -1256,6 +1294,11 @@ impl App {
         if let Some(answer) = sum(&query).map(plain_number) {
             search.results.truncate(5);
             search.results.insert(0, Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" });
+        }
+        // The whole word is asked for, the beginning of it can be a program too.
+        if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
+            let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
+            search.results.insert(if words.is_some() { 0 } else { search.results.len() }, Found { name: name.into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
         }
         let address = encoded(&query);
         search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
@@ -2055,6 +2098,11 @@ impl App {
         g.outline(rect(field.left + 0.75, field.top + 0.75, field.right - field.left - 1.5, 36.5), 18.25, tone(g.light, 0.85), 1.5);
         g.symbol("\u{E721}", rect(field.left + 10.0, field.top, 26.0, 38.0), 14.0, tone(g.light, 1.0));
         let text = rect(field.left + 44.0, field.top, field.right - field.left - 62.0, 38.0);
+        if search.query.is_empty() && self.state.clips {
+            let place = rect(field.right - 42.0, field.top, 34.0, 38.0);
+            g.symbol("\u{E77F}", place, 14.0, if self.pointed(Kind::Search, &place) { tone(g.light, 1.0) } else { white(0.8) });
+            hits.push((place, Action::Clips));
+        }
         if search.query.is_empty() {
             g.text(t("Sök program, filer och webben"), text, 14.5, 400, Align::Left, white(0.55));
             if self.caret {
@@ -2564,7 +2612,7 @@ impl App {
                 self.colours(g, &mut hits, area);
                 let area = row(t("När en app är öppen"), [t("Dockan är gömd tills du pekar vid kanten"), t("Dockan göms när en app behöver platsen"), t("Dockan syns alltid, som i Windows")][if state.hide_dock { 0 } else if state.keep_dock { 2 } else { 1 }]);
                 self.choice(g, &mut hits, area, &[t("Syns alltid"), t("Viker undan"), t("Gömd")], if state.hide_dock { 2 } else if state.keep_dock { 0 } else { 1 }, |i| Setting::Aside(2 - i));
-                let area = row(t("Byt allt på en gång"), t("Bakgrund, färg och dockstil som passar ihop"));
+                let area = row(t("Byt allt på en gång"), t("Teman med bakgrund, färg, dockstil, hörn och rörelser som passar ihop"));
                 let choose = rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0);
                 self.button(g, Kind::Settings, &mut hits, choose, t("Välj…"), false, Some(Action::Set(Setting::OwnReady(0))));
                 self.button(g, Kind::Settings, &mut hits, rect(choose.left - 138.0, choose.top, 130.0, 32.0), t("Överraska mig"), true, Some(Action::Set(Setting::Surprise)));
@@ -2625,10 +2673,10 @@ impl App {
                     offer(&mut hits, place(READY.len() + 1), "\u{E7A7}", t("Tillbaka till mitt"), Setting::Ready(READY.len()));
                 }
                 offer(&mut hits, place(READY.len()), "\u{E8B1}", t("Överraska mig"), Setting::Surprise);
-                for (i, (name, outfit)) in READY.iter().enumerate() {
+                for (i, (name, outfit, _)) in READY.iter().enumerate() {
                     let Some([scene, _, _, look, _]) = pieces(outfit) else { continue };
                     let card = place(i);
-                    picture(card, scene.checked_sub(1).and_then(|i| self.scenes.get(i)), t(name), now == *outfit);
+                    picture(card, scene.checked_sub(1).and_then(|i| self.scenes.get(i)), t(name), state.ready() == Some(i));
                     LOOKS[look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0));
                     hits.push((card, Action::Set(Setting::Ready(i))));
                 }
@@ -2829,6 +2877,8 @@ impl App {
                 self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
                 let area = row(t("Volym med mushjulet"), t("Rulla över dockan eller ön"));
                 self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);
+                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt, och Spotify startas om om reklamen fortsätter"));
+                self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
             }
             page::DOCK => {
                 // Pictures of the screen, because they say more than the names do.
@@ -2948,11 +2998,11 @@ impl App {
                 if !state.no_news {
                     let area = row(t("Bara Glimts notiser"), t("Göm Windows egna rutor, så kommer notiserna tydligt ur ön i stället"));
                     self.switch(g, &mut hits, area, state.no_boxes, Setting::Boxes);
+                    let area = row(t("Tyst i helskärm"), t("Notiser och nya låtar väntar medan du spelar eller ser på film"));
+                    self.switch(g, &mut hits, area, !state.no_quiet, Setting::Quiet);
                 }
                 let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
                 self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
-                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt, och Spotify startas om om reklamen fortsätter"));
-                self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
                 let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
                 self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
                 let area = row(t("Fönster ur ön"), t("När du öppnar något från den"));
@@ -3027,6 +3077,8 @@ impl App {
                 self.switch(g, &mut hits, area, self.starts, Setting::Start);
                 let area = row(t("Windows-knappen öppnar Glimts Start"), t("Även i spel och helskärm"));
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
+                let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
+                self.switch(g, &mut hits, area, state.clips, Setting::Clips);
                 let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
                 self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
                 let area = row(t("Ikoner på skrivbordet"), t("Papperskorgen och allt annat som ligger där"));
@@ -3070,6 +3122,10 @@ impl App {
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 152.0, area.top + 10.0, 96.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
                 self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
+                let area = row(t("Widgetar på låsskärmen"), t("Under Glimts klocka"));
+                for (i, kind) in Kind::ON_LOCK.into_iter().enumerate() {
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - (Kind::ON_LOCK.len() - i) as f32 * 92.0 + 4.0, area.top + 10.0, 88.0, 32.0), t(kind.name()), state.lock_parts.contains(kind.name()), Some(Action::Set(Setting::LockPart(kind))));
+                }
                 let area = row(t("Win+L och när datorn startar"), if self.lock_note.is_empty() { t("Windows visar samma bild bakom sin egen klocka") } else { self.lock_note });
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 230.0, area.top + 10.0, 110.0, 32.0), t("Glimts bild…"), false, Some(Action::Set(Setting::LockPicture(true))));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Förra bilden"), false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
@@ -3204,7 +3260,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -3231,8 +3287,8 @@ impl App {
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
-            page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
-            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
+            page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.skip_ads, SkipAds)]),
+            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.no_quiet, Quiet), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
             _ => vec![],
@@ -5292,6 +5348,26 @@ mod tests {
         let top = |action: Action| found.iter().find(|h| h.1 == action).map(|h| (h.0.top, h.0.bottom)).unwrap();
         assert!(top(Action::Settings) == top(Action::PowerMenu) && top(Action::Settings).0 == TOP + 14.0, "both are beside the search field");
         app.search.chosen = 0;
+        // What has been copied, found with one word or a few more.
+        let query = std::mem::take(&mut app.search.query);
+        app.search.query = "Urklipp".into();
+        app.find(&g, &programs);
+        assert!(app.search.results.len() == 3 && app.search.results[0].target == CLIPS, "it can be switched on from there");
+        app.state.clips = true;
+        app.find(&g, &programs);
+        assert!(app.search.results.len() == 1 && app.search.results[0].target == CLIPS, "nothing yet");
+        app.clips = vec!["Hej\r\n  på dig".into(), "https://github.com/aminadim54-maker/glimt".into(), "En lång text som inte får plats på en enda rad utan måste ta slut någonstans, för annars hamnar den utanför kanten. ".repeat(3)];
+        app.find(&g, &programs);
+        assert_eq!((app.search.results[0].name.as_str(), app.search.results[0].target.as_str(), app.search.results[3].target.as_str()), ("Hej på dig", "copy:Hej\r\n  på dig", FORGET));
+        draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
+        app.search.query = "clipboard GITHUB".into();
+        app.find(&g, &programs);
+        assert!(app.search.results.len() == 2 && app.search.results[0].name.starts_with("https"));
+        app.search.query = "clip".into();
+        app.find(&g, &programs);
+        assert!(app.search.results.len() > 2 && app.search.results.iter().any(|r| r.target == CLIPS), "a beginning can be a program too");
+        (app.state.clips, app.clips, app.search.query) = (false, vec![], query);
+        app.find(&g, &programs);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
         for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "klocka", "horn", "hem", "beteende"].into_iter().enumerate() {

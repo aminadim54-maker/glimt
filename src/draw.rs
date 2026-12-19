@@ -523,7 +523,8 @@ impl Gfx {
     fn frost_brush(&self) -> Option<ID2D1BitmapBrush> {
         let wallpaper = self.wallpaper.as_ref()?;
         let size = unsafe { wallpaper.GetSize() };
-        let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0, -self.origin.1);
+        let (x, y, small) = self.small.get();
+        let place = Matrix3x2::scale(self.screen.0 / size.width, self.screen.1 / size.height) * Matrix3x2::translation(-self.origin.0 - x, -self.origin.1 - y) * Matrix3x2::scale(1.0 / small, 1.0 / small);
         self.picture_brush(wallpaper, place, 1.0).ok()
     }
 

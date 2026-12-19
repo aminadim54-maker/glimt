@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
@@ -13,7 +15,7 @@ use windows::Win32::Networking::NetworkListManager::{INetworkListManager, Networ
 use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -795,19 +797,88 @@ pub fn all_programs() -> Result<Vec<(String, String)>> {
 }
 
 pub fn clipboard_text() -> Option<String> {
-    const UNICODE_TEXT: u32 = 13;
     unsafe {
         OpenClipboard(None).ok()?;
-        let text = GetClipboardData(UNICODE_TEXT).ok().and_then(|data| {
-            let memory = HGLOBAL(data.0);
-            let start = GlobalLock(memory) as *const u16;
-            let text = (!start.is_null()).then(|| windows::core::PCWSTR(start).to_string().ok()).flatten();
-            _ = GlobalUnlock(memory);
-            text
-        });
+        let text = open_text();
         _ = CloseClipboard();
         text
     }
+}
+
+/// The text in the clipboard, which has to be open.
+unsafe fn open_text() -> Option<String> {
+    const UNICODE_TEXT: u32 = 13;
+    unsafe {
+        let memory = HGLOBAL(GetClipboardData(UNICODE_TEXT).ok()?.0);
+        let start = GlobalLock(memory) as *const u16;
+        let text = (!start.is_null()).then(|| windows::core::PCWSTR(start).to_string().ok()).flatten();
+        _ = GlobalUnlock(memory);
+        text
+    }
+}
+
+/// The texts that were copied last, newest first. They are never written to the disk.
+pub static CLIPS: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Off until the user wants it.
+static KEEPS_CLIPS: AtomicBool = AtomicBool::new(false);
+
+/// Begins or stops telling `window` when something is copied, with WM_CLIPBOARDUPDATE. What was kept is forgotten when it stops.
+pub fn keep_clips(window: HWND, keep: bool) {
+    if cfg!(test) || KEEPS_CLIPS.swap(keep, Ordering::SeqCst) == keep {
+        return; // a test leaves what the user copies alone
+    }
+    _ = unsafe { if keep { AddClipboardFormatListener(window) } else { RemoveClipboardFormatListener(window) } };
+    if !keep {
+        CLIPS.lock().unwrap().clear();
+    }
+}
+
+/// Remembers what was just copied. In a thread of its own, since the program that has it can take its time to hand it over.
+pub fn remember_clip() {
+    std::thread::spawn(|| {
+        for _ in 0..8 {
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                let text = unsafe { if is_secret() { None } else { open_text() } };
+                _ = unsafe { CloseClipboard() };
+                let mut clips = CLIPS.lock().unwrap();
+                if let Some(text) = text && KEEPS_CLIPS.load(Ordering::SeqCst) {
+                    add_clip(&mut clips, text);
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(30)); // another program has it open
+        }
+    });
+}
+
+/// Whether the program that copied it says that nobody may keep it, as those for passwords do. The clipboard has to be open.
+unsafe fn is_secret() -> bool {
+    unsafe {
+        let has = |format: u32| IsClipboardFormatAvailable(format).is_ok();
+        if has(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))) || has(RegisterClipboardFormatW(w!("Clipboard Viewer Ignore"))) {
+            return true;
+        }
+        // This one is a number, and only 0 means no. One that cannot be read counts as that.
+        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        has(history) && GetClipboardData(history).ok().is_none_or(|data| {
+            let memory = HGLOBAL(data.0);
+            let number = GlobalLock(memory) as *const u32;
+            let no = number.is_null() || GlobalSize(memory) < 4 || number.read_unaligned() == 0;
+            _ = GlobalUnlock(memory);
+            no
+        })
+    }
+}
+
+fn add_clip(clips: &mut Vec<String>, text: String) {
+    const MOST: usize = 12;
+    const LONGEST: usize = 100_000;
+    if text.trim().is_empty() || text.len() > LONGEST {
+        return;
+    }
+    clips.retain(|old| *old != text);
+    clips.insert(0, text);
+    clips.truncate(MOST);
 }
 
 // ---------- status ----------
@@ -1307,6 +1378,49 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_latest_copies_are_kept_once_each() {
+        let mut clips = vec![];
+        for text in ["a", "b", " \r\n", "a", &"x".repeat(200_000)] {
+            add_clip(&mut clips, text.into());
+        }
+        assert_eq!(clips, ["a", "b"]);
+        (0..50).for_each(|i| add_clip(&mut clips, i.to_string()));
+        assert!(clips.len() == 12 && clips[0] == "49");
+    }
+
+    /// Alone, with `--ignored`: the program gets a window station of its own, with a clipboard that is not the user's.
+    #[test]
+    #[ignore]
+    fn what_is_secret_is_not_kept() {
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+        windows::core::link!("user32.dll" "system" fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const std::ffi::c_void) -> HANDLE);
+        windows::core::link!("user32.dll" "system" fn SetProcessWindowStation(station: HANDLE) -> BOOL);
+        unsafe {
+            let station = CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null());
+            assert!(!station.is_invalid() && SetProcessWindowStation(station).as_bool(), "never on the clipboard of the user");
+            let put = |format: u32, bytes: &[u8]| {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory) as *mut u8, bytes.len());
+                _ = GlobalUnlock(memory);
+                SetClipboardData(format, Some(HANDLE(memory.0))).unwrap();
+            };
+            let history = w!("CanIncludeInClipboardHistory");
+            for (mark, bytes, secret) in [(None, 0u32, false), (Some(history), 1, false), (Some(history), 0, true), (Some(w!("ExcludeClipboardContentFromMonitorProcessing")), 1, true), (Some(w!("Clipboard Viewer Ignore")), 1, true)] {
+                OpenClipboard(None).unwrap();
+                EmptyClipboard().unwrap();
+                put(13, &"hemligt\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+                if let Some(mark) = mark {
+                    put(RegisterClipboardFormatW(mark), &bytes.to_le_bytes());
+                }
+                CloseClipboard().unwrap();
+                OpenClipboard(None).unwrap();
+                assert_eq!((is_secret(), open_text()), (secret, Some("hemligt".into())));
+                CloseClipboard().unwrap();
+            }
+        }
+    }
 
     #[test]
     fn a_program_ends_with_all_that_it_started_but_never_windows_itself() {

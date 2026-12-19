@@ -167,6 +167,8 @@ struct Glimt {
     asked: Option<Instant>,
     /// When the lock screen of Windows gets the scene of the wallpaper.
     lock_at: Option<Instant>,
+    /// The notifications there were when a game or film covered the screen.
+    before_game: Option<settings::Report>,
     /// The desktop changed: load the wallpaper and place everything again.
     rearrange: bool,
     /// How warm the night light has made the screens.
@@ -562,8 +564,9 @@ fn main() -> Result<()> {
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
         glimt.load_shelf();
         _ = shelf::listen(glimt.surface(Kind::Island).window, on_files);
-        let gaming = glimt.app.game;
+        let (gaming, clips) = (glimt.app.game, glimt.app.state.clips);
         GLIMT.set(Some(glimt));
+        shell::keep_clips(main_window, clips);
         SetTimer(Some(main_window), SECOND, 1000, None);
         shortcuts(main_window, !gaming); // it may have been started again after a crash in the middle of one
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_other_window), 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -673,6 +676,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             newer: Arc::default(),
             asked: None,
             lock_at: None,
+            before_game: None,
             rearrange: true,
             warm: 0.0,
             dock_carried: false,
@@ -939,6 +943,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             g.rearrange = true; // done at the next second, when the change is complete
             After::Nothing
         }),
+        WM_CLIPBOARDUPDATE => {
+            shell::remember_clip();
+            None
+        }
         WM_ENDSESSION => with(|g| {
             g.stop_skipping_ads();
             g.save();
@@ -1529,7 +1537,7 @@ impl Glimt {
             Kind::Search => {
                 self.app.search = Default::default();
                 self.load_programs(true); // picks up newly installed programs as well
-                self.app.find(&self.g, &self.programs.lock().unwrap());
+                self.find();
             }
             Kind::Mixer => {
                 self.read_sounds();
@@ -1639,8 +1647,8 @@ impl Glimt {
             let zoom = self.zoom(Kind::Search);
             let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
             let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
-            if target.starts_with(view::COPY) {
-                return After::Nothing; // the answer to a sum
+            if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) {
+                return After::Nothing; // the answer to a sum, or what has been copied
             }
             let pinned = self.app.items.iter().any(|item| item.pinned && item.launch == target);
             self.app.menu = vec![if pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", fill("Lägg {} i dockan", &name), Action::Pin(true)) }];
@@ -1982,7 +1990,8 @@ impl Glimt {
             self.ask_windows(Job::Look);
             self.look_around(false);
         }
-        if now.wSecond.is_multiple_of(2) && !self.app.state.no_news && self.surface(Kind::Island).shown {
+        // What comes during a game is counted when it is over.
+        if now.wSecond.is_multiple_of(2) && !self.app.state.no_news && self.surface(Kind::Island).shown && !self.quiet() {
             self.ask_windows(Job::Listen);
         }
         self.keep_boxes();
@@ -2274,6 +2283,10 @@ impl Glimt {
         self.end_splash(front);
         if std::mem::replace(&mut self.app.game, self.full_screen) != self.full_screen {
             shortcuts(self.surfaces[0].window, !self.full_screen);
+            // One that ends and begins again before anything could be told goes on as the same.
+            if self.quiet() && self.before_game.is_none() {
+                self.before_game = self.app.outside.clone();
+            }
             if self.app.state.game_load {
                 self.stale(Kind::Island);
                 self.start_moving();
@@ -2584,7 +2597,7 @@ impl Glimt {
         }
         if self.surface(Kind::Search).visible {
             let (chosen, scroll) = (self.app.search.chosen, self.app.search.scroll);
-            self.app.find(&self.g, &self.programs.lock().unwrap());
+            self.find();
             self.app.search.chosen = chosen.min(self.app.search.results.len().saturating_sub(1));
             self.app.search.scroll = scroll;
             self.arrange_windows(true);
@@ -2594,9 +2607,24 @@ impl Glimt {
     }
 
     fn search(&mut self) {
-        self.app.find(&self.g, &self.programs.lock().unwrap());
+        self.find();
         self.arrange_windows(true);
         self.draw();
+    }
+
+    fn find(&mut self) {
+        if !cfg!(test) && self.app.state.clips {
+            self.app.clips.clone_from(&shell::CLIPS.lock().unwrap());
+        }
+        self.app.find(&self.g, &self.programs.lock().unwrap());
+    }
+
+    /// The texts that were copied last, in Start.
+    fn show_clips(&mut self) -> After {
+        self.app.search.query = view::CLIP_WORDS[self.app.state.language].into();
+        self.stale(Kind::Dock); // its field shows the same words
+        self.search();
+        After::Nothing
     }
 
     fn wheel_turned(&mut self, turn: i32) -> After {
@@ -2747,7 +2775,7 @@ impl Glimt {
     /// Headphones or something else has just been connected.
     fn device_arrived(&mut self) -> After {
         let arrived = std::mem::take(&mut *self.arrived.lock().unwrap());
-        if let Some((name, battery)) = arrived.into_iter().next_back().filter(|_| !self.app.state.no_news) {
+        if let Some((name, battery)) = arrived.into_iter().next_back().filter(|_| !self.app.state.no_news && !self.quiet()) {
             let mut notice = settings::Notice::own("Bluetooth", name);
             notice.text = t("Ansluten").into();
             self.peek(Some(notice));
@@ -2804,13 +2832,44 @@ impl Glimt {
         if self.app.outside.as_ref() != Some(&report) {
             let news = self.app.outside.as_ref().and_then(|before| report.news(before)).cloned();
             self.app.outside = Some(report);
-            if let Some(notice) = news.filter(|_| !self.app.state.no_news) {
+            if let Some(notice) = news.filter(|_| !self.app.state.no_news && !self.quiet() && self.before_game.is_none()) {
                 self.peek(Some(notice));
             }
             self.arrange();
             self.draw();
         }
+        if !self.full_screen && let Some(before) = self.before_game.take() {
+            self.tell_missed(&before);
+        }
         After::Nothing
+    }
+
+    /// Nothing opens the island by itself while a game or a film covers the screen.
+    fn quiet(&self) -> bool {
+        self.full_screen && !self.app.state.no_quiet
+    }
+
+    /// What came while the island was quiet: the notification itself if it is one, and otherwise how many.
+    fn tell_missed(&mut self, before: &settings::Report) {
+        let Some(report) = self.app.outside.as_ref().filter(|_| !self.app.state.no_news) else { return };
+        let missed = report.since(before);
+        let notice = match missed[..] {
+            [] => return,
+            [only] => only.clone(),
+            _ => {
+                let mut apps: Vec<&str> = vec![];
+                for notice in &missed {
+                    if !notice.app.is_empty() && !apps.contains(&notice.app.as_str()) {
+                        apps.push(&notice.app);
+                    }
+                }
+                let mut notice = settings::Notice::own(t("Medan skärmen var full"), fill("{} nya notiser", missed.len()));
+                (notice.text, notice.target) = (apps.join(", "), view::ALL_NOTICES.into());
+                notice
+            }
+        };
+        self.peek(Some(notice));
+        self.draw();
     }
 
     fn read_sounds(&mut self) {
@@ -3110,7 +3169,7 @@ impl Glimt {
     /// Remembers the look, unless it can be found among the desktops anyway.
     fn keep_mine(&mut self) {
         let (now, state) = (self.app.worn(), &mut self.app.state);
-        if !logic::READY.iter().any(|r| r.1 == state.outfit()) && !state.presets.iter().any(|p| State::matches_desktop(&p.1, &now)) {
+        if state.ready().is_none() && !state.presets.iter().any(|p| State::matches_desktop(&p.1, &now)) {
             state.mine = now;
         }
     }
@@ -3477,9 +3536,15 @@ impl Glimt {
                 self.surface(Kind::Clock).visible = clock > 0;
             }
             Setting::Ready(i) => match logic::READY.get(i) {
-                Some((_, outfit)) => {
+                Some((_, outfit, manners)) => {
                     self.keep_mine();
                     self.dress(outfit);
+                    let now = self.app.state.manners();
+                    for (i, setting) in [Setting::Corners, Setting::Tap, Setting::Play, Setting::Pace, Setting::Opening, Setting::Flight, Setting::Unfold].into_iter().enumerate() {
+                        if manners[i] != now[i] {
+                            self.set(setting(manners[i]));
+                        }
+                    }
                 }
                 None => {
                     let mine = state.mine.clone();
@@ -3546,6 +3611,18 @@ impl Glimt {
             Setting::Boxes => {
                 state.no_boxes ^= true;
                 self.boxes = None; // now and not in half a minute
+            }
+            Setting::Quiet => state.no_quiet ^= true,
+            Setting::LockPart(kind) => {
+                if !state.lock_parts.remove(kind.name()) {
+                    state.lock_parts.insert(kind.name().into());
+                }
+            }
+            Setting::Clips => {
+                state.clips ^= true;
+                let on = state.clips;
+                self.app.clips.clear();
+                shell::keep_clips(self.surfaces[0].window, on);
             }
             Setting::Glance => state.no_glance ^= true,
             Setting::Adjust => self.app.adjusting ^= true,
@@ -3782,7 +3859,7 @@ impl Glimt {
     /// Asks GitHub once a day which Glimt is the newest, and tells in the island if it is newer than this one.
     /// Nothing about the user is sent. Not asked at all while notices in the island are off.
     fn look_for_update(&mut self) {
-        if cfg!(test) || self.app.state.no_news {
+        if cfg!(test) || self.app.state.no_news || self.quiet() {
             return;
         }
         let found = self.newer.lock().unwrap().take();
@@ -3818,7 +3895,7 @@ impl Glimt {
     fn song_changed(&mut self) -> After {
         self.skip_ads();
         let song = self.song.lock().unwrap().clone();
-        if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) {
+        if let Some(new) = &song && new.playing && self.app.song.as_ref().is_none_or(|old| old.title != new.title) && !self.quiet() {
             self.peek(None);
         }
         let room = self.app.song_room();
@@ -4492,6 +4569,7 @@ impl Glimt {
             }
             Action::Quit => return After::Quit(false),
             Action::PowerMenu => self.app.search.power ^= true,
+            Action::Clips => return self.show_clips(),
             Action::Power(power @ (Power::Lock | Power::Sleep)) => {
                 self.close(Kind::Search);
                 return After::Power(power);
@@ -4649,6 +4727,16 @@ impl Glimt {
                     }
                     return self.dismiss(Kind::Search);
                 }
+                if target == view::FORGET {
+                    shell::CLIPS.lock().unwrap().clear();
+                    self.app.clips.clear();
+                }
+                if target.starts_with(view::CLIPS) {
+                    if !self.app.state.clips {
+                        self.set(Setting::Clips);
+                    }
+                    return self.show_clips();
+                }
                 // A pinned program that is open comes forward instead of starting again.
                 let open = self.app.items.iter().find(|item| item.launch == target).and_then(|item| item.windows.first().copied());
                 if open.is_none() && (target.contains(r":\") || target.starts_with("shell:")) {
@@ -4731,6 +4819,9 @@ impl Glimt {
                 self.stale(Kind::Island);
                 self.start_moving();
                 let Some(target) = target else { return After::Nothing };
+                if target == view::ALL_NOTICES {
+                    return self.toggle(Kind::Notices);
+                }
                 return self.app.open_window(&target).map_or(After::Launch(target), After::Show);
             }
             Action::Media(command) => {
@@ -5116,7 +5207,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::ShowParts | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
             _ => false,
         }
     }
@@ -5302,7 +5393,7 @@ mod tests {
         assert!(g.app.state.colour > 0, "the colour follows the wallpaper");
         // A ready desktop keeps its own colour and dock style all the same.
         g.set(Setting::Ready(1));
-        assert_eq!(g.app.state.outfit(), logic::READY[1].1);
+        assert!(g.app.state.ready() == Some(1) && g.app.state.manners() == logic::READY[1].2);
         g.set(Setting::MatchStyle);
         g.set(Setting::Wallpaper(3));
         g.set(Setting::Tab(view::page::WALLPAPER));
@@ -5381,6 +5472,23 @@ mod tests {
             After::Show(window) => assert!(!unfolds && window == open),
             _ => panic!("the notice opens nothing"),
         }
+        // Nothing opens the island during a game, and afterwards it tells how much came.
+        let was_full = std::mem::replace(&mut g.full_screen, true);
+        let told = |g: &Glimt| g.app.peek.as_ref().and_then(|p| p.notice.as_ref()).map(|n| (n.text.clone(), n.target.clone()));
+        let made = |app: &str| settings::Notice::made_up(app, "Hej", "", settings::NOW);
+        let empty = settings::Report { allowed: true, ..Default::default() };
+        (g.app.peek, g.before_game, g.app.outside) = (None, Some(empty.clone()), Some(empty.clone()));
+        *g.outside.lock().unwrap() = settings::Report { notices: vec![made("Discord"), made("Mail"), made("Discord")], ..empty.clone() };
+        _ = g.outside_done();
+        assert!(g.quiet() && g.app.peek.is_none() && g.before_game.is_some(), "it waits");
+        g.full_screen = false;
+        _ = g.outside_done();
+        assert_eq!(told(g), Some(("Discord, Mail".into(), view::ALL_NOTICES.into())));
+        (g.app.peek, g.before_game) = (None, Some(empty.clone()));
+        *g.outside.lock().unwrap() = settings::Report { notices: vec![made("Mail")], ..empty.clone() };
+        _ = g.outside_done();
+        assert!(told(g) == Some((String::new(), "x".into())) && g.before_game.is_none(), "one alone is shown as it is");
+        (g.full_screen, g.app.peek, g.app.outside) = (was_full, None, None);
         // The pointer rests on the same program in the dock: its windows show, one is chosen, and they do not come back at once.
         let item = g.app.items.iter().position(|item| item.windows.contains(&open)).unwrap();
         let program = g.app.items[item].launch.clone();
