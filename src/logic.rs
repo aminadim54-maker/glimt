@@ -227,6 +227,67 @@ pub fn rank(name: &str, query: &str) -> Option<usize> {
     }
 }
 
+/// The answer to a sum such as 12*8 or (3,5 + 2) / 4. None for everything else, also for a number alone.
+pub fn sum(text: &str) -> Option<f64> {
+    let mut signs = vec![];
+    let text: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).map(|c| match c { ',' => '.', '×' => '*', '÷' | ':' => '/', '−' => '-', c => c }).collect();
+    // shortcut: 60 signs, which also keeps the brackets from going deeper than the stack
+    if text.len() > 60 {
+        return None;
+    }
+    let (answer, end) = terms(&text, 0, &mut signs)?;
+    (end == text.len() && !signs.is_empty() && answer.is_finite()).then_some(answer)
+}
+
+/// Adds and subtracts from here on. The answer and where it ends; `signs` gets what was used between two numbers.
+fn terms(text: &[char], at: usize, signs: &mut Vec<char>) -> Option<(f64, usize)> {
+    let (mut answer, mut at) = factors(text, at, signs)?;
+    while let Some(sign @ ('+' | '-')) = text.get(at) {
+        signs.push(*sign);
+        let (next, end) = factors(text, at + 1, signs)?;
+        answer += if *sign == '+' { next } else { -next };
+        at = end;
+    }
+    Some((answer, at))
+}
+
+fn factors(text: &[char], at: usize, signs: &mut Vec<char>) -> Option<(f64, usize)> {
+    let (mut answer, mut at) = number(text, at, signs)?;
+    while let Some(sign @ ('*' | '/')) = text.get(at) {
+        signs.push(*sign);
+        let (next, end) = number(text, at + 1, signs)?;
+        answer = if *sign == '*' { answer * next } else { answer / next };
+        at = end;
+    }
+    Some((answer, at))
+}
+
+fn number(text: &[char], at: usize, signs: &mut Vec<char>) -> Option<(f64, usize)> {
+    let (value, mut end) = match text.get(at)? {
+        '-' => number(text, at + 1, signs).map(|(value, end)| (-value, end))?,
+        '(' => terms(text, at + 1, signs).filter(|(_, end)| text.get(*end) == Some(&')')).map(|(value, end)| (value, end + 1))?,
+        _ => {
+            let end = at + text[at..].iter().take_while(|c| c.is_ascii_digit() || **c == '.').count();
+            (text[at..end].iter().collect::<String>().parse().ok()?, end)
+        }
+    };
+    if text.get(end) == Some(&'%') {
+        end += 1;
+        signs.push('%');
+        return Some((value / 100.0, end));
+    }
+    Some((value, end))
+}
+
+/// A number without zeros that say nothing and without the last digits that a computer gets wrong.
+pub fn plain_number(value: f64) -> String {
+    let text = format!("{value:.10}");
+    match text.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".into(),
+        text => text.into(),
+    }
+}
+
 /// The letter that a program stands under in Start, and where that comes: first # for all that is no letter, then A to Z, then Å, Ä and Ö.
 pub fn letter_of(name: &str) -> (u32, char) {
     let first = name.trim_start().chars().next().and_then(|c| c.to_uppercase().next()).unwrap_or('#');
@@ -935,6 +996,17 @@ pub fn is_newer(tag: &str, this: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_does_sums() {
+        let answer = |text| sum(text).map(plain_number);
+        for (text, right) in [("12*8", "96"), ("0.1+0.2", "0.3"), ("(3,5 + 2) / 4", "1.375"), ("2+3*4", "14"), ("10-2-3", "5"), ("-5*-2", "10"), ("20% * 50", "10"), ("5-5", "0")] {
+            assert_eq!(answer(text).as_deref(), Some(right), "{text}");
+        }
+        for text in ["", "12", "-12", "7-zip", "1/0", "2*", "(2+3", "2+3)", "1.2.3+1", "c++", &"(".repeat(5000)] {
+            assert_eq!(answer(text), None, "{text:.20}");
+        }
+    }
 
     #[test]
     fn screen_time_counts_minutes_of_today() {

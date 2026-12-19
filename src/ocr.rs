@@ -128,7 +128,7 @@ fn dib_pixels(memory: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((wide, high, pixels))
 }
 
-fn set_clipboard_text(text: &str) -> Result<()> {
+pub fn set_clipboard_text(text: &str) -> Result<()> {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         OpenClipboard(None)?;

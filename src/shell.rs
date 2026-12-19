@@ -58,7 +58,75 @@ pub fn show_window(window: HWND) {
         if IsIconic(window).as_bool() {
             _ = ShowWindowAsync(window, SW_RESTORE);
         }
-        _ = SetForegroundWindow(window);
+        if !SetForegroundWindow(window).as_bool() {
+            // On a thread of its own, because it can have to wait for the program in front.
+            let window = window.0 as isize;
+            std::thread::spawn(move || take_keyboard(HWND(window as _)));
+        }
+    }
+}
+
+/// Puts windows on their half of the screen, true for the left one, with the shortcut of Windows. So Windows knows about it, and remembers where they were.
+pub fn snap(windows: Vec<(HWND, bool)>) {
+    if cfg!(test) {
+        return; // a test must never press the user's keys
+    }
+    let windows: Vec<_> = windows.into_iter().map(|(window, left)| (window.0 as isize, left)).collect();
+    std::thread::spawn(move || windows.into_iter().for_each(|(window, left)| snap_one(HWND(window as _), left)));
+}
+
+fn snap_one(window: HWND, left: bool) {
+    show_window(window);
+    let soon = |ready: &dyn Fn() -> bool| (0..20).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        ready()
+    });
+    if is_on_half(window, left) {
+        return;
+    }
+    // From the other half the shortcut would only let the window go, or give it a quarter, so it goes back to its own place first.
+    let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    if unsafe { IsWindowArranged(window).as_bool() && GetWindowPlacement(window, &mut place).is_ok() } {
+        place.showCmd = SW_SHOWNORMAL.0 as u32;
+        _ = unsafe { SetWindowPlacement(window, &place) };
+    }
+    // The shortcut goes to the window in front, so never before it is this one.
+    if !soon(&|| unsafe { GetForegroundWindow() == window && !IsIconic(window).as_bool() && !IsWindowArranged(window).as_bool() }) {
+        return;
+    }
+    let side = if left { VK_LEFT } else { VK_RIGHT };
+    let press = |key, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: KEYEVENTF_EXTENDEDKEY | flags, ..Default::default() } } };
+    let keys = [press(VK_LWIN, Default::default()), press(side, Default::default()), press(side, KEYEVENTF_KEYUP), press(VK_LWIN, KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+    _ = soon(&|| is_on_half(window, left));
+}
+
+/// What is seen of a window, without the frame around it that Windows hides, and the area windows have on the same screen.
+fn seen(window: HWND) -> Option<(RECT, RECT)> {
+    let (mut r, mut screen) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, size_of::<RECT>() as u32).ok()?;
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool().then_some((r, screen.rcWork))
+    }
+}
+
+fn is_on_half(window: HWND, left: bool) -> bool {
+    unsafe { IsWindowArranged(window) }.as_bool()
+        && seen(window).is_some_and(|(r, area)| (r.bottom - r.top) * 10 > (area.bottom - area.top) * 9 && if left { (r.left - area.left).abs() < 4 && area.right - r.right > 40 } else { (r.right - area.right).abs() < 4 && r.left - area.left > 40 })
+}
+
+/// Windows that share the screen end where Explorer still believes that its taskbar is. They get the hidden strip as well.
+pub fn fill_halves(windows: impl Iterator<Item = HWND>) {
+    if cfg!(test) || unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0 {
+        return; // not while one is being pulled
+    }
+    for window in windows.filter(|w| unsafe { IsWindowArranged(*w).as_bool() && !IsIconic(*w).as_bool() }) {
+        let Some((r, area)) = seen(window) else { continue };
+        let (gap, mut whole) = (area.bottom - r.bottom, RECT::default());
+        // shortcut: only a taskbar at the bottom, where Windows 11 always has it
+        if (1..=unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) as i32 * 60 / 96 }).contains(&gap) && unsafe { GetWindowRect(window, &mut whole) }.is_ok() {
+            _ = unsafe { SetWindowPos(window, None, 0, 0, whole.right - whole.left, whole.bottom - whole.top + gap, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        }
     }
 }
 
@@ -892,17 +960,60 @@ pub fn guarded() -> bool {
     unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &guard_name(std::process::id())) }.is_ok_and(|seen| unsafe { CloseHandle(seen) }.is_ok())
 }
 
-pub fn guard(process: u32) {
+/// How a Glimt that has stopped answering ends.
+const HUNG: u32 = 0xCFFF_FFFF;
+
+/// Whether a program that ended with this code crashed, and was not closed by itself, by the user or by an installer.
+fn crashed(code: u32) -> bool {
+    (0xC000_0000..0xD000_0000).contains(&code)
+}
+
+/// Waits until Glimt has ended, or ends it when it has not answered for a long time, and gives Windows back what is its own.
+/// True if Glimt crashed or hung.
+pub fn guard(process: u32) -> bool {
+    /// Seconds between the looks, and how many in a row without an answer that bring the taskbar back and that end Glimt.
+    const LOOK: u32 = 2;
+    const HELP: u32 = 2;
+    const GIVE_UP: u32 = 10;
     let _seen = unsafe { CreateEventW(None, true, false, &guard_name(process)) }; // shows Glimt that it is watched, gone with this process
+    let mut code = 0;
     unsafe {
-        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
-            WaitForSingleObject(handle, INFINITE);
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, process) {
+            let mut silent = 0;
+            while WaitForSingleObject(handle, LOOK * 1000) == WAIT_TIMEOUT {
+                silent = if hangs(process) { silent + 1 } else { 0 };
+                if silent == HELP {
+                    show_taskbar(true); // Glimt hides it again if it wakes up
+                }
+                if silent >= GIVE_UP {
+                    _ = TerminateProcess(handle, HUNG);
+                    WaitForSingleObject(handle, 5000);
+                    break;
+                }
+            }
+            _ = GetExitCodeProcess(handle, &mut code);
+            _ = CloseHandle(handle);
         }
     }
     restore_windows();
     // Explorer can miss the first call while the live wallpaper leaves the same window.
     std::thread::sleep(std::time::Duration::from_millis(700));
+    show_taskbar(true);
     show_desktop_icons(true);
+    crashed(code)
+}
+
+/// Whether the dock of this Glimt has stopped answering Windows.
+fn hangs(process: u32) -> bool {
+    let (mut window, mut owner) = (None, 0);
+    while let Ok(next) = unsafe { FindWindowExW(None, window, w!("Glimt"), w!("Glimt – Docka")) } {
+        unsafe { GetWindowThreadProcessId(next, Some(&mut owner)) };
+        if owner == process {
+            return unsafe { IsHungAppWindow(next) }.as_bool();
+        }
+        window = Some(next);
+    }
+    false
 }
 
 // ---------- night light ----------
@@ -1065,6 +1176,13 @@ mod tests {
         new.iter().for_each(|p| end(p.0 .0));
         let parent = all.iter().find(|p| new.first().is_some_and(|n| p.0 .0 == n.0 .1)).map(|p| p.1.clone());
         assert_eq!(parent.as_deref(), Some("explorer.exe"));
+    }
+
+    #[test]
+    fn only_a_crash_starts_glimt_again() {
+        assert!(crashed(0xC000_0005) && crashed(0xC000_0409) && crashed(HUNG));
+        // Quit, ended in Task Manager, replaced by an installer, logged off.
+        assert!([0, 1, u32::MAX, 0x4001_0004].iter().all(|code| !crashed(*code)));
     }
 
     /// With a window of the test's own.

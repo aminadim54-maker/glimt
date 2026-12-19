@@ -250,6 +250,8 @@ struct Glimt {
     menu_at: (i32, i32),
     /// The program in the dock that the menu is about.
     menu_program: String,
+    /// The last thing that was opened: when, the window in use then and all windows that were open.
+    launched: Option<(Instant, HWND, HashSet<isize>)>,
     /// The last window in use that is not Glimt's.
     last_front: HWND,
     /// Size of the main screen in pixels.
@@ -380,6 +382,24 @@ fn data_folder() -> PathBuf {
 }
 
 /// Says something in Glimt's own panel.
+/// Glimt's own shortcuts. A game keeps them for itself: Alt held down and Space to jump must not open Start, which takes the keyboard.
+fn shortcuts(window: HWND, on: bool) {
+    if cfg!(test) {
+        return; // a test must never take the user's keys
+    }
+    // Another program may own the keys already; the dock still works then.
+    for (id, keys, key) in [(KEYBOARD, MOD_CONTROL | MOD_ALT, 'G' as u32), (SEARCH, MOD_ALT, VK_SPACE.0 as u32)] {
+        _ = unsafe { if on { RegisterHotKey(Some(window), id, keys | MOD_NOREPEAT, key) } else { UnregisterHotKey(Some(window), id) } };
+    }
+}
+
+/// A sound of Windows. Never from a test, which someone who is playing would hear out of nowhere.
+fn beep(kind: MESSAGEBOX_STYLE) {
+    if !cfg!(test) {
+        _ = unsafe { MessageBeep(kind) };
+    }
+}
+
 fn tell(title: &str, text: String) {
     run(with(|g| g.ask(title.into(), text, "", None)));
 }
@@ -430,10 +450,15 @@ fn main() -> Result<()> {
             _ = shell::start_guard("--guarding", process);
             return Ok(());
         }
-        shell::guard(process);
+        let began = Instant::now();
+        let crashed = shell::guard(process);
         // The warm curve stays after Glimt, so it is taken away. It is left alone for those who never used it.
         if std::fs::read(data_folder().join("state.txt")).is_ok_and(|b| State::parse(&String::from_utf8_lossy(&b)).night != 0) {
             shell::warm_screens(0.0);
+        }
+        // Not when it crashes as soon as it starts, which would go on for ever.
+        if crashed && began.elapsed() > Duration::from_secs(60) {
+            _ = std::process::Command::new(std::env::current_exe()?).spawn();
         }
         return Ok(());
     }
@@ -513,9 +538,7 @@ fn main() -> Result<()> {
         _ = shelf::listen(glimt.surface(Kind::Island).window, on_files);
         GLIMT.set(Some(glimt));
         SetTimer(Some(main_window), SECOND, 1000, None);
-        // Another program may own the keys already; the dock still works then.
-        _ = RegisterHotKey(Some(main_window), KEYBOARD, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
-        _ = RegisterHotKey(Some(main_window), SEARCH, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
+        shortcuts(main_window, true);
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_other_window), 0, 0, WINEVENT_OUTOFCONTEXT);
 
         if let Some(file) = file {
@@ -539,6 +562,7 @@ fn main() -> Result<()> {
         });
         shell::restore_windows();
         if message.wParam.0 == 1 {
+            _ = with(|g| DestroyWindow(g.surfaces[0].window)); // the guard would take a long wait for the administrator for a hang
             let (folder, changed) = with(|g| { g.stop_wallpaper(); (g.folder.clone(), g.app.state.before.clone()) }).unwrap_or_default();
             if watch::on() {
                 _ = watch::elevate(false); // asks for an administrator once more, to take the audit away
@@ -679,6 +703,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             popup_since: Instant::now(),
             menu_at: (0, 0),
             menu_program: String::new(),
+            launched: None,
             last_front: HWND::default(),
             screen: (1, 1),
             reload: true,
@@ -752,6 +777,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_MOUSEACTIVATE if matches!(with(|g| g.kind_of(window)), Some(Some(Kind::Dock | Kind::Island))) => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
+        WM_SYSCHAR => return LRESULT(0), // Windows looks for a menu to every key with Alt, and makes its sound because there is none
         WM_HOTKEY if matches!(wparam.0 as i32, SEARCH | START) => with(|g| g.toggle(Kind::Search)),
         WM_HOTKEY => {
             with(|g| g.start_keyboard());
@@ -961,6 +987,8 @@ fn run(after: Option<After>) {
         Some(After::Carry(window, files)) => match shelf::carry(window, &files) {
             shelf::Carried::Clicked => {
                 if let [file] = &files[..] {
+                    let at = pointer_now();
+                    with(|g| g.start_splash_of(RECT { left: at.x, top: at.y, right: at.x, bottom: at.y }, file));
                     sys::launch(file);
                 }
             }
@@ -1571,6 +1599,8 @@ impl Glimt {
         if let Some(item) = self.item_at(window, (x, y)).and_then(|i| self.app.items.get(i)) {
             if !item.windows.is_empty() {
                 menu.push(("\u{E711}", fill("Stäng {}", &item.name), Action::CloseProgram));
+                menu.push(("\u{E90C}", t("Till vänster halva").into(), Action::Half(true)));
+                menu.push(("\u{E90D}", t("Till höger halva").into(), Action::Half(false)));
             }
             menu.push(if item.pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", t("Fäst i dockan").into(), Action::Pin(true)) });
             menu.push(("\u{E70F}", t("Byt ikon…").into(), Action::Icon(true)));
@@ -1715,10 +1745,9 @@ impl Glimt {
     }
 
     /// Shows that a program is on its way, from the place that was clicked.
-    fn start_splash(&mut self, kind: Kind, action: Action, path: &str, name: String) {
-        let Some((area, _)) = self.surface(kind).hits.iter().find(|h| h.1 == action).copied().filter(|_| self.animated() && !self.full_screen) else { return };
-        let (at, zoom) = (self.surface(kind).at, self.zoom(kind));
-        let from = (at.0 as f32 + (area.left + area.right) / 2.0 * zoom, at.1 as f32 + (area.top + area.bottom) / 2.0 * zoom);
+    fn start_splash(&mut self, place: Option<RECT>, path: &str, name: String) {
+        let Some(place) = place.filter(|_| self.animated() && !self.full_screen) else { return };
+        let from = ((place.left + place.right) as f32 / 2.0, (place.top + place.bottom) as f32 / 2.0);
         let icon = self.app.dock_icon(&self.g, path, (96.0 * self.scale).round());
         self.app.splash = Some(Splash { icon, name, from, t: Spring::default(), since: Instant::now(), front: self.last_front });
         self.surface(Kind::Splash).visible = true;
@@ -1856,7 +1885,7 @@ impl Glimt {
             self.app.focus.left = end.saturating_duration_since(Instant::now());
             if self.app.focus.left.is_zero() {
                 self.app.focus.end = None;
-                _ = unsafe { MessageBeep(MB_ICONEXCLAMATION) };
+                beep(MB_ICONEXCLAMATION);
             }
             self.stale(Kind::Focus);
         }
@@ -2170,9 +2199,12 @@ impl Glimt {
             self.follow(if self.full_screen || !self.fills() { HWND::default() } else { front });
         }
         self.end_splash(front);
-        if std::mem::replace(&mut self.app.game, self.full_screen) != self.full_screen && self.app.state.game_load {
-            self.stale(Kind::Island);
-            self.start_moving();
+        if std::mem::replace(&mut self.app.game, self.full_screen) != self.full_screen {
+            shortcuts(self.surfaces[0].window, !self.full_screen);
+            if self.app.state.game_load {
+                self.stale(Kind::Island);
+                self.start_moving();
+            }
         }
         if self.tray.is_none() && self.replaces_taskbar() {
             self.tray = Some(tray::start(self.surfaces[0].window, TRAY_CHANGED));
@@ -2199,6 +2231,9 @@ impl Glimt {
             if space.is_some() || self.filled {
                 self.filled = space.is_some();
                 shell::fill_screen(space);
+                if space.is_some() {
+                    shell::fill_halves(self.app.items.iter().flat_map(|i| i.windows.iter().copied()));
+                }
             }
             if self.app.state.no_desktop_icons {
                 shell::show_desktop_icons(false); // Explorer shows them again when it restarts
@@ -2230,6 +2265,7 @@ impl Glimt {
                 self.arrange();
             }
             if !self.full_screen {
+                self.bring_launched(&windows, front);
                 self.theme_windows(&windows);
                 self.tile(&windows);
             }
@@ -2851,7 +2887,7 @@ impl Glimt {
             (t("Tiden är ute"), fill("Timer {} min", &minutes.to_string()))
         };
         self.app.timer = work.then(|| view::Timer { until: Instant::now() + Duration::from_secs(5 * 60), total: Duration::from_secs(5 * 60), work: false, pause: true });
-        _ = unsafe { MessageBeep(MB_ICONASTERISK) };
+        beep(MB_ICONASTERISK);
         let mut notice = settings::Notice::own(t("Timer"), title.into());
         notice.text = text;
         self.peek(Some(notice));
@@ -4071,6 +4107,46 @@ impl Glimt {
     }
 
     fn act(&mut self, action: Action) -> After {
+        // Where it was clicked, before that has closed. The dock looks after itself.
+        let pointed = self.app.pointer.map(|p| p.0);
+        let from = pointed.into_iter().chain(Kind::ALL).filter(|kind| *kind != Kind::Dock).find_map(|kind| Some((kind, self.place_of(kind, action)?))).filter(|_| self.animated() && !self.full_screen);
+        let after = self.carry_out(action);
+        if matches!(after, After::Launch(_)) {
+            self.launched = Some((Instant::now(), self.last_front, shell::app_windows().iter().map(|w| w.0.0 as isize).collect()));
+        }
+        match (after, from) {
+            // Windows would let it grow out of the taskbar, which is not there.
+            (After::Show(window), Some((_, from))) if unsafe { IsIconic(window) }.as_bool() => After::Fly(window, from, true, self.app.state.flight, self.app.state.pace),
+            (After::Launch(target), Some((Kind::Island, from))) => {
+                self.start_splash_of(from, &target);
+                After::Launch(target)
+            }
+            (after, _) => after,
+        }
+    }
+
+    /// The splash for something that is known by its address only. Pages on the web and in the settings have no picture.
+    fn start_splash_of(&mut self, from: RECT, target: &str) {
+        if target.contains(r":\") || target.starts_with("shell:") {
+            self.start_splash(Some(from), target, sys::display_name(target));
+        }
+    }
+
+    /// Brings a program forward that Windows opened behind the others, unless the user has gone on to something else meanwhile.
+    // shortcut: takes the first new window within 15 s, so a window that another program happens to open then comes forward instead
+    fn bring_launched(&mut self, windows: &[(HWND, String)], front: HWND) {
+        let Some((since, before, open)) = &self.launched else { return };
+        let new = windows.iter().map(|w| w.0).find(|w| !open.contains(&(w.0 as isize)));
+        if since.elapsed() > Duration::from_secs(15) || new == Some(front) || !self.own_front && front != *before && !wallpaper::is_desktop(front) {
+            self.launched = None;
+        } else if let Some(new) = new.filter(|_| !cfg!(test)) {
+            self.launched = None;
+            let new = new.0 as isize;
+            std::thread::spawn(move || shell::show_window(HWND(new as _))); // Glimt is in the middle of a message here
+        }
+    }
+
+    fn carry_out(&mut self, action: Action) -> After {
         // The menu has done its work, whatever was chosen.
         self.close(Kind::Menu);
         let focus = &mut self.app.focus;
@@ -4177,6 +4253,24 @@ impl Glimt {
                 return place.map_or(After::Nothing, |i| self.set(Setting::App(i)));
             }
             Action::CloseProgram => shell::quit(self.app.items.iter().filter(|i| i.launch == self.menu_program).flat_map(|i| i.windows.iter().copied()).collect()),
+            Action::Half(left) => {
+                let others = self.app.items.iter().enumerate().filter(|(_, item)| item.launch != self.menu_program && !item.windows.is_empty());
+                let mut menu: Vec<_> = others.take(9).map(|(i, item)| ("\u{E745}", fill("Bredvid {}", &item.name), Action::Beside(Some(i), left))).collect();
+                if menu.is_empty() {
+                    return self.carry_out(Action::Beside(None, left));
+                }
+                menu.push((if left { "\u{E90C}" } else { "\u{E90D}" }, t("Inget bredvid").into(), Action::Beside(None, left)));
+                self.app.menu = menu;
+                self.stale(Kind::Menu);
+                return self.open_panel(Kind::Menu, true);
+            }
+            Action::Beside(other, left) => {
+                let first = |item: &view::Item| item.windows.first().copied();
+                let own = self.app.items.iter().find(|i| i.launch == self.menu_program).and_then(first);
+                let other = other.and_then(|i| self.app.items.get(i)).and_then(first);
+                // The chosen one last, because it keeps the keyboard.
+                shell::snap(other.map(|window| (window, !left)).into_iter().chain(own.map(|window| (window, left))).collect());
+            }
             Action::Pin(true) => return self.check_and_pin(self.menu_program.clone()),
             Action::Pin(false) => {
                 self.pin(&self.menu_program.clone(), false);
@@ -4265,7 +4359,7 @@ impl Glimt {
                     [] => {
                         let (launch, name) = (item.launch.clone(), item.name.clone());
                         self.app.items[i].lift.speed += 17.0; // a hop
-                        self.start_splash(Kind::Dock, action, &launch, name);
+                        self.start_splash(place, &launch, name);
                         self.draw();
                         After::Launch(launch)
                     }
@@ -4283,10 +4377,16 @@ impl Glimt {
             Action::Letter(line) => self.app.search.scroll = line.min(self.app.last_scroll()),
             Action::Result(i) => {
                 let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
+                if let Some(answer) = target.strip_prefix(view::COPY) {
+                    if !cfg!(test) {
+                        _ = ocr::set_clipboard_text(answer); // a test leaves what the user has copied alone
+                    }
+                    return self.dismiss(Kind::Search);
+                }
                 // A pinned program that is open comes forward instead of starting again.
                 let open = self.app.items.iter().find(|item| item.launch == target).and_then(|item| item.windows.first().copied());
                 if open.is_none() && (target.contains(r":\") || target.starts_with("shell:")) {
-                    self.start_splash(Kind::Search, action, &target, name.clone());
+                    self.start_splash(self.place_of(Kind::Search, action), &target, name.clone());
                 }
                 if !self.app.state.paused && !self.app.state.used.contains_key(&name.to_lowercase()) && target.starts_with("shell:") {
                     self.app.state.use_program(target.trim_start_matches(r"shell:AppsFolder\"), sys::seconds()); // some have another name in front than in Start
@@ -4310,7 +4410,7 @@ impl Glimt {
                 let file = shell::shortcut_target(&target).unwrap_or_else(|| target.clone());
                 let open = self.app.items.iter().find(|item| item.launch == target || item.program.eq_ignore_ascii_case(&file) || item.name.eq_ignore_ascii_case(&name)).and_then(|item| item.windows.first().copied());
                 if open.is_none() {
-                    self.start_splash(Kind::Often, action, &target, name);
+                    self.start_splash(self.place_of(Kind::Often, action), &target, name);
                 }
                 self.app.pointer = None; // the program comes over it, and Windows does not say that the pointer left
                 self.stale(Kind::Often);
@@ -5059,6 +5159,9 @@ mod tests {
         _ = unsafe { windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hidden, windows::Win32::Graphics::Dwm::DWMWA_CLOAK, &windows::core::BOOL(1) as *const _ as *const std::ffi::c_void, 4) };
         assert!(!sys::fills_screen(hidden), "a hidden window over the whole screen, such as the touch keyboard of Windows, is no game");
         _ = unsafe { DestroyWindow(hidden) };
+        let overlay = unsafe { CreateWindowExW(WS_EX_TRANSPARENT | WS_EX_LAYERED, w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
+        assert!(!sys::fills_screen(overlay), "what clicks go through is no game");
+        _ = unsafe { DestroyWindow(overlay) };
         // With nothing in front the game stays while it is there, and the desktop comes back when it has ended.
         let ended = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
         FRONT.set(ended);

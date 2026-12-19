@@ -38,6 +38,8 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Six ways for the dock to answer a click,** in Dock → Icons: a drop of glass, a neon glow, a bounce, a ripple, a light that follows the pointer, or the icon lifting while its neighbours step aside.
 - **Put an app in the dock** by right-clicking it in Start.
 - **Start from A to Z:** all apps in order with a letter for each group, and the letters at the side take you straight to one. The settings and the power button are beside the search field.
+- **Start finds Windows' own settings:** type settings, Bluetooth or display and the right page in Windows opens. Type a sum such as 12*8 and click the answer to copy it.
+- **Half the screen each:** right-click an open app in the dock and choose the left or the right half. Glimt then asks which open app goes on the other half.
 - **Timer in the island:** right-click the island for a timer of 5, 15 or 25 minutes, or a pomodoro of 25 minutes work and 5 minutes break. The island counts down instead of showing the clock and says when time is up.
 - **Recycle bin in the dock:** at the far end, with a dot when something is in it. Right-click to empty it, Windows asks first.
 - **Closing for real:** Close in the dock ends the whole program with everything it started, also the ones that hide in the corner by the clock, such as Steam. A program that asks about unsaved work is left alone.
@@ -65,7 +67,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 
 1. Download `Glimt.exe` from [Releases](../../releases/latest) and put it in a folder of its own.
 2. Start it. The file is not signed, so Windows may warn you the first time. If you would rather not trust it, build it yourself as described below.
-3. **Alt + Space** opens Start. Right-click the dock for the settings.
+3. **Alt + Space** opens Start, but never while a game fills the screen. Right-click the dock for the settings.
 
 To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has changed in Windows is then put back.
 
@@ -74,6 +76,7 @@ To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has change
 - Glimt is a hobby project and has only been tried on one computer with Windows 11. The dock and the wallpaper are shown on the main screen.
 - The Windows key opens Glimt's Start, also on top of games, but not while a program that runs as administrator is in front. For this Glimt listens to the keyboard, only to see whether the Windows key is pressed on its own. Nothing is saved, and you can turn it off in Settings → Windows.
 - For the desktop mouse Glimt listens to the mouse, only to see clicks and pulls on the empty desktop. Nothing is saved, it stops while something fills the screen, and you can turn it off in Settings → Background.
+- If Glimt crashes or stops answering, a small helper brings the taskbar of Windows back and starts Glimt again.
 - Wi-Fi passwords that you write in the panel go straight to Windows and are not saved by Glimt.
 - Signing in is always done by Windows itself.
 - Before an app is pinned to the dock its signature is checked. That does not replace an antivirus program.

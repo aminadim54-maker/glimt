@@ -198,6 +198,10 @@ pub enum Action {
     Quit,
     /// The program that the menu was opened for.
     CloseProgram,
+    /// Puts the program of the menu on the left or the right half of the screen.
+    Half(bool),
+    /// The same, with the program at this place in the dock on the other half.
+    Beside(Option<usize>, bool),
     HideProgram,
     Pin(bool),
     /// Choose an own icon, or take back the old one.
@@ -471,6 +475,54 @@ pub struct Tap {
 }
 
 /// The tile that shows that a program is on its way.
+/// What the address of a result in Start begins with when a click copies the rest.
+pub const COPY: &str = "copy:";
+const WINDOWS_SETTINGS: &str = "ms-settings:";
+
+/// Pages in the settings of Windows that Start finds: the name, other words for it with | between them, and the address.
+const WINDOWS_PAGES: [(&str, &str, &str); 18] = [
+    ("Bluetooth och enheter", "bluetooth|devices|headphones|hörlurar|printer|skrivare", "bluetooth"),
+    ("Nätverk och internet", "network|internet|wifi|wi-fi|ethernet|vpn", "network"),
+    ("Bildskärm", "display|screen|skärm|monitor|resolution|upplösning|hz", "display"),
+    ("Ljudinställningar", "sound|audio|ljud|speakers|högtalare|microphone|mikrofon", "sound"),
+    ("Windows aviseringar", "notifications|aviseringar|focus", "notifications"),
+    ("Ström och batteri", "power|battery|batteri|sleep|viloläge", "powersleep"),
+    ("Lagringsutrymme", "storage|lagring|disk|space", "storagesense"),
+    ("Installerade appar", "installed|apps|uninstall|avinstallera|program", "appsfeatures"),
+    ("Standardappar", "default|apps|browser|webbläsare", "defaultapps"),
+    ("Appar som startar med datorn", "startup|apps|autostart", "startupapps"),
+    ("Windows Update", "update|uppdatering|uppdatera", "windowsupdate"),
+    ("Datum och tid", "date|time|datum|tid|klocka|clock", "dateandtime"),
+    ("Språk och tangentbord", "language|keyboard|språk|tangentbord|region", "regionlanguage"),
+    ("Mus och pekplatta", "mouse|touchpad|mus|pekplatta", "mousetouchpad"),
+    ("Integritet och säkerhet", "privacy|security|camera|kamera|location|plats", "privacy"),
+    ("Hjälpmedel", "accessibility|tillgänglighet", "easeofaccess"),
+    ("Delad skärm och multikörning", "multitasking|snap|split|screen|dela|skärm", "multitasking"),
+    ("Om datorn", "about|pc|specs|info", "about"),
+];
+
+/// What Start finds of the settings of Windows: the settings themselves, and at most two pages in them. The names and the addresses.
+fn windows_settings(query: &str) -> Vec<(String, String)> {
+    let query = query.trim().to_lowercase();
+    if query.chars().count() < 3 {
+        return vec![];
+    }
+    const WORDS: [&str; 5] = ["Inställningar", "Settings", "Einstellungen", "Ajustes", "Configuración"];
+    let starts = |name: String| name.to_lowercase().starts_with(&query);
+    let mut found = vec![];
+    if WORDS.iter().any(|word| starts(word.to_string()) || starts(format!("Windows {word}")) || starts(format!("Windows-{word}"))) {
+        found.push((t("Windows inställningar").to_string(), WINDOWS_SETTINGS.to_string()));
+    }
+    // "bluetooth settings" means the same as "bluetooth".
+    let rest = query.split_whitespace().filter(|word| *word != "windows" && !WORDS.iter().any(|own| own.to_lowercase() == *word)).collect::<Vec<_>>().join(" ");
+    if rest.chars().count() >= 3 {
+        let mut pages: Vec<_> = WINDOWS_PAGES.iter().enumerate().filter_map(|(i, (name, words, _))| Some(([t(name), name].into_iter().chain(words.split('|')).filter_map(|text| rank(text, &rest)).min().filter(|r| *r < 2)?, i))).collect();
+        pages.sort();
+        found.extend(pages.into_iter().take(2).map(|(_, i)| (format!("{} · {}", t(WINDOWS_PAGES[i].0), t("Windows inställningar")), format!("{WINDOWS_SETTINGS}{}", WINDOWS_PAGES[i].2))));
+    }
+    found
+}
+
 pub struct Splash {
     pub icon: Option<ID2D1Bitmap>,
     pub name: String,
@@ -1132,14 +1184,29 @@ impl App {
             }
             return;
         }
-        let mut ranked: Vec<_> = programs.iter().enumerate().filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
+        (search.pins, search.scroll) = (0, 0);
+        search.lines.clear();
+        if let Some(answer) = sum(&query).map(plain_number) {
+            search.results = vec![Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" }];
+            return;
+        }
+        let settings = windows_settings(&query);
+        // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
+        let own = |p: &Program| p.target.contains("immersivecontrolpanel");
+        let mut ranked: Vec<_> = programs.iter().enumerate().filter(|(_, p)| settings.is_empty() || !own(p)).filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
         ranked.sort();
-        search.results = ranked.into_iter().take(6).map(|(_, _, i)| found(&programs[i])).collect();
+        search.results = ranked.into_iter().take(6 - settings.len()).map(|(_, _, i)| found(&programs[i])).collect();
+        for (name, target) in settings {
+            let whole = target == WINDOWS_SETTINGS;
+            let mut result = programs.iter().find(|p| whole && own(p)).map(&mut found).unwrap_or(Found { name: String::new(), target, icon: None, symbol: "\u{E713}" });
+            result.name = name;
+            // Someone who has only written "win" can mean any program.
+            let at = if whole && !"windows".starts_with(&query.to_lowercase()) { 0 } else { search.results.len() };
+            search.results.insert(at, result);
+        }
         let address = encoded(&query);
         search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
         search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
-        (search.pins, search.scroll) = (0, 0);
-        search.lines.clear();
     }
 
     /// The programs that have been in front the most. What already has an icon keeps it.
@@ -4546,6 +4613,17 @@ mod tests {
         app.search.query = "p".into();
         app.find(&g, &programs);
         assert_eq!(app.search.results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Paint", "Kontrollpanelen", "Search files: p", "Search the web: p"]);
+        let mut first = |words: &str| {
+            app.search.query = words.into();
+            app.find(&g, &programs);
+            (app.search.results[0].name.clone(), app.search.results[0].target.clone())
+        };
+        for words in ["settings", "Settings", "windows settings", "windows set", "inställningar", "sett"] {
+            assert_eq!(first(words).1, WINDOWS_SETTINGS, "{words}");
+        }
+        assert_eq!((first("bluetooth").1, first("display settings").1, first("wifi").1), ("ms-settings:bluetooth".into(), "ms-settings:display".into(), "ms-settings:network".into()));
+        assert_eq!(first("12*8"), ("96 · Click to copy".into(), "copy:96".into()));
+        assert!(!first("registered").1.starts_with(WINDOWS_SETTINGS));
 
         let path = sys::wallpaper_path();
         let wall = g.picture_from_file(&path, 1600, 900).and_then(|p| g.bitmap(&p)).ok();

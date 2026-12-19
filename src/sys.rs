@@ -137,8 +137,29 @@ pub fn process_path(window: HWND) -> Option<String> {
     let mut inner: Option<String> = None;
     if path.ends_with("ApplicationFrameHost.exe") {
         _ = unsafe { EnumChildWindows(Some(window), Some(visit), LPARAM(&mut inner as *mut _ as isize)) };
+        if let Some(path) = &inner {
+            let mut known = STORE_APPS.lock().unwrap();
+            if !known.contains_key(path) && let Some(name) = store_name(window) {
+                known.insert(path.clone(), name);
+            }
+        } else {
+            inner = store_name(window); // asleep, with nothing inside
+        }
     }
     Some(inner.unwrap_or(path))
+}
+
+/// What Windows calls the Store apps that have been seen, by their files. Their icons are only found by those names.
+static STORE_APPS: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn store_name(window: HWND) -> Option<String> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::UI::Shell::PropertiesSystem::*;
+    unsafe {
+        let about: IPropertyStore = SHGetPropertyStoreForWindow(window).ok()?;
+        let name = about.GetValue(&PKEY_AppUserModel_ID).ok()?.to_string();
+        name.contains('!').then(|| format!(r"shell:AppsFolder\{name}"))
+    }
 }
 
 fn path_of(window: HWND) -> Option<String> {
@@ -259,6 +280,8 @@ pub fn desktop_files() -> Vec<(String, bool)> {
 
 pub fn launch(path: &str) {
     let path = path.to_string();
+    // Explorer starts it, and neither has been clicked. Without this Windows opens it behind the window in use.
+    _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     std::thread::spawn(move || {
         _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
         if crate::shell::launch_by_explorer(&path).is_err() {
@@ -321,7 +344,8 @@ pub fn pinned_apps() -> Vec<String> {
 
 /// Premultiplied BGRA pixels of an icon. Some icons come in another size than the one asked for.
 pub fn icon(path: &str, size: i32) -> Result<Picture> {
-    let mut picture = shell_picture(path, size, SIIGBF_ICONONLY)?;
+    let name = STORE_APPS.lock().unwrap().get(path).cloned();
+    let mut picture = shell_picture(name.as_deref().unwrap_or(path), size, SIIGBF_ICONONLY)?;
     if picture.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c < 48)) {
         picture.pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[3] - p[i])); // a black symbol would not show on dark glass
     }
@@ -404,8 +428,10 @@ pub fn fills_screen(window: HWND) -> bool {
         // Windows keeps some of its own over the whole screen but hidden, such as the touch keyboard, which can have the keyboard once all is minimised.
         let mut cloaked = 0u32;
         _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(window, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+        // Clicks go straight through what Discord, recorders and others lay over the whole screen, so nobody plays in that.
+        let overlay = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
         let mut r = RECT::default();
-        !desktop && !framed && cloaked == 0 && GetWindowRect(window, &mut r).is_ok()
+        !desktop && !framed && !overlay && cloaked == 0 && GetWindowRect(window, &mut r).is_ok()
             && r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
     }
 }
