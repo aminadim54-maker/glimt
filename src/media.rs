@@ -244,6 +244,18 @@ pub fn plays(source: &str, path: &str) -> bool {
     source.contains(&program) || program == "firefox" && source.len() == 16 && source.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Whether the song is what the user already looks at, in this window of the program at `path`.
+pub fn is_up(song: &Song, window: HWND, path: &str) -> bool {
+    shows(song, path, &title_of(window))
+}
+
+/// A browser can have another tab in front, and then its title does not name the song.
+fn shows(song: &Song, path: &str, window_title: &str) -> bool {
+    const BROWSERS: [&str; 8] = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen"];
+    let program = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    plays(&song.source, path) && (!BROWSERS.contains(&program.as_str()) || !song.title.is_empty() && window_title.contains(&song.title))
+}
+
 fn title_of(window: HWND) -> String {
     let mut text = [0u16; 256];
     let length = unsafe { GetWindowTextW(window, &mut text) } as usize;
@@ -292,6 +304,10 @@ mod tests {
         assert_eq!(likeness("Nyheter", "", ""), 0);
         assert!(plays("Chrome", r"C:\x\chrome.exe") && plays("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", r"C:\x\Spotify.exe") && plays("308046B0AF4A39CB", r"C:\x\firefox.exe"));
         assert!(!plays("Chrome", r"C:\x\msedge.exe"));
+        let song = |source: &str| Song { title: "Blinding Lights".into(), artist: "The Weeknd".into(), playing: true, cover: vec![], source: source.into(), time: None };
+        assert!(shows(&song("Chrome"), r"C:\x\chrome.exe", "(3) Blinding Lights - YouTube - Google Chrome"));
+        assert!(!shows(&song("Chrome"), r"C:\x\chrome.exe", "Nyheter - Google Chrome"), "another tab is in front");
+        assert!(shows(&song("Spotify.exe"), r"C:\x\Spotify.exe", "Spotify Premium") && !shows(&song("Spotify.exe"), r"C:\x\notepad.exe", "Blinding Lights"));
     }
 
     #[test]

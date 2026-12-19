@@ -3764,7 +3764,9 @@ impl App {
         let (Some(song), alpha) = (&self.song, ((self.grow - 0.4) / 0.5).clamp(0.0, 1.0)) else { return vec![] };
         let (left, right) = (pill.left + 16.0, pill.right - 16.0);
         let cover = rect(left, pill.top + 16.0, 88.0, 88.0);
-        let mut hits = vec![(cover, Action::Source)];
+        // Nothing to open when it is in front already.
+        let up = self.items.iter().any(|i| i.windows.contains(&self.front) && crate::media::is_up(song, self.front, &i.program));
+        let mut hits = if up { vec![] } else { vec![(cover, Action::Source)] };
         g.clipped(pill, || {
             match &self.cover {
                 Some(bitmap) => g.picture(bitmap, cover, 12.0, alpha),
@@ -3773,14 +3775,16 @@ impl App {
                     g.symbol("\u{E8D6}", cover, 34.0, tone(g.light, alpha));
                 }
             }
-            if self.pointed(Kind::Island, &cover) {
+            if !up && self.pointed(Kind::Island, &cover) {
                 g.outline(cover, 12.0, ink(0.7 * alpha), 2.0);
             }
             let text = left + 104.0;
             g.text(&song.title, rect(text, pill.top + 15.0, right - text - 52.0, 22.0), 15.0, 600, Align::Left, ink(alpha));
             g.text(&song.artist, rect(text, pill.top + 37.0, right - text - 52.0, 18.0), 12.5, 400, Align::Left, ink(0.75 * alpha));
             g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), rect(right - 50.0, pill.top + 16.0, 50.0, 20.0), 13.0, 600, Align::Right, ink(0.85 * alpha));
-            self.button(g, Kind::Island, &mut hits, rect(text, pill.top + 69.0, 138.0, 32.0), t("Öppna ljudkällan"), false, Some(Action::Source));
+            if !up {
+                self.button(g, Kind::Island, &mut hits, rect(text, pill.top + 69.0, 138.0, 32.0), t("Öppna ljudkällan"), false, Some(Action::Source));
+            }
             for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
                 let r = rect(right - 130.0 + i as f32 * 45.0, pill.top + 65.0, 40.0, 40.0);
                 let (strong, on) = (command == Command::Toggle, self.pointed(Kind::Island, &r));
@@ -5562,6 +5566,12 @@ mod tests {
         (app.player, app.grow) = (true, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare.png");
         assert!([Action::Source, Action::Seek, Action::Media(Command::Toggle)].iter().all(|a| hits.contains(a)));
+        // The program that plays is in front, so there is nothing to open.
+        let (before, program) = (app.song.clone(), std::path::Path::new(&app.items.iter().find(|i| i.windows.contains(&app.front)).unwrap().program).file_stem().unwrap().to_string_lossy().into_owned());
+        app.song.as_mut().unwrap().source = program;
+        let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare-framme.png");
+        assert!(!hits.contains(&Action::Source) && hits.contains(&Action::Media(Command::Toggle)));
+        app.song = before;
         (app.player, app.grow) = (false, 0.0);
         app.set_song(&g, None);
         (app.state.game_load, app.game, app.cpu, app.gpu, app.ram) = (true, true, 23.0, 87.0, 100.0);
