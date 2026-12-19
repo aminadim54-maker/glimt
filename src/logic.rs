@@ -124,6 +124,15 @@ pub fn first_column(day: u16, weekday: u16) -> u16 {
     (weekday + 6 + 35 - (day - 1)) % 7
 }
 
+/// The month that comes `by` months after this one, or before it: its year, its month and the column of its first day, 0 for Monday.
+pub fn month_after(year: u16, month: u16, by: i32) -> (u16, u16, u16) {
+    let all = (year as i32 * 12 + month as i32 - 1 + by).clamp(12, 9999 * 12);
+    let (year, month) = ((all / 12) as u16, (all % 12 + 1) as u16);
+    let past = year as u32 - 1; // the 1st of January of the year 1 was a Monday
+    let days = past * 365 + past / 4 - past / 100 + past / 400 + day_of_year(year, month, 1) as u32 - 1;
+    (year, month, (days % 7) as u16)
+}
+
 /// The day of the year, from 1.
 pub fn day_of_year(year: u16, month: u16, day: u16) -> u16 {
     (1..month).map(|m| days_in_month(year, m)).sum::<u16>() + day
@@ -1028,6 +1037,18 @@ pub fn is_newer(tag: &str, this: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn months_can_be_turned() {
+        assert_eq!((month_after(2026, 12, 0), month_after(2026, 12, 1), month_after(2027, 1, -1)), ((2026, 12, 1), (2027, 1, 4), (2026, 12, 1)));
+        assert_eq!((month_after(2026, 12, 14), month_after(2026, 12, -10)), ((2028, 2, 1), (2026, 2, 6)));
+        assert_eq!((days_in_month(2028, 2), month_after(2026, 12, -12 * 26 - 9)), (29, (2000, 3, 2)));
+        for by in -30..30 {
+            let ((year, month, first), next) = (month_after(2026, 12, by), month_after(2026, 12, by + 1));
+            assert_eq!((first + days_in_month(year, month)) % 7, next.2, "the months follow each other");
+        }
+        assert_eq!(month_after(2026, 12, 0).2, first_column(19, 6), "the same as the widget has");
+    }
 
     #[test]
     fn start_does_sums() {

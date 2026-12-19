@@ -2,6 +2,7 @@
 //! Glimt: a dock that replaces the taskbar, an island and widgets of glass, lit by the time of day.
 
 mod ai;
+mod bright;
 mod clean;
 mod desktop;
 mod draw;
@@ -68,6 +69,8 @@ const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
 const WATCH_DONE: u32 = WM_APP + 19;
+/// The screen has told its brightness, as the bits of a number.
+const BRIGHT_DONE: u32 = WM_APP + 20;
 /// The time of the latest read of Discord's login that Glimt has told about.
 const WATCH_SEEN: &str = "discord-seen.txt";
 const KEYBOARD: i32 = 1;
@@ -203,6 +206,12 @@ struct Glimt {
     carrying: bool,
     /// The shelf should be open. `App::shelf_open` stays until it has closed.
     shelf_wanted: bool,
+    /// The same for the calendar and `App::days`.
+    days_wanted: bool,
+    /// The brightness that the screen has not been given yet, and whether a thread is busy with it.
+    brightness: Arc<Mutex<(Option<f32>, bool)>>,
+    /// How high the sound panel was when it got its place. What is in it comes and goes.
+    mixer_high: i32,
     /// Reads the graphics card while that is shown.
     graphics: Option<sys::Graphics>,
     /// Windows that share the screen, in order, and where they were before.
@@ -697,6 +706,9 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             tray_click: None,
             carrying: false,
             shelf_wanted: false,
+            days_wanted: false,
+            brightness: Default::default(),
+            mixer_high: 0,
             graphics: None,
             tiled: vec![],
             before_tiles: HashMap::new(),
@@ -849,6 +861,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
         WM_TIMER if wparam.0 == GLANCE => with(|g| g.glance_step()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
+        BRIGHT_DONE => with(|g| {
+            // What is being chosen right now is newer than the answer.
+            if g.sliding.is_none() && !g.brightness.lock().unwrap().1 {
+                g.app.bright = (lparam.0 == 1).then(|| f32::from_bits(wparam.0 as u32));
+                g.stale(Kind::Mixer);
+                g.draw();
+            }
+            After::Nothing
+        }),
         BIN_DONE => with(|g| {
             g.binning.store(false, Ordering::Release);
             let full = wparam.0 == 1;
@@ -1117,6 +1138,9 @@ fn show_parts() {
 }
 
 
+/// Stands for the brightness among the programs whose sound is changed by pulling.
+const SCREEN: &str = "\0screen";
+
 /// Any number below `most`, another one every time.
 fn any(most: usize) -> usize {
     use std::hash::{BuildHasher, Hasher};
@@ -1166,6 +1190,9 @@ impl Glimt {
     }
 
     fn draw(&mut self) {
+        if self.surface(Kind::Mixer).visible && self.pixels(Kind::Mixer).1 != self.mixer_high {
+            self.arrange();
+        }
         for i in 0..self.surfaces.len() {
             let Surface { kind, window, at, shown, wanted, stale, progress, moved, .. } = self.surfaces[i];
             if !shown || !stale && !moved {
@@ -1541,6 +1568,7 @@ impl Glimt {
             }
             Kind::Mixer => {
                 self.read_sounds();
+                self.read_brightness();
                 self.ask_windows(Job::Look);
             }
             Kind::Notices => self.ask_windows(Job::Look),
@@ -1977,6 +2005,9 @@ impl Glimt {
         }
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
+            if self.app.timer.is_some() {
+                self.stale(Kind::Mixer);
+            }
         }
         if now.wSecond.is_multiple_of(3) {
             self.measure_hogs();
@@ -2450,7 +2481,7 @@ impl Glimt {
     }
 
     fn open_shelf(&mut self) {
-        (self.shelf_wanted, self.app.player) = (true, false);
+        (self.shelf_wanted, self.days_wanted, self.app.player) = (true, false, false);
         self.load_shelf();
     }
 
@@ -2896,8 +2927,47 @@ impl Glimt {
         }
     }
 
+    /// Asks in a thread of its own, because a screen takes its time.
+    fn read_brightness(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let window = self.surfaces[0].window.0 as isize;
+        std::thread::spawn(move || {
+            let level = bright::read();
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), BRIGHT_DONE, WPARAM(level.unwrap_or(0.0).to_bits() as usize), LPARAM(level.is_some() as isize)) };
+        });
+    }
+
+    /// Shown at once. The screen gets the latest one as soon as it has taken the one before.
+    fn set_brightness(&mut self, level: f32) {
+        self.app.bright = Some(level);
+        self.stale(Kind::Mixer);
+        self.draw();
+        if cfg!(test) {
+            return;
+        }
+        let mut wanted = self.brightness.lock().unwrap();
+        wanted.0 = Some(level);
+        if !std::mem::replace(&mut wanted.1, true) {
+            let brightness = self.brightness.clone();
+            std::thread::spawn(move || loop {
+                let next = {
+                    let mut wanted = brightness.lock().unwrap();
+                    wanted.1 = wanted.0.is_some();
+                    wanted.0.take()
+                };
+                let Some(level) = next else { return };
+                bright::write(level);
+            });
+        }
+    }
+
     fn slide(&mut self, x: f32) {
         if let Some((program, slider)) = self.sliding.clone() {
+            if program == SCREEN {
+                return self.set_brightness(level_at(&slider, x));
+            }
             self.change_sound(&program, |sound| (sound.level, sound.muted) = (level_at(&slider, x), false));
         }
     }
@@ -3977,6 +4047,9 @@ impl Glimt {
         let middle = |width: i32| (whole.left + whole.right - width) / 2;
         let (replaces, zoom) = (self.replaces_taskbar(), self.zoom(Kind::Dock));
         let (stands, edge, along) = (self.app.stands(), self.app.state.edge(), self.app.state.along());
+        if !search_only {
+            self.mixer_high = self.pixels(Kind::Mixer).1;
+        }
         // The hidden taskbar still keeps its strip of the screen free, and the dock stands there.
         let floor = if replaces { unsafe { GetSystemMetrics(SM_CYSCREEN) } } else { area.bottom };
         let (dock_wide, dock_high) = self.pixels(Kind::Dock);
@@ -4361,8 +4434,9 @@ impl Glimt {
             if action == Action::Seek && let Some((_, length)) = self.app.song.as_ref().and_then(|s| s.position()) {
                 return self.act(Action::Media(media::Command::Seek(length * (at.0 - area.left) / (area.right - area.left))));
             }
-            if let Action::Level(i) = action {
-                let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
+            if matches!(action, Action::Level(_) | Action::Bright) {
+                let program = if let Action::Level(i) = action { self.app.mixer.get(i).map(|m| m.sound.program.clone()) } else { Some(SCREEN.into()) };
+                let Some(program) = program else { return After::Nothing };
                 self.sliding = Some((program, area));
                 unsafe { SetCapture(window) };
                 self.slide(at.0);
@@ -4546,6 +4620,7 @@ impl Glimt {
             Action::Ring => return self.open_ring(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::RingPick => return self.pick_ring(),
             Action::ReadScreen => {
+                self.close(Kind::Mixer); // or it would be in the picture
                 if cfg!(test) {
                     return After::Nothing;
                 }
@@ -4595,6 +4670,7 @@ impl Glimt {
             Action::Clips => return self.show_clips(),
             Action::Power(power @ (Power::Lock | Power::Sleep)) => {
                 self.close(Kind::Search);
+                self.close(Kind::Mixer);
                 return After::Power(power);
             }
             Action::Power(power) => {
@@ -4799,6 +4875,7 @@ impl Glimt {
                 let total = Duration::from_secs(minutes as u64 * 60);
                 self.app.timer = (minutes > 0).then(|| view::Timer { until: Instant::now() + total, total, work, pause: false });
                 self.stale(Kind::Island);
+                self.stale(Kind::Mixer);
                 self.draw();
             }
             Action::EndHog(i) => {
@@ -4816,7 +4893,7 @@ impl Glimt {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
                 self.change_sound(&program, |sound| sound.muted ^= true);
             }
-            Action::Level(_) => {} // dragged, or changed with the arrow keys
+            Action::Level(_) | Action::Bright => {} // dragged, or changed with the arrow keys
             Action::Tick(i) => {
                 let ticked = &mut self.app.clean.ticked;
                 if !ticked.remove(&i) {
@@ -4860,8 +4937,19 @@ impl Glimt {
                 self.stale(Kind::Dock);
                 self.draw();
             }
+            Action::Days => {
+                (self.days_wanted, self.shelf_wanted, self.app.player) = (!self.days_wanted, false, false);
+                self.stale(Kind::Island);
+                self.start_moving();
+            }
+            Action::Turn(by) => {
+                self.app.turned = if by == 0 { 0 } else { (self.app.turned + by).clamp(-1200, 1200) };
+                self.stale(Kind::Island);
+                self.draw();
+            }
             Action::Player => {
                 self.app.player ^= true;
+                self.days_wanted = false;
                 self.stale(Kind::Island);
                 self.start_moving();
             }
@@ -5011,6 +5099,10 @@ impl Glimt {
                 let step = if key == VK_LEFT { -0.05 } else { 0.05 };
                 self.change_sound(&program, |sound| (sound.level, sound.muted) = ((sound.level + step).clamp(0.0, 1.0), false));
             }
+            VK_LEFT | VK_RIGHT if action == Some(Action::Bright) => {
+                let level = self.app.bright.unwrap_or(0.0) + if key == VK_LEFT { -0.05 } else { 0.05 };
+                self.set_brightness(level.clamp(0.0, 1.0));
+            }
             VK_LEFT | VK_RIGHT if on_trail => {
                 let bar = self.app.trail_bar.unwrap_or(logic::BARS - 1);
                 self.app.trail_bar = Some(if key == VK_LEFT { bar.saturating_sub(1) } else { (bar + 1).min(logic::BARS - 1) });
@@ -5057,6 +5149,7 @@ impl Glimt {
         let app = &mut self.app;
         let at_island = app.pointer.is_some_and(|p| p.0 == Kind::Island) || app.keyboard.is_some_and(|k| k.0 == Kind::Island) || app.peek.as_ref().is_some_and(|p| p.until > Instant::now()) || app.dropping;
         app.player &= at_island && app.song.is_some();
+        self.days_wanted &= at_island;
         self.shelf_wanted &= at_island && (app.dropping || !app.shelf.is_empty());
         let card = at_island && app.peek.as_ref().is_some_and(|p| p.card);
         if self.shelf_wanted {
@@ -5064,7 +5157,12 @@ impl Glimt {
         } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player {
             app.shelf_open = false;
         }
-        if go(&mut self.grow, if app.player || self.shelf_wanted { 1.0 } else if card { view::TOLD } else { 0.0 }, SOFT) {
+        if self.days_wanted {
+            (app.days, app.shelf_open) = (true, false);
+        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || self.shelf_wanted {
+            (app.days, app.turned) = (false, 0);
+        }
+        if go(&mut self.grow, if app.player || self.shelf_wanted || self.days_wanted { 1.0 } else if card { view::TOLD } else { 0.0 }, SOFT) {
             (app.grow, moving) = (self.grow.at.max(0.0), true);
             self.surfaces.iter_mut().filter(|s| s.kind == Kind::Island).for_each(|s| s.stale = true);
         }
@@ -5246,7 +5344,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) => true,
             _ => false,
         }
     }
@@ -5567,6 +5665,41 @@ mod tests {
         assert!(over(program, widget), "a widget stayed on top of a window");
         g.surface(Kind::Clock).shown = shown;
         _ = unsafe { DestroyWindow(program) };
+        // The calendar comes out of the clock in the island and goes back when the pointer leaves.
+        let was_full = std::mem::replace(&mut g.full_screen, false);
+        (g.app.peek, g.app.player, g.shelf_wanted) = (None, false, false);
+        let rest = |g: &mut Glimt| (0..400).for_each(|_| _ = g.step(0.01));
+        g.app.pointer = Some((Kind::Island, 10.0, 10.0));
+        _ = g.act(Action::Days);
+        rest(g);
+        assert!(g.app.days && g.app.grow == 1.0);
+        _ = g.act(Action::Turn(-13));
+        assert_eq!(g.app.turned, -13);
+        _ = g.act(Action::Shelf);
+        rest(g);
+        assert!(!g.app.days && g.app.turned == 0, "it gives way to the shelf, and begins at today the next time");
+        _ = g.act(Action::Days);
+        rest(g);
+        g.app.pointer = None;
+        rest(g);
+        assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // The bar for the screen is pulled, and moved with the keys.
+        g.close(Kind::Mixer);
+        (g.app.bright, g.app.page) = (Some(0.5), None);
+        _ = g.act(Action::Quick);
+        assert!(g.surface(Kind::Mixer).visible);
+        g.sliding = Some((SCREEN.into(), draw::rect(10.0, 0.0, 100.0, 40.0)));
+        g.slide(35.0);
+        assert_eq!(g.app.bright, Some(0.25));
+        g.sliding = None;
+        (g.surface(Kind::Mixer).hits, g.app.keyboard) = (vec![(draw::rect(10.0, 0.0, 100.0, 40.0), Action::Bright)], Some((Kind::Mixer, 0)));
+        let window = g.surface(Kind::Mixer).window;
+        _ = g.key(window, VK_RIGHT);
+        assert!((g.app.bright.unwrap() - 0.3).abs() < 0.001);
+        g.app.keyboard = None;
+        _ = g.act(Action::Power(Power::Lock));
+        assert!(!g.surface(Kind::Mixer).visible, "out of the way");
+        (g.full_screen, g.app.bright) = (was_full, None);
         // A program leaves the dock and comes back: the window keeps its middle all the way, and stops where it would have been placed at once.
         let (was_full, place, wide) = (std::mem::replace(&mut g.full_screen, false), g.app.state.place, g.app.state.wide);
         let dock = g.surface(Kind::Dock);

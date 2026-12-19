@@ -150,6 +150,8 @@ pub enum Action {
     Level(usize),
     Wifi,
     Bluetooth,
+    /// The bar for the brightness of the screen.
+    Bright,
     /// The next keyboard language, or with false the language settings of Windows.
     Keyboard(bool),
     /// None goes back to the sound.
@@ -174,6 +176,10 @@ pub enum Action {
     Media(Command),
     /// Opens the player in the island, or closes it.
     Player,
+    /// Opens the calendar in the island, or closes it.
+    Days,
+    /// Turns the calendar so many months, 0 back to today.
+    Turn(i32),
     /// The line that shows how far the song has come.
     Seek,
     /// The program or tab that plays.
@@ -221,6 +227,18 @@ pub enum Action {
     /// The third answer, such as to throw the changes away.
     Other,
     Set(Setting),
+}
+
+/// The rows of the quick settings.
+#[derive(Clone, Copy, PartialEq)]
+enum Quick {
+    Radios,
+    Song,
+    Sound,
+    Bright,
+    Timer,
+    Tools,
+    Power,
 }
 
 /// What the quick panel shows instead of the sound.
@@ -773,6 +791,11 @@ pub struct App {
     pub start_play: Spring,
     /// The panel beside the clock has the radio switches instead of the sound.
     pub quick: bool,
+    /// The brightness of the screen, if the computer may change it.
+    pub bright: Option<f32>,
+    /// The island shows the calendar, turned so many months from today.
+    pub days: bool,
+    pub turned: i32,
     pub tray: Vec<Small>,
     /// The mark where the next letter comes is lit.
     pub caret: bool,
@@ -1145,6 +1168,9 @@ impl App {
             start_lift: Spring::default(),
             start_play: Spring::default(),
             quick: false,
+            bright: None,
+            days: false,
+            turned: 0,
             tray: vec![],
             caret: true,
             song: None,
@@ -1556,7 +1582,7 @@ impl App {
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
-            Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 112.0 + if self.layouts.is_empty() { 0.0 } else { 58.0 } + SIDE),
+            Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
@@ -1570,7 +1596,7 @@ impl App {
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
             Kind::Windows => (2.0 * SIDE + 28.0 + self.windows.len().max(1) as f32 * (PICTURE.0 + PICTURE_GAP) - PICTURE_GAP, TOP + 54.0 + PICTURE.1 + SIDE),
-            Kind::Island => (ISLAND.1 + 2.0 * (SHELF + 7.0 + 20.0), if self.player || self.shelf_open || self.grow > 0.0 || self.peek.as_ref().is_some_and(|p| p.card) { PLAYER + 28.0 } else { 66.0 }),
+            Kind::Island => (ISLAND.1 + 2.0 * (SHELF + 7.0 + 20.0), if self.player || self.shelf_open || self.days || self.grow > 0.0 || self.peek.as_ref().is_some_and(|p| p.card) { PLAYER + 28.0 } else { 66.0 }),
             Kind::Computer => card(196.0),
             Kind::Month => card(206.0),
             Kind::Focus => card(190.0),
@@ -3656,6 +3682,140 @@ impl App {
         hits
     }
 
+    /// What the quick settings have now, from the top, and how high each row is.
+    fn quick_rows(&self) -> Vec<(Quick, f32)> {
+        let sound = self.mixer.first().is_some_and(|c| c.sound.program == MASTER);
+        let rows = [
+            (Quick::Radios, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
+            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true), (Quick::Power, 56.0, true),
+        ];
+        rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
+    }
+
+    fn quick_row(&self, g: &Gfx, row: Quick, r: Rect, hits: &mut Hits) {
+        let back = |area: &Rect| g.fill(*area, 13.0, white(if self.pointed(Kind::Mixer, area) { 0.16 } else { 0.08 }));
+        // So many places beside each other.
+        let places = |count: usize| {
+            let wide = (r.right - r.left - 10.0 * (count - 1) as f32) / count as f32;
+            (0..count).map(move |i| rect(r.left + i as f32 * (wide + 10.0), r.top, wide, r.bottom - r.top))
+        };
+        let tile = |area: Rect, on: bool, symbol: &str, name: &str| {
+            if on { g.fill(area, 13.0, tone(g.light, 1.0)) } else { back(&area) }
+            let color = if on { INK } else { white(1.0) };
+            // Some have a second line that tells how it is set.
+            let (name, below) = name.split_once('\n').unwrap_or((name, ""));
+            let middle = (area.top + area.bottom) / 2.0 - if below.is_empty() { 0.0 } else { 5.0 };
+            g.text(below, rect(area.left + 2.0, middle + 16.0, area.right - area.left - 4.0, 14.0), 9.5, 400, Align::Center, color);
+            let sign = rect(area.left, middle - 24.0, area.right - area.left, 26.0);
+            // The language of the keyboard is written out.
+            if symbol.is_ascii() { g.text(symbol, sign, 13.5, 700, Align::Center, color) } else { g.symbol(symbol, sign, 17.0, color) }
+            g.text(name, rect(area.left + 2.0, middle + 3.0, area.right - area.left - 4.0, 16.0), 10.5, 500, Align::Center, color);
+        };
+        match row {
+            Quick::Radios => {
+                let (wifi, bluetooth) = self.outside.as_ref().map_or((None, None), |o| (o.wifi, o.bluetooth));
+                let net = if wifi.is_some() { ("\u{E701}", "Wi-Fi", wifi, Action::Wifi, Page::Networks) } else { ("\u{E774}", "Internet", Some(self.status.online), Action::Page(Some(Page::Networks)), Page::Networks) };
+                let radios: Vec<_> = [net, ("\u{E702}", "Bluetooth", bluetooth, Action::Bluetooth, Page::Devices)].into_iter().filter(|radio| radio.2.is_some()).collect();
+                for (tile, (symbol, name, on, action, page)) in places(radios.len()).zip(radios) {
+                    let on = on == Some(true);
+                    if on { g.fill(tile, 13.0, tone(g.light, 1.0)) } else { back(&tile) }
+                    let color = |alpha: f32| if on { Color { a: alpha, ..INK } } else { white(alpha) };
+                    let wide = tile.right - tile.left - 50.0;
+                    g.symbol(symbol, rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, color(1.0));
+                    g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide, 18.0), 13.0, 600, Align::Left, color(1.0));
+                    g.text(if on { t("På") } else { t("Av") }, rect(tile.left + 44.0, tile.top + 24.0, wide, 16.0), 11.5, 400, Align::Left, color(0.75));
+                    let arrow = rect(tile.right - 38.0, tile.top + 8.0, 32.0, 32.0);
+                    if self.pointed(Kind::Mixer, &arrow) {
+                        g.fill(arrow, 9.0, color(0.14));
+                    }
+                    g.symbol("\u{E76C}", arrow, 12.0, color(0.9));
+                    hits.extend([(Rect { right: arrow.left, ..tile }, action), (arrow, Action::Page(Some(page)))]);
+                }
+            }
+            Quick::Song => {
+                let Some(song) = &self.song else { return };
+                g.fill(r, 13.0, self.cover_color.map_or(white(0.08), |color| Color { a: 0.34, ..color }));
+                let cover = rect(r.left + 8.0, r.top + 8.0, 44.0, 44.0);
+                match &self.cover {
+                    Some(bitmap) => g.picture(bitmap, cover, 8.0, 1.0),
+                    None => g.symbol("\u{E8D6}", cover, 20.0, tone(g.light, 1.0)),
+                }
+                let buttons = r.right - 118.0;
+                let words = |y, h, size, weight, text: &str, alpha| g.text(text, rect(cover.right + 10.0, r.top + y, buttons - cover.right - 14.0, h), size, weight, Align::Left, white(alpha));
+                words(if song.artist.is_empty() { 21.0 } else { 12.0 }, 18.0, 13.0, 600, &song.title, 1.0);
+                words(31.0, 16.0, 11.5, 400, &song.artist, 0.8);
+                if !self.source_is_up(song) {
+                    hits.push((Rect { right: buttons, ..r }, Action::Source));
+                }
+                for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
+                    let area = rect(buttons + i as f32 * 37.0, r.top + 13.0, 34.0, 34.0);
+                    if self.pointed(Kind::Mixer, &area) {
+                        g.fill(area, 17.0, white(0.16));
+                    }
+                    g.symbol(symbol, area, 14.0, white(0.95));
+                    hits.push((area, Action::Media(command)));
+                }
+            }
+            Quick::Sound | Quick::Bright => {
+                let (level, symbol, action) = if row == Quick::Bright { (self.bright.unwrap_or(0.0), "\u{E706}", Action::Bright) } else {
+                    let Sound { level, muted, .. } = self.mixer[0].sound;
+                    if muted { (0.0, "\u{E74F}", Action::Level(0)) } else { (level, "\u{E995}", Action::Level(0)) }
+                };
+                const END: f32 = 42.0; // the part with the symbol is always lit
+                let bar = if row == Quick::Sound { Rect { right: r.right - 46.0, ..r } } else { r };
+                let slider = Rect { left: bar.left + END, ..bar };
+                back(&bar);
+                g.clipped(bar, || g.fill(rect(bar.left, bar.top, END + (slider.right - slider.left) * level, END), 13.0, tone(g.light, 1.0)));
+                let sign = rect(bar.left, bar.top, END, END);
+                g.symbol(symbol, sign, 16.0, INK);
+                // Read on whichever of the two it lies.
+                let covered = slider.left + (slider.right - slider.left) * level > slider.right - 10.0;
+                g.text(&format!("{:.0}%", level * 100.0), rect(slider.right - 54.0, bar.top, 44.0, END), 12.0, 600, Align::Right, if covered { INK } else { white(0.9) });
+                if row == Quick::Sound {
+                    let more = rect(r.right - 36.0, r.top + 3.0, 36.0, 36.0);
+                    back(&more);
+                    g.symbol("\u{E76C}", more, 12.0, white(0.9));
+                    hits.extend([(sign, Action::Mute(0)), (more, Action::Mixer)]);
+                }
+                hits.push((slider, action));
+            }
+            Quick::Timer => {
+                g.fill(r, 13.0, white(0.08));
+                g.symbol("\u{E916}", rect(r.left + 8.0, r.top, 30.0, 48.0), 17.0, white(1.0));
+                let name = rect(r.left + 44.0, r.top, 100.0, 48.0);
+                if let Some(timer) = &self.timer {
+                    let left = timer.until.saturating_duration_since(Instant::now()).as_secs();
+                    g.text(&format!("{:02}:{:02}", left / 60, left % 60), name, 18.0, 700, Align::Left, if timer.pause { hex(0x7fd88f) } else { tone(g.light, 1.0) });
+                    self.button(g, Kind::Mixer, hits, rect(r.right - 98.0, r.top + 8.0, 90.0, 32.0), t("Stoppa"), false, Some(Action::Timer(0)));
+                } else {
+                    g.text(t("Timer"), name, 13.0, 600, Align::Left, white(1.0));
+                    for (i, (minutes, words)) in [(5, "5"), (15, "15"), (25, "25"), (POMODORO, "25+5")].into_iter().enumerate() {
+                        self.button(g, Kind::Mixer, hits, rect(r.right - 194.0 + i as f32 * 44.0, r.top + 8.0, if i == 3 { 54.0 } else { 38.0 }, 32.0), words, false, Some(Action::Timer(minutes)));
+                    }
+                }
+            }
+            Quick::Tools => {
+                let night = format!("{}\n{}", t("Nattljus"), [t("Av"), t("Kväll"), t("Alltid")][self.state.night]);
+                let mut tools = vec![("\u{F08C}", night.as_str(), self.state.night > 0, Action::Set(Setting::Night((self.state.night + 1) % 3))), ("\u{E8C8}", t("Läs text"), false, Action::ReadScreen)];
+                // The taskbar of Windows has a button of its own for the language of the keyboard.
+                if let Some(now) = self.layouts.iter().find(|l| l.0 == self.layout).or(self.layouts.first()) {
+                    tools.push((&now.2, t("Tangentbord"), false, Action::Keyboard(self.layouts.len() > 1)));
+                }
+                for (area, (symbol, name, on, action)) in places(tools.len()).zip(tools) {
+                    tile(area, on, symbol, name);
+                    hits.push((area, action));
+                }
+            }
+            Quick::Power => {
+                let ways = [("\u{E72E}", t("Lås"), Power::Lock), ("\u{E708}", t("Vila"), Power::Sleep), ("\u{E72C}", t("Starta om"), Power::Restart), ("\u{E7E8}", t("Stäng av"), Power::Off)];
+                for (area, (symbol, name, power)) in places(4).zip(ways) {
+                    tile(area, false, symbol, name);
+                    hits.push((area, Action::Power(power)));
+                }
+            }
+        }
+    }
+
     fn mixer_panel(&self, g: &Gfx) -> Hits {
         if let Some(page) = self.page {
             return self.near_panel(g, page);
@@ -3664,40 +3824,10 @@ impl App {
         self.heading(g, r, if self.quick { t("Snabbval") } else { t("Ljud") });
         let mut hits = vec![];
         if self.quick {
-            let wide = (r.right - r.left - 10.0) / 2.0;
-            let (wifi, bluetooth) = self.outside.as_ref().map_or((None, None), |o| (o.wifi, o.bluetooth));
-            let internet = Action::Page(Some(Page::Networks));
-            let radios = [if wifi.is_some() { ("\u{E701}", "Wi-Fi", wifi, Action::Wifi, Page::Networks) } else { ("\u{E774}", "Internet", Some(self.status.online), internet, Page::Networks) }, ("\u{E702}", "Bluetooth", bluetooth, Action::Bluetooth, Page::Devices)];
-            for (i, (symbol, name, on, action, page)) in radios.into_iter().filter(|radio| radio.2.is_some()).enumerate() {
-                let (on, tile) = (on == Some(true), rect(r.left + i as f32 * (wide + 10.0), r.top + 32.0, wide, 48.0));
-                g.fill(tile, 13.0, if on { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Mixer, &tile) { 0.16 } else { 0.08 }) });
-                let color = |alpha: f32| if on { Color { a: alpha, ..INK } } else { white(alpha) };
-                g.symbol(symbol, rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, color(1.0));
-                g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide - 50.0, 18.0), 13.0, 600, Align::Left, color(1.0));
-                g.text(if on { t("På") } else { t("Av") }, rect(tile.left + 44.0, tile.top + 24.0, wide - 50.0, 16.0), 11.5, 400, Align::Left, color(0.75));
-                let arrow = rect(tile.right - 38.0, tile.top + 8.0, 32.0, 32.0);
-                if self.pointed(Kind::Mixer, &arrow) {
-                    g.fill(arrow, 9.0, color(0.14));
-                }
-                g.symbol("\u{E76C}", arrow, 12.0, color(0.9));
-                hits.extend([(Rect { right: arrow.left, ..tile }, action), (arrow, Action::Page(Some(page)))]);
-            }
-            // The keyboard language, which the taskbar of Windows has a button of its own for.
-            if let Some(now) = self.layouts.iter().find(|l| l.0 == self.layout).or(self.layouts.first()) {
-                let (tile, more) = (rect(r.left, r.top + 90.0, r.right - r.left, 48.0), self.layouts.len() > 1);
-                g.fill(tile, 13.0, white(if self.pointed(Kind::Mixer, &tile) { 0.16 } else { 0.08 }));
-                g.symbol("\u{E765}", rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, white(1.0));
-                g.text(t("Tangentbord"), rect(tile.left + 44.0, tile.top + 7.0, tile.right - tile.left - 150.0, 18.0), 13.0, 600, Align::Left, white(1.0));
-                g.text(if more { &now.1 } else { t("Lägg till fler språk i Windows") }, rect(tile.left + 44.0, tile.top + 24.0, tile.right - tile.left - 150.0, 16.0), 11.5, 400, Align::Left, white(0.75));
-                let arrow = rect(tile.right - 38.0, tile.top + 8.0, 32.0, 32.0);
-                if self.pointed(Kind::Mixer, &arrow) {
-                    g.fill(arrow, 9.0, white(0.14));
-                }
-                g.symbol("\u{E76C}", arrow, 12.0, white(0.9));
-                let code = rect(arrow.left - 58.0, tile.top + 12.0, 52.0, 24.0);
-                g.fill(code, 7.0, tone(g.light, 1.0));
-                g.text(&now.2, code, 11.5, 700, Align::Center, INK);
-                hits.extend([(Rect { right: arrow.left, ..tile }, Action::Keyboard(more)), (arrow, Action::Keyboard(false))]);
+            let mut top = r.top + 32.0;
+            for (row, high) in self.quick_rows() {
+                self.quick_row(g, row, rect(r.left, top, r.right - r.left, high), &mut hits);
+                top += high + 10.0;
             }
         }
         self.close_button(g, Kind::Mixer, &mut hits, r);
@@ -3793,7 +3923,8 @@ impl App {
 
     /// Width of the open island. Without anything to play it only has the date and the time.
     pub fn open_pill(&self) -> f32 {
-        if self.song.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else { 320.0 }
+        const SHORT: f32 = 320.0;
+        if self.song.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else { SHORT }
     }
 
     fn used_icon(&self) -> Option<&ID2D1Bitmap> {
@@ -3839,12 +3970,12 @@ impl App {
             g.text(&self.shelf.len().to_string(), rect(ball.left, ball.top + 20.0, SHELF, 13.0), 10.5, 600, Align::Center, ink(0.95));
             hits.push((ball, Action::Shelf));
         }
-        if !self.player && !self.shelf_open && let Some(Peek { notice: Some(notice), icon, card: true, .. }) = &self.peek {
+        if !self.player && !self.shelf_open && !self.days && let Some(Peek { notice: Some(notice), icon, card: true, .. }) = &self.peek {
             hits.extend(self.notice_card(g, pill, notice, icon.as_ref()));
             return hits;
         }
         if self.grow > 0.4 {
-            hits.extend(if self.shelf_open { self.shelf(g, pill) } else { self.player(g, pill) });
+            hits.extend(if self.days { self.days_card(g, pill) } else if self.shelf_open { self.shelf(g, pill) } else { self.player(g, pill) });
             return hits;
         }
         let mix = |closed: f32, open: f32| closed + (open - closed) * shown;
@@ -3862,7 +3993,7 @@ impl App {
             }
             None => g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, ink(1.0)),
         }
-        hits.push((clock, Action::Player));
+        hits.push((clock, Action::Days));
         if let Some(icon) = used.filter(|_| shown < 0.98) {
             g.picture(icon, rect(edge + 11.0, pill.top + 9.0, 20.0, 20.0), 0.0, 1.0 - shown);
         }
@@ -4048,13 +4179,57 @@ impl App {
         hits
     }
 
+    fn source_is_up(&self, song: &Song) -> bool {
+        self.items.iter().any(|i| i.windows.contains(&self.front) && crate::media::is_up(song, self.front, &i.program))
+    }
+
+    /// The time and the day to the left, and a month to turn to the right.
+    fn days_card(&self, g: &Gfx, pill: Rect) -> Hits {
+        const CELL: (f32, f32) = (31.0, 19.5);
+        let (ink, now, alpha) = (self.island_ink(), &self.now, ((self.grow - 0.4) / 0.5).clamp(0.0, 1.0));
+        let (year, month, first) = month_after(now.wYear, now.wMonth, self.turned);
+        let (left, grid) = (pill.left + 20.0, pill.right - 16.0 - 7.0 * CELL.0);
+        let mut hits = vec![];
+        g.clipped(pill, || {
+            let wide = grid - left - 16.0;
+            let time = rect(left, pill.top + 12.0, wide, 70.0);
+            g.text(&format!("{:02}:{:02}", now.wHour, now.wMinute), rect(left, pill.top + 11.0, wide, 48.0), 38.0, 600, Align::Left, ink(alpha));
+            g.text(&long_date(now), rect(left, pill.top + 60.0, wide, 20.0), 13.0, 500, Align::Left, ink(0.8 * alpha));
+            let foot = pill.top + PLAYER - 46.0; // in its place while the island still grows
+            for (x, symbol, by) in [(left - 4.0, "\u{E76B}", -1), (left + wide - 26.0, "\u{E76C}", 1)] {
+                let area = rect(x, foot, 30.0, 30.0);
+                g.fill(area, 15.0, ink(if self.pointed(Kind::Island, &area) { 0.18 } else { 0.08 } * alpha));
+                g.symbol(symbol, area, 12.0, ink(0.95 * alpha));
+                hits.push((area, Action::Turn(by)));
+            }
+            let title = rect(left + 28.0, foot, wide - 56.0, 30.0);
+            g.text(&format!("{} {year}", capitalised(MONTHS[month as usize - 1])), title, 12.5, 600, Align::Center, if self.turned == 0 { ink(alpha) } else { tone(g.light, alpha) });
+            hits.extend([(title, Action::Turn(0)), (time, Action::Days)]);
+            let place = |column: u16, row: u16| rect(grid + column as f32 * CELL.0, pill.top + 11.0 + row as f32 * CELL.1, CELL.0, CELL.1);
+            for (i, day) in t("MTOTFLS").chars().enumerate() {
+                g.text(&day.to_string(), place(i as u16, 0), 11.0, 500, Align::Center, ink(0.6 * alpha));
+            }
+            for day in 1..=days_in_month(year, month) {
+                let at = first + day - 1;
+                let area = place(at % 7, 1 + at / 7);
+                let today = day == now.wDay && self.turned == 0;
+                if today {
+                    g.fill(rect((area.left + area.right) / 2.0 - 12.0, area.top, 24.0, CELL.1), CELL.1 / 2.0, tone(g.light, alpha));
+                }
+                let color = if today { Color { a: alpha, ..INK } } else { ink(if at % 7 > 4 { 0.6 } else { 0.95 } * alpha) };
+                g.text(&day.to_string(), area, 12.0, if today { 700 } else { 500 }, Align::Center, color);
+            }
+        });
+        hits
+    }
+
     fn player(&self, g: &Gfx, pill: Rect) -> Hits {
         let ink = self.island_ink();
         let (Some(song), alpha) = (&self.song, ((self.grow - 0.4) / 0.5).clamp(0.0, 1.0)) else { return vec![] };
         let (left, right) = (pill.left + 16.0, pill.right - 16.0);
         let cover = rect(left, pill.top + 16.0, 88.0, 88.0);
         // Nothing to open when it is in front already.
-        let up = self.items.iter().any(|i| i.windows.contains(&self.front) && crate::media::is_up(song, self.front, &i.program));
+        let up = self.source_is_up(song);
         let mut hits = if up { vec![] } else { vec![(cover, Action::Source)] };
         g.clipped(pill, || {
             match &self.cover {
@@ -5699,8 +5874,24 @@ mod tests {
         (app.layouts, app.layout) = (vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into()), (2, "English (United States) · Svenska".into(), "EN-US".into())], 2);
         let hits = draw(&app, &g, Kind::Mixer, "glimt-snabbval.png");
         assert!(hits.len() >= 3 && hits.contains(&Action::Close(Kind::Mixer)), "the radios are in a panel of their own");
-        assert!(hits.contains(&Action::Keyboard(true)) && hits.contains(&Action::Keyboard(false)), "the keyboard language can be changed");
-        app.layouts.truncate(1);
+        assert!(hits.contains(&Action::Keyboard(true)) && hits.contains(&Action::Mixer) && !hits.contains(&Action::Bright), "a screen that does not answer has no bar");
+        // Everything at once, and as little as there can be.
+        let all = (app.state.look, app.bright.replace(0.35), app.timer.take(), app.song.take(), app.state.night);
+        app.set_song(&g, Some(Song { title: "En ganska lång låttitel som inte får plats".into(), artist: "Artisten".into(), playing: true, cover: vec![], source: "Chrome".into(), time: None }));
+        for look in 0..LOOKS.len() {
+            (app.state.look, app.state.night) = (look, look % 3);
+            let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-{look}.png"));
+            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Timer(15), Action::ReadScreen, Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
+        }
+        app.state.look = all.0;
+        app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(900), work: false, pause: false });
+        app.song = None;
+        (app.bright, app.layouts) = (None, vec![]);
+        let channels = std::mem::take(&mut app.mixer);
+        let hits = draw(&app, &g, Kind::Mixer, "glimt-center-litet.png");
+        assert!(hits.contains(&Action::Timer(0)) && !hits.contains(&Action::Level(0)) && !hits.contains(&Action::Timer(5)));
+        (app.mixer, app.bright, app.timer, app.song, app.state.night) = (channels, all.1, all.2, all.3, all.4);
+        app.layouts = vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into())];
         assert!(!draw(&app, &g, Kind::Mixer, "glimt-snabbval-ett-sprak.png").contains(&Action::Keyboard(true)), "with one language the tile leads to the settings");
         app.layouts.clear();
         app.quick = false;
@@ -5947,7 +6138,7 @@ mod tests {
         app.shelf = vec![file(&path_of("bilder\\sakura.jpg")), file(&path_of("README.md")), file(&path_of("src"))];
         assert!(app.shelf.iter().all(|f| f.picture.is_some()));
         app.pill = app.closed_pill();
-        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-hylla-liten.png"), [Action::Shelf, Action::Player]);
+        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-hylla-liten.png"), [Action::Shelf, Action::Days]);
         (app.open, app.shelf_open, app.grow) = (1.0, true, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-hylla.png");
         assert_eq!(hits, [Action::ShelfClear, Action::ShelfAll, Action::ShelfItem(0), Action::ShelfItem(1), Action::ShelfItem(2)]);
@@ -5957,7 +6148,15 @@ mod tests {
         assert!(draw(&app, &g, Kind::Island, "glimt-o-slapp.png").is_empty());
         (app.dropping, app.shelf, app.shelf_open, app.grow) = (false, vec![], false, 0.0);
         app.open = 1.0;
-        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-tyst.png"), [Action::Player], "no buttons without anything to play");
+        assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-tyst.png"), [Action::Days], "no buttons without anything to play");
+        // The calendar, also in a month that needs six rows.
+        let before = (app.open, app.grow, app.state.look);
+        (app.days, app.open) = (true, 1.0);
+        for (file, grow, turned, look) in [("nu", 1.0, 0, 0), ("halv", 0.6, 0, 0), ("sex", 1.0, 8, 0), ("ljus", 1.0, -1, 5)] {
+            (app.grow, app.turned, app.state.look) = (grow, turned, look);
+            assert!(draw(&app, &g, Kind::Island, &format!("glimt-o-kalender-{file}.png")).contains(&Action::Turn(1)));
+        }
+        (app.days, app.turned, (app.open, app.grow, app.state.look)) = (false, 0, before);
         app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(82), card: false });
         draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
         let mut told = notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta och har bjudit in de andra också, så säg till om du hinner", "nu");
