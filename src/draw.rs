@@ -158,6 +158,8 @@ pub struct Gfx {
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
     /// See `kept`.
     kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
+    /// See `lamps`.
+    lamps: std::cell::OnceCell<Option<ID2D1Bitmap>>,
     /// The file that the wallpaper was read from, when it was written, and the size it was read in.
     read: Option<(String, Option<std::time::SystemTime>, (u32, u32))>,
     /// Counts the wallpapers.
@@ -234,6 +236,7 @@ impl Gfx {
                 theme: Cell::new(None),
                 typed: Cell::new(false), face: Cell::new(Face::Plain),
                 kept: Default::default(),
+                lamps: Default::default(),
             read: None,
             turn: 0,
             canvases: RefCell::new(vec![]),
@@ -978,6 +981,18 @@ impl Gfx {
         })();
     }
 
+    /// A cord with lamps that hangs down from `(x, y)` in this many bows to each side. The picture of it is made once, because drawing every lamp takes 15 ms along a whole taskbar.
+    pub fn lamps(&self, x: f32, y: f32, bows: usize) {
+        let Some(bitmap) = self.lamps.get_or_init(|| self.bitmap(&string_of_lamps()).ok()) else { return };
+        let half = bows as f32 * BOW;
+        if let Ok(brush) = self.picture_brush(bitmap, Matrix3x2::scale(0.5, 0.5) * Matrix3x2::translation(x, y), 1.0) {
+            unsafe {
+                brush.SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
+                self.target.FillRectangle(&rect(x - half, y, 2.0 * half, BOW_HIGH), &brush);
+            }
+        }
+    }
+
     /// What `paint` draws in a place, painted once and then only copied until something it takes its look from has changed.
     /// There is room for one, and it may not depend on anything else than what `Looks` holds.
     pub fn kept(&self, r: Rect, paint: impl Fn()) {
@@ -1192,6 +1207,35 @@ impl Backdrop {
         blur(&mut picture, 1);
         Backdrop { soft, sharp: Some(picture) }
     }
+}
+
+/// Lamps in the colours of old tree lights: red, gold, green, blue and pink.
+pub const LAMPS: [Rgb; 5] = [[1.0, 0.27, 0.22], [1.0, 0.78, 0.30], [0.30, 0.88, 0.42], [0.36, 0.66, 1.0], [1.0, 0.48, 0.78]];
+/// How wide each bow of the cord between them is, and how far down its light reaches.
+pub const BOW: f32 = 24.0;
+const BOW_HIGH: f32 = 16.0;
+
+/// One bow with a lamp for each colour, in twice the size. They fit together without a seam.
+fn string_of_lamps() -> Picture {
+    let (width, height) = ((BOW * 2.0) as u32 * LAMPS.len() as u32, (BOW_HIGH * 2.0) as u32);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for (row, col) in (0..height).flat_map(|row| (0..width).map(move |col| (row, col))) {
+        let (x, y) = ((col as f32 + 0.5) / 2.0, (row as f32 + 0.5) / 2.0);
+        let (lamp, along) = (LAMPS[(x / BOW) as usize], x % BOW / BOW);
+        let mut dot = [0.0f32; 4];
+        let mut over = |[r, g, b]: Rgb, alpha: f32| {
+            let alpha = alpha.clamp(0.0, 1.0);
+            dot.iter_mut().zip([b, g, r, 1.0]).for_each(|(d, c)| *d = c * alpha + *d * (1.0 - alpha));
+        };
+        let from = |dx: f32, dy: f32| (x % BOW - BOW / 2.0 - dx).hypot(y - 5.5 - dy);
+        let cord = (y - 1.0 - 13.0 * along * (1.0 - along)).abs() / (1.0 + (13.0 / BOW * (1.0 - 2.0 * along)).powi(2)).sqrt();
+        over([0.05, 0.17, 0.09], (0.7 - cord) * 2.0 + 0.5);
+        over(lamp, 0.42 * (1.0 - from(0.0, 0.0) / 9.7));
+        over(lamp, (2.7 - from(0.0, 0.0)) * 2.0 + 0.5);
+        over([1.0; 3], 0.75 * ((0.9 - from(-0.5, -0.7)) * 2.0 + 0.5).clamp(0.0, 1.0));
+        pixels.extend(dot.map(|d| (d * 255.0).round() as u8));
+    }
+    Picture { width, height, pixels }
 }
 
 /// A ball of clear glass with the middle of a picture in it: large in its middle, and pressed together towards its edge.

@@ -4282,6 +4282,7 @@ impl Glimt {
                     }
                 }
                 None => {
+                    state.lights = false; // unless they are in what was worn before
                     let mine = state.mine.clone();
                     if logic::pieces(&mine).is_some() { self.dress(&mine) } else { self.wear(&mine) }
                 }

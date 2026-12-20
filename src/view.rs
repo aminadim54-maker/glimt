@@ -1053,36 +1053,24 @@ pub fn ring_slice(dx: f32, dy: f32) -> Option<usize> {
     let turn = (dx.atan2(-dy).to_degrees() + 360.0 + 180.0 / RING as f32) % 360.0;
     Some((turn / (360.0 / RING as f32)) as usize % RING)
 }
-/// Lamps in the colours of old tree lights: red, gold, green, blue and pink.
-const LAMPS: [Rgb; 5] = [[1.0, 0.27, 0.22], [1.0, 0.78, 0.30], [0.30, 0.88, 0.42], [0.36, 0.66, 1.0], [1.0, 0.48, 0.78]];
-
 fn lamp(g: &Gfx, x: f32, y: f32, radius: f32, color: Rgb) {
     g.glow(x, y, radius * 3.6, tone(color, 0.42));
     g.fill(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, tone(color, 1.0));
     g.fill(rect(x - radius * 0.5, y - radius * 0.6, radius * 0.7, radius * 0.7), radius * 0.35, white(0.75));
 }
 
-/// A cord that hangs in bows along the side of `r` that looks at the screen, with a lamp in every bow. `edge` as in `State::edge`.
-/// Counted from the middle, so that the lamps stay where they are while the dock grows.
-fn string_of_lamps(g: &Gfx, r: Rect, edge: usize) {
-    const BOW: f32 = 24.0;
-    let (from, to) = if edge < 2 { (r.left + 8.0, r.right - 8.0) } else { (r.top + 8.0, r.bottom - 8.0) };
-    let (middle, many) = ((from + to) / 2.0, ((to - from) / 2.0 / BOW) as i32);
-    let at = |along: f32, down: f32| match edge {
-        0 => (along, r.top + down),
-        1 => (along, r.bottom - down),
-        2 => (r.right - down, along),
-        _ => (r.left + down, along),
+/// A cord with lamps along the side of `r` that looks at the screen. `edge` as in `State::edge`.
+/// Counted from the middle, so that the lamps stay where they are while the dock grows. Nothing of it reaches outside `r`, where it would catch clicks.
+fn string_of_lamps(g: &Gfx, r: Rect, radius: f32, edge: usize) {
+    let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    let (x, y, turn, long) = match edge {
+        0 => (x, r.top, 0.0, r.right - r.left),
+        1 => (x, r.bottom, 180.0, r.right - r.left),
+        2 => (r.right, y, 90.0, r.bottom - r.top),
+        _ => (r.left, y, 270.0, r.bottom - r.top),
     };
-    for bow in -many..many {
-        let start = middle + bow as f32 * BOW;
-        // A thin ribbon: along its upper side and back along the lower one.
-        let cord: Vec<_> = (0..=8).map(|i| (i, 0.3)).chain((0..=8).rev().map(|i| (i, 1.7))).map(|(i, side)| (i as f32 / 8.0, side)).map(|(i, side)| at(start + i * BOW, side + 13.0 * i * (1.0 - i))).collect();
-        let green = Color { r: 0.05, g: 0.17, b: 0.09, a: 1.0 };
-        g.shape(&cord, green, green, false);
-        let (x, y) = at(start + BOW / 2.0, 5.5);
-        lamp(g, x, y, 2.7, LAMPS[bow.rem_euclid(LAMPS.len() as i32) as usize]);
-    }
+    let bows = ((long / 2.0 - (radius * 0.5).max(6.0)) / BOW).max(0.0) as usize;
+    g.tilted(turn, x, y, || g.lamps(x, y, bows));
 }
 
 const LINE: f32 = 36.0;
@@ -2204,7 +2192,13 @@ impl App {
             look.back(g, &Places { whole, parts, flush: wide, level: edge == 0 });
         }
         if self.state.lights {
-            string_of_lamps(g, Rect { top: whole.top.max(0.0), bottom: whole.bottom.min(height), ..whole }, edge);
+            let part = |from: f32, to: f32| if stands { rect(dock_left, from, depth, to - from) } else { rect(from, dock_top, to - from, depth) };
+            if look.parts == Parts::Whole || wide {
+                string_of_lamps(g, Rect { top: whole.top.max(0.0), bottom: whole.bottom.min(height), ..whole }, if wide { 0.0 } else { look.radius }, edge);
+            } else {
+                // One for each piece, with nothing over the gaps between them.
+                [(first - 6.0, apps_at - gap + 6.0), (apps_at - 4.0, apps_at + apps + 4.0), (system_at - 6.0, system_at + system + 6.0)].into_iter().for_each(|(from, to)| string_of_lamps(g, part(from, to), look.radius, edge));
+            }
         }
         // What a click does, behind the icons.
         let tap = self.tap.filter(|_| self.state.tap > 0);
@@ -6502,6 +6496,7 @@ mod tests {
         app.room = 2560.0;
         app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
         app.load_pins(&g, 1.0);
+        app.state.lights = std::env::var("GLIMT_LAMPOR").is_ok();
         for look in 0..LOOKS.len() {
             app.state.look = look;
             let time = |app: &App, kind: Kind| {
@@ -6686,7 +6681,7 @@ mod tests {
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
             }
             app.guide = None;
-            for tab in [page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
+            for tab in [page::CLOCK, page::READY, page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
                 (app.tab, app.state.night) = (tab, 1);
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
@@ -7144,6 +7139,26 @@ mod tests {
             (app.state.place, app.state.look) = (place, look);
             draw(&app, &g, Kind::Dock, &format!("glimt-ljusslinga{name}.png"));
         }
+        // Every style with its lamps, and nothing of them where the dock itself is clear: that would catch clicks.
+        app.state.place = 0;
+        let (w, h) = app.size(Kind::Dock);
+        let mut sheet = vec![];
+        for look in 0..LOOKS.len() {
+            app.state.look = look;
+            let mut clear = |lights: bool| {
+                app.state.lights = lights;
+                let mut found = vec![];
+                g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Dock), |_, pixels| {
+                    if lights { sheet.extend_from_slice(pixels) }
+                    Ok(found = pixels.chunks(4).map(|p| p[3]).collect::<Vec<u8>>())
+                }).unwrap();
+                found
+            };
+            let (without, with) = (clear(false), clear(true));
+            let rows = DOCK_TOP as usize * w as usize;
+            assert!(without[..rows] == with[..rows], "{} has no lamp over its edge", LOOKS[look].name);
+        }
+        save_png(&g.images, "glimt-ljusslinga-alla.png", w as u32, h as u32 * LOOKS.len() as u32, &sheet).unwrap();
         ((app.state.place, app.state.look), app.state.lights) = (was, false);
         app.state.no_tiles = true;
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-docka-hoger-utan-rutor.png").len(), hits.len());
