@@ -3408,7 +3408,7 @@ impl App {
                 }
                 let area = row(t("Glas"), t("Hur mycket du ser igenom panelerna"));
                 self.choice(g, &mut hits, area, &[t("Klart"), t("Normalt"), t("Mörkt")], state.glass, Setting::Glass);
-                let area = row(t("Se fönstren bakom glaset"), t("Annars syns bara bakgrunden. Vilar i spel"));
+                let area = row(t("Se fönstren bakom glaset"), t("Tar cirka 80 MB minne till. Vilar i spel"));
                 self.switch(g, &mut hits, area, state.through, Setting::Through);
                 let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
                 self.choice(g, &mut hits, area, &[t("Av"), t("Kväll"), t("Alltid")], state.night, Setting::Night);

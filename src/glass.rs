@@ -259,7 +259,7 @@ impl Eyes {
     fn new() -> Result<Eyes> {
         unsafe {
             let (mut device, mut context) = (None, None);
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let device: ID3D11Device = device.unwrap();
             let maker = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
             Ok(Eyes { device, context: context.unwrap(), maker, looks: HashMap::new(), pictures: HashMap::new(), refused: HashSet::new() })
@@ -468,6 +468,8 @@ mod tests {
             let mut glass = Glass::default();
             glass.look(vec![(7, own.0 as isize, place)], screen, &Some(Arc::new(Backdrop::new(plain(320, 180, [90, 60, 30, 255])))), || {});
             std::thread::sleep(Duration::from_millis(1500));
+            glass.take(); // the wallpaper, before there was a picture of the window
+            std::thread::sleep(Duration::from_millis(1000));
             let pieces = glass.take();
             _ = DestroyWindow(own);
             let lights: Vec<u8> = pieces.iter().flat_map(|p| p.picture.pixels.chunks(4).map(|c| c[1])).collect();
