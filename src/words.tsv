@@ -695,7 +695,6 @@ Genie	Genie	Genie	Genio
 Zooma	Zoom	Zoomen	Zoom
 Tona	Fade	Ausblenden	Fundido
 Glimt {} finns	Glimt {} is out	Glimt {} ist da	Ya está Glimt {}
-Klicka för att se vad som är nytt	Click to see what is new	Klicke, um zu sehen, was neu ist	Haz clic para ver las novedades
 Öppna ett delat	Open a shared one	Geteiltes öffnen	Abrir uno compartido
 Det är inget skrivbord från Glimt.	That is not a desktop from Glimt.	Das ist kein Desktop von Glimt.	No es un escritorio de Glimt.
 Ta bort ett sparat skrivbord först. Det får plats nio.	Remove a saved desktop first. There is room for nine.	Entferne zuerst einen gespeicherten Desktop. Es passen neun hinein.	Quita primero un escritorio guardado. Caben nueve.
@@ -826,3 +825,35 @@ Hoppa över	Skip	Überspringen	Saltar
 Spotify på webben	Spotify on the web	Spotify im Web	Spotify en la web
 Eget fönster med samma val. Logga in en gång	A window of its own, same choice. Log in once	Eigenes Fenster, gleiche Wahl. Einmal anmelden	Ventana propia, misma opción. Inicia sesión una vez
 Spela upp i	Play through	Wiedergabe über	Reproducir en
+Klicka för att uppdatera	Click to update	Zum Aktualisieren klicken	Haz clic para actualizar
+Uppdatera	Update	Aktualisieren	Actualizar
+Uppdatera till Glimt {}?	Update to Glimt {}?	Auf Glimt {} aktualisieren?	¿Actualizar a Glimt {}?
+Glimt hämtar den från GitHub, kontrollerar att filen är hel och startar om.	Glimt fetches it from GitHub, checks that the file is whole and starts again.	Glimt lädt sie von GitHub, prüft, ob die Datei vollständig ist, und startet neu.	Glimt lo descarga de GitHub, comprueba que el archivo esté completo y se reinicia.
+Se vad som är nytt	See what is new	Neuigkeiten	Ver novedades
+Hämtar och kontrollerar…	Fetching and checking…	Wird geladen und geprüft…	Descargando y comprobando…
+Hämtas från GitHub. Dina inställningar är kvar	Comes from GitHub. Your settings are kept	Kommt von GitHub. Deine Einstellungen bleiben	Desde GitHub. Se conserva tu configuración
+Uppdateringen gick inte. Hämta den på GitHub i stället	The update failed. Get it from GitHub instead	Aktualisierung fehlgeschlagen. Lade sie von GitHub	La actualización falló. Descárgala de GitHub
+Välkomstguiden	The welcome guide	Die Einführung	La guía de bienvenida
+Språk, docka och bakgrund steg för steg	Language, dock and wallpaper, step by step	Sprache, Dock und Hintergrund Schritt für Schritt	Idioma, dock y fondo paso a paso
+Visa	Show	Zeigen	Mostrar
+Välkommen till Glimt	Welcome to Glimt	Willkommen bei Glimt	Te damos la bienvenida a Glimt
+Några snabba val, så är skrivbordet ditt. Allt går att ändra sen.	A few quick choices and the desktop is yours. Everything can be changed later.	Ein paar schnelle Entscheidungen, und der Desktop gehört dir. Alles lässt sich später ändern.	Unas pocas elecciones y el escritorio es tuyo. Todo se puede cambiar después.
+Hur ska dockan ligga?	Where should the dock be?	Wie soll das Dock liegen?	¿Cómo quieres el dock?
+Den ersätter aktivitetsfältet. Windows eget kommer tillbaka om du avslutar Glimt.	It replaces the taskbar. The one from Windows comes back if you quit Glimt.	Es ersetzt die Taskleiste. Die von Windows kommt zurück, wenn du Glimt beendest.	Sustituye la barra de tareas. La de Windows vuelve si cierras Glimt.
+Välj en stil	Choose a style	Wähle einen Stil	Elige un estilo
+Du ser den på din riktiga docka direkt.	You see it on your real dock at once.	Du siehst ihn sofort auf deinem echten Dock.	Lo ves al momento en tu dock real.
+Välj en bakgrund	Choose a wallpaper	Wähle einen Hintergrund	Elige un fondo
+De rör sig och svarar när du klickar på skrivbordet.	They move, and answer when you click the desktop.	Sie bewegen sich und reagieren, wenn du auf den Desktop klickst.	Se mueven y responden cuando haces clic en el escritorio.
+Klart!	All set!	Fertig!	¡Listo!
+Fyra saker som är bra att veta.	Four things that are good to know.	Vier Dinge, die gut zu wissen sind.	Cuatro cosas que conviene saber.
+Windows-knappen öppnar Start	The Windows key opens Start	Die Windows-Taste öffnet Start	La tecla Windows abre Inicio
+Skriv för att hitta appar, filer och inställningar	Type to find apps, files and settings	Tippe, um Apps, Dateien und Einstellungen zu finden	Escribe para encontrar aplicaciones, archivos y ajustes
+Högerklicka på dockan	Right-click the dock	Rechtsklick auf das Dock	Haz clic derecho en el dock
+Där finns inställningarna och alla stilar och bakgrunder	There are the settings and all the styles and wallpapers	Dort sind die Einstellungen und alle Stile und Hintergründe	Ahí están los ajustes y todos los estilos y fondos
+Klicka på ön högst upp	Click the island at the top	Klicke auf die Insel ganz oben	Haz clic en la isla de arriba
+Musiken, kalendern och dina aviseringar	The music, the calendar and your notifications	Musik, Kalender und deine Benachrichtigungen	La música, el calendario y tus notificaciones
+Windows går alltid att få tillbaka	You can always get Windows back	Windows kommt jederzeit zurück	Siempre puedes recuperar Windows
+Inställningar, Dator, Ta bort Glimt ställer tillbaka allt	Settings, Computer, Remove Glimt puts everything back	Einstellungen, Computer, Glimt entfernen stellt alles zurück	Ajustes, Equipo, Quitar Glimt lo restaura todo
+Börja	Start	Los geht’s	Empezar
+Nästa	Next	Weiter	Siguiente
+Tillbaka	Back	Zurück	Atrás

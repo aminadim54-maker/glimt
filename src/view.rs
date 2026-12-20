@@ -385,6 +385,10 @@ pub enum Setting {
     Ads(usize),
     /// Opens it. There is nothing to remember.
     SpotifyWeb,
+    /// Puts the newer Glimt in the place of this one, after a question.
+    Update,
+    /// A step of the welcome. One after the last closes it.
+    Guide(usize),
     Tiles,
     Language(usize),
     Part(Kind),
@@ -821,6 +825,10 @@ pub struct App {
     pub own_ready: bool,
     /// The saved desktop whose name is being written, and whether the first letter replaces all of it.
     pub naming: Option<(usize, bool)>,
+    /// Which step of the welcome the settings show instead.
+    pub guide: Option<usize>,
+    /// The version of a newer Glimt, and whether it is being fetched.
+    pub newer: Option<(String, bool)>,
     /// What the switch for live wallpapers turns on again.
     // shortcut: forgotten when Glimt ends, save it in the state when somebody misses it
     pub last_scene: usize,
@@ -1044,6 +1052,8 @@ pub fn ring_slice(dx: f32, dy: f32) -> Option<usize> {
 const LINE: f32 = 36.0;
 const ASK: f32 = 440.0;
 const SETTINGS: (f32, f32) = (900.0, 700.0);
+/// The steps of the welcome.
+pub const GUIDE: usize = 5;
 /// The pages of the settings.
 pub mod page {
     pub const READY: usize = 0;
@@ -1297,6 +1307,8 @@ impl App {
             still_now: None,
             own_ready: false,
             naming: None,
+            guide: None,
+            newer: None,
             last_scene: 1,
             row: 0,
             list_open: 0,
@@ -1811,6 +1823,7 @@ impl App {
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
+            Kind::Settings if self.guide.is_some() => (SETTINGS.0 + 2.0 * SIDE, TOP + 590.0 + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
             Kind::Menu if self.strip.is_some() => {
                 let (wide, high) = stage(self.state.picker);
@@ -3002,9 +3015,106 @@ impl App {
         }
     }
 
+    /// The welcome: one thing at a time, and everything that is chosen is seen at once behind it.
+    fn guide_panel(&self, g: &Gfx, step: usize) -> Hits {
+        let r = self.card(g, Kind::Settings);
+        let (wide, state, mut hits) = (r.right - r.left, &self.state, vec![]);
+        let (title, detail) = [
+            ("Välkommen till Glimt", "Några snabba val, så är skrivbordet ditt. Allt går att ändra sen."),
+            ("Hur ska dockan ligga?", "Den ersätter aktivitetsfältet. Windows eget kommer tillbaka om du avslutar Glimt."),
+            ("Välj en stil", "Du ser den på din riktiga docka direkt."),
+            ("Välj en bakgrund", "De rör sig och svarar när du klickar på skrivbordet."),
+            ("Klart!", "Fyra saker som är bra att veta."),
+        ][step.min(GUIDE - 1)];
+        g.text(t(title), rect(r.left, r.top + 34.0, wide, 40.0), 30.0, 700, Align::Center, white(1.0));
+        g.text(t(detail), rect(r.left, r.top + 80.0, wide, 22.0), 14.0, 400, Align::Center, white(0.75));
+        let top = r.top + 136.0;
+        let place = |i: usize, columns: usize, high: f32| {
+            let one = (wide - 12.0 * (columns - 1) as f32) / columns as f32;
+            rect(r.left + (i % columns) as f32 * (one + 12.0), top + (i / columns) as f32 * (high + 12.0), one, high)
+        };
+        let card = |place: Rect, chosen: bool| {
+            g.fill(place, 14.0, white(if chosen { 0.14 } else if self.pointed(Kind::Settings, &place) { 0.10 } else { 0.05 }));
+            if chosen {
+                g.outline(rect(place.left + 1.0, place.top + 1.0, place.right - place.left - 2.0, place.bottom - place.top - 2.0), 13.0, tone(g.light, 1.0), 2.0);
+            }
+        };
+        let name = |place: Rect, text: &str| g.text(text, rect(place.left + 4.0, place.bottom - 32.0, place.right - place.left - 8.0, 22.0), 14.0, 600, Align::Center, white(0.97));
+        match step {
+            0 => {
+                for (i, language) in LANGUAGES.iter().enumerate() {
+                    let place = place(i, 2, 84.0);
+                    card(place, state.language == i);
+                    g.text(language.1, place, 18.0, 600, Align::Center, white(0.97));
+                    hits.push((place, Action::Set(Setting::Language(i))));
+                }
+                let plate = rect(r.left, top + 216.0, wide, SETTING);
+                g.fill(plate, 14.0, white(0.05));
+                g.text(t("Starta Glimt med datorn"), rect(plate.left + 18.0, plate.top, 500.0, SETTING), 14.0, 600, Align::Left, white(0.97));
+                self.switch(g, &mut hits, Rect { left: plate.left + 18.0, right: plate.right - 18.0, ..plate }, self.starts, Setting::Start);
+            }
+            1 => for (i, text) in [t("Svävande"), t("Aktivitetsfält"), t("Aktivitetsfält, mitten")].into_iter().enumerate() {
+                let place = place(i, 3, 220.0);
+                card(place, if self.stands() { 3 } else { state.wide } == i);
+                g.plain(None, g.corners.get(), || screen_picture(g, rect(place.left + 14.0, place.top + 14.0, place.right - place.left - 28.0, 156.0), i, 1));
+                name(place, text);
+                hits.push((place, Action::Set(Setting::Wide(i))));
+            },
+            2 => for (n, i) in [0, 1, 4, 7, 17, 20, 13, 24].into_iter().filter(|i| *i < LOOKS.len()).enumerate() {
+                let place = place(n, 4, 140.0);
+                card(place, state.look == i);
+                let back = rect(place.left + 8.0, place.top + 8.0, place.right - place.left - 16.0, 90.0);
+                style_back(g, back);
+                LOOKS[i].sample(g, rect(back.left + 12.0, back.top + 28.0, back.right - back.left - 24.0, 34.0));
+                name(place, LOOKS[i].name);
+                hits.push((place, Action::Set(Setting::Look(i))));
+            },
+            3 => for (n, i) in [0, 4, 8, 13, 43, 23, 49, 2].into_iter().filter(|i| *i < SCENES.len()).enumerate() {
+                let (place, chosen) = (place(n, 4, 140.0), SCENES[i] == state.wallpaper);
+                match self.scenes.get(i) {
+                    Some(picture) => g.cut_out(picture, place, 14.0, 1.0),
+                    None => g.fill(place, 14.0, white(0.08)),
+                }
+                if chosen || self.pointed(Kind::Settings, &place) {
+                    g.outline(place, 14.0, if chosen { tone(g.light, 1.0) } else { white(0.5) }, if chosen { 3.0 } else { 1.5 });
+                }
+                hits.push((place, Action::Set(Setting::Wallpaper(i + 1))));
+            },
+            _ => for (i, (symbol, name, detail)) in [
+                ("\u{E721}", "Windows-knappen öppnar Start", "Skriv för att hitta appar, filer och inställningar"),
+                ("\u{E713}", "Högerklicka på dockan", "Där finns inställningarna och alla stilar och bakgrunder"),
+                ("\u{E8D6}", "Klicka på ön högst upp", "Musiken, kalendern och dina aviseringar"),
+                ("\u{E7A7}", "Windows går alltid att få tillbaka", "Inställningar, Dator, Ta bort Glimt ställer tillbaka allt"),
+            ].into_iter().enumerate() {
+                let place = place(i, 1, 76.0);
+                g.fill(place, 14.0, white(0.05));
+                g.symbol(symbol, rect(place.left + 16.0, place.top, 44.0, 76.0), 22.0, tone(g.light, 1.0));
+                g.text(t(name), rect(place.left + 78.0, place.top + 16.0, wide - 100.0, 22.0), 15.5, 600, Align::Left, white(0.97));
+                g.text(t(detail), rect(place.left + 78.0, place.top + 40.0, wide - 100.0, 20.0), 13.0, 400, Align::Left, white(0.7));
+            },
+        }
+        let foot = r.bottom - 42.0;
+        for i in 0..GUIDE {
+            let (size, x) = (if i == step { 9.0 } else { 7.0 }, (r.left + r.right) / 2.0 + (i as f32 - (GUIDE - 1) as f32 / 2.0) * 18.0);
+            g.fill(rect(x - size / 2.0, foot + 19.0 - size / 2.0, size, size), size / 2.0, if i == step { tone(g.light, 1.0) } else { white(0.3) });
+        }
+        let last = step + 1 >= GUIDE;
+        if !last {
+            self.button(g, Kind::Settings, &mut hits, rect(r.left, foot, 130.0, 38.0), t("Hoppa över"), false, Some(Action::Set(Setting::Guide(GUIDE))));
+        }
+        if step > 0 {
+            self.button(g, Kind::Settings, &mut hits, rect(r.right - 274.0, foot, 130.0, 38.0), t("Tillbaka"), false, Some(Action::Set(Setting::Guide(step - 1))));
+        }
+        self.button(g, Kind::Settings, &mut hits, rect(r.right - 136.0, foot, 136.0, 38.0), if last { t("Börja") } else { t("Nästa") }, true, Some(Action::Set(Setting::Guide(step + 1))));
+        hits
+    }
+
     fn settings_panel(&self, g: &Gfx) -> Hits {
         const SIDEBAR: f32 = 196.0;
         const GAP: f32 = 5.0;
+        if let Some(step) = self.guide {
+            return self.guide_panel(g, step);
+        }
         let r = self.card(g, Kind::Settings);
         let mut hits = vec![];
         g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
@@ -3208,6 +3318,13 @@ impl App {
                 let choose = rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0);
                 self.button(g, Kind::Settings, &mut hits, choose, t("Välj…"), false, Some(Action::Set(Setting::OwnReady(0))));
                 self.button(g, Kind::Settings, &mut hits, rect(choose.left - 138.0, choose.top, 130.0, 32.0), t("Överraska mig"), true, Some(Action::Set(Setting::Surprise)));
+                if let Some((version, busy)) = &self.newer {
+                    let area = row(&fill("Glimt {} finns", version), if *busy { t("Hämtar och kontrollerar…") } else { t("Hämtas från GitHub. Dina inställningar är kvar") });
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Uppdatera"), true, (!busy).then_some(Action::Set(Setting::Update)));
+                } else {
+                    let area = row(t("Välkomstguiden"), t("Språk, docka och bakgrund steg för steg"));
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Visa"), false, Some(Action::Set(Setting::Guide(0))));
+                }
                 self.hint(g, &mut hits, rect(left, r.bottom - 42.0, r.right - left, 42.0));
             }
             page::READY => {
@@ -6457,7 +6574,12 @@ mod tests {
         app.state.look = 0;
         for (language, name) in [(2, "de"), (3, "es")] {
             lang::choose(language);
-            for tab in [page::SOUND, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS] {
+            for step in 0..GUIDE {
+                app.guide = Some(step);
+                draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
+            }
+            app.guide = None;
+            for tab in [page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS] {
                 app.tab = tab;
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }

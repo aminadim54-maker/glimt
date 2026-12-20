@@ -26,6 +26,7 @@ mod view;
 mod ocr;
 mod wallpaper;
 mod pictures;
+mod update;
 mod watch;
 mod web;
 mod ads;
@@ -81,6 +82,9 @@ const WATCH_DONE: u32 = WM_APP + 19;
 /// The screen has told its brightness, as the bits of a number.
 const BRIGHT_DONE: u32 = WM_APP + 20;
 const ICON_DONE: u32 = WM_APP + 21;
+const UPDATE_DONE: u32 = WM_APP + 24;
+/// A newer Glimt lies in the place of this one and is started when this one ends.
+static RENEWED: AtomicBool = AtomicBool::new(false);
 /// The list of open windows has come.
 const WINDOWS_DONE: u32 = WM_APP + 22;
 /// The time of the latest read of Discord's login that Glimt has told about.
@@ -151,6 +155,7 @@ enum Question {
     Pin(String),
     Note(HWND, note::Then),
     RemoveGlimt,
+    Update,
 }
 
 /// The windows of a program over the dock: which program the pointer rests on, and since when.
@@ -182,7 +187,8 @@ struct Glimt {
     note_time: Option<SystemTime>,
     unsaved: bool,
     /// A newer Glimt on GitHub, found on a thread, and when it was last asked.
-    newer: Arc<Mutex<Option<String>>>,
+    newer: Arc<Mutex<Option<update::Release>>>,
+    update: Option<update::Release>,
     asked: Option<Instant>,
     /// When the lock screen of Windows gets the scene of the wallpaper.
     lock_at: Option<Instant>,
@@ -528,6 +534,11 @@ fn send_file(file: &Path) {
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
+    // An update asks this before it lets a new file take the place of the old one.
+    if arguments.get(1).is_some_and(|a| a == "--hello") {
+        println!(env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     // Windows talks to a screen saver this way: show it, show a small preview, or settings.
     match arguments.get(1).map(|a| a.to_lowercase()) {
         Some(flag) if flag.starts_with("/s") => return lock::run(&data_folder(), false),
@@ -590,6 +601,7 @@ fn main() -> Result<()> {
     }
     unsafe {
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        _ = std::env::current_exe().map(|exe| update::tidy(&exe));
         let _only_one = CreateMutexW(None, true, w!("Glimt.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             file.iter().for_each(|file| send_file(file));
@@ -614,6 +626,7 @@ fn main() -> Result<()> {
                 stored = read();
             }
         }
+        let first = stored.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let state = stored.map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
             let mut state = State::new();
             state.hidden.insert(Kind::Trail.name().into()); // off until it is asked for
@@ -653,6 +666,12 @@ fn main() -> Result<()> {
 
         if let Some(file) = file {
             run(Some(After::OpenNote(file, None)));
+        } else if first {
+            run(with(|g| {
+                let after = g.act(Action::SettingsAt(None));
+                g.app.guide = Some(0);
+                after
+            }));
         }
 
         let mut message = MSG::default();
@@ -686,6 +705,9 @@ fn main() -> Result<()> {
                 }
                 Err(error) => _ = MessageBoxW(None, &HSTRING::from(format!("{}\n\n{error}", t("Allt i Windows gick inte att ställa tillbaka, så Glimts mapp finns kvar. Starta Glimt och försök igen."))), &HSTRING::from(t("Ta bort Glimt")), MB_ICONWARNING),
             }
+        }
+        if RENEWED.load(Ordering::Relaxed) && message.wParam.0 == 0 {
+            _ = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
         }
         // Everything is saved and given back. Windows can crash when it takes down the graphics after this, and the guard would start Glimt again.
         _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
@@ -775,6 +797,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             note_time: None,
             unsaved: false,
             newer: Arc::default(),
+            update: None,
             asked: None,
             lock_at: None,
             before_game: None,
@@ -1113,6 +1136,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }
         SONG_CHANGED => with(|g| g.song_changed()),
         CLEAN_DONE => with(|g| g.clean_done()),
+        UPDATE_DONE => with(|g| g.renewed(wparam.0 == 1)),
         OUTSIDE_DONE => with(|g| g.outside_done()),
         TEXT_READ => with(|g| g.text_read()),
         ARRIVED => with(|g| g.device_arrived()),
@@ -1609,6 +1633,7 @@ impl Glimt {
             Kind::Settings => {
                 self.g.forget();
                 self.app.naming = None;
+                self.app.guide = None;
                 self.app.sidebar = None;
                 self.app.selection = None;
                 self.app.finding.clear();
@@ -1873,6 +1898,7 @@ impl Glimt {
                 self.change_lock_picture(&scene.to_string());
             }
             Some(Question::RemoveGlimt) => return After::Quit(true),
+            Some(Question::Update) => self.renew(),
             Some(Question::Pin(launch)) => {
                 self.pin(&launch, true);
                 return self.resume_search();
@@ -3157,7 +3183,7 @@ impl Glimt {
     /// Writing in the settings searches them. All pages are drawn once where nobody sees them, so that each knows its rows.
     fn find_typed(&mut self, code: u32) -> After {
         let was_empty = self.app.finding.is_empty();
-        if was_empty && code == ' ' as u32 {
+        if was_empty && code == ' ' as u32 || self.app.guide.is_some() {
             return After::Nothing;
         }
         if code == 26 {
@@ -4246,6 +4272,14 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
+            Setting::Update => return self.ask_renew(),
+            Setting::Guide(step) => {
+                self.app.guide = Some(step).filter(|step| *step < view::GUIDE);
+                if self.app.guide.is_none() {
+                    self.close(Kind::Settings);
+                }
+                self.arrange(); // the welcome is lower than the settings
+            }
             Setting::SpotifyWeb => {
                 if !cfg!(test) && !web::open_spotify(&self.folder, self.app.state.ads) {
                     tell("Glimt", t("Det behövs Edge eller Chrome").into());
@@ -4540,10 +4574,13 @@ impl Glimt {
             return;
         }
         let found = self.newer.lock().unwrap().take();
-        if let Some(tag) = found {
-            let mut notice = settings::Notice::own("Glimt", fill("Glimt {} finns", tag.trim_start_matches('v')));
-            notice.text = t("Klicka för att se vad som är nytt").into();
-            notice.target = format!("https://github.com/aminadim54-maker/glimt/releases/tag/{tag}");
+        if let Some(new) = found.filter(|_| self.app.newer.as_ref().is_none_or(|n| !n.1)) {
+            let mut notice = settings::Notice::own("Glimt", fill("Glimt {} finns", new.version()));
+            notice.text = t("Klicka för att uppdatera").into();
+            notice.target = new.page();
+            self.app.newer = Some((new.version().into(), false));
+            self.update = Some(new);
+            self.stale(Kind::Settings);
             self.peek(Some(notice));
         }
         if self.asked.is_some_and(|at| at.elapsed() < Duration::from_secs(24 * 3600)) {
@@ -4555,10 +4592,44 @@ impl Glimt {
             use std::os::windows::process::CommandExt;
             let Ok(answer) = std::process::Command::new("curl.exe").args(["-s", "-m", "15", "-H", "User-Agent: Glimt", "https://api.github.com/repos/aminadim54-maker/glimt/releases/latest"]).creation_flags(0x0800_0000).output() else { return };
             let text = String::from_utf8_lossy(&answer.stdout);
-            if let Some(tag) = logic::tag_of(&text) && logic::is_newer(&tag, env!("CARGO_PKG_VERSION")) {
-                *newer.lock().unwrap() = Some(tag);
+            if let Some(new) = update::Release::read(&text) && logic::is_newer(&new.tag, env!("CARGO_PKG_VERSION")) {
+                *newer.lock().unwrap() = Some(new);
             }
         });
+    }
+
+    fn ask_renew(&mut self) -> After {
+        let Some(new) = self.update.as_ref().filter(|_| self.app.newer.as_ref().is_some_and(|n| !n.1)) else { return After::Nothing };
+        let after = self.ask(fill("Uppdatera till Glimt {}?", new.version()), t("Glimt hämtar den från GitHub, kontrollerar att filen är hel och startar om.").into(), t("Uppdatera"), Some(Question::Update));
+        if let Some(ask) = &mut self.app.ask {
+            ask.other = t("Se vad som är nytt");
+        }
+        after
+    }
+
+    fn renew(&mut self) {
+        let (Some(new), Some(newer)) = (self.update.clone(), &mut self.app.newer) else { return };
+        newer.1 = true;
+        self.stale(Kind::Settings);
+        self.peek(Some(settings::Notice::own("Glimt", t("Hämtar och kontrollerar…").into())));
+        let window = self.surfaces[0].window.0 as isize;
+        std::thread::spawn(move || {
+            let done = std::env::current_exe().is_ok_and(|exe| new.install(&exe));
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), UPDATE_DONE, WPARAM(done as usize), LPARAM(0)) };
+        });
+    }
+
+    /// The new one is in place and starts when this one has ended, or the old one goes on and the user can fetch it by hand.
+    fn renewed(&mut self, done: bool) -> After {
+        if done {
+            RENEWED.store(true, Ordering::Relaxed);
+            return After::Quit(false);
+        }
+        let Some(newer) = &mut self.app.newer else { return After::Nothing };
+        newer.1 = false;
+        self.stale(Kind::Settings);
+        self.peek(Some(settings::Notice::own("Glimt", t("Uppdateringen gick inte. Hämta den på GitHub i stället").into())));
+        self.update.as_ref().map_or(After::Nothing, |new| After::Launch(new.page()))
     }
 
     /// Gives Spotify its sound back if an ad had taken it, when ads are no longer skipped or Glimt ends.
@@ -5338,7 +5409,11 @@ impl Glimt {
             Action::Other => {
                 let question = self.question.take();
                 self.close(Kind::Ask);
-                return if let Some(Question::Note(window, _)) = question { After::Note(window, note::Then::Discard) } else { After::Nothing };
+                return match question {
+                    Some(Question::Note(window, _)) => After::Note(window, note::Then::Discard),
+                    Some(Question::Update) => self.update.as_ref().map_or(After::Nothing, |new| After::Launch(new.page())),
+                    _ => After::Nothing,
+                };
             }
             Action::Quit => return After::Quit(false),
             Action::PowerMenu => self.app.search.power ^= true,
@@ -5614,6 +5689,9 @@ impl Glimt {
                 self.stale(Kind::Island);
                 self.start_moving();
                 let Some(target) = target else { return After::Nothing };
+                if self.update.as_ref().is_some_and(|new| new.page() == target) {
+                    return self.ask_renew();
+                }
                 if target == view::ALL_NOTICES {
                     return self.toggle(Kind::Notices);
                 }
@@ -6095,7 +6173,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
             Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic => true,
             _ => false,
         }
