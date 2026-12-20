@@ -146,6 +146,21 @@ pub struct Gfx {
     pub typed: Cell<bool>,
     /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
+    /// See `kept`.
+    kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
+    /// The file that the wallpaper was read from, when it was written, and the size it was read in.
+    read: Option<(String, Option<std::time::SystemTime>, (u32, u32))>,
+    /// Counts the wallpapers.
+    turn: u32,
+}
+
+/// Everything that small pictures of docks take their look from, and where they lie.
+#[derive(PartialEq)]
+struct Looks {
+    turn: u32,
+    light: Rgb,
+    theme: Option<Theme>,
+    numbers: [f32; 12],
 }
 
 impl Drop for Gfx {
@@ -196,7 +211,10 @@ impl Gfx {
                 corners: Cell::new(1.0),
                 theme: Cell::new(None),
                 typed: Cell::new(false),
-                canvases: RefCell::new(vec![]),
+                kept: Default::default(),
+            read: None,
+            turn: 0,
+            canvases: RefCell::new(vec![]),
             })
         }
     }
@@ -484,7 +502,12 @@ impl Gfx {
     // shortcut: blurs the wallpaper, not windows behind the glass, and assumes the "Fill" mode on the main screen
     pub fn load_wallpaper(&mut self, path: &str) {
         let (width, height) = self.small_screen();
+        let file = Some((path.to_string(), std::fs::metadata(path).and_then(|m| m.modified()).ok(), (width, height)));
+        if self.read == file {
+            return; // it takes 40 ms, and most often only the dock has changed
+        }
         self.set_wallpaper(self.picture_from_file(path, width, height).ok());
+        self.read = file.filter(|_| self.wallpaper.is_some());
     }
 
     /// Enough pixels for something that is blurred anyway, or more for glass that shows details.
@@ -499,6 +522,7 @@ impl Gfx {
     }
 
     pub fn set_backdrop(&mut self, backdrop: Option<Backdrop>) {
+        (self.read, self.turn) = (None, self.turn.wrapping_add(1));
         let bitmap = |picture: &Picture| self.bitmap(picture).ok();
         (self.wallpaper, self.sharp) = backdrop.map_or((None, None), |b| (bitmap(&b.soft), b.sharp.as_ref().and_then(bitmap)));
     }
@@ -903,6 +927,54 @@ impl Gfx {
         })();
     }
 
+    /// What `paint` draws in a place, painted once and then only copied until something it takes its look from has changed.
+    /// There is room for one, and it may not depend on anything else than what `Looks` holds.
+    pub fn kept(&self, r: Rect, paint: impl Fn()) {
+        let mut dots = (0.0, 0.0);
+        unsafe { self.target.GetDpi(&mut dots.0, &mut dots.1) };
+        let scale = dots.0 / 96.0;
+        let base = self.base();
+        // Whole pixels, so that the copy is as sharp as what it was taken from.
+        let px = D2D_RECT_U { left: (r.left * scale).floor().max(0.0) as u32, top: (r.top * scale).floor().max(0.0) as u32, right: (r.right * scale).ceil() as u32, bottom: (r.bottom * scale).ceil() as u32 };
+        let place = Rect { left: px.left as f32 / scale, top: px.top as f32 / scale, right: px.right as f32 / scale, bottom: px.bottom as f32 / scale };
+        let looks = Looks { turn: self.turn, light: self.light, theme: self.theme.get(), numbers: [self.side, self.tint, self.corners.get(), self.screen.0, self.screen.1, self.origin.0, self.origin.1, place.left, place.top, place.right, place.bottom, scale] };
+        let put = |bitmap: &ID2D1Bitmap| unsafe { self.target.DrawBitmap(bitmap, Some(&place), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None) };
+        if let Some((_, bitmap)) = self.kept.borrow().as_ref().filter(|k| k.0 == looks) {
+            return put(bitmap);
+        }
+        // It is painted on an empty place, and what was there is put back under it.
+        let copy = || unsafe {
+            let bitmap = self.target.CreateBitmap(D2D_SIZE_U { width: px.right - px.left, height: px.bottom - px.top }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0 })?;
+            bitmap.CopyFromRenderTarget(None, &self.target, Some(&px))?;
+            Ok::<_, windows::core::Error>(bitmap)
+        };
+        let empty = || unsafe {
+            self.target.PushAxisAlignedClip(&place, D2D1_ANTIALIAS_MODE_ALIASED);
+            self.target.Clear(Some(&Color::default()));
+        };
+        // Not in a picture that is moved or made smaller, nor where a part of it is cut off.
+        let Some(under) = (base == Matrix3x2::identity()).then(copy).and_then(|c| c.ok()) else { return paint() };
+        empty();
+        paint();
+        unsafe { self.target.PopAxisAlignedClip() };
+        let made = copy();
+        empty();
+        put(&under);
+        unsafe { self.target.PopAxisAlignedClip() };
+        match made {
+            Ok(bitmap) => {
+                put(&bitmap);
+                *self.kept.borrow_mut() = Some((looks, bitmap));
+            }
+            Err(_) => paint(),
+        }
+    }
+
+    /// Gives back the memory of what is kept.
+    pub fn forget(&self) {
+        self.kept.take();
+    }
+
     pub fn clipped(&self, r: Rect, paint: impl FnOnce()) {
         unsafe {
             self.target.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1158,6 +1230,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn what_is_kept_looks_the_same_and_is_painted_once() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (mut g, times) = (Gfx::new().unwrap(), Cell::new(0));
+        let picture = |g: &Gfx, keep: bool| g.canvas(90, 60, 1.5, |g| {
+            g.fill(rect(0.0, 0.0, 60.0, 40.0), 0.0, Color { r: 0.2, g: 0.4, b: 0.6, a: 0.5 }); // see-through, so twice would show
+            let paint = || {
+                times.set(times.get() + 1);
+                g.fill(rect(10.3, 8.2, 30.0, 20.0), 6.0, tone(g.light, 0.7));
+            };
+            if keep { g.kept(rect(5.3, 5.3, 45.0, 30.0), paint) } else { paint() }
+        }, |_, pixels| Ok(pixels.to_vec())).unwrap();
+        for light in [[1.0, 0.5, 0.2], [0.1, 0.9, 0.3]] {
+            g.light = light; // a new look is painted again
+            let plain = picture(&g, false);
+            times.set(0);
+            for _ in 0..3 {
+                assert!(picture(&g, true).iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 2));
+            }
+            assert_eq!(times.get(), 1);
+        }
+    }
 
     #[test]
     fn dropping_graphics_releases_the_canvas() {

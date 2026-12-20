@@ -69,6 +69,8 @@ const GLANCE: usize = 8;
 const GLIDE: usize = 9;
 const LATE: usize = 10;
 const FULL: usize = 11;
+/// The rest of what `draw` did not have the time for.
+const REST: usize = 12;
 const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
@@ -76,6 +78,8 @@ const WATCH_DONE: u32 = WM_APP + 19;
 /// The screen has told its brightness, as the bits of a number.
 const BRIGHT_DONE: u32 = WM_APP + 20;
 const ICON_DONE: u32 = WM_APP + 21;
+/// The list of open windows has come.
+const WINDOWS_DONE: u32 = WM_APP + 22;
 /// The time of the latest read of Discord's login that Glimt has told about.
 const WATCH_SEEN: &str = "discord-seen.txt";
 const KEYBOARD: i32 = 1;
@@ -249,6 +253,17 @@ struct Glimt {
     marking: HWND,
     /// The live wallpaper for the glass, blurred already, once a thread has taken it.
     captured: Arc<Mutex<Option<Option<draw::Backdrop>>>>,
+    /// The window in front and the open windows with their programs, from a thread. See `list_windows`.
+    listed: Arc<Mutex<Option<(isize, Vec<(isize, String)>)>>>,
+    /// Since when a thread makes the list, and the window in front if something has changed after that.
+    listing: Option<Instant>,
+    list_again: Option<HWND>,
+    /// How long `draw` may go on before the user is heard.
+    patience: Duration,
+    /// Whether `draw` has left widgets for later.
+    unpainted: bool,
+    /// Nothing is painted while this is on, see `set`.
+    held: bool,
     followed: (u32, HWINEVENTHOOK),
     /// Surface being dragged, and the distance from its corner to the pointer.
     drag: Option<(Kind, i32, i32)>,
@@ -788,6 +803,12 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             edge_shown: false,
             marking,
             captured: Default::default(),
+            listed: Default::default(),
+            listing: None,
+            list_again: None,
+            unpainted: false,
+            held: false,
+            patience: if cfg!(test) { Duration::MAX } else { Duration::from_millis(8) },
             followed: (0, HWINEVENTHOOK::default()),
             drag: None,
             sliding: None,
@@ -920,6 +941,24 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             g.second_now()
         }),
         WM_TIMER if wparam.0 == LATE => with(|g| g.second_now()),
+        WM_TIMER if wparam.0 == REST => with(|g| {
+            _ = unsafe { KillTimer(Some(window), REST) };
+            g.draw();
+            After::Nothing
+        }),
+        WINDOWS_DONE => with(|g| {
+            g.listing = None;
+            let list = g.listed.lock().unwrap().take();
+            if let Some((front, windows)) = list {
+                g.windows_listed(windows.into_iter().map(|(window, program)| (HWND(window as _), program)).collect(), HWND(front as _));
+                g.tuck();
+                g.draw();
+            }
+            if let Some(front) = g.list_again.take() {
+                g.list_windows(front);
+            }
+            After::Nothing
+        }),
         WM_TIMER if wparam.0 == FULL => with(|g| {
             g.look_for_full_screen();
             if !g.full_screen {
@@ -1097,7 +1136,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
+    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -1309,12 +1348,25 @@ impl Glimt {
     }
 
     fn draw(&mut self) {
+        if self.held {
+            return;
+        }
         if self.surface(Kind::Mixer).visible && self.pixels(Kind::Mixer).1 != self.mixer_high {
             self.arrange();
         }
-        for i in 0..self.surfaces.len() {
+        // What the user works with comes first. Widgets that only have a new look can wait for the next turn, so that clicks are heard in between.
+        self.unpainted = false;
+        let (began, pointed) = (Instant::now(), self.app.pointer.map(|p| p.0));
+        let mut order: Vec<usize> = (0..self.surfaces.len()).collect();
+        order.sort_by_key(|&i| { let kind = self.surfaces[i].kind; (Some(kind) != pointed, Kind::WIDGETS.contains(&kind)) });
+        for i in order {
             let Surface { kind, window, at, shown, wanted, stale, progress, moved, .. } = self.surfaces[i];
             if !shown || !stale && !moved {
+                continue;
+            }
+            if !moved && wanted && progress.at == 1.0 && Kind::WIDGETS.contains(&kind) && Some(kind) != pointed && began.elapsed() > self.patience {
+                self.unpainted = true;
+                _ = unsafe { SetTimer(Some(self.surfaces[0].window), REST, USER_TIMER_MINIMUM, None) };
                 continue;
             }
             mark();
@@ -1537,6 +1589,7 @@ impl Glimt {
             }
             Kind::Ask => (self.question, self.pinning) = (None, None),
             Kind::Settings => {
+                self.g.forget();
                 self.app.naming = None;
                 self.app.sidebar = None;
                 self.app.selection = None;
@@ -2673,32 +2726,8 @@ impl Glimt {
             _ = unsafe { SetWindowPos(dock, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
         if !self.full_screen || self.own_front || self.app.state.full_dock {
-            let windows = shell::app_windows();
+            self.list_windows(front);
             mark();
-            self.others = windows.iter().map(|w| w.0).chain(note::windows()).collect();
-            mark();
-            let places = self.app.items.len();
-            if self.app.set_windows(&self.g, self.zoom(Kind::Dock), &windows, front) {
-                mark();
-                self.stale(Kind::Dock);
-                self.stale(Kind::Island); // it shows the program in use
-                self.start_moving();
-            }
-            if self.app.items.len() != places {
-                self.stale(Kind::Settings); // it lists them
-            }
-            if self.follow_row() {
-                self.arrange();
-            }
-            mark();
-            if !self.full_screen {
-                self.bring_launched(&windows, front);
-                mark();
-                self.theme_windows(&windows);
-                mark();
-                self.tile(&windows);
-                mark();
-            }
         }
         self.tuck();
         mark();
@@ -2706,6 +2735,56 @@ impl Glimt {
         self.front_reaches = shell::reaches(self.last_front, &area);
         mark();
         self.draw();
+    }
+
+    /// Windows can take a fifth of a second to tell which windows there are, just when a game begins or ends. So a thread asks.
+    fn list_windows(&mut self, front: HWND) {
+        if cfg!(test) {
+            return self.windows_listed(shell::app_windows(), front);
+        }
+        if self.listing.is_some_and(|since| since.elapsed() < Duration::from_secs(5)) {
+            self.list_again = Some(front);
+            return;
+        }
+        self.listing = Some(Instant::now());
+        self.listed = Default::default(); // one that took too long can only write to its own
+        let (listed, own, front) = (self.listed.clone(), self.surfaces[0].window.0 as isize, front.0 as isize);
+        std::thread::spawn(move || {
+            _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let windows = shell::app_windows().into_iter().map(|(window, program)| (window.0 as isize, program)).collect();
+            *listed.lock().unwrap() = Some((front, windows));
+            _ = unsafe { PostMessageW(Some(HWND(own as _)), WINDOWS_DONE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    fn windows_listed(&mut self, windows: Vec<(HWND, String)>, front: HWND) {
+        if self.full_screen && !self.own_front && !self.app.state.full_dock {
+            return; // a game has begun since it was asked for
+        }
+        self.others = windows.iter().map(|w| w.0).chain(note::windows()).collect();
+        mark();
+        let places = self.app.items.len();
+        if self.app.set_windows(&self.g, self.zoom(Kind::Dock), &windows, front) {
+            mark();
+            self.stale(Kind::Dock);
+            self.stale(Kind::Island); // it shows the program in use
+            self.start_moving();
+        }
+        if self.app.items.len() != places {
+            self.stale(Kind::Settings); // it lists them
+        }
+        if self.follow_row() {
+            self.arrange();
+        }
+        mark();
+        if !self.full_screen {
+            self.bring_launched(&windows, front);
+            mark();
+            self.theme_windows(&windows);
+            mark();
+            self.tile(&windows);
+            mark();
+        }
     }
 
     /// Show desktop (Win+D) lays the desktop over every window that is not on top, the widgets too. They go back just above it,
@@ -3778,7 +3857,16 @@ impl Glimt {
         }
     }
 
+    /// Many settings move things and look at the windows on the way, but only what comes out of it is painted.
     fn set(&mut self, setting: Setting) -> After {
+        let held = std::mem::replace(&mut self.held, true);
+        let after = self.change(setting);
+        self.held = held;
+        self.draw();
+        after
+    }
+
+    fn change(&mut self, setting: Setting) -> After {
         if !matches!(setting, Setting::NamePreset(_)) {
             self.named();
         }
@@ -4222,7 +4310,6 @@ impl Glimt {
         self.save();
         self.update_shown();
         self.arrange();
-        self.draw();
         After::Nothing
     }
 
@@ -4458,8 +4545,7 @@ impl Glimt {
         let scale = unsafe { GetDpiForWindow(self.surfaces[0].window) }.max(96) as f32 / 96.0;
         if scale != self.scale || self.reload {
             (self.scale, self.reload) = (scale, false);
-            let before = std::mem::take(&mut self.app.items);
-            self.app.load_pins(&self.g, self.zoom(Kind::Dock));
+            let before = self.app.load_pins(&self.g, self.zoom(Kind::Dock));
             self.app.items.retain(|i| !self.blocked.contains(&i.launch));
             let windows = shell::app_windows();
             self.app.set_windows(&self.g, self.zoom(Kind::Dock), &windows, self.app.front);
@@ -4900,7 +4986,17 @@ impl Glimt {
         }
     }
 
+    /// The places to click are those of the latest painting, so nothing may wait for it when they are used.
+    fn finish_painting(&mut self) {
+        if self.unpainted {
+            let patience = std::mem::replace(&mut self.patience, Duration::MAX);
+            self.draw();
+            self.patience = patience;
+        }
+    }
+
     fn hit(&mut self, kind: Kind, x: f32, y: f32) -> Option<(draw::Rect, Action)> {
+        self.finish_painting();
         self.surface(kind).hits.iter().find(|(area, _)| contains(area, x, y)).copied()
     }
 
@@ -5558,6 +5654,7 @@ impl Glimt {
     }
 
     fn key(&mut self, window: HWND, key: VIRTUAL_KEY) -> After {
+        self.finish_painting();
         if self.kind_of(window) == Some(Kind::Search) {
             let app = &mut self.app;
             let grid = app.is_grid();
@@ -6064,6 +6161,7 @@ mod tests {
             for look in [0, look::named("Liquid Glass").unwrap(), look::named("Bubbles").unwrap(), look::named("Soft").unwrap()] {
                 _ = g.set(Setting::Look(look));
                 g.g.bends = g.app.look().bends();
+                g.g.set_wallpaper(None);
                 let began = Instant::now();
                 g.g.load_wallpaper(&sys::wallpaper_path());
                 println!("the wallpaper for the glass: {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
@@ -6494,6 +6592,21 @@ mod tests {
             assert!(g.app.strip.is_none() && g.app.state.wallpaper == saved);
         }
         g.app.state.picker = 0;
+        // With no patience at all the widgets wait, but not the one the user points at, and a click has them painted first.
+        rest(g);
+        g.draw();
+        g.all_stale();
+        g.patience = Duration::ZERO;
+        let waiting = |g: &Glimt| g.surfaces.iter().filter(|s| s.shown && s.stale).count();
+        let all = waiting(g);
+        let last = g.surfaces.iter().rev().find(|s| s.shown && Kind::WIDGETS.contains(&s.kind)).unwrap().kind;
+        let pointer = g.app.pointer.replace((last, 1.0, 1.0));
+        g.draw();
+        assert!(waiting(g) < all && waiting(g) > 0 && !g.surface(last).stale, "{all} parts, {} wait", waiting(g));
+        assert!(g.surfaces.iter().all(|s| !s.shown || !s.stale || Kind::WIDGETS.contains(&s.kind)));
+        _ = g.hit(last, 1.0, 1.0);
+        assert!(waiting(g) == 0 && !g.unpainted && g.patience == Duration::ZERO);
+        (g.patience, g.app.pointer) = (Duration::MAX, pointer);
         // An open panel covers the place of a name in the dock, which then is not shown.
         g.close(Kind::Settings);
         g.draw();
@@ -6671,6 +6784,9 @@ mod tests {
         // Glimt takes the place of the taskbar as for a user, which tests may: they never touch the real one, see `shell::fill_screen`.
         let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
         g.guarded = true;
+        if seed.is_multiple_of(2) {
+            g.patience = Duration::ZERO; // the widgets always wait
+        }
         // A read begun before the slider moved can arrive after the write has finished.
         let old = g.app.bright;
         g.read_brightness();

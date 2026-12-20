@@ -1376,30 +1376,37 @@ impl App {
     }
 
     /// Puts the pinned programs in the dock. The running ones are added by `set_windows`.
-    pub fn load_pins(&mut self, g: &Gfx, scale: f32) {
+    /// Gives back those that were there. `keep_icons` shows their icons until the new ones have come.
+    pub fn load_pins(&mut self, g: &Gfx, scale: f32) -> Vec<Item> {
+        let before = std::mem::take(&mut self.items);
         for pin in self.state.pins.iter_mut().flatten() {
             *pin = sys::newest(pin).unwrap_or(std::mem::take(pin));
         }
         let pins = self.state.pins.clone().unwrap_or_else(sys::pinned_apps);
-        self.items = pins.into_iter().map(|path| self.item(g, scale, path, true)).collect();
+        // The first time there is nothing to show while they are fetched.
+        self.items = pins.into_iter().map(|path| {
+            let known = before.iter().find(|old| old.launch == path).map(|old| old.program.clone());
+            self.item(g, scale, path, true, known, !before.is_empty())
+        }).collect();
+        before
     }
 
-    fn item(&self, g: &Gfx, scale: f32, launch: String, pinned: bool) -> Item {
+    fn item(&self, g: &Gfx, scale: f32, launch: String, pinned: bool, known: Option<String>, later: bool) -> Item {
         let shortcut = launch.to_lowercase().ends_with(".lnk");
         // The shortcut to File Explorer points to a place instead of a program.
-        let program = if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
+        let program = if let Some(known) = known { known } else if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
         let size = |n: f32| (n * scale).round();
         let (small, large) = (size(ICON), size(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }));
         let name = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let mut item = Item { pending: None, icon: None, big: None, launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() };
-        if !pinned && let Some(loader) = &self.icon_loader {
-            let path = item.launch.clone();
+        if later && let Some(loader) = &self.icon_loader {
+            let (path, name) = (item.launch.clone(), shortcut.then(|| item.name.clone()));
             let own = self.state.icons.get(&path).cloned();
             let (send, receive) = std::sync::mpsc::channel();
             if loader.send(Box::new(move |g| {
                 let source = std::cell::OnceCell::new();
                 let picture = |size| Self::icon_picture(g, &path, size, own.as_ref(), &source);
-                _ = send.send((sys::display_name(&path), picture(small), picture(large)));
+                _ = send.send((name.unwrap_or_else(|| sys::display_name(&path)), picture(small), picture(large)));
             })).is_ok() {
                 item.pending = Some(receive);
                 return item;
@@ -1451,7 +1458,7 @@ impl App {
         let mut changed = std::mem::replace(&mut self.front, front) != front;
         for (_, program) in windows {
             if !self.items.iter().any(|i| same_program(&i.program, program)) {
-                let item = self.item(g, scale, program.clone(), false);
+                let item = self.item(g, scale, program.clone(), false, None, true);
                 self.items.push(item);
             }
         }
@@ -3505,17 +3512,29 @@ impl App {
             page::LOOK => {
                 let (gap, high) = (8.0, 56.0);
                 let wide = (r.right - left + gap) / LOOKS_WIDE as f32;
+                // On a piece of the wallpaper, because much of it is see-through. All of them take three times as long as the rest of the page.
+                let row = |group: usize| top.get() + 12.0 + group as f32 * (high + 21.0);
+                let samples = || for (group, _) in look::GROUPS.iter().enumerate() {
+                    for (n, look) in LOOKS.iter().filter(|l| l.group == group).enumerate() {
+                        let picture = rect(left + n as f32 * wide + 5.0, row(group) + 5.0, wide - gap - 10.0, 37.0);
+                        style_back(g, picture);
+                        look.sample(g, rect(picture.left + 7.0, picture.top + 6.0, wide - gap - 24.0, 25.0));
+                    }
+                };
+                // The plates, then the docks on them, and last the words, which reach in over the docks.
+                for (group, _) in look::GROUPS.iter().enumerate() {
+                    for (n, (i, _)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
+                        let card = rect(left + n as f32 * wide, row(group), wide - gap, high);
+                        g.fill(card, 10.0, white(if state.look == i { 0.15 } else if self.pointed(Kind::Settings, &card) { 0.10 } else { 0.05 }));
+                    }
+                }
+                g.kept(Rect { left, top: row(0), right: r.right, bottom: row(look::GROUPS.len() - 1) + high }, samples);
                 for (group, name) in look::GROUPS.into_iter().enumerate() {
                     let y = top.get() - 8.0 + group as f32 * (high + 21.0);
                     g.text(t(name), rect(left + 2.0, y, 300.0, 18.0), 12.0, 600, Align::Left, white(0.75));
                     for (n, (i, look)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, y + 20.0, wide - gap, high);
                         let chosen = state.look == i;
-                        g.fill(card, 10.0, white(if chosen { 0.15 } else if self.pointed(Kind::Settings, &card) { 0.10 } else { 0.05 }));
-                        // On a piece of the wallpaper, because much of it is see-through.
-                        let picture = rect(card.left + 5.0, card.top + 5.0, wide - gap - 10.0, 37.0);
-                        style_back(g, picture);
-                        look.sample(g, rect(picture.left + 7.0, picture.top + 6.0, wide - gap - 24.0, 25.0));
                         g.text(look.name, rect(card.left + 3.0, card.bottom - 22.0, wide - gap - 6.0, 19.0), 12.0, if chosen { 600 } else { 500 }, Align::Center, white(0.95));
                         if chosen {
                             g.outline(rect(card.left + 1.0, card.top + 1.0, wide - gap - 2.0, high - 2.0), 9.0, tone(g.light, 1.0), 2.0);
@@ -6072,6 +6091,13 @@ mod tests {
         app.keep_icons(before);
         assert!(app.items[0].icon.is_some() && app.items[0].pending.is_some());
         assert_eq!(file_name(r"C:\Windows\explorer.exe"), "explorer.exe");
+        // The pinned ones are there at once the first time, and after that they come later as well.
+        app.items.clear();
+        app.state.pins = Some(vec![r"C:\Windows\explorer.exe".into()]);
+        assert!(app.load_pins(&g, 1.0).is_empty() && app.items[0].pending.is_none() && app.items[0].icon.is_some());
+        let before = app.load_pins(&g, 2.0);
+        app.keep_icons(before);
+        assert!(app.items[0].pending.is_some() && app.items[0].icon.is_some());
     }
 
     /// Every way to move lies still at rest, the old ones as before, and the new ones move.
