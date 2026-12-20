@@ -1,4 +1,4 @@
-//! A newer Glimt from GitHub: fetched when the user asks for it, checked, and put in the place of this one.
+//! A newer Glimt from GitHub: fetched when the user asks for it or has chosen that Glimt does it by itself, checked, and put in the place of this one.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -37,6 +37,11 @@ impl Release {
         self.tag.trim_start_matches('v')
     }
 
+    /// GitHub has told what its file should be.
+    pub fn can_be_checked(&self) -> bool {
+        !self.hash.is_empty()
+    }
+
     /// Where it tells what is new.
     pub fn page(&self) -> String {
         format!("{HOME}/tag/{}", self.tag)
@@ -44,7 +49,7 @@ impl Release {
 
     /// Puts this one in the place of the Glimt that runs. Takes as long as the download.
     pub fn install(&self, exe: &Path) -> bool {
-        if self.hash.is_empty() {
+        if !self.can_be_checked() {
             return false;
         }
         // The address is made here, so nothing in an answer can send Glimt somewhere else.

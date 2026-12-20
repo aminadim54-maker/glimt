@@ -126,9 +126,7 @@ Mer kraft till spelet, men Xbox Game Bar kan inte spela in	More power for the ga
 Starta Glimt med datorn	Start Glimt with the computer	Glimt mit dem Computer starten	Iniciar Glimt con el equipo
 Glimt öppnas när du har loggat in	Glimt opens when you have signed in	Glimt öffnet sich nach der Anmeldung	Glimt se abre al iniciar sesión
 Onödiga appar	Unwanted apps	Unnötige Apps	Apps innecesarias
-Se vad som följde med Windows och välj själv	See what came with Windows and choose yourself	Sieh, was mit Windows kam, und wähle selbst	Mira qué venía con Windows y elige
 Visa…	Show…	Anzeigen…	Mostrar…
-Öppnar listan i Windows, där du kan ta bort vilket som helst	Opens the list in Windows, where you can remove any of them	Öffnet die Liste in Windows, wo du jede entfernen kannst	Abre la lista de Windows, donde puedes quitar cualquiera
 Öppna…	Open…	Öffnen…	Abrir…
 Allt i Windows blir som innan du började med Glimt	Everything in Windows goes back to how it was before Glimt	In Windows wird alles wie vor Glimt	Todo en Windows vuelve a como estaba antes
 Ta bort…	Remove…	Entfernen…	Quitar…
@@ -864,3 +862,7 @@ Jul	Christmas	Weihnachten	Navidad
 Julkrans	Christmas wreath	Weihnachtskranz	Corona navideña
 Ljusslinga	String lights	Lichterkette	Guirnalda de luces
 Små lampor längs dockans kant	Small lamps along the edge of the dock	Kleine Lampen am Rand des Docks	Lucecitas a lo largo del borde del dock
+Uppdatera automatiskt	Update automatically	Automatisch aktualisieren	Actualizar automáticamente
+Nya Glimt hämtas från GitHub och startar när du tar en paus	New versions come from GitHub and start when you take a break	Neue Versionen kommen von GitHub und starten in einer Pause	Las versiones nuevas llegan de GitHub y se inician en una pausa
+Kommer av sig själv när du tar en paus	Comes by itself when you take a break	Kommt von selbst, wenn du Pause machst	Llega sola cuando hagas una pausa
+Se vad som följde med Windows, eller alla i Windows egen lista	See what came with Windows, or all of them in Windows' own list	Was mit Windows kam, oder alle in der Liste von Windows	Lo que vino con Windows, o todas en la lista de Windows

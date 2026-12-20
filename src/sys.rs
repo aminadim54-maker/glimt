@@ -258,15 +258,15 @@ pub fn path_of_process(id: u32) -> Option<String> {
     }
 }
 
-/// Path of the program in front, or None if nobody has touched the computer for three minutes.
+/// Nobody has touched the computer for three minutes.
+pub fn away() -> bool {
+    let mut input = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut input).as_bool() && GetTickCount().wrapping_sub(input.dwTime) > 180_000 }
+}
+
+/// Path of the program in front, or None if nobody is at the computer.
 pub fn program_in_use() -> Option<String> {
-    unsafe {
-        let mut input = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        if GetLastInputInfo(&mut input).as_bool() && GetTickCount().wrapping_sub(input.dwTime) > 180_000 {
-            return None;
-        }
-        process_path(GetForegroundWindow())
-    }
+    if away() { None } else { process_path(unsafe { GetForegroundWindow() }) }
 }
 
 /// Brings the frontmost window of the program forward. False if it has no window open.

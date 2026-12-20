@@ -193,6 +193,8 @@ struct Glimt {
     /// A newer Glimt on GitHub, found on a thread, and when it was last asked.
     newer: Arc<Mutex<Option<update::Release>>>,
     update: Option<update::Release>,
+    /// Glimt has begun with it by itself. Once for each answer from GitHub, so that one that fails is not fetched again and again.
+    renews_itself: bool,
     asked: Option<Instant>,
     /// When the lock screen of Windows gets the scene of the wallpaper.
     lock_at: Option<Instant>,
@@ -801,6 +803,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             note_time: None,
             unsaved: false,
             newer: Arc::default(),
+            renews_itself: false,
             update: None,
             asked: None,
             lock_at: None,
@@ -1937,7 +1940,10 @@ impl Glimt {
                 self.change_lock_picture(&scene.to_string());
             }
             Some(Question::RemoveGlimt) => return After::Quit(true),
-            Some(Question::Update) => self.renew(),
+            Some(Question::Update) => {
+                self.renews_itself = false;
+                self.renew();
+            }
             Some(Question::Pin(launch)) => {
                 self.pin(&launch, true);
                 return self.resume_search();
@@ -4358,6 +4364,10 @@ impl Glimt {
                 self.update_shown();
             }
             Setting::News => state.no_news ^= true,
+            Setting::AutoUpdate => {
+                state.auto_update ^= true;
+                self.renews_itself = false;
+            }
             Setting::Boxes => {
                 state.no_boxes ^= true;
                 self.boxes = None; // now and not in half a minute
@@ -4615,20 +4625,25 @@ impl Glimt {
     }
 
     /// Asks GitHub once a day which Glimt is the newest, and tells in the island if it is newer than this one.
-    /// Nothing about the user is sent. Not asked at all while notices in the island are off.
+    /// Nothing about the user is sent. Not asked at all while notices in the island are off, unless Glimt is to update by itself.
     fn look_for_update(&mut self) {
-        if cfg!(test) || self.app.state.no_news || self.quiet() {
+        let auto = self.app.state.auto_update;
+        if cfg!(test) || self.app.state.no_news && !auto || self.quiet() {
             return;
         }
         let found = self.newer.lock().unwrap().take();
         if let Some(new) = found.filter(|_| self.app.newer.as_ref().is_none_or(|n| !n.1)) {
-            let mut notice = settings::Notice::own("Glimt", fill("Glimt {} finns", new.version()));
-            notice.text = t("Klicka för att uppdatera").into();
-            notice.target = new.page();
+            let silent = auto && new.can_be_checked();
             self.app.newer = Some((new.version().into(), false));
-            self.update = Some(new);
+            (self.update, self.renews_itself) = (Some(new), false);
             self.stale(Kind::Settings);
-            self.peek(Some(notice));
+            if !silent {
+                self.tell_update();
+            }
+        }
+        if self.may_renew_itself() && sys::away() && note::unsaved().is_none() {
+            self.renews_itself = true;
+            self.renew();
         }
         if self.asked.is_some_and(|at| at.elapsed() < Duration::from_secs(24 * 3600)) {
             return;
@@ -4643,6 +4658,20 @@ impl Glimt {
                 *newer.lock().unwrap() = Some(new);
             }
         });
+    }
+
+    fn tell_update(&mut self) {
+        let Some(new) = self.update.as_ref().filter(|_| !self.app.state.no_news) else { return };
+        let mut notice = settings::Notice::own("Glimt", fill("Glimt {} finns", new.version()));
+        notice.text = t("Klicka för att uppdatera").into();
+        notice.target = new.page();
+        self.peek(Some(notice));
+    }
+
+    /// Whether there is a newer Glimt to put in place without a question, and nothing that a new start would disturb.
+    fn may_renew_itself(&self) -> bool {
+        self.app.state.auto_update && !self.renews_itself && !self.full_screen && self.app.timer.is_none() && self.question.is_none()
+            && self.app.newer.as_ref().is_some_and(|n| !n.1) && self.update.as_ref().is_some_and(|new| new.can_be_checked())
     }
 
     fn ask_renew(&mut self) -> After {
@@ -4675,6 +4704,10 @@ impl Glimt {
         let Some(newer) = &mut self.app.newer else { return After::Nothing };
         newer.1 = false;
         self.stale(Kind::Settings);
+        if self.renews_itself {
+            self.tell_update(); // nobody is there to see a page open
+            return After::Nothing;
+        }
         self.peek(Some(settings::Notice::own("Glimt", t("Uppdateringen gick inte. Hämta den på GitHub i stället").into())));
         self.update.as_ref().map_or(After::Nothing, |new| After::Launch(new.page()))
     }
@@ -6435,8 +6468,22 @@ mod tests {
         _ = g.set(Setting::Update);
         assert!(matches!(g.question, Some(Question::Update)) && g.app.newer.as_ref().is_some_and(|n| n.0 == "99.0.0" && !n.1));
         assert!(matches!(g.act(Action::Other), After::Launch(page) if page.ends_with("/tag/v99.0.0")));
-        (g.app.newer, g.update) = (None, None);
+        // By itself only when the user has chosen it, when nothing is disturbed, and once.
         g.close(Kind::Ask);
+        g.question = None;
+        assert!(!g.may_renew_itself(), "off from the start");
+        _ = g.set(Setting::AutoUpdate);
+        assert!(g.may_renew_itself());
+        g.full_screen = true;
+        assert!(!g.may_renew_itself(), "not in a game");
+        (g.full_screen, g.renews_itself) = (false, true);
+        assert!(!g.may_renew_itself() && matches!(g.renewed(false), After::Nothing), "one that fails opens no page and is not tried again");
+        g.renews_itself = false;
+        assert!(matches!(g.renewed(false), After::Launch(_)));
+        g.update = update::Release::read(r#"{"tag_name":"v99.0.0"}"#);
+        assert!(!g.may_renew_itself(), "nothing to check it against");
+        _ = g.set(Setting::AutoUpdate);
+        (g.app.newer, g.update) = (None, None);
     }
 
     /// Saves a desktop, changes everything in it, and gets all of it back.

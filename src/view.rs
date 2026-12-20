@@ -389,6 +389,8 @@ pub enum Setting {
     SpotifyWeb,
     /// The glass shows the windows behind it, and not only the wallpaper.
     Through,
+    /// Glimt updates by itself.
+    AutoUpdate,
     /// Puts the newer Glimt in the place of this one, after a question.
     Update,
     /// A step of the welcome. One after the last closes it.
@@ -3353,7 +3355,7 @@ impl App {
                 self.button(g, Kind::Settings, &mut hits, choose, t("Välj…"), false, Some(Action::Set(Setting::OwnReady(0))));
                 self.button(g, Kind::Settings, &mut hits, rect(choose.left - 138.0, choose.top, 130.0, 32.0), t("Överraska mig"), true, Some(Action::Set(Setting::Surprise)));
                 if let Some((version, busy)) = &self.newer {
-                    let area = row(&fill("Glimt {} finns", version), if *busy { t("Hämtar och kontrollerar…") } else { t("Hämtas från GitHub. Dina inställningar är kvar") });
+                    let area = row(&fill("Glimt {} finns", version), if *busy { t("Hämtar och kontrollerar…") } else if state.auto_update { t("Kommer av sig själv när du tar en paus") } else { t("Hämtas från GitHub. Dina inställningar är kvar") });
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Uppdatera"), true, (!busy).then_some(Action::Set(Setting::Update)));
                 } else {
                     let area = row(t("Välkomstguiden"), t("Språk, docka och bakgrund steg för steg"));
@@ -3895,6 +3897,8 @@ impl App {
                 self.choice(g, &mut hits, area, &LANGUAGES.map(|l| l.1), state.language, Setting::Language);
                 let area = row(t("Starta Glimt med datorn"), t("Glimt öppnas när du har loggat in"));
                 self.switch(g, &mut hits, area, self.starts, Setting::Start);
+                let area = row(t("Uppdatera automatiskt"), t("Nya Glimt hämtas från GitHub och startar när du tar en paus"));
+                self.switch(g, &mut hits, area, state.auto_update, Setting::AutoUpdate);
                 let area = row(t("Windows-knappen öppnar Glimts Start"), t("Även i spel och helskärm"));
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
                 let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
@@ -3904,10 +3908,9 @@ impl App {
                 let area = row(t("Ikoner på skrivbordet"), t("Papperskorgen och allt annat som ligger där"));
                 self.switch(g, &mut hits, area, !state.no_desktop_icons, Setting::DesktopIcons);
                 let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
-                let area = row(t("Onödiga appar"), t("Se vad som följde med Windows och välj själv"));
+                let area = row(t("Onödiga appar"), t("Se vad som följde med Windows, eller alla i Windows egen lista"));
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Visa…"), false, Some(Action::Clean));
-                let area = row(t("Alla program"), t("Öppnar listan i Windows, där du kan ta bort vilket som helst"));
-                self.button(g, Kind::Settings, &mut hits, end(&area), t("Öppna…"), false, Some(Action::Installed));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 270.0, area.top + 10.0, 150.0, 32.0), t("Alla program"), false, Some(Action::Installed));
                 let area = row(t("Avsluta Glimt"), t("Aktivitetsfältet i Windows kommer tillbaka"));
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Avsluta"), false, Some(Action::Quit));
                 let area = row(t("Ta bort Glimt"), t("Allt i Windows blir som innan du började med Glimt"));
@@ -4164,7 +4167,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Lights | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
