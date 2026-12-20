@@ -3380,6 +3380,11 @@ impl Glimt {
         if self.app.set_sounds(&self.g, self.scale, shell::sounds()) {
             self.stale(Kind::Mixer);
         }
+        let speakers = shell::speakers();
+        if std::mem::replace(&mut self.app.speakers, speakers.clone()) != speakers {
+            self.stale(Kind::Mixer);
+            self.arrange();
+        }
         if self.app.mixer.len() != rows {
             self.arrange();
         }
@@ -5578,6 +5583,12 @@ impl Glimt {
             Action::Mute(i) => {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
                 self.change_sound(&program, |sound| sound.muted ^= true);
+            }
+            Action::Speaker(i) => {
+                let Some(speaker) = self.app.speakers.get(i) else { return After::Nothing };
+                _ = shell::use_speaker(&speaker.id);
+                self.read_sounds(); // the new one has a volume of its own
+                self.draw();
             }
             Action::Level(_) | Action::Bright => {} // dragged, or changed with the arrow keys
             Action::Tick(i) => {

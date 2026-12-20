@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender};
+use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, DEVICE_STATE_ACTIVE, ERole, IMMDevice, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eMultimedia, eRender};
 use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::*;
@@ -21,7 +21,8 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 use crate::logic::Rgb;
 use crate::sys;
@@ -960,6 +961,57 @@ fn sound_part<T: Interface>() -> Result<T> {
     }
 }
 
+/// Somewhere that sound can come out.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Speaker {
+    pub name: String,
+    pub id: String,
+    /// The sound comes out here now.
+    pub used: bool,
+}
+
+pub fn speakers() -> Vec<Speaker> {
+    let id = |device: &IMMDevice| unsafe { device.GetId().map(|text| { let id = text.to_string().unwrap_or_default(); CoTaskMemFree(Some(text.0 as *const c_void)); id }) };
+    let read = || -> Result<Vec<Speaker>> {
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let (all, used) = (devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?, id(&devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?)?);
+            Ok((0..all.GetCount()?).filter_map(|i| {
+                let (device, id) = (all.Item(i).ok()?, id(&all.Item(i).ok()?).ok()?);
+                let name = device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()?.to_string();
+                Some(Speaker { name, used: id == used, id })
+            }).collect())
+        }
+    };
+    read().unwrap_or_default()
+}
+
+/// Windows has no documented way to choose the loudspeaker. This is what its own sound settings use, in the same shape since Windows 7,
+/// as EarTrumpet, SoundSwitch and others describe it. Only the place of the last one matters, so the others have no arguments.
+#[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: windows::core::IUnknown {
+    fn get_mix_format(&self) -> HRESULT;
+    fn get_device_format(&self) -> HRESULT;
+    fn reset_device_format(&self) -> HRESULT;
+    fn set_device_format(&self) -> HRESULT;
+    fn get_processing_period(&self) -> HRESULT;
+    fn set_processing_period(&self) -> HRESULT;
+    fn get_share_mode(&self) -> HRESULT;
+    fn set_share_mode(&self) -> HRESULT;
+    fn get_property_value(&self) -> HRESULT;
+    fn set_property_value(&self) -> HRESULT;
+    fn set_default_endpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+}
+
+/// Calls keep their own device, as when it is chosen in Windows.
+pub fn use_speaker(id: &str) -> Result<()> {
+    const POLICY: windows::core::GUID = windows::core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    unsafe {
+        let (policy, id): (IPolicyConfig, _) = (CoCreateInstance(&POLICY, None, CLSCTX_ALL)?, HSTRING::from(id));
+        [eConsole, eMultimedia].into_iter().try_for_each(|role| policy.set_default_endpoint(PCWSTR(id.as_ptr()), role).ok())
+    }
+}
+
 /// The volume of every program that has opened the sound device. A program may have several.
 fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
     unsafe {
@@ -1431,6 +1483,19 @@ fn takes_volume(key: u32, down: bool, window: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Chooses the one that is used already, so nothing changes for whoever sits at the computer.
+    #[test]
+    #[ignore]
+    fn the_loudspeaker_can_be_chosen() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let before = speakers();
+        let used = before.iter().find(|s| s.used).expect("a loudspeaker");
+        println!("{} loudspeakers", before.len());
+        use_speaker(&used.id).unwrap();
+        assert_eq!(speakers(), before);
+        assert!(use_speaker("finns inte").is_err() && speakers() == before);
+    }
 
     #[test]
     fn the_volume_keys_are_only_taken_when_somebody_answers() {

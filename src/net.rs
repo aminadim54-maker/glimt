@@ -326,11 +326,13 @@ pub fn watch(window: HWND, message: u32, arrived: Arrived) {
             std::thread::spawn(move || {
                 _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 // The battery comes a moment after the connection.
-                let mut percent = None;
+                let (mut percent, mut asked) = (None, 0);
                 wait_for(4, || {
                     std::thread::sleep(Duration::from_millis(700));
                     percent = battery(device.container);
-                    percent.is_some_and(|b: Battery| b.sides().is_some()) // Windows' own number is there at once, but not always right
+                    asked += 1;
+                    // Windows' own number is there at once, but not always right. Most things have no other, so it does not wait long for one.
+                    percent.is_some_and(|b: Battery| b.sides().is_some() || asked >= 3)
                 });
                 arrived.lock().unwrap().push((device.name, percent));
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };

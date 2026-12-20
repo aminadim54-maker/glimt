@@ -14,7 +14,7 @@ use crate::look::{self, LOOKS, Look, Parts, Places, Shape, Tile};
 use crate::media::{Command, Song};
 use crate::net::{Battery, Lock, Nearby, Network};
 use crate::settings::{Notice, Power, Report};
-use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Status};
+use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Speaker, Status};
 use crate::sys;
 use crate::wallpaper::{self, Motif, SCENES, STILLS};
 
@@ -180,6 +180,8 @@ pub enum Action {
     RemoveTicked,
     OtherPrograms,
     Close(Kind),
+    /// Lets the sound come out there.
+    Speaker(usize),
     Media(Command),
     /// Opens the player in the island, or closes it.
     Player,
@@ -750,6 +752,8 @@ pub struct App {
     pub search: Search,
     pub clean: Clean,
     pub mixer: Vec<Channel>,
+    /// Where the sound can come out.
+    pub speakers: Vec<Speaker>,
     /// Radios and notifications. None until Windows has answered.
     pub outside: Option<Report>,
     /// The keyboard languages of Windows, see `sys::keyboard_layouts`, and the one in use.
@@ -1213,6 +1217,9 @@ pub const TINTS: [f32; 3] = [0.72, 1.0, 1.28];
 const CLEAN: f32 = 760.0;
 const MIXER: f32 = 360.0;
 const CHANNEL: f32 = 52.0;
+/// How many places for sound that fit, and how high each is.
+const SPEAKERS: usize = 5;
+const SPEAKER: f32 = 36.0;
 const NEAR: f32 = 48.0;
 // shortcut: the connected, remembered and strongest ones, add scrolling if someone needs the rest
 const NEARBY: usize = 6;
@@ -1250,6 +1257,7 @@ impl App {
             search: Search::default(),
             clean: Clean::default(),
             mixer: vec![],
+            speakers: vec![],
             outside: None,
             layouts: vec![],
             layout: 0,
@@ -1800,7 +1808,7 @@ impl App {
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
-            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + SIDE),
+            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
@@ -4437,6 +4445,11 @@ impl App {
         }
     }
 
+    /// With a single one there is nothing to choose.
+    fn speakers_high(&self) -> f32 {
+        if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speakers.len().min(SPEAKERS) as f32 * SPEAKER }
+    }
+
     fn mixer_panel(&self, g: &Gfx) -> Hits {
         if let Some(page) = self.page {
             return self.near_panel(g, page);
@@ -4481,6 +4494,22 @@ impl App {
             let grip = if self.pointed(Kind::Mixer, &slider) { 8.0 } else { 6.5 };
             g.fill(rect(slider.left + (wide * level).clamp(grip, wide - grip) - grip, middle - grip, 2.0 * grip, 2.0 * grip), grip, if muted { white(0.5) } else { white(1.0) });
             hits.extend([(mute, Action::Mute(i)), (slider, Action::Level(i))]);
+        }
+        if self.speakers_high() > 0.0 {
+            let top = r.bottom - self.speakers_high() + 10.0;
+            g.text(t("Spela upp i"), rect(r.left, top, r.right - r.left, 18.0), 12.5, 600, Align::Left, white(0.75));
+            for (i, speaker) in self.speakers.iter().enumerate().take(SPEAKERS) {
+                let row = rect(r.left - 4.0, top + 24.0 + i as f32 * SPEAKER, r.right - r.left + 8.0, SPEAKER - 2.0);
+                if speaker.used || self.pointed(Kind::Mixer, &row) {
+                    g.fill(row, 9.0, white(if speaker.used { 0.12 } else { 0.07 }));
+                }
+                g.symbol("\u{E7F5}", rect(row.left + 6.0, row.top, 28.0, row.bottom - row.top), 15.0, white(0.9));
+                g.text(&speaker.name, rect(row.left + 42.0, row.top, row.right - row.left - 78.0, row.bottom - row.top), 13.0, if speaker.used { 600 } else { 500 }, Align::Left, white(0.95));
+                if speaker.used {
+                    g.symbol("\u{E73E}", rect(row.right - 34.0, row.top, 28.0, row.bottom - row.top), 13.0, tone(g.light, 1.0));
+                }
+                hits.push((row, Action::Speaker(i)));
+            }
         }
         hits
     }
@@ -7115,9 +7144,15 @@ mod tests {
         assert!(app.set_sounds(&g, 1.0, sounds.clone()));
         assert!(!app.set_sounds(&g, 1.0, sounds), "nothing new, nothing to redraw");
         assert_eq!((app.mixer[0].sound.level, app.mixer[3].name.as_str()), (0.72, "System sounds"));
+        let low = app.size(Kind::Mixer).1;
+        let speaker = |name: &str, used| Speaker { name: name.into(), id: name.into(), used };
+        app.speakers = vec![speaker("LG Monitor (HDMI)", false)];
+        assert_eq!(app.size(Kind::Mixer).1, low, "a single one is no choice");
+        app.speakers.push(speaker("Buds (Stereo)", true));
         let (w, h) = app.size(Kind::Mixer);
         let mut hits = vec![];
         g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud.png", w as u32, h as u32, pixels)).unwrap();
+        assert!(hits.iter().any(|h| h.1 == Action::Speaker(0)) && hits.iter().any(|h| h.1 == Action::Speaker(1)));
         let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
         assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
     }
