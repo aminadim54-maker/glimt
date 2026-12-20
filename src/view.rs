@@ -425,6 +425,12 @@ pub enum Setting {
 
 pub type Hits = Vec<(Rect, Action)>;
 
+/// What a program is called until its real name has come.
+fn file_name(path: &str) -> &str {
+    path.rsplit('\\').next().unwrap_or(path)
+}
+
+/// Work for the thread that asks Windows for names and icons.
 pub type LoadIcon = Box<dyn FnOnce(&Gfx) + Send>;
 type LoadedIcon = (String, Option<Picture>, Option<Picture>);
 
@@ -1407,6 +1413,16 @@ impl App {
         item
     }
 
+    /// Those that wait for their icon show the one they had, so that nothing blinks when the dock is made again.
+    pub fn keep_icons(&mut self, before: Vec<Item>) {
+        for item in self.items.iter_mut().filter(|i| i.pending.is_some()) {
+            if let Some(old) = before.iter().find(|old| old.launch == item.launch) {
+                (item.name, item.icon, item.big) = (old.name.clone(), old.icon.clone(), old.big.clone());
+            }
+        }
+    }
+
+    /// Puts in the icons that have come. Returns true if any has.
     pub fn finish_icons(&mut self, g: &Gfx) -> bool {
         let mut changed = false;
         for i in 0..self.items.len() {
@@ -5448,7 +5464,7 @@ impl App {
         for (i, (app, minutes)) in totals.iter().take(4).enumerate() {
             let y = r.top + 26.0 + i as f32 * 29.0;
             let path = &self.state.trail.apps[*app];
-            let (name, color) = self.looks.get(path).map_or((path.as_str(), white(0.7)), |l| (l.0.as_str(), l.1));
+            let (name, color) = self.looks.get(path).map_or((file_name(path), white(0.7)), |l| (l.0.as_str(), l.1));
             if let Some(Some(icon)) = self.small_icons.get(path) {
                 g.picture(icon, rect(r.left, y, 16.0, 16.0), 3.0, 1.0);
             }
@@ -5655,7 +5671,7 @@ impl App {
                 let start = |bar: usize| (minute / BAR_MINUTES + bar + 1 - BARS) * BAR_MINUTES;
                 let clock = |m: usize| format!("{:02}:{:02}", m / 60, m % 60);
                 let path = &self.state.trail.apps[app];
-                format!("{}–{}   {}", clock(start(from)), clock((start(to) + BAR_MINUTES).min(minute)), self.looks.get(path).map_or(path.as_str(), |l| &l.0))
+                format!("{}–{}   {}", clock(start(from)), clock((start(to) + BAR_MINUTES).min(minute)), self.looks.get(path).map_or(file_name(path), |l| &l.0))
             }
             None if self.state.paused => t("Pausat").into(),
             None if self.pointer.is_some_and(|p| p.0 == Kind::Trail) => t("Klicka på ljuset för att hoppa tillbaka").into(),
@@ -6033,7 +6049,6 @@ mod tests {
         assert!(same_program(r"C:\A\b.exe", r"c:\a\B.EXE") && !same_program(r"shell:AppsFolder\Microsoft.Windows.Explorer", r"C:\Windows\explorer.exe"));
     }
 
-    /// Every way to move lies still at rest, the old ones as before, and the new ones move.
     #[test]
     fn a_late_icon_belongs_only_to_its_original_item() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -6050,8 +6065,16 @@ mod tests {
         jobs.try_recv().unwrap()(&g);
         assert!(app.finish_icons(&g));
         assert!(app.items[0].icon.is_some() && app.items[0].big.is_some());
+        // Made again, it keeps its icon until the new one has come.
+        let before = std::mem::take(&mut app.items);
+        app.set_windows(&g, 1.0, &windows, HWND::default());
+        assert!(app.items[0].icon.is_none());
+        app.keep_icons(before);
+        assert!(app.items[0].icon.is_some() && app.items[0].pending.is_some());
+        assert_eq!(file_name(r"C:\Windows\explorer.exe"), "explorer.exe");
     }
 
+    /// Every way to move lies still at rest, the old ones as before, and the new ones move.
     #[test]
     fn icons_move_in_their_own_ways() {
         for play in 0..PLAYS {

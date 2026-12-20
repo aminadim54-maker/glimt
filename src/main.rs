@@ -4458,10 +4458,12 @@ impl Glimt {
         let scale = unsafe { GetDpiForWindow(self.surfaces[0].window) }.max(96) as f32 / 96.0;
         if scale != self.scale || self.reload {
             (self.scale, self.reload) = (scale, false);
+            let before = std::mem::take(&mut self.app.items);
             self.app.load_pins(&self.g, self.zoom(Kind::Dock));
             self.app.items.retain(|i| !self.blocked.contains(&i.launch));
             let windows = shell::app_windows();
             self.app.set_windows(&self.g, self.zoom(Kind::Dock), &windows, self.app.front);
+            self.app.keep_icons(before);
         }
         self.screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         self.g.screen = (self.screen.0 as f32 / scale, self.screen.1 as f32 / scale);
@@ -5895,8 +5897,6 @@ mod tests {
         }
     }
 
-    /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
-    /// GLIMT_SEED repeats a run.
     #[test]
     fn invisible_windows_are_not_games() {
         unsafe {
@@ -5907,6 +5907,8 @@ mod tests {
         }
     }
 
+    /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
+    /// GLIMT_SEED repeats a run.
     #[test]
     fn a_monkey_cannot_break_it() {
         let folder = std::env::temp_dir().join(format!("glimt-apa-{}", std::process::id()));
