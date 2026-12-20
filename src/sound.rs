@@ -515,7 +515,7 @@ fn answers(scene: usize) -> Answers {
             }));
             ((0.84, 0.5), 9.0, (70.0, 420.0, 1.20))
         }
-        "Snöstuga" | "Pixelvinter" => {
+        "Snöstuga" | "Pixelvinter" | "Julgran" => {
             // Sleigh bells, and steps in the snow.
             hits.iter().for_each(|&(at, k)| (0..7).for_each(|n| m.bell(at + 0.055 * n as f32 + 0.02 * some(n + k * 9, 12), 2600.0 + 1500.0 * some(n + k * 9, 13), 0.12, some(n, 14), 0.06)));
             grains.iter().for_each(|&(at, k)| {
@@ -781,6 +781,26 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.bell(2.5 * k as f32 + 0.625 * (k % 2) as f32, hertz(note), 0.9, 0.6, 0.016);
             }
             m.room(0.80, 0.35);
+        }
+        // Snow that falls in a still night, and a music box with the refrain of Jingle Bells (James Pierpont, 1857). Sixteen bars are exactly as long as the sound.
+        "Julgran" => {
+            const BEAT: f32 = SECONDS as f32 / 64.0;
+            const TUNE: [(i32, f32); 49] = [(76, 1.0), (76, 1.0), (76, 2.0), (76, 1.0), (76, 1.0), (76, 2.0), (76, 1.0), (79, 1.0), (72, 1.5), (74, 0.5), (76, 4.0), (77, 1.0), (77, 1.0), (77, 1.5), (77, 0.5), (77, 1.0), (76, 1.0), (76, 1.5), (76, 0.5), (76, 1.0), (74, 1.0), (74, 1.0), (76, 1.0), (74, 2.0), (79, 2.0),
+                (76, 1.0), (76, 1.0), (76, 2.0), (76, 1.0), (76, 1.0), (76, 2.0), (76, 1.0), (79, 1.0), (72, 1.5), (74, 0.5), (76, 4.0), (77, 1.0), (77, 1.0), (77, 1.5), (77, 0.5), (77, 1.0), (76, 1.0), (76, 1.0), (76, 1.0), (79, 1.0), (79, 1.0), (77, 1.0), (74, 1.0), (72, 4.0)];
+            m.noise(161, (160.0, 520.0), 1.2, 0.2, 0.10);
+            let mut at = 0.0;
+            for (note, long) in TUNE {
+                m.bell(at * BEAT, hertz(note), 0.9, 0.45, 0.030);
+                at += long;
+            }
+            for (bar, low) in [48, 48, 48, 48, 53, 48, 50, 43, 48, 48, 48, 48, 53, 48, 43, 48].into_iter().enumerate() {
+                m.bell(bar as f32 * 4.0 * BEAT, hertz(low + 12), 1.4, 0.3, 0.018);
+                m.bell((bar as f32 * 4.0 + 2.0) * BEAT, hertz(low + 19), 1.1, 0.7, 0.012);
+            }
+            for i in 0..128 { // sleigh bells far away
+                m.bell(i as f32 * BEAT / 2.0, 3100.0 + 900.0 * some(i, 162), 0.06, 0.6, if i % 2 == 0 { 0.006 } else { 0.003 });
+            }
+            m.room(0.86, 0.5);
         }
         // Liquid and electronic.
         "Krom" => {

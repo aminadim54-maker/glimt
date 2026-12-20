@@ -3955,6 +3955,7 @@ impl Glimt {
             step(wanted.no_field != now.no_field, Setting::Field);
             step(wanted.icon_look != now.icon_look, Setting::IconLook(wanted.icon_look));
             step(wanted.dock_song != now.dock_song, Setting::DockSong);
+            step(wanted.lights != now.lights, Setting::Lights);
             step((wanted.square, wanted.no_hover) != (now.square, now.no_hover), Setting::Shape(if wanted.square { 1 } else if wanted.no_hover { 2 } else { 0 }));
             for kind in Kind::WIDGETS.into_iter().chain([Kind::Island]).filter(|kind| *kind != Kind::Clock) {
                 step(wanted.hidden.contains(kind.name()) != now.hidden.contains(kind.name()), Setting::Part(kind));
@@ -4269,9 +4270,10 @@ impl Glimt {
                 self.surface(Kind::Clock).visible = clock > 0;
             }
             Setting::Ready(i) => match logic::READY.get(i) {
-                Some((_, outfit, manners)) => {
+                Some((name, outfit, manners)) => {
                     self.keep_mine();
                     self.dress(outfit);
+                    self.app.state.lights = *name == logic::CHRISTMAS;
                     let now = self.app.state.manners();
                     for (i, setting) in [Setting::Corners, Setting::Tap, Setting::Play, Setting::Pace, Setting::Opening, Setting::Flight, Setting::Unfold].into_iter().enumerate() {
                         if manners[i] != now[i] {
@@ -4314,6 +4316,7 @@ impl Glimt {
                 return self.ask(fill("Ta bort {}?", &name), t("Ditt sparade skrivbord försvinner. Det du har framme nu ändras inte.").into(), t("Ta bort"), Some(Question::DropPreset(i)));
             }
             Setting::DockSong => state.dock_song ^= true,
+            Setting::Lights => state.lights ^= true,
             Setting::GameLoad => state.game_load ^= true,
             Setting::Update => return self.ask_renew(),
             Setting::Guide(step) => {
@@ -6616,6 +6619,12 @@ mod tests {
         // A ready desktop keeps its own colour and dock style all the same.
         g.set(Setting::Ready(1));
         assert!(g.app.state.ready() == Some(1) && g.app.state.manners() == logic::READY[1].2);
+        // The lamps come with Christmas and leave with it.
+        let christmas = logic::READY.iter().position(|r| r.0 == logic::CHRISTMAS).unwrap();
+        g.set(Setting::Ready(christmas));
+        assert!(g.app.state.lights && g.app.state.ready() == Some(christmas));
+        g.set(Setting::Ready(1));
+        assert!(!g.app.state.lights);
         g.set(Setting::MatchStyle);
         g.set(Setting::Wallpaper(3));
         g.set(Setting::Tab(view::page::WALLPAPER));

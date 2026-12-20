@@ -744,6 +744,21 @@ float hillside(float x, int i) {
          : 0.130 + 0.055 * sin(x * 1.5 + 3.6) + 0.030 * (noise(float2(x * 2.3, 8)) - 0.5);
 }
 
+float3 snowfall(float2 p, float shift) {
+    float3 sum = 0;
+    // Snowflakes in four depths.
+    for (int k = 0; k < 4; k++) {
+        float many = 26 - 5.5 * k;
+        float2 f = float2(p.x + 0.016 * sin(time * 0.5 + p.y * 5 + k) + time * 0.007 * (k + 1) + shift * 0.02 * k, p.y + time * (0.026 + 0.017 * k)) * many + k * 13.1;
+        float2 id = floor(f), at = frac(f) - 0.5;
+        float seed = hash(id);
+        at -= (float2(hash(id + 4), hash(id + 8)) - 0.5) * 0.66;
+        float big = (0.035 + 0.055 * seed) * (0.75 + 0.22 * k);
+        sum += step(0.40, seed) * smoothstep(big, big * 0.25, length(at)) * float3(0.80, 0.92, 1.15) * (0.34 + 0.15 * k);
+    }
+    return sum;
+}
+
 float3 cabin(float2 p, float wide) {
     float shift = alive * (pointer.x - wide / 2);
     float3 color = lerp(float3(0.16, 0.25, 0.46), float3(0.012, 0.024, 0.085), smoothstep(0.30, 0.95, p.y));
@@ -823,17 +838,7 @@ float3 cabin(float2 p, float wide) {
         }
         color = lerp(color, snow, smoothstep(-0.0012, 0.0012, below));
     }
-    // Snowflakes in four depths.
-    for (int k = 0; k < 4; k++) {
-        float many = 26 - 5.5 * k;
-        float2 f = float2(p.x + 0.016 * sin(time * 0.5 + p.y * 5 + k) + time * 0.007 * (k + 1) + shift * 0.02 * k, p.y + time * (0.026 + 0.017 * k)) * many + k * 13.1;
-        float2 id = floor(f), at = frac(f) - 0.5;
-        float seed = hash(id);
-        at -= (float2(hash(id + 4), hash(id + 8)) - 0.5) * 0.66;
-        float big = (0.035 + 0.055 * seed) * (0.75 + 0.22 * k);
-        color += step(0.40, seed) * smoothstep(big, big * 0.25, length(at)) * float3(0.80, 0.92, 1.15) * (0.34 + 0.15 * k);
-    }
-    return color;
+    return color + snowfall(p, shift);
 }
 
 // ---------- Krom ----------
@@ -4364,6 +4369,155 @@ float3 chubbyShark(float2 p, float wide) {
     return color;
 }
 
+// ---------- Julgran ----------
+
+static const float3 FIR_FOOT = float3(0.655, 0.115, 0.735); // how far to the right, how far up, and how high it is
+static const int TIERS = 9;
+
+/// Where a tier of the tree begins, how high it is and how far it reaches to each side, in heights of the tree.
+float3 tier(int i) {
+    float up = i / (float)TIERS;
+    return float3(0.045 + 0.855 * pow(up, 0.94), 0.225 - 0.105 * up, 0.315 * (1 - 0.90 * up));
+}
+
+/// Lamps in the colours of old tree lights.
+float3 lampColour(float seed) {
+    return seed < 0.34 ? float3(1.90, 1.05, 0.36) : seed < 0.54 ? float3(1.90, 0.20, 0.13) : seed < 0.72 ? float3(0.22, 1.40, 0.40) : seed < 0.88 ? float3(0.24, 0.62, 1.95) : float3(1.75, 0.38, 1.10);
+}
+
+/// How much more a lamp shines: near the pointer, and where the wave from a click passes.
+float lampWake(float2 at) {
+    float wave = (length(at - spot) - since * 0.62) * 8, near = dot(at - pointer, at - pointer);
+    return 1 + alive * (3.2 * exp(-wave * wave) * exp(-since * 0.9) + 1.1 * exp(-near * 70));
+}
+
+float starShape(float2 p, float r) {
+    float turn = atan2(p.x, p.y), part = 2 * PI / 5;
+    turn = abs(frac(turn / part + 0.5) - 0.5) * part;
+    float2 q = length(p) * float2(sin(turn), cos(turn));
+    float2 tip = float2(0, r), dent = float2(sin(part / 2), cos(part / 2)) * r * 0.45, way = dent - tip;
+    return dot(q - tip, normalize(float2(-way.y, way.x))) * (way.x > 0 ? 1 : -1);
+}
+
+float snowLine(float x, int i) {
+    return i == 0 ? 0.330 + 0.050 * sin(x * 2.1 + 1.0) + 0.030 * noise(float2(x * 4, 3)) : i == 1 ? 0.240 + 0.035 * sin(x * 1.7 + 4.0) : 0.135 + 0.022 * sin(x * 2.3 + 0.4);
+}
+
+float3 christmasTree(float2 p, float wide) {
+    float shift = alive * (pointer.x - wide / 2);
+    float2 foot = float2(wide * FIR_FOOT.x, FIR_FOOT.y);
+    float high = FIR_FOOT.z;
+    float2 heart = p - foot - float2(0, high * 0.42);
+    float3 color = lerp(float3(0.085, 0.130, 0.290), float3(0.008, 0.016, 0.060), smoothstep(0.25, 0.95, p.y));
+    color += stars(p) * float3(0.85, 0.92, 1.1) * smoothstep(0.40, 0.62, p.y);
+    color += float3(0.60, 0.26, 0.08) * exp(-dot(heart * float2(1.5, 1.0), heart * float2(1.5, 1.0)) * 7) * 0.55; // the air around the tree is warm
+
+    // Two slopes with a wood on each.
+    for (int i = 0; i < 2; i++) {
+        float x = p.x + shift * (0.006 + 0.006 * i);
+        for (int n = 0; n < 16; n++) {
+            float seed = hash(float2(n, i * 17 + 4)), tall = (0.10 + 0.085 * hash(float2(n, i * 17 + 9))) * (1 + 0.65 * i), at = wide * (n + 0.2 + 0.7 * seed) / 16;
+            [branch] if (abs(x - at) > tall * 0.31) continue;
+            float2 tree = spruce(float2(x, p.y), float2(at, snowLine(at, i) - 0.06 * tall), tall, seed + n);
+            float3 needles = lerp(float3(0.050, 0.085, 0.165), float3(0.018, 0.036, 0.075), i);
+            color = lerp(color, lerp(needles, float3(0.26, 0.36, 0.62), tree.y * 0.75) + float3(0.8, 0.34, 0.10) * exp(-abs(at - foot.x) * 5) * 0.12, tree.x);
+        }
+        float below = snowLine(x, i) - p.y;
+        color = lerp(color, lerp(float3(0.27, 0.37, 0.66), float3(0.07, 0.115, 0.27), saturate(below * 5)) * (0.82 + 0.28 * clouds(float2(x * 5, p.y * 17 + i * 3), 4)), smoothstep(-0.0012, 0.0012, below));
+    }
+
+    // The snow that the tree stands in, with its lamps on it.
+    float ground = snowLine(p.x, 2) + 0.030 * exp(-pow((p.x - foot.x) * 4, 2));
+    float lies = ground - p.y;
+    float3 snow = lerp(float3(0.40, 0.52, 0.86), float3(0.085, 0.14, 0.32), saturate(lies * 4.5)) * (0.80 + 0.30 * clouds(float2(p.x * 5, p.y * 17 + 9), 4));
+    float2 spill = (p - foot + float2(0, 0.01)) / float2(0.34, 0.070);
+    snow += float3(1.30, 0.62, 0.22) * exp(-dot(spill, spill)) * 0.62;
+    snow += step(0.988, hash(floor(p * 420))) * pow(0.5 + 0.5 * sin(time * 1.3 + hash(floor(p * 420) + 5) * 40), 6) * 0.6;
+    color = lerp(color, snow, smoothstep(-0.0012, 0.0012, lies));
+    float2 shade_ = (p - foot + float2(0, 0.004)) / float2(0.150, 0.016);
+    color *= 1 - 0.60 * exp(-dot(shade_, shade_));
+    float3 lying = color;
+
+    float2 q = (p - foot) / high;
+    [branch] if (abs(q.x) < 0.50 && q.y > -0.10 && q.y < 1.22) {
+        color = lerp(color, float3(0.070, 0.034, 0.018) * (0.6 + 0.8 * noise(q * float2(160, 14))), smoothstep(0.0015, -0.0015, abs(q.x) - 0.024) * step(-0.012, q.y) * step(q.y, 0.14));
+        // The lower boughs first, and the ones above over them.
+        for (int t = 0; t < TIERS; t++) {
+            float3 w = tier(t);
+            float side = q.x / w.z, out_ = abs(side);
+            float reach = noise(float2(q.x * 46 + t * 7.3, t * 3.1)), fine = noise(float2(q.x * 150 + t * 5.1, q.y * 60));
+            float v = (q.y - w.x + w.y * (0.20 * out_ * out_ - 0.16 * (reach - 0.5) - 0.07 * (fine - 0.5))) / w.y; // 0 at the tips and 1 at the top of the tier
+            float edge = 1.02 * pow(saturate(1 - v * 0.86), 0.80) + 0.16 * (noise(float2(q.y * 62, t * 5 + sign(side) * 9)) - 0.5);
+            float cover = smoothstep(0, 0.035, v) * smoothstep(0.02, -0.02, (out_ - edge) * w.z) * step(v, 1.16);
+            // Needles that point outwards and down.
+            float fan = side / (1.12 - 0.72 * saturate(v)), rough = noise(float2(fan * (30 - 2 * t) + t * 9, v * 4 + out_ * 5)), thin = noise(float2(fan * (95 - 7 * t), v * 15 + t * 4));
+            float lit = saturate(0.16 + 0.46 * rough + 0.42 * thin) * lerp(1.15, 0.30, smoothstep(0.10, 0.75, v)) * (1.10 - 0.36 * out_);
+            float3 needles = lerp(float3(0.006, 0.026, 0.022), float3(0.085, 0.300, 0.125), lit * lit * 1.6);
+            needles += float3(0.40, 0.19, 0.05) * lit * lit * 0.34;
+            float frost = smoothstep(0.20, 0.05, v) * smoothstep(0.50, 0.78, rough * 0.6 + thin * 0.5);
+            needles = lerp(needles, float3(0.50, 0.62, 0.92), frost * 0.62);
+            color = lerp(color, needles, cover);
+            // What hangs at the edge of this tier.
+            float many = 8.5, cell = floor(q.x * many + 0.37 * t);
+            for (int j = -1; j <= 1; j++) {
+                float id = cell + j, seed = hash(float2(id + 31, t * 5 + 2)), x = (id + 0.5 - 0.37 * t + 0.34 * (seed - 0.5)) / many;
+                if (abs(x) > w.z * 0.80 || seed < 0.22 || t > 7) continue;
+                float r = 0.0195 * (0.80 + 0.4 * frac(seed * 7.7));
+                float2 at = q - float2(x, w.x + w.y * (0.10 - 0.16 * pow(x / w.z, 2)) - r * 0.5 + 0.0006 * sin(time * 0.8 + seed * 30));
+                float far = length(at) / r;
+                float3 skin = seed < 0.48 ? float3(0.82, 0.045, 0.040) : seed < 0.78 ? float3(0.98, 0.56, 0.13) : float3(0.70, 0.76, 0.88);
+                float3 n = float3(at / r, sqrt(saturate(1 - far * far)));
+                float sun = saturate(dot(n, normalize(float3(-0.45, 0.60, 0.66))));
+                float3 ball = skin * (0.10 + 0.85 * sun * sun) + skin * float3(1.3, 0.8, 0.5) * pow(1 - n.z, 2.5) * 0.65 + pow(sun, 42) * 2.4;
+                ball += skin * 0.5 * smoothstep(0.10, 0.0, abs(n.y + 0.28 + 0.25 * n.x * n.x)); // the snow below, mirrored
+                color = lerp(color, float3(0.95, 0.72, 0.30), smoothstep(0.0012, 0, max(abs(at.x) - 0.0042, abs(at.y - r * 1.06) - 0.0038)));
+                color = lerp(color, ball, smoothstep(1.04, 0.96, far));
+            }
+        }
+        // Lamps on a string around it, with their light on the needles.
+        for (int l = 0; l < TIERS; l++) {
+            float3 w = tier(l);
+            float many = 15, cell = floor(q.x * many + 0.5 * l);
+            for (int j = -2; j <= 2; j++) {
+                float id = cell + j, x = (id + 0.5 - 0.5 * l) / many, seed = hash(float2(id + 11, l * 3 + 1));
+                if (abs(x) > w.z * 0.86) continue;
+                float y = w.x + w.y * (0.46 - 0.30 * pow(x / w.z, 2)) + 0.012 * (frac(seed * 9.1) - 0.5) - 0.020 * x / w.z;
+                float2 at = float2(x, y) - q;
+                float far = length(at), beat = 0.72 + 0.28 * sin(time * (0.7 + 0.8 * frac(seed * 5.3)) + seed * 40);
+                color += lampColour(frac(seed * 3.7)) * beat * lampWake(foot + float2(x, y) * high) * (2.8 * exp(-far * far * 46000) + 0.42 * exp(-far * 80) + 0.065 * exp(-far * 24));
+            }
+        }
+    }
+    // The star at the top.
+    float2 top = p - foot - float2(0, high * 1.045);
+    float d = starShape(top, 0.047), glow = length(top), shine = (0.85 + 0.15 * sin(time * 0.9)) * lampWake(p - top);
+    float facet = frac(atan2(top.x, top.y) / (2 * PI / 5) + 1.0) < 0.5 ? 1.0 : 0.62;
+    color += float3(1.50, 0.90, 0.30) * shine * (0.50 * exp(-glow * 17) + 0.16 * exp(-glow * 5) + 0.35 * exp(-abs(top.x) * 260 - abs(top.y) * 13) + 0.35 * exp(-abs(top.y) * 260 - abs(top.x) * 13));
+    color = lerp(color, float3(2.50, 1.60, 0.55) * facet * shine, smoothstep(0.0012, -0.0012, d));
+
+    // Presents in the snow.
+    for (int b = 0; b < 5; b++) {
+        float seed = hash(float2(b, 71));
+        float2 half_ = float2(0.030 + 0.016 * seed, 0.022 + 0.018 * hash(float2(b, 72))), o = p - foot - float2(-0.215 + 0.102 * b + 0.018 * seed, half_.y - 0.010 - 0.012 * (b % 2));
+        if (b == 2) o.x -= 0.055;
+        float3 paper_ = b == 0 ? float3(0.62, 0.035, 0.045) : b == 1 ? float3(0.80, 0.70, 0.52) : b == 2 ? float3(0.045, 0.25, 0.13) : b == 3 ? float3(0.70, 0.40, 0.08) : float3(0.06, 0.14, 0.42);
+        float3 band = b == 1 || b == 3 ? float3(0.70, 0.05, 0.05) : float3(1.15, 0.74, 0.24);
+        float box = max(abs(o.x) - half_.x, abs(o.y) - half_.y), lid = max(abs(o.x) - half_.x - 0.003, abs(o.y - half_.y + 0.006) - 0.006);
+        float3 side = lerp(paper_, band, smoothstep(0.0008, -0.0008, abs(o.x) - 0.0045)) * (0.62 + 0.45 * saturate(0.5 + o.y / half_.y * 0.5)) * (1 - 0.30 * saturate(o.x / half_.x));
+        color = lerp(color, side, smoothstep(0.0008, -0.0008, box));
+        color = lerp(color, side * 1.45, smoothstep(0.0008, -0.0008, lid));
+        float2 bow = float2(abs(o.x) - 0.0095, o.y - half_.y - 0.0065);
+        bow = float2(bow.x * 0.9 + bow.y * 0.45, bow.y * 0.9 - bow.x * 0.45);
+        float loop_ = abs(length(bow / float2(1.45, 0.85)) - 0.0058) - 0.0017;
+        color = lerp(color, band * 1.2, smoothstep(0.0008, -0.0008, loop_));
+        float cap = noise(float2(o.x * 120 + b * 9, 1)) * 0.004 + 0.0016;
+        color = lerp(color, float3(0.80, 0.92, 1.25), smoothstep(0.0010, -0.0010, max(abs(o.x) - half_.x - 0.003, abs(o.y - half_.y - cap * 0.4) - cap * 0.6)) * step(0.011, abs(o.x)) * 0.9);
+        float drift = o.y + half_.y - 0.006 - 0.004 * noise(float2(p.x * 60, b));
+        color = lerp(color, lying, smoothstep(0.0010, -0.0010, max(drift, max(abs(o.x) - half_.x - 0.004, -o.y - half_.y - 0.006))));
+    }
+    return color + snowfall(p, shift);
+}
+
 /// Ten signs from dark to light, each five dots wide and six high, one bit for each dot from the top left.
 static const uint SIGNS[10] = { 0, 134217728, 4194432, 458752, 14694400, 139432064, 22511061, 368389098, 416354675, 500889134 };
 
@@ -4480,44 +4634,46 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 49
     float3 color = flutedLight(p, wide);
 #elif SCENE == 50
-    float3 color = stillRibbons(p, wide, (int)time);
+    float3 color = christmasTree(p, wide);
 #elif SCENE == 51
-    float3 color = mountains(p, wide, (int)time);
+    float3 color = stillRibbons(p, wide, (int)time);
 #elif SCENE == 52
-    float3 color = dunes(p, wide, (int)time);
+    float3 color = mountains(p, wide, (int)time);
 #elif SCENE == 53
-    float3 color = limb(p, wide, (int)time);
+    float3 color = dunes(p, wide, (int)time);
 #elif SCENE == 54
-    float3 color = fluted(p, wide, (int)time);
+    float3 color = limb(p, wide, (int)time);
 #elif SCENE == 55
-    float3 color = heights(p, wide, (int)time);
+    float3 color = fluted(p, wide, (int)time);
 #elif SCENE == 56
-    float3 color = cubes(p, wide, (int)time);
+    float3 color = heights(p, wide, (int)time);
 #elif SCENE == 57
-    float3 color = paper(p, wide, (int)time);
+    float3 color = cubes(p, wide, (int)time);
 #elif SCENE == 58
-    float3 color = balls(p, wide, (int)time);
+    float3 color = paper(p, wide, (int)time);
 #elif SCENE == 59
-    float3 color = meshGradient(p, wide, (int)time);
+    float3 color = balls(p, wide, (int)time);
 #elif SCENE == 60
-    float3 color = lake(p, wide, (int)time);
+    float3 color = meshGradient(p, wide, (int)time);
 #elif SCENE == 61
-    float3 color = aboveClouds(p, wide, (int)time);
+    float3 color = lake(p, wide, (int)time);
 #elif SCENE == 62
-    float3 color = drapes(p, wide, (int)time);
+    float3 color = aboveClouds(p, wide, (int)time);
 #elif SCENE == 63
-    float3 color = petals(p, wide, (int)time);
+    float3 color = drapes(p, wide, (int)time);
 #elif SCENE == 64
-    float3 color = rays(p, wide, (int)time);
+    float3 color = petals(p, wide, (int)time);
 #elif SCENE == 65
-    float3 color = rolling(p, wide, (int)time);
+    float3 color = rays(p, wide, (int)time);
 #elif SCENE == 66
-    float3 color = glassWave(p, wide, (int)time);
+    float3 color = rolling(p, wide, (int)time);
 #elif SCENE == 67
-    float3 color = surge(p, wide, (int)time);
+    float3 color = glassWave(p, wide, (int)time);
 #elif SCENE == 68
-    float3 color = pixelLand(p, wide, (int)time);
+    float3 color = surge(p, wide, (int)time);
 #elif SCENE == 69
+    float3 color = pixelLand(p, wide, (int)time);
+#elif SCENE == 70
     float3 color = coldLight(p, wide, (int)time);
 #endif
 #if SCENE == 0 || SCENE == 11

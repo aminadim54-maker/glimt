@@ -380,6 +380,8 @@ pub enum Setting {
     /// How the icons look, a place in `ICON_LOOKS`.
     IconLook(usize),
     DockSong,
+    /// A string of lamps along the dock.
+    Lights,
     GameLoad,
     /// See `State::ads`.
     Ads(usize),
@@ -948,8 +950,8 @@ const DISKS: usize = 5;
 pub const LOADS: usize = 60;
 pub const OFTEN: usize = 8;
 /// Every clock on the desktop. The first is no clock at all.
-const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0), (520.0, 214.0)];
-const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad", "Affisch"];
+const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0), (520.0, 214.0), (250.0, 270.0)];
+const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad", "Affisch", "Julkrans"];
 /// The clock with a line that moves to what plays.
 pub const SOUND_CLOCK: usize = 19;
 /// Room above the dock for the name of the program under the pointer.
@@ -1051,6 +1053,38 @@ pub fn ring_slice(dx: f32, dy: f32) -> Option<usize> {
     let turn = (dx.atan2(-dy).to_degrees() + 360.0 + 180.0 / RING as f32) % 360.0;
     Some((turn / (360.0 / RING as f32)) as usize % RING)
 }
+/// Lamps in the colours of old tree lights: red, gold, green, blue and pink.
+const LAMPS: [Rgb; 5] = [[1.0, 0.27, 0.22], [1.0, 0.78, 0.30], [0.30, 0.88, 0.42], [0.36, 0.66, 1.0], [1.0, 0.48, 0.78]];
+
+fn lamp(g: &Gfx, x: f32, y: f32, radius: f32, color: Rgb) {
+    g.glow(x, y, radius * 3.6, tone(color, 0.42));
+    g.fill(rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, tone(color, 1.0));
+    g.fill(rect(x - radius * 0.5, y - radius * 0.6, radius * 0.7, radius * 0.7), radius * 0.35, white(0.75));
+}
+
+/// A cord that hangs in bows along the side of `r` that looks at the screen, with a lamp in every bow. `edge` as in `State::edge`.
+/// Counted from the middle, so that the lamps stay where they are while the dock grows.
+fn string_of_lamps(g: &Gfx, r: Rect, edge: usize) {
+    const BOW: f32 = 24.0;
+    let (from, to) = if edge < 2 { (r.left + 8.0, r.right - 8.0) } else { (r.top + 8.0, r.bottom - 8.0) };
+    let (middle, many) = ((from + to) / 2.0, ((to - from) / 2.0 / BOW) as i32);
+    let at = |along: f32, down: f32| match edge {
+        0 => (along, r.top + down),
+        1 => (along, r.bottom - down),
+        2 => (r.right - down, along),
+        _ => (r.left + down, along),
+    };
+    for bow in -many..many {
+        let start = middle + bow as f32 * BOW;
+        // A thin ribbon: along its upper side and back along the lower one.
+        let cord: Vec<_> = (0..=8).map(|i| (i, 0.3)).chain((0..=8).rev().map(|i| (i, 1.7))).map(|(i, side)| (i as f32 / 8.0, side)).map(|(i, side)| at(start + i * BOW, side + 13.0 * i * (1.0 - i))).collect();
+        let green = Color { r: 0.05, g: 0.17, b: 0.09, a: 1.0 };
+        g.shape(&cord, green, green, false);
+        let (x, y) = at(start + BOW / 2.0, 5.5);
+        lamp(g, x, y, 2.7, LAMPS[bow.rem_euclid(LAMPS.len() as i32) as usize]);
+    }
+}
+
 const LINE: f32 = 36.0;
 const ASK: f32 = 440.0;
 const SETTINGS: (f32, f32) = (900.0, 700.0);
@@ -2168,6 +2202,9 @@ impl App {
             let part = |from: f32, to: f32| if stands { rect(dock_left, from, depth, to - from) } else { rect(from, dock_top, to - from, depth) };
             let parts = [part(first - 6.0, apps_at - gap + 6.0), if apps > 0.0 { part(apps_at - 4.0, apps_at + apps + 4.0) } else { part(0.0, 0.0) }, part(system_at - 6.0, system_at + system + 6.0)];
             look.back(g, &Places { whole, parts, flush: wide, level: edge == 0 });
+        }
+        if self.state.lights {
+            string_of_lamps(g, Rect { top: whole.top.max(0.0), bottom: whole.bottom.min(height), ..whole }, edge);
         }
         // What a click does, behind the icons.
         let tap = self.tap.filter(|_| self.state.tap > 0);
@@ -3332,7 +3369,8 @@ impl App {
             }
             page::READY => {
                 let (now, worn) = (state.outfit(), self.worn());
-                let (gap, high) = (8.0, 126.0);
+                let cards = if self.own_ready { 0 } else { READY.len() + 1 + (!state.mine.is_empty() && state.mine != worn && state.mine != now) as usize };
+                let (gap, high) = (8.0, if cards > 12 { 100.0 } else { 126.0 }); // a fifth row has to fit too
                 let wide = (r.right - left - 2.0 * gap) / 3.0;
                 let place = |i: usize| rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
                 // An empty place with something to do.
@@ -3381,7 +3419,7 @@ impl App {
                     }
                     return hits;
                 }
-                if !state.mine.is_empty() && state.mine != worn && state.mine != now {
+                if cards > READY.len() + 1 {
                     offer(&mut hits, place(READY.len() + 1), "\u{E7A7}", t("Tillbaka till mitt"), Setting::Ready(READY.len()));
                 }
                 offer(&mut hits, place(READY.len()), "\u{E8B1}", t("Överraska mig"), Setting::Surprise);
@@ -3719,6 +3757,8 @@ impl App {
                         hits.push((place, Action::Set(Setting::App(i))));
                     }
                 }
+                let area = row(t("Ljusslinga"), t("Små lampor längs dockans kant"));
+                self.switch(g, &mut hits, area, state.lights, Setting::Lights);
                 let area = row(t("Bakom ikonerna"), [t("Det som hör till dockstilen"), t("En cirkel där du pekar"), t("En fyrkant där du pekar"), t("Ingenting alls")][state.behind()]);
                 self.choice(g, &mut hits, area, &[t("Stilens"), t("Cirkel"), t("Fyrkant"), t("Inget")], state.behind(), Setting::Behind);
                 // Three lists that open below their rows, each with a picture of what is chosen.
@@ -3785,7 +3825,7 @@ impl App {
                 }
             }
             page::CLOCK => {
-                let (gap, across) = (8.0, 4);
+                let (gap, across) = (8.0, 5);
                 let (wide, high) = ((r.right - left - (across - 1) as f32 * gap) / across as f32, 96.0);
                 for (i, (name, (clock_wide, clock_high))) in CLOCK_NAMES.iter().zip(CLOCK_SIZES).enumerate() {
                     let card = rect(left + (i % across) as f32 * (wide + gap), top.get() + (i / across) as f32 * (high + gap), wide, high);
@@ -4130,7 +4170,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Lights | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -4153,7 +4193,7 @@ impl App {
         match self.tab {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
-            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
+            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.through != plain.through, Through), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
@@ -5413,6 +5453,44 @@ impl App {
                 }
                 line(&time, 181.0, 17.0, 600, 0.15, small);
             }
+            20 => {
+                // A wreath of fir with a lamp for every hour and a bow, around a face as dark as the wood.
+                let (x, y) = (wide / 2.0, 112.0);
+                circle(x, y + 4.0, 108.0, shade(0.16));
+                circle(x, y, 92.0, Color { r: 0.035, g: 0.115, b: 0.080, a: 0.97 });
+                let some = |n: usize| (n * 7919 % 101) as f32 / 101.0;
+                for n in 0..420 {
+                    let turn = n as f32 * 137.508;
+                    let (sin, cos) = turn.to_radians().sin_cos();
+                    let (far, long, lit) = (79.0 + 20.0 * some(n), 13.0 + 7.0 * some(n + 7), 0.35 + 0.65 * some(n + 31) * n as f32 / 420.0);
+                    let (px, py) = (x + far * sin, y - far * cos);
+                    let needle = Color { r: 0.16 * lit, g: 0.16 + 0.38 * lit, b: 0.10 + 0.14 * lit, a: 1.0 };
+                    g.tilted(turn + 90.0 + 110.0 * (some(n + 53) - 0.5), px, py, || g.fill(rect(px - 1.2, py - long / 2.0, 2.4, long), 1.2, needle));
+                }
+                for hour in 1..12 {
+                    if hour == 6 { continue } // the bow
+                    let (sin, cos) = (hour as f32 * 30.0).to_radians().sin_cos();
+                    lamp(g, x + 89.0 * sin, y - 89.0 * cos, 4.6, LAMPS[hour % LAMPS.len()]);
+                }
+                lamp(g, x, y - 89.0, 6.5, LAMPS[1]);
+                let gold = Color { r: 1.0, g: 0.82, b: 0.42, a: 1.0 };
+                for minute in 0..12 {
+                    g.tilted(minute as f32 * 30.0, x, y, || g.fill(rect(x - 1.0, y - 66.0, 2.0, if minute % 3 == 0 { 9.0 } else { 5.0 }), 1.0, Color { a: 0.75, ..gold }));
+                }
+                let hand = |turn: f32, long: f32, thick: f32, color: Color| g.tilted(turn * 360.0, x, y, || g.fill(rect(x - thick / 2.0, y - long, thick, long + 10.0), thick / 2.0, color));
+                hand((n.wHour as f32 % 12.0 + n.wMinute as f32 / 60.0) / 12.0, 36.0, 7.0, white(0.97));
+                hand(n.wMinute as f32 / 60.0, 55.0, 4.5, gold);
+                circle(x, y, 5.5, tone(LAMPS[0], 1.0));
+                let (red, dark) = (Color { r: 0.86, g: 0.10, b: 0.12, a: 1.0 }, Color { r: 0.56, g: 0.04, b: 0.07, a: 1.0 });
+                let knot = y + 89.0;
+                for side in [-1.0, 1.0] {
+                    let at = |dx: f32, dy: f32| (x + side * dx, knot + dy);
+                    g.shape(&[at(0.0, 2.0), at(7.0, 0.0), at(17.0, 23.0), at(11.0, 20.0), at(7.0, 25.0)], dark, dark, false);
+                    g.shape(&[at(2.0, 0.0), at(22.0, -12.0), at(26.0, 0.0), at(22.0, 11.0)], red, dark, false);
+                }
+                g.fill(rect(x - 5.5, knot - 6.0, 11.0, 12.0), 4.0, red);
+                line(&format!("{day} {}", n.wDay), 238.0, 14.0, 600, 0.15, small);
+            }
             _ => {
                 line(&day.replace('A', "Λ"), 0.0, 62.0, 400, 0.30, large);
                 line(&format!("{date}, {}", n.wYear), 92.0, 15.0, 600, 0.25, small);
@@ -6216,7 +6294,7 @@ mod tests {
         };
         let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)],
             &[(0, 216), (224, 250)], &[(0, 250)], &[(0, 165), (174, 206)], &[(0, 50)], &[(10, 145), (150, 182)], &[(4, 36), (86, 115)], &[(0, 168), (176, 204)],
-            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)], &[(0, 80), (182, 212)]];
+            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)], &[(0, 80), (182, 212)], &[(242, 266)]];
         let mut app = App::new(State::new(), SYSTEMTIME::default());
         for day in 0..84 {
             app.now = SYSTEMTIME { wYear: 2026, wMonth: 1 + day % 12, wDay: 1 + day % 31, wDayOfWeek: day % 7, wHour: day % 24, wMinute: day * 7 % 60, ..Default::default() };
@@ -6772,6 +6850,13 @@ mod tests {
             draw(&app, &g, Kind::Computer, &format!("glimt-dator-som-{}.png", look.name));
         }
         app.state.look = 0;
+        // With the way back there is one more card, and all of them fit.
+        (app.tab, app.own_ready, app.state.mine) = (page::READY, false, "Krom|2|0|Wood|3".into());
+        let (w, h) = app.size(Kind::Settings);
+        let mut hits = vec![];
+        g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-teman-tillbaka.png", w as u32, h as u32, pixels)).unwrap();
+        assert!(hits.iter().any(|hit| hit.1 == Action::Set(Setting::Ready(READY.len())) && hit.0.bottom < h - 8.0));
+        app.state.mine.clear();
         // Saved desktops: one that is worn, one whose name is being written, and one with a picture that is gone.
         (app.tab, app.own_ready, app.state.presets) = (page::READY, true, vec![]);
         assert!(draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-tomt.png").contains(&Action::Set(Setting::SavePreset)));
@@ -7053,6 +7138,13 @@ mod tests {
         (app.state.place, app.pointer) = (7, Some((Kind::Dock, NAME + 20.0, 130.0)));
         app.state.look = LOOKS.iter().position(|l| l.name == "Squircle").unwrap();
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-docka-hoger.png").len(), hits.len());
+        let was = (app.state.place, app.state.look);
+        app.state.lights = true;
+        for (name, place, look) in [("", 0, 0), ("-uppe", 4, 0), ("-95", 0, LOOKS.iter().position(|l| l.name == "Windows 95").unwrap()), ("-jul", 0, LOOKS.iter().position(|l| l.name == "Aurora").unwrap()), ("-vanster", 2, 0), ("-hoger", 7, 0)] {
+            (app.state.place, app.state.look) = (place, look);
+            draw(&app, &g, Kind::Dock, &format!("glimt-ljusslinga{name}.png"));
+        }
+        ((app.state.place, app.state.look), app.state.lights) = (was, false);
         app.state.no_tiles = true;
         assert_eq!(draw(&app, &g, Kind::Dock, "glimt-docka-hoger-utan-rutor.png").len(), hits.len());
         (app.state.no_tiles, app.state.look, app.state.dock_song) = (false, 0, false);
