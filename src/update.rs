@@ -107,7 +107,7 @@ mod tests {
         assert!(blind.hash.is_empty() && !blind.install(Path::new("nowhere")) && Release::read("{}").is_none());
     }
 
-    /// What GitHub says about the release that is out now.
+    /// What GitHub says about the release that is out now, and that its file can be fetched and takes the place of another.
     #[test]
     #[ignore]
     fn the_real_answer_is_read() {
@@ -115,6 +115,13 @@ mod tests {
         let release = Release::read(&String::from_utf8_lossy(&answer.stdout)).unwrap();
         println!("{} {}", release.tag, release.hash);
         assert_eq!(release.hash.len(), 64);
+        let folder = std::env::temp_dir().join(format!("glimt-riktig-{}", std::process::id()));
+        _ = std::fs::create_dir_all(&folder);
+        let exe = folder.join("Glimt.exe");
+        std::fs::write(&exe, "MZ this one").unwrap();
+        assert!(release.install(&exe));
+        assert_eq!(hash(&std::fs::read(&exe).unwrap()), release.hash);
+        _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
