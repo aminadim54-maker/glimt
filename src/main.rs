@@ -673,9 +673,8 @@ fn main() -> Result<()> {
             run(Some(After::OpenNote(file, None)));
         } else if first {
             run(with(|g| {
-                let after = g.act(Action::SettingsAt(None));
-                g.app.guide = Some(0);
-                after
+                _ = g.act(Action::SettingsAt(None));
+                g.act(Action::Set(Setting::Guide(0)))
             }));
         }
 

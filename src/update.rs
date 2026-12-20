@@ -16,7 +16,7 @@ const OLD: &str = "Glimt.old.exe";
 pub struct Release {
     /// Such as v0.11.0.
     pub tag: String,
-    /// The SHA-256 of its `Glimt.exe`, as GitHub tells it.
+    /// The SHA-256 of its `Glimt.exe`, as GitHub tells it. Empty when it does not, and then the user has to fetch it by hand.
     hash: String,
 }
 
@@ -24,9 +24,13 @@ impl Release {
     /// From what GitHub answers about the newest one.
     pub fn read(answer: &str) -> Option<Release> {
         let tag = crate::logic::tag_of(answer).filter(|tag| tag.bytes().all(|b| b == b'v' || b == b'.' || b.is_ascii_digit()))?;
-        let file = &answer[answer.find("\"name\":\"Glimt.exe\"")?..];
-        let hash = file[file.find("\"digest\":\"sha256:")? + 17..].get(..64)?.to_lowercase();
-        hash.bytes().all(|b| b.is_ascii_hexdigit()).then_some(Release { tag, hash })
+        let answer = answer.replace("\": \"", "\":\"");
+        let hash = (|| {
+            let file = &answer[answer.find("\"name\":\"Glimt.exe\"")?..];
+            let hash = file[file.find("\"digest\":\"sha256:")? + 17..].get(..64)?.to_lowercase();
+            hash.bytes().all(|b| b.is_ascii_hexdigit()).then_some(hash)
+        })();
+        Some(Release { tag, hash: hash.unwrap_or_default() })
     }
 
     pub fn version(&self) -> &str {
@@ -40,6 +44,9 @@ impl Release {
 
     /// Puts this one in the place of the Glimt that runs. Takes as long as the download.
     pub fn install(&self, exe: &Path) -> bool {
+        if self.hash.is_empty() {
+            return false;
+        }
         // The address is made here, so nothing in an answer can send Glimt somewhere else.
         self.fetch(&format!("{HOME}/download/{}/Glimt.exe", self.tag), "=https", exe, |new| {
             Command::new(new).arg("--hello").stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().is_ok_and(|said| String::from_utf8_lossy(&said.stdout).trim() == self.version())
@@ -90,7 +97,19 @@ mod tests {
         let answer = format!(r#"{{"tag_name":"v1.2.0","assets":[{{"name":"other.zip","digest":"sha256:{}"}},{{"name":"Glimt.exe","digest":"sha256:{sum}"}}]}}"#, "0".repeat(64));
         assert_eq!(Release::read(&answer), Some(Release { tag: "v1.2.0".into(), hash: sum }));
         assert_eq!(Release::read(&answer.replace("v1.2.0", "../../x")), None, "it becomes a part of an address");
-        assert!(Release::read(&answer.replace("sha256:ab", "sha256:")).is_none() && Release::read("{}").is_none());
+        assert_eq!(Release::read(&answer.replace("\":\"", "\": \"")), Release::read(&answer), "written with more air");
+        let blind = Release::read(&answer.replace("sha256:ab", "sha256:")).unwrap();
+        assert!(blind.hash.is_empty() && !blind.install(Path::new("nowhere")) && Release::read("{}").is_none());
+    }
+
+    /// What GitHub says about the release that is out now.
+    #[test]
+    #[ignore]
+    fn the_real_answer_is_read() {
+        let answer = Command::new("curl.exe").args(["-s", "-m", "15", "-H", "User-Agent: Glimt", "https://api.github.com/repos/aminadim54-maker/glimt/releases/latest"]).output().unwrap();
+        let release = Release::read(&String::from_utf8_lossy(&answer.stdout)).unwrap();
+        println!("{} {}", release.tag, release.hash);
+        assert_eq!(release.hash.len(), 64);
     }
 
     #[test]
