@@ -385,6 +385,8 @@ pub enum Setting {
     Ads(usize),
     /// Opens it. There is nothing to remember.
     SpotifyWeb,
+    /// The glass shows the windows behind it, and not only the wallpaper.
+    Through,
     /// Puts the newer Glimt in the place of this one, after a question.
     Update,
     /// A step of the welcome. One after the last closes it.
@@ -1920,6 +1922,7 @@ impl App {
             || kind == Kind::Menu && (self.ring.is_some() || self.strip.is_some() && self.state.picker >= 2);
         let card = if self.state.style_all { look.card.ink } else { [1.0; 3] };
         // Windows can lie behind the dock and the panels, and then words would be lost in clear glass.
+        g.windows.set(self.state.through && !Kind::WIDGETS.contains(&kind));
         g.clear.set(look.bends() && (kind == Kind::Dock && !self.covered || Kind::WIDGETS.contains(&kind) && self.state.style_all));
         g.floating.set(on_dock && look.is_airy() || g.clear.get());
         g.typed.set(on_dock && look.typed);
@@ -3405,6 +3408,8 @@ impl App {
                 }
                 let area = row(t("Glas"), t("Hur mycket du ser igenom panelerna"));
                 self.choice(g, &mut hits, area, &[t("Klart"), t("Normalt"), t("Mörkt")], state.glass, Setting::Glass);
+                let area = row(t("Se fönstren bakom glaset"), t("Annars syns bara bakgrunden. Vilar i spel"));
+                self.switch(g, &mut hits, area, state.through, Setting::Through);
                 let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
                 self.choice(g, &mut hits, area, &[t("Av"), t("Kväll"), t("Alltid")], state.night, Setting::Night);
                 if state.night != 0 {
@@ -4149,7 +4154,7 @@ impl App {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
-            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
+            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.through != plain.through, Through), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.ads != plain.ads, Ads(plain.ads))]),
@@ -6571,7 +6576,31 @@ mod tests {
                 draw(&app, &g, Kind::Dock, &format!("glimt-bred-{wide}-{look}.png"));
             }
         }
-        app.state.look = 0;
+        // A white page with words and pictures, made up, behind the left part of the glass.
+        (app.state.wide, app.state.through, app.covered) = (0, true, true);
+        let (mut page, colors) = (Picture { width: 100, height: 110, pixels: vec![255; 100 * 110 * 4] }, [[240, 120, 20], [30, 30, 220], [40, 180, 40], [20, 20, 20]]);
+        for (i, pixel) in page.pixels.chunks_mut(4).enumerate() {
+            let (x, y) = (i % 100, i / 100);
+            if y % 4 == 0 && x % 23 > 3 || y % 30 > 18 && x > 50 {
+                pixel[..3].copy_from_slice(&colors[if y % 4 == 0 && x < 51 { 3 } else { (x / 12 + y / 30) % 4 }]);
+            }
+        }
+        for look in 0..LOOKS.len() {
+            (app.state.look, g.bends) = (look, LOOKS[look].bends());
+            let (w, h) = g.small_screen();
+            g.set_wallpaper(g.picture_from_bytes(crate::wallpaper::PICTURES[4], w, h).ok());
+            for (kind, name) in [(Kind::Dock, "docka"), (Kind::Mixer, "ljud")] {
+                let (w, h) = app.size(kind);
+                g.origin = ((1600.0 - w) / 2.0, 900.0 - h);
+                let place = [g.origin.0 as i32, g.origin.1 as i32, (g.origin.0 + w) as i32, 900];
+                for piece in crate::glass::sample(&g.backdrop.clone().unwrap(), (1600, 900), place, &page, [0, 0, 830, 900]) {
+                    g.put_behind(&piece);
+                }
+                draw(&app, &g, kind, &format!("glimt-glas-{name}-{look}.png"));
+            }
+        }
+        (app.state.look, app.state.through, app.covered, g.bends, g.origin) = (0, false, false, false, (0.0, 0.0));
+        g.load_wallpaper(&sys::wallpaper_path());
         for (language, name) in [(2, "de"), (3, "es")] {
             lang::choose(language);
             for step in 0..GUIDE {
@@ -6579,8 +6608,8 @@ mod tests {
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
             }
             app.guide = None;
-            for tab in [page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS] {
-                app.tab = tab;
+            for tab in [page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
+                (app.tab, app.state.night) = (tab, 1);
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
         }

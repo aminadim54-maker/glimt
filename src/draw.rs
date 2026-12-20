@@ -118,6 +118,14 @@ pub struct Gfx {
     dc: HDC,
     fonts: RefCell<HashMap<(u32, i32, u8, bool), IDWriteTextFormat>>,
     wallpaper: Option<ID2D1Bitmap>,
+    /// What the wallpaper here was made from, for the one who puts windows on it.
+    pub backdrop: Option<std::sync::Arc<Backdrop>>,
+    /// The soft and the sharp one with the windows that lie behind the glass, once there has been one.
+    over: [Option<ID2D1Bitmap>; 2],
+    /// Windows can lie behind what is painted now, and not only the wallpaper.
+    pub windows: Cell<bool>,
+    /// Something of what lies behind has been painted.
+    pub glassy: Cell<bool>,
     /// Screen size and the position of the surface being drawn, in unscaled units.
     pub screen: (f32, f32),
     pub origin: (f32, f32),
@@ -206,6 +214,10 @@ impl Gfx {
                 dc: CreateCompatibleDC(None),
                 fonts: Default::default(),
                 wallpaper: None,
+                backdrop: None,
+                over: [None, None],
+                windows: Cell::new(false),
+                glassy: Cell::new(false),
                 screen: (1.0, 1.0),
                 origin: (0.0, 0.0),
                 offset: (0.0, 0.0),
@@ -509,7 +521,7 @@ impl Gfx {
         unsafe { self.target.CreateBitmap(size, Some(picture.pixels.as_ptr() as *const c_void), picture.width * 4, &properties) }
     }
 
-    // shortcut: blurs the wallpaper, not windows behind the glass, and assumes the "Fill" mode on the main screen
+    // shortcut: assumes the "Fill" mode on the main screen
     pub fn load_wallpaper(&mut self, path: &str) {
         let (width, height) = self.small_screen();
         let file = Some((path.to_string(), std::fs::metadata(path).and_then(|m| m.modified()).ok(), (width, height)));
@@ -534,7 +546,36 @@ impl Gfx {
     pub fn set_backdrop(&mut self, backdrop: Option<Backdrop>) {
         (self.read, self.turn) = (None, self.turn.wrapping_add(1));
         let bitmap = |picture: &Picture| self.bitmap(picture).ok();
-        (self.wallpaper, self.sharp) = backdrop.map_or((None, None), |b| (bitmap(&b.soft), b.sharp.as_ref().and_then(bitmap)));
+        (self.wallpaper, self.sharp) = backdrop.as_ref().map_or((None, None), |b| (bitmap(&b.soft), b.sharp.as_ref().and_then(bitmap)));
+        self.backdrop = backdrop.map(Into::into);
+        self.forget_behind();
+    }
+
+    /// Only the wallpaper lies behind the glass again.
+    pub fn forget_behind(&mut self) {
+        self.over = [None, None];
+    }
+
+    /// Windows lie behind a part of the glass, or have left it.
+    pub fn put_behind(&mut self, piece: &crate::glass::Piece) {
+        let Some(backdrop) = &self.backdrop else { return };
+        let Some(whole) = (if piece.sharp { backdrop.sharp.as_ref() } else { Some(&backdrop.soft) }) else { return };
+        let ((x, y), picture, which) = (piece.at, &piece.picture, piece.sharp as usize);
+        if x + picture.width > whole.width || y + picture.height > whole.height {
+            return; // made for the wallpaper before this one
+        }
+        if self.over[which].is_none() {
+            self.over[which] = self.bitmap(whole).ok();
+        }
+        if let Some(over) = &self.over[which] {
+            let to = D2D_RECT_U { left: x, top: y, right: x + picture.width, bottom: y + picture.height };
+            _ = unsafe { over.CopyFromMemory(Some(&to), picture.pixels.as_ptr() as *const c_void, picture.width * 4) };
+        }
+    }
+
+    fn over(&self, sharp: bool) -> Option<&ID2D1Bitmap> {
+        self.glassy.set(true);
+        self.over[sharp as usize].as_ref().filter(|_| self.windows.get()).or(if sharp { self.sharp.as_ref() } else { self.wallpaper.as_ref() })
     }
 
     // ---------- shapes ----------
@@ -706,7 +747,7 @@ impl Gfx {
     }
 
     fn frost_brush(&self) -> Option<ID2D1BitmapBrush> {
-        let wallpaper = self.wallpaper.as_ref()?;
+        let wallpaper = self.over(false)?;
         self.picture_brush(wallpaper, self.behind(wallpaper), 1.0).ok()
     }
 
@@ -729,7 +770,7 @@ impl Gfx {
         if !clear {
             self.frost(r, radius);
         }
-        if let Some(wallpaper) = self.sharp.as_ref().or(self.wallpaper.as_ref()) {
+        if let Some(wallpaper) = self.over(true).or_else(|| self.over(false)) {
             self.bend(wallpaper, self.behind(wallpaper), r, radius, (wide.min(high) * 0.3).min(18.0));
         }
         // Three kinds of glass, as the user has chosen: the first is hardly there.
@@ -1135,8 +1176,8 @@ const SOFT: u32 = 320;
 
 /// What glass shows of the wallpaper.
 pub struct Backdrop {
-    soft: Picture,
-    sharp: Option<Picture>,
+    pub soft: Picture,
+    pub sharp: Option<Picture>,
 }
 
 impl Backdrop {

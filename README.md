@@ -28,11 +28,13 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **An AI buddy:** a little pixel friend that dances while Claude Code or Codex works and says what it does, such as writing code or running commands. It reads only the names of their tools in their own logs, never what was said, and sleeps when nobody works.
 - **The mouse wheel over the dock or the island** changes the volume. One switch turns it off.
 - **More to choose:** eighteen colours, the size of the panels, corners like those of the dock, rounder ones or true right angles, the speed of every animation, what shows when an app opens: only its icon, with its name, or on a tile, and how windows fly to and from the dock: poured out of the icon, sucked in like a genie, zoomed or faded.
+- **Glass that shows what is behind it:** the dock, the island and the panels show the windows under them, blurred, and not only the wallpaper. One switch in Settings → Look → Colours turns it off, and it rests in games.
 - **Settings that are easy to find your way in:** six parts, a first page with what is changed the most, Undo for the last changes and a button that resets the page.
+- **A welcome the first time:** language, dock, style and wallpaper in five short steps. Open it again in Settings → Overview.
 - **Search the settings:** type anywhere in the settings to find a setting.
 - **Night light:** warmer colours in the evening or always, in three strengths.
 - **Kind to the battery:** live wallpapers draw half as often on battery and stop behind maximised windows and games.
-- **Tells you about a new Glimt:** once a day it asks GitHub which version is the newest and says so in the island. Nothing about you is sent, and it does not ask at all while notifications in the island are off.
+- **Tells you about a new Glimt:** once a day it asks GitHub which version is the newest and says so in the island. Nothing about you is sent, and it does not ask at all while notifications in the island are off. Click the notice and Glimt fetches the new one, checks that the file is the one GitHub has, and starts again with your settings kept.
 - **Text from the screen:** mark a piece of the screen and its text is copied. Windows' own reader does it, on the computer.
 - **Tune each live wallpaper:** its speed, light, colours and a mirrored version.
 - **Calls in the island,** like on a phone: while Discord, Teams, Zoom, WhatsApp and other programs for calls use the microphone, or a browser does, the island shows how long the call has been and who is heard. Point at it for a button that turns the microphone off and one that shows the program. The microphone is turned off for every program, and on again when the call ends. Glimt only asks Windows who uses the microphone and how loud it is. It never listens to or records anything.
@@ -55,6 +57,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Programs are their own:** what you start from the dock or Start is started by Windows Explorer, so the Task Manager never counts it as part of Glimt.
 - **Seven ways for the dock to hide** and come back: it folds up, sinks in a wave, is pulled into the edge, hops, crumbles, slides or fades. They are under Look, Corners and motion, with a moving picture of each.
 - **The volume keys** show a bar in the island instead of Windows' box.
+- **Choose where the sound comes out** in the sound panel, when there is more than one device. Calls keep the one they have.
 - **Bluetooth and networks** without Windows' settings: connect, disconnect, pair something new, remove it, join a network and forget it. All of Windows' settings are one click away.
 - **Quick settings** in one panel: Wi-Fi and Bluetooth, the song, the volume, the brightness of the screen, a timer, night light, text from the screen, the keyboard language, and lock, sleep, restart and shut down. The brightness only shows on screens that let the computer change it. There is also a panel for the sound of each program, and the icons of programs in the background.
 - **If you want:** music in the dock in the colour of the cover, the load of the computer in the island when something covers the screen, and windows that share the screen by themselves.
@@ -90,6 +93,7 @@ To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has change
 - For the desktop mouse Glimt listens to the mouse, only to see clicks and pulls on the empty desktop. Nothing is saved, it stops while something fills the screen, and you can turn it off in Settings → Background.
 - If Glimt crashes or stops answering, a small helper brings the taskbar of Windows back and starts Glimt again.
 - Wi-Fi passwords that you write in the panel go straight to Windows and are not saved by Glimt.
+- For the glass Glimt looks at the windows that lie behind it, a few times a second and only while they do. The pictures are made small and blurred in memory. Nothing is saved or sent, and programs that do not let themselves be captured are left out.
 - Signing in is always done by Windows itself.
 - Before an app is pinned to the dock its signature is checked. That does not replace an antivirus program.
 - The Light trail remembers which programs you have used during the day. It is only saved on your computer, in the folder `.glimt` in your home folder, together with when and how often apps have been used, for the widget with your most used apps. Nothing of this is saved while the Light trail is paused. When you open the source of a song, Glimt reads the names of the browser's tabs to find the right one. Notifications are only read to be shown in the island and are not saved. Texts that you copy are only kept, in memory, if you turn on the clipboard history, and they are gone when Glimt ends. Of the shelf only the paths of the files are saved. Glimt does not send any of this anywhere. If you choose Search the web, Google opens in your browser.

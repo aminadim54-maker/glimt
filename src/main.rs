@@ -8,6 +8,7 @@ mod clean;
 mod desktop;
 mod draw;
 mod film;
+mod glass;
 mod lang;
 mod lock;
 mod look;
@@ -83,6 +84,7 @@ const WATCH_DONE: u32 = WM_APP + 19;
 const BRIGHT_DONE: u32 = WM_APP + 20;
 const ICON_DONE: u32 = WM_APP + 21;
 const UPDATE_DONE: u32 = WM_APP + 24;
+const SEEN: u32 = WM_APP + 25;
 /// A newer Glimt lies in the place of this one and is started when this one ends.
 static RENEWED: AtomicBool = AtomicBool::new(false);
 /// The list of open windows has come.
@@ -134,6 +136,8 @@ struct Surface {
     progress: Spring,
     /// What it looks like while it grows or shrinks.
     snapshot: Option<ID2D1Bitmap>,
+    /// What lies behind it shows through.
+    glassy: bool,
     /// Where the dock begins and ends along its edge in that picture.
     ends: (f32, f32),
     /// Middle of the button that it grows out of, if there is one.
@@ -379,6 +383,7 @@ struct Glimt {
     picture_files: Vec<PathBuf>,
     /// Wallpaper window of any program that the glass shows, and when to copy it next.
     behind: Option<HWND>,
+    glass: glass::Glass,
     copy_at: Instant,
 }
 
@@ -735,7 +740,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                 };
             let title = HSTRING::from(format!("Glimt – {}", kind.name()));
             let window = CreateWindowExW(style, w!("Glimt"), &title, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
-            surfaces.push(Surface { kind, window, at: (0, 0), visible: if kind == Kind::Clock { state.clock > 0 } else { !kind.is_panel() && !state.hidden.contains(kind.name()) }, shown: false, wanted: false, stale: true, progress: Spring::default(), snapshot: None, ends: (0.0, 0.0), from: None, moved: false, hits: vec![] });
+            surfaces.push(Surface { kind, window, glassy: false, at: (0, 0), visible: if kind == Kind::Clock { state.clock > 0 } else { !kind.is_panel() && !state.hidden.contains(kind.name()) }, shown: false, wanted: false, stale: true, progress: Spring::default(), snapshot: None, ends: (0.0, 0.0), from: None, moved: false, hits: vec![] });
         }
         let edge = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("Glimt"), None, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
         SetLayeredWindowAttributes(edge, COLORREF(0), 1, LWA_ALPHA)?; // as good as invisible, but it feels the pointer
@@ -912,6 +917,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             leaving: vec![],
             picture_files: vec![],
             behind: None,
+            glass: Default::default(),
             copy_at: Instant::now(),
         })
     }
@@ -1136,6 +1142,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }
         SONG_CHANGED => with(|g| g.song_changed()),
         CLEAN_DONE => with(|g| g.clean_done()),
+        SEEN => with(|g| {
+            g.seen_behind();
+            After::Nothing
+        }),
         UPDATE_DONE => with(|g| g.renewed(wparam.0 == 1)),
         OUTSIDE_DONE => with(|g| g.outside_done()),
         TEXT_READ => with(|g| g.text_read()),
@@ -1393,6 +1403,32 @@ impl Glimt {
         if self.held {
             return;
         }
+        self.paint_all();
+        self.look_behind();
+    }
+
+    /// Says which glass there is to look through. None in a game, so that nothing there gets slower.
+    fn look_behind(&mut self) {
+        let off = self.full_screen || !self.app.state.through || cfg!(test);
+        let places = self.surfaces.iter().enumerate().filter(|(_, s)| !off && s.shown && s.wanted && s.glassy && !Kind::WIDGETS.contains(&s.kind)).map(|(i, s)| {
+            let (w, h) = self.pixels(s.kind);
+            (i, s.window.0 as isize, [s.at.0, s.at.1, s.at.0 + w, s.at.1 + h])
+        }).collect();
+        let own = self.surfaces[0].window.0 as isize;
+        self.glass.look(places, self.screen, &self.g.backdrop, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), SEEN, WPARAM(0), LPARAM(0)) });
+    }
+
+    fn seen_behind(&mut self) {
+        let began = Instant::now();
+        for piece in self.glass.take() {
+            self.g.put_behind(&piece);
+            self.surfaces[piece.surface].stale = true;
+        }
+        self.draw();
+        self.glass.took(began.elapsed());
+    }
+
+    fn paint_all(&mut self) {
         if self.surface(Kind::Mixer).visible && self.pixels(Kind::Mixer).1 != self.mixer_high {
             self.arrange();
         }
@@ -1451,12 +1487,14 @@ impl Glimt {
                 // What is on its way out keeps its last picture.
                 if stale && wanted {
                     self.sheet_at(at, zoom);
+                    self.g.glassy.set(false);
                     let mut hits = vec![];
                     let drawn = self.g.show_clear(window, place, size, zoom, opacity, |g| {
                         hits = self.app.paint(g, kind);
                         hits.iter().map(|hit| hit.0).collect()
                     });
                     self.surfaces[i].hits = hits;
+                    self.surfaces[i].glassy = self.g.glassy.get();
                     mark();
                     self.surfaces[i].stale = drawn.is_err(); // for example while the screen is locked: try again next time
                 } else if moved {
@@ -1467,10 +1505,12 @@ impl Glimt {
             // Painted once, and then only stretched.
             if self.surfaces[i].snapshot.is_none() || stale && wanted {
                 self.sheet_at(at, zoom);
+                self.g.glassy.set(false);
                 let mut hits = vec![];
                 let picture = self.g.canvas(size.0, size.1, zoom, |g| hits = self.app.paint(g, kind), |_, pixels| Ok(Picture { width: size.0 as u32, height: size.1 as u32, pixels: pixels.to_vec() }));
                 let edge = self.app.state.edge();
                 let surface = &mut self.surfaces[i];
+                surface.glassy = self.g.glassy.get();
                 if tucks && let Ok(picture) = &picture {
                     surface.ends = ends(picture, edge >= 2, zoom);
                 }
@@ -4125,6 +4165,10 @@ impl Glimt {
             }
             Setting::Corners(corners) => state.corners = corners,
             Setting::StyleAll => state.style_all ^= true,
+            Setting::Through => {
+                state.through ^= true;
+                self.g.forget_behind();
+            }
             Setting::MatchStyle => {
                 state.match_style ^= true;
                 if self.app.state.match_style {
@@ -6372,6 +6416,26 @@ mod tests {
         }).join().unwrap();
     }
 
+    /// The welcome goes from the first step to the last and closes, and nothing is fetched before a yes.
+    fn welcome_and_update(g: &mut Glimt) {
+        _ = g.act(Action::SettingsAt(None));
+        for step in 0..view::GUIDE {
+            _ = g.set(Setting::Guide(step));
+            g.draw();
+            assert!(g.app.guide == Some(step) && g.place_of(Kind::Settings, Action::Set(Setting::Guide(step + 1))).is_some());
+        }
+        _ = g.set(Setting::Guide(view::GUIDE));
+        assert!(g.app.guide.is_none() && !g.surface(Kind::Settings).visible);
+        assert!(matches!(g.set(Setting::Update), After::Nothing) && g.question.is_none(), "there is nothing newer");
+        let answer = format!(r#"{{"tag_name":"v99.0.0","assets":[{{"name":"Glimt.exe","digest":"sha256:{}"}}]}}"#, "0".repeat(64));
+        (g.update, g.app.newer) = (update::Release::read(&answer), Some(("99.0.0".into(), false)));
+        _ = g.set(Setting::Update);
+        assert!(matches!(g.question, Some(Question::Update)) && g.app.newer.as_ref().is_some_and(|n| n.0 == "99.0.0" && !n.1));
+        assert!(matches!(g.act(Action::Other), After::Launch(page) if page.ends_with("/tag/v99.0.0")));
+        (g.app.newer, g.update) = (None, None);
+        g.close(Kind::Ask);
+    }
+
     /// Saves a desktop, changes everything in it, and gets all of it back.
     fn saved_desktops(g: &mut Glimt) {
         let settings = g.surface(Kind::Settings).window;
@@ -7092,6 +7156,7 @@ mod tests {
         assert!(!matches!(g.released(), After::Nothing), "a click starts the app");
         g.draw();
         saved_desktops(&mut g);
+        welcome_and_update(&mut g);
         everything_once(&mut g);
         let mut latest: Vec<String> = vec![];
         let mut pressed: std::collections::BTreeMap<String, usize> = Default::default();
