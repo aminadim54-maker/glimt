@@ -75,6 +75,7 @@ const BIN_DONE: u32 = WM_APP + 17;
 const WATCH_DONE: u32 = WM_APP + 19;
 /// The screen has told its brightness, as the bits of a number.
 const BRIGHT_DONE: u32 = WM_APP + 20;
+const ICON_DONE: u32 = WM_APP + 21;
 /// The time of the latest read of Discord's login that Glimt has told about.
 const WATCH_SEEN: &str = "discord-seen.txt";
 const KEYBOARD: i32 = 1;
@@ -218,6 +219,7 @@ struct Glimt {
     previewed: Option<usize>,
     /// The brightness that the screen has not been given yet, and whether a thread is busy with it.
     brightness: Arc<Mutex<(Option<f32>, bool)>>,
+    bright_request: isize,
     /// How high the sound panel was when it got its place. What is in it comes and goes.
     mixer_high: i32,
     /// Reads the graphics card while that is shown.
@@ -716,9 +718,22 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                 }
             }
         });
+        let mut app = App::new(state, sys::now());
+        let (send, jobs) = std::sync::mpsc::channel::<view::LoadIcon>();
+        app.icon_loader = Some(send);
+        let window = main_window.0 as isize;
+        std::thread::spawn(move || {
+            _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if let Ok(g) = Gfx::new() {
+                for job in jobs {
+                    job(&g);
+                    _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
         Ok(Glimt {
             g: Gfx::new()?,
-            app: App::new(state, sys::now()),
+            app,
             watch_seen: None,
             watch_since: None,
             ads: ads::Skipper::default(),
@@ -755,6 +770,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             days_wanted: false,
             previewed: None,
             brightness: Default::default(),
+            bright_request: 0,
             mixer_high: 0,
             graphics: None,
             opening_graphics: None,
@@ -934,10 +950,27 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == GLIDE => with(|g| g.glide()),
         WM_TIMER if wparam.0 == GLANCE => with(|g| g.glance_step()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
+        ICON_DONE => with(|g| {
+            let programs = g.app.finish_programs();
+            if programs {
+                g.stale(Kind::Screen);
+                g.stale(Kind::Trail);
+            }
+            let icons = g.app.finish_icons(&g.g);
+            if icons {
+                g.stale(Kind::Dock);
+                g.stale(Kind::Settings);
+                g.stale(Kind::Island);
+            }
+            if programs || icons {
+                g.draw();
+            }
+            After::Nothing
+        }),
         BRIGHT_DONE => with(|g| {
             // What is being chosen right now is newer than the answer.
-            if g.sliding.is_none() && !g.brightness.lock().unwrap().1 {
-                g.app.bright = (lparam.0 == 1).then(|| f32::from_bits(wparam.0 as u32));
+            if lparam.0 >> 1 == g.bright_request && g.sliding.is_none() && !g.brightness.lock().unwrap().1 {
+                g.app.bright = (lparam.0 & 1 != 0).then(|| f32::from_bits(wparam.0 as u32));
                 g.stale(Kind::Mixer);
                 g.draw();
             }
@@ -998,7 +1031,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         CAPTURED => with(|g| {
             let taken = g.captured.lock().unwrap().take();
-            if let Some(picture) = taken {
+            if g.behind.is_some() && let Some(picture) = taken {
                 g.g.set_backdrop(picture);
                 g.all_stale();
                 g.draw();
@@ -1064,7 +1097,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
+    let busy = after.is_none() && matches!(message, ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -1347,7 +1380,9 @@ impl Glimt {
                 if tucks && let Ok(picture) = &picture {
                     surface.ends = ends(picture, edge >= 2, zoom);
                 }
+                mark();
                 surface.snapshot = picture.and_then(|picture| self.g.bitmap(&picture)).ok();
+                mark();
                 surface.stale = false;
                 if wanted {
                     surface.hits = hits;
@@ -1360,6 +1395,7 @@ impl Glimt {
                 let pieces = logic::tuck_pieces(self.app.state.tuck, self.app.state.edge(), (size.0 as f32 / zoom, size.1 as f32 / zoom), self.surfaces[i].ends, deep, t);
                 if let Some(snapshot) = &self.surfaces[i].snapshot {
                     _ = self.g.show(window, at, size, zoom, 1.0, |g| g.pieces(snapshot, zoom, pieces));
+                    mark();
                 }
                 continue;
             }
@@ -1372,6 +1408,7 @@ impl Glimt {
             let (w, h) = (size.0 as f32 / zoom, size.1 as f32 / zoom);
             if let Some(snapshot) = &self.surfaces[i].snapshot {
                 _ = self.g.show(window, place, size, zoom, opacity, |g| g.picture(snapshot, rect(x.fract().abs() / zoom, y.fract().abs() / zoom, w * factor, h * factor), 0.0, 1.0));
+                mark();
             }
         }
     }
@@ -2481,6 +2518,9 @@ impl Glimt {
         }
         let behind = other.or(own);
         let bends = self.app.look().bends();
+        if bends != self.g.bends || behind != self.behind {
+            self.captured = Default::default(); // an older worker can only write to its own slot
+        }
         if bends != self.g.bends {
             self.g.bends = bends;
             self.copy_at = Instant::now(); // with more details, or fewer again
@@ -2503,6 +2543,7 @@ impl Glimt {
             self.copy_at = Instant::now() + Duration::from_secs(60);
             // Away from the dock, because the wallpaper can take a while to draw itself for it.
             let (width, height) = self.g.small_screen();
+            self.captured = Default::default();
             let (captured, window, own) = (self.captured.clone(), window.0 as isize, self.surfaces[0].window.0 as isize);
             std::thread::spawn(move || {
                 let picture = wallpaper::capture(HWND(window as _), width as i32, height as i32).map(draw::Backdrop::new);
@@ -3212,19 +3253,22 @@ impl Glimt {
     }
 
     /// Asks in a thread of its own, because a screen takes its time.
-    fn read_brightness(&self) {
+    fn read_brightness(&mut self) {
+        self.bright_request += 1;
+        let request = self.bright_request;
         if cfg!(test) {
             return;
         }
         let window = self.surfaces[0].window.0 as isize;
         std::thread::spawn(move || {
             let level = bright::read();
-            _ = unsafe { PostMessageW(Some(HWND(window as _)), BRIGHT_DONE, WPARAM(level.unwrap_or(0.0).to_bits() as usize), LPARAM(level.is_some() as isize)) };
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), BRIGHT_DONE, WPARAM(level.unwrap_or(0.0).to_bits() as usize), LPARAM((request << 1) | level.is_some() as isize)) };
         });
     }
 
     /// Shown at once. The screen gets the latest one as soon as it has taken the one before.
     fn set_brightness(&mut self, level: f32) {
+        self.bright_request += 1;
         self.app.bright = Some(level);
         self.stale(Kind::Mixer);
         self.draw();
@@ -4414,10 +4458,12 @@ impl Glimt {
         let scale = unsafe { GetDpiForWindow(self.surfaces[0].window) }.max(96) as f32 / 96.0;
         if scale != self.scale || self.reload {
             (self.scale, self.reload) = (scale, false);
+            let before = std::mem::take(&mut self.app.items);
             self.app.load_pins(&self.g, self.zoom(Kind::Dock));
             self.app.items.retain(|i| !self.blocked.contains(&i.launch));
             let windows = shell::app_windows();
             self.app.set_windows(&self.g, self.zoom(Kind::Dock), &windows, self.app.front);
+            self.app.keep_icons(before);
         }
         self.screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         self.g.screen = (self.screen.0 as f32 / scale, self.screen.1 as f32 / scale);
@@ -5851,6 +5897,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn invisible_windows_are_not_games() {
+        unsafe {
+            let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap();
+            let full = sys::fills_screen(window);
+            _ = DestroyWindow(window);
+            assert!(!full);
+        }
+    }
+
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
     /// GLIMT_SEED repeats a run.
     #[test]
@@ -6615,6 +6671,28 @@ mod tests {
         // Glimt takes the place of the taskbar as for a user, which tests may: they never touch the real one, see `shell::fill_screen`.
         let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
         g.guarded = true;
+        // A read begun before the slider moved can arrive after the write has finished.
+        let old = g.app.bright;
+        g.read_brightness();
+        let reply = LPARAM((g.bright_request << 1) | 1);
+        g.set_brightness(0.75);
+        let window = g.surfaces[0].window;
+        GLIMT.set(Some(g));
+        on_message(window, BRIGHT_DONE, WPARAM(0.25f32.to_bits() as usize), reply);
+        g = GLIMT.take().unwrap();
+        assert_eq!(g.app.bright, Some(0.75));
+        g.app.bright = old;
+
+        // A live wallpaper's last reply must not replace the still that took its place.
+        assert!(g.behind.is_none());
+        let stale = g.surface(Kind::Settings).stale;
+        g.surface(Kind::Settings).stale = false;
+        *g.captured.lock().unwrap() = Some(None);
+        GLIMT.set(Some(g));
+        on_message(window, CAPTURED, WPARAM(0), LPARAM(0));
+        g = GLIMT.take().unwrap();
+        assert!(!g.surface(Kind::Settings).stale);
+        g.surface(Kind::Settings).stale = stale;
         // Stand-ins for a game over the whole screen and an ordinary window, for what has the keyboard.
         let (game, small) = unsafe {
             let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -6643,7 +6721,8 @@ mod tests {
         let bounds = |full: bool| unsafe {
             let (wide, high) = if full { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) } else { (640, 360) };
             _ = SetWindowPos(small, None, 0, 0, wide, high, SWP_NOACTIVATE | SWP_NOZORDER);
-            SetWindowLongW(small, GWL_STYLE, (if full { WS_POPUP } else { WS_OVERLAPPEDWINDOW }).0 as i32);
+            SetWindowLongW(small, GWL_STYLE, (WS_VISIBLE | if full { WS_POPUP } else { WS_OVERLAPPEDWINDOW }).0 as i32);
+            assert!(IsWindowVisible(small).as_bool());
         };
         FRONT.set(small);
         g.windows_changed();

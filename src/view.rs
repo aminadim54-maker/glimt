@@ -425,8 +425,19 @@ pub enum Setting {
 
 pub type Hits = Vec<(Rect, Action)>;
 
+/// What a program is called until its real name has come.
+fn file_name(path: &str) -> &str {
+    path.rsplit('\\').next().unwrap_or(path)
+}
+
+/// Work for the thread that asks Windows for names and icons.
+pub type LoadIcon = Box<dyn FnOnce(&Gfx) + Send>;
+type LoadedIcon = (String, Option<Picture>, Option<Picture>);
+
 /// One program in the dock.
 pub struct Item {
+    // Removing the item or rebuilding the dock also discards its pending reply.
+    pending: Option<std::sync::mpsc::Receiver<LoadedIcon>>,
     /// What to open when it is not running: a shortcut or a program.
     pub launch: String,
     pub program: String,
@@ -722,6 +733,7 @@ pub struct App {
     pub seen_rows: std::cell::RefCell<Vec<(usize, String, String)>>,
     pub now: SYSTEMTIME,
     pub items: Vec<Item>,
+    pub icon_loader: Option<std::sync::mpsc::Sender<LoadIcon>>,
     /// The window the user is working in.
     pub front: HWND,
     pub status: Status,
@@ -894,6 +906,7 @@ pub struct App {
     /// The button that the keyboard has reached.
     pub keyboard: Option<(Kind, usize)>,
     looks: HashMap<String, (String, Color)>,
+    pending_looks: Option<std::sync::mpsc::Receiver<Vec<(String, (String, Color))>>>,
 }
 
 /// Space around the glass for its shadow.
@@ -1220,6 +1233,7 @@ impl App {
             state,
             now,
             items: vec![],
+            icon_loader: None,
             front: HWND::default(),
             status: Status::default(),
             room: 1600.0,
@@ -1330,21 +1344,26 @@ impl App {
             pointer: None,
             keyboard: None,
             looks: HashMap::new(),
+            pending_looks: None,
         }
     }
 
     /// The icon the dock shows, in the look of `State::icon_look`.
     pub fn dock_icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
-        let picture = self.icon_picture(g, path, size)?;
+        let picture = Self::icon_picture(g, path, size, self.state.icons.get(path), &Default::default())?;
+        self.dock_bitmap(g, picture)
+    }
+
+    fn dock_bitmap(&self, g: &Gfx, picture: Picture) -> Option<ID2D1Bitmap> {
         g.bitmap(&if self.state.icon_look > 0 { g.styled(&picture, self.state.icon_look).unwrap_or(picture) } else { picture }).ok()
     }
 
     pub fn icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
-        g.bitmap(&self.icon_picture(g, path, size)?).ok()
+        g.bitmap(&Self::icon_picture(g, path, size, self.state.icons.get(path), &Default::default())?).ok()
     }
 
-    fn icon_picture(&self, g: &Gfx, path: &str, size: f32) -> Option<Picture> {
-        if let Some(own) = self.state.icons.get(path).filter(|own| std::path::Path::new(own).exists()) {
+    fn icon_picture(g: &Gfx, path: &str, size: f32, own: Option<&String>, source: &std::cell::OnceCell<Option<Picture>>) -> Option<Picture> {
+        if let Some(own) = own.filter(|own| std::path::Path::new(own).exists()) {
             let picture = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"].iter().any(|end| own.to_lowercase().ends_with(end));
             let loaded = if picture { g.picture_from_file(own, size as u32, size as u32) } else { sys::icon(own, size as i32) };
             if let Ok(picture) = loaded {
@@ -1352,7 +1371,8 @@ impl App {
             }
         }
         // The large picture made smaller is sharper than what the shell makes of an odd size such as 31.
-        sys::icon(path, 256).and_then(|large| g.resized(&large, size as u32, size as u32)).or_else(|_| sys::icon(path, 48)).ok()
+        source.get_or_init(|| sys::icon(path, 256).ok()).as_ref()
+            .and_then(|p| g.resized(p, size as u32, size as u32).ok()).or_else(|| sys::icon(path, 48).ok())
     }
 
     /// Puts the pinned programs in the dock. The running ones are added by `set_windows`.
@@ -1368,11 +1388,53 @@ impl App {
         let shortcut = launch.to_lowercase().ends_with(".lnk");
         // The shortcut to File Explorer points to a place instead of a program.
         let program = if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
-        let name = if shortcut { std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { sys::display_name(&launch) };
-        let picture = |size: f32| {
-            self.dock_icon(g, &launch, (size * scale).round())
-        };
-        Item { icon: picture(ICON), big: picture(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }), launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() }
+        let size = |n: f32| (n * scale).round();
+        let (small, large) = (size(ICON), size(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }));
+        let name = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut item = Item { pending: None, icon: None, big: None, launch, program, name, pinned, windows: vec![], lift: Spring::default(), play: Spring::default() };
+        if !pinned && let Some(loader) = &self.icon_loader {
+            let path = item.launch.clone();
+            let own = self.state.icons.get(&path).cloned();
+            let (send, receive) = std::sync::mpsc::channel();
+            if loader.send(Box::new(move |g| {
+                let source = std::cell::OnceCell::new();
+                let picture = |size| Self::icon_picture(g, &path, size, own.as_ref(), &source);
+                _ = send.send((sys::display_name(&path), picture(small), picture(large)));
+            })).is_ok() {
+                item.pending = Some(receive);
+                return item;
+            }
+        }
+        if !shortcut {
+            item.name = sys::display_name(&item.launch);
+        }
+        item.icon = self.dock_icon(g, &item.launch, small);
+        item.big = self.dock_icon(g, &item.launch, large);
+        item
+    }
+
+    /// Those that wait for their icon show the one they had, so that nothing blinks when the dock is made again.
+    pub fn keep_icons(&mut self, before: Vec<Item>) {
+        for item in self.items.iter_mut().filter(|i| i.pending.is_some()) {
+            if let Some(old) = before.iter().find(|old| old.launch == item.launch) {
+                (item.name, item.icon, item.big) = (old.name.clone(), old.icon.clone(), old.big.clone());
+            }
+        }
+    }
+
+    /// Puts in the icons that have come. Returns true if any has.
+    pub fn finish_icons(&mut self, g: &Gfx) -> bool {
+        let mut changed = false;
+        for i in 0..self.items.len() {
+            if let Some(reply) = &self.items[i].pending && let Ok((name, small, large)) = reply.try_recv() {
+                self.items[i].pending = None;
+                self.items[i].name = name;
+                self.items[i].icon = small.and_then(|p| self.dock_bitmap(g, p));
+                self.items[i].big = large.and_then(|p| self.dock_bitmap(g, p));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A window of the program that Windows calls `target`, if it has one.
@@ -1780,12 +1842,34 @@ impl App {
 
     /// Names and colours of the programs in the trail, looked up once each.
     pub fn look_up_programs(&mut self) {
-        for path in &self.state.trail.apps {
-            if !self.looks.contains_key(path) {
-                let color = sys::icon(path, 32).map(|picture| main_color(&picture.pixels)).unwrap_or(white(0.7));
-                self.looks.insert(path.clone(), (sys::display_name(path), color));
-            }
+        if self.pending_looks.is_some() {
+            return;
         }
+        let missing: Vec<_> = self.state.trail.apps.iter().filter(|p| !self.looks.contains_key(*p)).cloned().collect();
+        if missing.is_empty() {
+            return;
+        }
+        let load = move || missing.into_iter().map(|path| {
+            let color = sys::icon(&path, 32).map(|picture| main_color(&picture.pixels)).unwrap_or(white(0.7));
+            let name = sys::display_name(&path);
+            (path, (name, color))
+        });
+        if let Some(loader) = &self.icon_loader {
+            let (send, receive) = std::sync::mpsc::channel();
+            if loader.send(Box::new(move |_| _ = send.send(load().collect()))).is_ok() {
+                self.pending_looks = Some(receive);
+            }
+        } else {
+            self.looks.extend(load());
+        }
+    }
+
+    pub fn finish_programs(&mut self) -> bool {
+        let Some(reply) = &self.pending_looks else { return false };
+        let Ok(found) = reply.try_recv() else { return false };
+        self.pending_looks = None;
+        self.looks.extend(found);
+        true
     }
 
     // ---------- parts ----------
@@ -5380,7 +5464,7 @@ impl App {
         for (i, (app, minutes)) in totals.iter().take(4).enumerate() {
             let y = r.top + 26.0 + i as f32 * 29.0;
             let path = &self.state.trail.apps[*app];
-            let (name, color) = self.looks.get(path).map_or((path.as_str(), white(0.7)), |l| (l.0.as_str(), l.1));
+            let (name, color) = self.looks.get(path).map_or((file_name(path), white(0.7)), |l| (l.0.as_str(), l.1));
             if let Some(Some(icon)) = self.small_icons.get(path) {
                 g.picture(icon, rect(r.left, y, 16.0, 16.0), 3.0, 1.0);
             }
@@ -5587,7 +5671,7 @@ impl App {
                 let start = |bar: usize| (minute / BAR_MINUTES + bar + 1 - BARS) * BAR_MINUTES;
                 let clock = |m: usize| format!("{:02}:{:02}", m / 60, m % 60);
                 let path = &self.state.trail.apps[app];
-                format!("{}–{}   {}", clock(start(from)), clock((start(to) + BAR_MINUTES).min(minute)), self.looks.get(path).map_or(path.as_str(), |l| &l.0))
+                format!("{}–{}   {}", clock(start(from)), clock((start(to) + BAR_MINUTES).min(minute)), self.looks.get(path).map_or(file_name(path), |l| &l.0))
             }
             None if self.state.paused => t("Pausat").into(),
             None if self.pointer.is_some_and(|p| p.0 == Kind::Trail) => t("Klicka på ljuset för att hoppa tillbaka").into(),
@@ -5963,6 +6047,31 @@ mod tests {
         assert!(!same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusicBeta_1.0.0.0_x64__zpdnekdrzrea0\Spotify.exe"));
         assert!(!same_program(spotify, r"C:\Program Files\Spotify\Spotify.exe"));
         assert!(same_program(r"C:\A\b.exe", r"c:\a\B.EXE") && !same_program(r"shell:AppsFolder\Microsoft.Windows.Explorer", r"C:\Windows\explorer.exe"));
+    }
+
+    #[test]
+    fn a_late_icon_belongs_only_to_its_original_item() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (g, mut app) = (Gfx::new().unwrap(), App::new(State::new(), sys::now()));
+        let (send, jobs) = std::sync::mpsc::channel();
+        app.icon_loader = Some(send);
+        let windows = [(HWND(1 as _), r"C:\Windows\explorer.exe".into())];
+        app.set_windows(&g, 1.0, &windows, HWND::default());
+        let first = jobs.try_recv().unwrap();
+        app.set_windows(&g, 1.0, &[], HWND::default());
+        app.set_windows(&g, 1.0, &windows, HWND::default());
+        first(&g);
+        assert!(!app.finish_icons(&g));
+        jobs.try_recv().unwrap()(&g);
+        assert!(app.finish_icons(&g));
+        assert!(app.items[0].icon.is_some() && app.items[0].big.is_some());
+        // Made again, it keeps its icon until the new one has come.
+        let before = std::mem::take(&mut app.items);
+        app.set_windows(&g, 1.0, &windows, HWND::default());
+        assert!(app.items[0].icon.is_none());
+        app.keep_icons(before);
+        assert!(app.items[0].icon.is_some() && app.items[0].pending.is_some());
+        assert_eq!(file_name(r"C:\Windows\explorer.exe"), "explorer.exe");
     }
 
     /// Every way to move lies still at rest, the old ones as before, and the new ones move.
