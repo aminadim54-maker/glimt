@@ -4,11 +4,14 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
-use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
+use windows::Devices::Bluetooth::GenericAttributeProfile::{GattCharacteristicUuids, GattServiceUuids};
+use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
+use windows::Devices::Enumeration::*;
 use windows::Foundation::Collections::{IIterable, IMapView};
 use windows::Foundation::{IReference, TypedEventHandler};
 use windows::Networking::Connectivity::NetworkInformation;
+use windows::Networking::{HostName, HostNameType};
+use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::*;
@@ -20,6 +23,28 @@ use windows::Win32::System::Variant::VT_CLSID;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result, w};
 
+/// In percent. Headphones in two parts may have a battery for each.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Battery {
+    pub left: Option<u8>,
+    pub right: Option<u8>,
+    pub whole: Option<u8>,
+}
+
+impl Battery {
+    /// What runs out first.
+    pub fn least(&self) -> u8 {
+        self.left.into_iter().chain(self.right).min().or(self.whole).unwrap_or(0)
+    }
+
+    /// Both letters are the ones that are printed on headphones everywhere.
+    pub fn sides(&self) -> Option<String> {
+        let side = |name: &str, percent: Option<u8>| percent.map(|percent| format!("{name} {percent}%"));
+        let sides: Vec<_> = side("L", self.left).into_iter().chain(side("R", self.right)).collect();
+        (!sides.is_empty()).then(|| sides.join("  "))
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Device {
     pub name: String,
@@ -27,8 +52,17 @@ pub struct Device {
     /// Has sound, so Windows lets programs connect it. Everything else connects by itself when it is turned on.
     pub sound: bool,
     /// In percent, for what tells it to Windows while it is connected.
-    pub battery: Option<u8>,
+    pub battery: Option<Battery>,
     container: GUID,
+    /// What Windows calls it, once for each kind of Bluetooth.
+    ids: Vec<String>,
+}
+
+/// Something nearby that is not paired yet.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fresh {
+    pub name: String,
+    id: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -57,9 +91,12 @@ pub struct Nearby {
     /// None until somebody has looked.
     pub devices: Option<Vec<Device>>,
     pub networks: Option<Vec<Network>>,
+    pub fresh: Option<Vec<Fresh>>,
     /// Windows hides the networks from programs that may not know where the computer is.
     pub hidden: bool,
     pub cable: bool,
+    /// The computer's own address on the network in use.
+    pub address: String,
     /// What went wrong, for the user.
     pub message: &'static str,
 }
@@ -74,9 +111,13 @@ impl Network {
 pub enum Job {
     Devices,
     Connect(Device, bool),
+    Search,
+    Pair(Fresh),
+    Unpair(Device),
     Networks { scan: bool },
     Join(Network, String),
     Leave,
+    Forget(Network),
 }
 
 pub type Shared = Arc<Mutex<Nearby>>;
@@ -86,25 +127,32 @@ pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
     let window = window.0 as isize;
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let asked = !matches!(job, Job::Devices | Job::Networks { .. });
-        let devices_wanted = matches!(job, Job::Devices | Job::Connect(..));
+        let asked = !matches!(job, Job::Devices | Job::Search | Job::Networks { .. });
+        let devices_wanted = matches!(job, Job::Devices | Job::Connect(..) | Job::Pair(_) | Job::Unpair(_));
+        let search_wanted = matches!(job, Job::Search);
         let result = match job {
             Job::Connect(device, on) => connect(&device, on),
             Job::Join(network, password) => join(&network, &password),
             Job::Leave => leave(),
+            Job::Pair(fresh) => pair(&fresh),
+            Job::Unpair(device) => unpair(&device),
+            Job::Forget(network) => forget(&network),
             Job::Networks { scan: true } => {
                 scan();
                 Ok(())
             }
             _ => Ok(()),
         };
-        if devices_wanted {
+        if search_wanted {
+            let fresh = fresh();
+            shared.lock().unwrap().fresh = Some(fresh);
+        } else if devices_wanted {
             let devices = devices();
             shared.lock().unwrap().devices = Some(devices);
         } else {
-            let (networks, cable) = (networks(), on_cable());
+            let (networks, cable, address) = (networks(), on_cable(), address().unwrap_or_default());
             let mut nearby = shared.lock().unwrap();
-            (nearby.hidden, nearby.cable) = (networks.is_err(), cable);
+            (nearby.hidden, nearby.cable, nearby.address) = (networks.is_err(), cable, address);
             nearby.networks = Some(networks.unwrap_or_default());
         }
         if asked {
@@ -135,7 +183,10 @@ fn devices() -> Vec<Device> {
         for device in paired(&selector).unwrap_or_default() {
             // The same thing can be there twice, once for each kind of Bluetooth.
             match found.iter_mut().find(|f| f.container == device.container) {
-                Some(same) => same.connected |= device.connected,
+                Some(same) => {
+                    same.connected |= device.connected;
+                    same.ids.extend(device.ids);
+                }
                 None => found.push(Device { sound: sounds.contains(&device.container), ..device }),
             }
         }
@@ -151,8 +202,49 @@ fn paired(selector: &HSTRING) -> Result<Vec<Device>> {
     Ok(found.into_iter().filter_map(|about| {
         let (name, properties) = (about.Name().ok()?.to_string_lossy(), about.Properties().ok()?);
         let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value()).ok()?;
-        (!name.is_empty()).then_some(Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container })
+        (!name.is_empty()).then_some(Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container, ids: vec![about.Id().ok()?.to_string_lossy()] })
     }).collect())
+}
+
+/// What can be paired right now. Windows listens for a while before it answers.
+fn fresh() -> Vec<Fresh> {
+    let mut found: Vec<Fresh> = vec![];
+    for selector in [BluetoothDevice::GetDeviceSelectorFromPairingState(false), BluetoothLEDevice::GetDeviceSelectorFromPairingState(false)].into_iter().flatten() {
+        let Ok(all) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|a| a.join()) else { continue };
+        for about in all {
+            let (Ok(name), Ok(id)) = (about.Name(), about.Id()) else { continue };
+            let (name, id) = (name.to_string_lossy(), id.to_string_lossy());
+            // Many things nearby only send a number. The same thing can be there twice, once for each kind of Bluetooth.
+            if !name.trim().is_empty() && found.iter().all(|f| f.name != name) && about.Pairing().and_then(|p| p.CanPair()).unwrap_or(false) {
+                found.push(Fresh { name, id });
+            }
+        }
+    }
+    found.sort_by_key(|f| f.name.to_lowercase());
+    found
+}
+
+/// Only what pairs without a code. The click on it is the user's yes.
+fn pair(fresh: &Fresh) -> std::result::Result<(), &'static str> {
+    let ask = || -> Result<DevicePairingResultStatus> {
+        let how = DeviceInformation::CreateFromIdAsync(&HSTRING::from(&fresh.id))?.join()?.Pairing()?.Custom()?;
+        how.PairingRequested(&TypedEventHandler::<DeviceInformationCustomPairing, DevicePairingRequestedEventArgs>::new(|_, about| about.as_ref().map_or(Ok(()), |about| about.Accept())))?;
+        how.PairAsync(DevicePairingKinds::ConfirmOnly)?.join()?.Status()
+    };
+    match ask() {
+        Ok(DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired) => Ok(()),
+        _ => Err("Det gick inte. Kräver den en kod, lägg till den i Windows"),
+    }
+}
+
+fn unpair(device: &Device) -> std::result::Result<(), &'static str> {
+    let gone = |id: &String| -> Result<bool> {
+        let status = DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()?.Pairing()?.UnpairAsync()?.join()?.Status()?;
+        Ok(matches!(status, DeviceUnpairingResultStatus::Unpaired | DeviceUnpairingResultStatus::AlreadyUnpaired))
+    };
+    // Every one is tried, also when the first does not want to.
+    let gone: Vec<bool> = device.ids.iter().map(|id| gone(id).unwrap_or(false)).collect();
+    if !gone.is_empty() && gone.into_iter().all(|gone| gone) { Ok(()) } else { Err("Det gick inte att ta bort den") }
 }
 
 const CONNECTED: &str = "System.Devices.Aep.IsConnected";
@@ -163,17 +255,60 @@ fn connected(properties: &IMapView<HSTRING, windows::core::IInspectable>) -> Opt
     properties.Lookup(&HSTRING::from(CONNECTED)).and_then(|v| v.cast::<IReference<bool>>()?.Value()).ok()
 }
 
-/// What Windows shows in its own settings. One of the parts of the thing knows it.
-fn battery(container: GUID) -> Option<u8> {
+/// The meters in the thing itself, which Windows' own number does not follow. Each side has one and says which it is.
+fn meters(container: GUID) -> Option<Battery> {
+    let mut found = Battery::default();
+    for device in paired(&BluetoothLEDevice::GetDeviceSelectorFromPairingState(true).ok()?).ok()?.into_iter().filter(|d| d.container == container) {
+        let Ok(device) = BluetoothLEDevice::FromIdAsync(&HSTRING::from(&device.ids[0])).and_then(|d| d.join()) else { continue };
+        // Asking one that is away would wake it up, or take a long time.
+        if device.ConnectionStatus() != Ok(BluetoothConnectionStatus::Connected) {
+            continue;
+        }
+        let mut look = || -> Result<()> {
+            for service in device.GetGattServicesForUuidAsync(GattServiceUuids::Battery()?)?.join()?.Services()? {
+                for meter in service.GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel()?)?.join()?.Characteristics()? {
+                    let Ok(value) = meter.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached).and_then(|v| v.join()?.Value()) else { continue };
+                    let percent = DataReader::FromBuffer(&value)?.ReadByte()?;
+                    let side = meter.PresentationFormats()?.into_iter().find_map(|format| format.Description().ok()).unwrap_or(0);
+                    note(&mut found, side, percent);
+                }
+            }
+            Ok(())
+        };
+        _ = look();
+    }
+    (found != Battery::default()).then_some(found)
+}
+
+/// A side that lies in its box says nothing or 0. The same side can be told about by both.
+fn note(found: &mut Battery, side: u16, percent: u8) {
+    const LEFT: u16 = 0x010D; // the numbers of Bluetooth's own list
+    const RIGHT: u16 = 0x010E;
+    let place = match side {
+        LEFT => &mut found.left,
+        RIGHT => &mut found.right,
+        _ => &mut found.whole,
+    };
+    if (1..=100).contains(&percent) {
+        *place = Some(place.map_or(percent, |before| before.min(percent)));
+    }
+}
+
+fn battery(container: GUID) -> Option<Battery> {
+    meters(container).or_else(|| Some(Battery { whole: Some(told(container)?), ..Default::default() }))
+}
+
+/// What Windows remembers. The parts of one thing can say different numbers, and then the lowest promises the least.
+fn told(container: GUID) -> Option<u8> {
     const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
     let selector = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
     let wanted: IIterable<HSTRING> = vec![HSTRING::from(BATTERY)].into();
     let parts = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&selector, &wanted, DeviceInformationKind::Device).ok()?.join().ok()?;
-    parts.into_iter().filter_map(|part| part.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?.cast::<IReference<u8>>().ok()?.Value().ok()).find(|percent| *percent <= 100)
+    parts.into_iter().filter_map(|part| part.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?.cast::<IReference<u8>>().ok()?.Value().ok()).filter(|percent| *percent <= 100).min()
 }
 
 /// Something that has just been connected: its name and its battery.
-pub type Arrived = Arc<Mutex<Vec<(String, Option<u8>)>>>;
+pub type Arrived = Arc<Mutex<Vec<(String, Option<Battery>)>>>;
 
 /// Puts what connects from now on in `arrived`, and posts `message` to `window` each time.
 pub fn watch(window: HWND, message: u32, arrived: Arrived) {
@@ -195,7 +330,7 @@ pub fn watch(window: HWND, message: u32, arrived: Arrived) {
                 wait_for(4, || {
                     std::thread::sleep(Duration::from_millis(700));
                     percent = battery(device.container);
-                    percent.is_some()
+                    percent.is_some_and(|b: Battery| b.sides().is_some()) // Windows' own number is there at once, but not always right
                 });
                 arrived.lock().unwrap().push((device.name, percent));
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
@@ -219,7 +354,7 @@ fn watcher(selector: &HSTRING, tell: Arc<impl Fn(Device) + Send + Sync + 'static
         if let Some(about) = about.as_ref() {
             let (id, name, properties) = (about.Id()?.to_string_lossy(), about.Name()?.to_string_lossy(), about.Properties()?);
             let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value())?;
-            added.lock().unwrap().insert(id, Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container });
+            added.lock().unwrap().insert(id, Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container, ids: vec![] });
         }
         Ok(())
     }))?;
@@ -294,6 +429,12 @@ fn order(sound: &IMMDevice, what: KSPROPERTY_BTAUDIO, how: u32) -> Result<u32> {
 fn on_cable() -> bool {
     const ETHERNET: u32 = 6;
     NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.NetworkAdapter()?.IanaInterfaceType()).is_ok_and(|kind| kind == ETHERNET)
+}
+
+fn address() -> Result<String> {
+    let adapter = NetworkInformation::GetInternetConnectionProfile()?.NetworkAdapter()?.NetworkAdapterId()?;
+    let ours = |name: &HostName| -> Result<bool> { Ok(name.Type()? == HostNameType::Ipv4 && name.IPInformation()?.NetworkAdapter()?.NetworkAdapterId()? == adapter) };
+    Ok(NetworkInformation::GetHostNames()?.into_iter().find(|name| ours(name).unwrap_or(false)).map(|name| name.CanonicalName()).transpose()?.unwrap_or_default().to_string_lossy())
 }
 
 /// The connection to Windows' own Wi-Fi service, and the first adapter.
@@ -460,17 +601,24 @@ fn leave() -> std::result::Result<(), &'static str> {
     if unsafe { WlanDisconnect(wlan.0, &wlan.1, None) } == 0 && wait_for(5, || wlan.connection().is_none()) { Ok(()) } else { Err("Det gick inte att koppla från") }
 }
 
+fn forget(network: &Network) -> std::result::Result<(), &'static str> {
+    let wlan = Wlan::open().ok_or("Hittar inget Wi-Fi")?;
+    if unsafe { WlanDeleteProfile(wlan.0, &wlan.1, &HSTRING::from(&network.profile), None) } == 0 { Ok(()) } else { Err("Det gick inte att glömma nätverket") }
+}
+
 /// Made up, for the pictures in the tests.
 #[cfg(test)]
 pub fn made_up() -> Nearby {
     let network = |name: &str, signal, lock, connected, profile: &str| Network { name: name.into(), ssid: name.into(), signal, lock, connected, profile: profile.into() };
     let password = Lock::Password("WPA2PSK", "AES");
-    let device = |name: &str, connected, sound| Device { name: name.into(), connected, sound, battery: connected.then_some(82), container: GUID::default() };
+    let device = |name: &str, connected, sound| Device { name: name.into(), connected, sound, battery: connected.then_some(Battery { left: Some(82), right: Some(64), whole: None }), container: GUID::default(), ids: vec![] };
     Nearby {
         devices: Some(vec![device("Hörlurar", true, true), device("Högtalare", false, true), device("Handkontroll", false, false)]),
         networks: Some(vec![network("Hemma", 92, password, true, "Hemma"), network("Grannen", 61, password, false, ""), network("Kafé", 38, Lock::Open, false, ""), network("Jobbet", 20, Lock::Other, false, "")]),
         hidden: false,
         cable: true,
+        address: "192.168.1.20".into(),
+        fresh: Some(vec![Fresh { name: "Logi MX".into(), id: "1".into() }, Fresh { name: "Högtalare i köket".into(), id: "2".into() }]),
         message: "",
     }
 }
@@ -478,6 +626,19 @@ pub fn made_up() -> Nearby {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_side_has_its_own_battery() {
+        let mut found = Battery::default();
+        for (side, percent) in [(0x010D, 80), (0x010E, 63), (0x010D, 79), (0x010E, 0), (0, 255)] {
+            note(&mut found, side, percent);
+        }
+        assert_eq!(found, Battery { left: Some(79), right: Some(63), whole: None });
+        assert!(found.least() == 63 && found.sides().as_deref() == Some("L 79%  R 63%"));
+        let one = Battery { whole: Some(50), ..Default::default() };
+        assert!(one.least() == 50 && one.sides().is_none());
+        assert_eq!(Battery { right: Some(40), ..one }.sides().as_deref(), Some("R 40%"), "one of them lies in its box");
+    }
 
     #[test]
     fn networks_are_listed_once() {
@@ -518,6 +679,16 @@ mod tests {
     fn real_batteries() {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         for d in devices() { println!("device: connected {} sound {} battery {:?}", d.connected, d.sound, battery(d.container)); }
+    }
+
+    /// Only listens. Prints how many, never the names.
+    #[test]
+    #[ignore = "listens for a while"]
+    fn listens_for_new_devices() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let began = Instant::now();
+        println!("{} can be paired, after {:?}; an address: {}", fresh().len(), began.elapsed(), address().is_ok_and(|a| a.split('.').count() == 4));
+        assert!(pair(&Fresh { name: "x".into(), id: "finns inte".into() }).is_err() && unpair(&Device { name: "x".into(), connected: false, sound: false, battery: None, container: GUID::default(), ids: vec!["finns inte".into()] }).is_err());
     }
 
     #[test]

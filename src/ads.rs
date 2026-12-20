@@ -1,4 +1,4 @@
-//! Skips the ads of Spotify Free: quiet at once, then Spotify is started again and told to play the next song.
+//! The ads of Spotify Free: quiet at once. If the user has chosen to skip them, Spotify is started again and told to play the next song.
 //! Nothing in Spotify is changed. Glimt only turns its sound off and on, and ends and starts it like a person would.
 
 use crate::media::Song;
@@ -46,6 +46,8 @@ pub struct Skipper {
     tells: u8,
     /// A game is in front, and a Spotify that starts would come up over it.
     pub gaming: bool,
+    /// Whether the user wants more than silence.
+    pub skips: bool,
 }
 
 impl Skipper {
@@ -61,7 +63,7 @@ impl Skipper {
                 self.quiet = true;
                 return Do::Quiet;
             }
-            if !self.gaming && now - since >= WAIT && self.restarted.is_none_or(|at| now - at >= AGAIN) {
+            if self.skips && !self.gaming && now - since >= WAIT && self.restarted.is_none_or(|at| now - at >= AGAIN) {
                 (self.restarted, self.since, self.told, self.tells) = (Some(now), None, None, 0);
                 return Do::Restart;
             }
@@ -123,7 +125,7 @@ mod tests {
         let ad = song("Advertisement", "", true);
         assert!(is_ad(&ad) && !is_ad(&music) && !is_ad(&song("Advertisement", "", false)));
         assert!(!is_ad(&Song { source: "Chrome".into(), ..ad.clone() }), "only Spotify");
-        let (mut skip, t) = (Skipper::default(), Instant::now());
+        let (mut skip, t) = (Skipper { skips: true, ..Default::default() }, Instant::now());
         let at = |s| t + Duration::from_secs(s);
         assert_eq!(skip.next(Some(&music), t), Do::Nothing);
         assert_eq!(skip.next(Some(&ad), at(1)), Do::Quiet);
@@ -139,8 +141,11 @@ mod tests {
         assert_eq!([3, 6, 9].map(|s| silent.next(None, at(s))), [Do::Nothing, Do::PlayWindow, Do::Nothing]);
         assert_eq!(silent.next(Some(&Song { source: "Chrome".into(), ..paused.clone() }), at(10)), Do::Nothing, "never another player");
         assert_eq!([11, 13, 15, 17].map(|s| silent.next(Some(&paused), at(s))), [Do::Play, Do::Play, Do::Nothing, Do::Nothing], "three times at most");
-        let mut game = Skipper { gaming: true, ..Default::default() };
+        let mut game = Skipper { gaming: true, skips: true, ..Default::default() };
         assert_eq!([at(0), at(60)].map(|now| game.next(Some(&ad), now)), [Do::Quiet, Do::Nothing], "only quiet during a game");
+        let mut quiet = Skipper::default();
+        assert_eq!([0, 60].map(|s| quiet.next(Some(&ad), at(s))), [Do::Quiet, Do::Nothing], "never started again unless the user wants it");
+        assert_eq!(quiet.next(Some(&music), at(61)), Do::Loud);
         // An ad that comes back at once is only quiet, never a new start in a row.
         assert_eq!(skip.next(Some(&ad), at(20)), Do::Quiet);
         assert_eq!(skip.next(Some(&ad), at(30)), Do::Nothing);

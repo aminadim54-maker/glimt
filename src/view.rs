@@ -12,7 +12,7 @@ use crate::logic::*;
 use crate::lang::{self, LANGUAGES, fill, t};
 use crate::look::{self, LOOKS, Look, Parts, Places, Shape, Tile};
 use crate::media::{Command, Song};
-use crate::net::{Lock, Nearby, Network};
+use crate::net::{Battery, Lock, Nearby, Network};
 use crate::settings::{Notice, Power, Report};
 use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Status};
 use crate::sys;
@@ -162,6 +162,9 @@ pub enum Action {
     Page(Option<Page>),
     Device(usize),
     Network(usize),
+    Pair(usize),
+    /// The device or the network in that place.
+    Forget(usize),
     /// Use the password that has been written, or not.
     Join(bool),
     /// The settings of Windows for the page.
@@ -253,6 +256,8 @@ enum Quick {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
     Devices,
+    /// What can be paired.
+    New,
     Networks,
 }
 
@@ -274,7 +279,7 @@ pub struct Peek {
     pub icon: Option<ID2D1Bitmap>,
     pub until: Instant,
     /// Of something that was just connected, in percent.
-    pub battery: Option<u8>,
+    pub battery: Option<Battery>,
     /// The island grows into a card around it, for what an app has to say.
     pub card: bool,
 }
@@ -374,7 +379,10 @@ pub enum Setting {
     IconLook(usize),
     DockSong,
     GameLoad,
-    SkipAds,
+    /// See `State::ads`.
+    Ads(usize),
+    /// Opens it. There is nothing to remember.
+    SpotifyWeb,
     Tiles,
     Language(usize),
     Part(Kind),
@@ -3477,8 +3485,10 @@ impl App {
                 self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
                 let area = row(t("Volym med mushjulet"), t("Rulla över dockan eller ön"));
                 self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);
-                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt. Spotify startas om och spelar vidare"));
-                self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
+                let area = row(t("Reklam i Spotify"), if state.ads == 2 { t("Spotify startas om. Mot deras regler, på egen risk") } else { t("Hoppa över startar om Spotify") });
+                self.choice(g, &mut hits, area, &[t("Av"), t("Tyst"), t("Hoppa över")], state.ads, Setting::Ads);
+                let area = row(t("Spotify på webben"), t("Eget fönster med samma val. Logga in en gång"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Öppna"), false, Some(Action::Set(Setting::SpotifyWeb)));
             }
             page::DOCK => {
                 // Pictures of the screen, because they say more than the names do.
@@ -3973,6 +3983,7 @@ impl App {
             Unfold(_) => Some(Unfold(s.unfold)),
             Tuck(_) => Some(Tuck(s.tuck)),
             Picker(_) => Some(Picker(s.picker)),
+            Ads(_) => Some(Ads(s.ads)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
             Change(_) => Some(Change(s.change)),
             Volume(_) => Some(Volume(s.volume)),
@@ -3989,7 +4000,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -4016,7 +4027,7 @@ impl App {
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
-            page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.skip_ads, SkipAds)]),
+            page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.ads != plain.ads, Ads(plain.ads))]),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.no_quiet, Quiet), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
@@ -4161,7 +4172,12 @@ impl App {
     }
 
     fn near_rows(&self) -> usize {
-        let count = if self.page == Some(Page::Devices) { self.nearby.devices.as_ref().map_or(0, Vec::len) } else { self.nearby.networks.as_ref().map_or(0, Vec::len) };
+        let near = &self.nearby;
+        let count = match self.page {
+            Some(Page::Devices) => near.devices.as_ref().map_or(0, Vec::len),
+            Some(Page::New) => near.fresh.as_ref().map_or(0, Vec::len),
+            _ => near.networks.as_ref().map_or(0, Vec::len),
+        };
         if self.joining.is_some() { 1 } else { count.clamp(1, NEARBY) }
     }
 
@@ -4172,9 +4188,10 @@ impl App {
         let mut hits = vec![];
         let (title, radio, switch) = match page {
             Page::Devices => ("Bluetooth", self.outside.as_ref().and_then(|o| o.bluetooth), Action::Bluetooth),
+            Page::New => (t("Lägg till enhet"), None, Action::Bluetooth),
             Page::Networks => (if near.cable { t("Internet via kabel") } else { "Internet" }, self.outside.as_ref().and_then(|o| o.wifi), Action::Wifi),
         };
-        self.button(g, Kind::Mixer, &mut hits, rect(r.left - 4.0, r.top - 4.0, 28.0, 28.0), "\u{E72B}", false, Some(Action::Page(None)));
+        self.button(g, Kind::Mixer, &mut hits, rect(r.left - 4.0, r.top - 4.0, 28.0, 28.0), "\u{E72B}", false, Some(Action::Page((page == Page::New).then_some(Page::Devices))));
         g.text(title, rect(r.left + 34.0, r.top, 150.0, 20.0), 14.0, 600, Align::Left, white(0.97));
         if let Some(on) = radio {
             let text = match (page, on) {
@@ -4193,12 +4210,13 @@ impl App {
             _ if !self.connecting.is_empty() => fill("Arbetar med {}…", &self.connecting),
             Some((network, _)) => fill("Lösenord till {}", &network.name),
             None if !near.message.is_empty() => t(near.message).into(),
+            None if page == Page::New => t("Sätt den i parkopplingsläge, så dyker den upp här").into(),
+            None if page == Page::Networks && !hidden && !near.address.is_empty() => fill("Datorns adress: {}", &near.address),
             None if hidden => t("Windows visar bara nätverken om platsen är på").into(),
             None => String::new(),
         };
         g.text(&status, rect(r.left, r.top + 30.0, wide, 20.0), 12.5, 400, Align::Left, white(0.75));
         let top = r.top + 54.0;
-        let more = if page == Page::Devices { t("Lägg till ny enhet…") } else { t("Fler inställningar…") };
         let foot = rect(r.left, r.bottom - 32.0, wide, 32.0);
 
         if let Some((network, password)) = &self.joining {
@@ -4215,7 +4233,13 @@ impl App {
             self.button(g, Kind::Mixer, &mut hits, rect(r.left + half + 10.0, top + 52.0, half, 34.0), t("Anslut"), true, network.accepts(password).then_some(Action::Join(true)));
             return hits;
         }
-        self.button(g, Kind::Mixer, &mut hits, foot, more, false, Some(Action::More));
+        let mut all = foot;
+        if page == Page::Devices && radio == Some(true) {
+            let half = (wide - 10.0) / 2.0;
+            self.button(g, Kind::Mixer, &mut hits, Rect { right: foot.left + half, ..foot }, t("Lägg till enhet"), true, Some(Action::Page(Some(Page::New))));
+            all.left += half + 10.0;
+        }
+        self.button(g, Kind::Mixer, &mut hits, all, t("Alla inställningar…"), false, Some(Action::More));
 
         // Symbol, name, detail and button.
         let mut rows: Vec<(&str, &str, String, Option<(&str, Action)>)> = vec![];
@@ -4224,9 +4248,10 @@ impl App {
             _ if off => {}
             Page::Devices => for (i, d) in near.devices.iter().flatten().enumerate() {
                 let detail = if d.connected { t("Ansluten") } else if d.sound { t("Inte ansluten") } else { t("Ansluter själv när den slås på") };
-                let detail = d.battery.map_or(detail.into(), |percent| format!("{detail} · {}", fill("Batteri {}%", &percent.to_string())));
+                let detail = d.battery.map_or(detail.into(), |battery| format!("{detail} · {}", match battery.sides() { Some(sides) => sides, None => fill("Batteri {}%", &battery.least().to_string()) }));
                 rows.push((if d.sound { "\u{E7F6}" } else { "\u{E702}" }, &d.name, detail, d.sound.then_some((order(d.connected), Action::Device(i)))));
             },
+            Page::New => rows.extend(near.fresh.iter().flatten().enumerate().map(|(i, f)| ("\u{E702}", f.name.as_str(), t("Ny").into(), Some((t("Parkoppla"), Action::Pair(i)))))),
             Page::Networks => for (i, n) in near.networks.iter().flatten().enumerate() {
                 let symbol = match n.signal { 75.. => "\u{E701}", 50.. => "\u{E874}", 25.. => "\u{E873}", _ => "\u{E872}" };
                 let (detail, button) = match n.lock {
@@ -4244,11 +4269,13 @@ impl App {
             if hidden {
                 self.button(g, Kind::Mixer, &mut hits, rect(r.left, top + 4.0, wide, 32.0), t("Slå på plats i Windows…"), true, Some(Action::AllowPlace));
             } else {
-                let known = if page == Page::Devices { near.devices.is_some() } else { near.networks.is_some() };
+                let known = match page { Page::Devices => near.devices.is_some(), Page::New => near.fresh.is_some(), Page::Networks => near.networks.is_some() };
                 let text = match page {
                     Page::Devices if off => t("Bluetooth är av"),
                     Page::Networks if off => t("Wi-Fi är av"),
+                    Page::New if !known => t("Letar…"),
                     _ if !known => t("Hämtar…"),
+                    Page::New => t("Hittar inget nytt än"),
                     Page::Devices => t("Inga enheter har kopplats till datorn"),
                     Page::Networks => t("Hittar inga nätverk"),
                 };
@@ -4259,11 +4286,18 @@ impl App {
             let row = rect(r.left - 6.0, top + i as f32 * NEAR, wide + 12.0, NEAR - 4.0);
             g.fill(row, 11.0, white(0.06));
             g.symbol(symbol, rect(row.left + 6.0, row.top, 32.0, NEAR - 4.0), 16.0, tone(g.light, 1.0));
-            let space = wide - 44.0 - if button.is_some() { 108.0 } else { 0.0 };
+            // What Windows remembers can be forgotten.
+            let known = match page { Page::Devices => true, Page::New => false, Page::Networks => near.networks.as_ref().is_some_and(|n| !n[i].profile.is_empty()) };
+            let cross = rect(row.right - 32.0, row.top + 8.0, 28.0, 28.0);
+            let right = if known { cross.left } else { row.right - 4.0 };
+            let space = right - row.left - 50.0 - if button.is_some() { 98.0 } else { 0.0 };
+            if known {
+                self.button(g, Kind::Mixer, &mut hits, cross, "\u{E711}", false, self.connecting.is_empty().then_some(Action::Forget(i)));
+            }
             g.text(name, rect(row.left + 44.0, row.top + 5.0, space, 18.0), 13.5, 500, Align::Left, white(0.97));
             g.text(&detail, rect(row.left + 44.0, row.top + 23.0, space, 16.0), 11.5, 400, Align::Left, white(0.65));
             if let Some((text, action)) = button {
-                self.button(g, Kind::Mixer, &mut hits, rect(row.right - 106.0, row.top + 8.0, 98.0, 28.0), text, false, self.connecting.is_empty().then_some(action));
+                self.button(g, Kind::Mixer, &mut hits, rect(right - 98.0, row.top + 8.0, 94.0, 28.0), text, false, self.connecting.is_empty().then_some(action));
             }
         }
         hits
@@ -4636,6 +4670,16 @@ impl App {
 
         g.clipped(pill, || {
             let left = middle - wide / 2.0;
+            if let Some((notice, _)) = news && notice.app == t("Ljud") && let Some(volume) = self.status.volume {
+                g.symbol(match volume { 0 => "\u{E74F}", 1..=33 => "\u{E993}", 34..=66 => "\u{E994}", _ => "\u{E995}" }, rect(left + 11.0, pill.top + 7.0, 24.0, 24.0), 16.0, tone(g.light, shown));
+                let track = rect(left + 46.0, pill.top + 16.0, clock.left - left - 106.0, 6.0);
+                g.fill(track, 3.0, ink(0.22 * shown));
+                if volume > 0 {
+                    g.fill(Rect { right: track.left + ((track.right - track.left) * volume as f32 / 100.0).max(6.0), ..track }, 3.0, tone(g.light, shown));
+                }
+                g.text(&volume.to_string(), rect(track.right + 8.0, pill.top, 40.0, 38.0), 14.0, 600, Align::Center, ink(shown));
+                return;
+            }
             if let Some((notice, icon)) = news {
                 let place = rect(left + 9.0, pill.top + 7.0, 24.0, 24.0);
                 match icon {
@@ -4646,13 +4690,14 @@ impl App {
                 let title = if notice.app.is_empty() || notice.app == "Bluetooth" { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
                 line(if notice.text.is_empty() { 11.0 } else { 4.0 }, 12.0, 600, &title, 1.0);
                 line(19.0, 11.0, 400, &notice.text, 0.8);
-                if let Some(percent) = self.peek.as_ref().and_then(|p| p.battery) {
+                if let Some(battery) = self.peek.as_ref().and_then(|p| p.battery) {
+                    let percent = battery.least();
                     let (body, part) = (rect(clock.left - 34.0, pill.top + 13.0, 26.0, 12.0), percent as f32 / 100.0);
                     let color = if percent <= 20 { hex(0xff6b5e) } else { hex(0x7fd88f) };
                     g.outline(body, 4.0, ink(0.55 * shown), 1.2);
                     g.fill(rect(body.right + 1.0, body.top + 4.0, 2.0, 4.0), 1.0, ink(0.55 * shown));
                     g.fill(rect(body.left + 2.0, body.top + 2.0, (22.0 * part).max(2.0), 8.0), 2.5, Color { a: shown, ..color });
-                    g.text(&format!("{percent}%"), rect(body.left - 48.0, pill.top, 42.0, 38.0), 12.5, 600, Align::Right, ink(shown));
+                    g.text(&battery.sides().unwrap_or_else(|| format!("{percent}%")), rect(body.left - 156.0, pill.top, 150.0, 38.0), 12.5, 600, Align::Right, ink(shown));
                 }
                 if !notice.target.is_empty() {
                     hits.insert(0, (pill, Action::Peek)); // before the clock
@@ -6383,7 +6428,7 @@ mod tests {
         app.state.look = 0;
         for (language, name) in [(2, "de"), (3, "es")] {
             lang::choose(language);
-            for tab in [page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS] {
+            for tab in [page::SOUND, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS] {
                 app.tab = tab;
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
@@ -6731,7 +6776,11 @@ mod tests {
         app.outside.as_mut().unwrap().bluetooth = Some(true);
         let hits = page(&mut app, Page::Devices, "glimt-bluetooth.png");
         assert!(hits.contains(&Action::Device(1)) && !hits.contains(&Action::Device(2)), "only things with sound can be connected from here");
+        assert!(hits.contains(&Action::Forget(2)) && hits.contains(&Action::Page(Some(Page::New))) && hits.contains(&Action::More), "all of it can be done here, and Windows is one click away");
+        let hits = page(&mut app, Page::New, "glimt-para.png");
+        assert!(hits.contains(&Action::Pair(1)) && hits.contains(&Action::Page(Some(Page::Devices))) && !hits.iter().any(|h| matches!(h, Action::Forget(_))));
         let hits = page(&mut app, Page::Networks, "glimt-internet.png");
+        assert!(hits.contains(&Action::Forget(0)) && !hits.contains(&Action::Forget(1)), "only what is remembered can be forgotten");
         assert!(hits.contains(&Action::Network(2)) && !hits.contains(&Action::Network(3)), "a company network goes to Windows");
         app.joining = app.nearby.networks.as_ref().map(|n| (n[1].clone(), "kort".into()));
         assert!(!page(&mut app, Page::Networks, "glimt-losenord.png").contains(&Action::Join(true)), "too short");
@@ -7008,8 +7057,12 @@ mod tests {
         app.grow = TOLD;
         draw(&app, &g, Kind::Island, "glimt-o-samtal-ringer.png");
         app.grow = 0.0;
-        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(82), card: false });
+        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(Battery { left: Some(82), right: Some(64), whole: None }), card: false });
         draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
+        let volume = app.status.volume.replace(96);
+        app.peek = Some(Peek { notice: Some(Notice::own(t("Ljud"), "Volym 96%".into())), icon: None, until: Instant::now(), battery: None, card: false });
+        draw(&app, &g, Kind::Island, "glimt-o-volym.png");
+        app.status.volume = volume;
         let mut told = notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta och har bjudit in de andra också, så säg till om du hinner", "nu");
         told.target = r"shell:AppsFolder\Discord".into();
         app.peek = Some(Peek { notice: Some(told), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0), until: Instant::now(), battery: None, card: true });

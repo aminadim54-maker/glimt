@@ -27,6 +27,7 @@ mod ocr;
 mod wallpaper;
 mod pictures;
 mod watch;
+mod web;
 mod ads;
 
 use std::cell::RefCell;
@@ -143,6 +144,8 @@ enum Question {
     Remove(Vec<clean::Package>),
     ClearTrail,
     DropPreset(usize),
+    Unpair(net::Device),
+    Forget(net::Network),
     Power(Power),
     LockPicture,
     Pin(String),
@@ -1113,6 +1116,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         OUTSIDE_DONE => with(|g| g.outside_done()),
         TEXT_READ => with(|g| g.text_read()),
         ARRIVED => with(|g| g.device_arrived()),
+        shell::VOLUME_KEY => with(|g| g.volume_key(wparam.0 as u16)),
         NEARBY_DONE => with(|g| g.nearby_done(wparam.0 == 1)),
         PROGRAMS_DONE => with(|g| g.programs_done()),
         WORK_CHANGED => with(|g| g.work_changed()),
@@ -1846,6 +1850,8 @@ impl Glimt {
         match question.filter(|_| yes) {
             Some(Question::Note(..)) => {} // answered above
             Some(Question::Remove(apps)) => self.clean(apps),
+            Some(Question::Unpair(device)) => self.connect(device.name.clone(), net::Job::Unpair(device)),
+            Some(Question::Forget(network)) => self.connect(network.name.clone(), net::Job::Forget(network)),
             Some(Question::ClearTrail) => {
                 self.app.state.trail = logic::Trail::new(0);
                 self.app.trail_bar = None;
@@ -2172,6 +2178,7 @@ impl Glimt {
     }
 
     fn second(&mut self) -> After {
+        self.take_volume_keys();
         self.skip_ads();
         mark();
         self.look_for_calls();
@@ -2666,6 +2673,7 @@ impl Glimt {
         let panel = sys::is_shell_panel(front);
         self.own_front = self.kind_of(front).is_some() || panel;
         self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
+        self.take_volume_keys();
         mark();
         if !self.own_front || panel {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
@@ -3112,7 +3120,20 @@ impl Glimt {
     /// The wheel over the dock or the island. The island tells how loud it became.
     fn turn_volume(&mut self, steps: i32) {
         let by = steps as f32 * 0.02;
-        let volume = if cfg!(test) { Ok((50.0 + 100.0 * by).clamp(0.0, 100.0) as u8) } else { shell::turn_volume(by) };
+        self.show_volume(if cfg!(test) { Ok((50.0 + 100.0 * by).clamp(0.0, 100.0) as u8) } else { shell::turn_volume(by) });
+    }
+
+    /// The keys for the volume, which Windows would answer with a box of its own.
+    fn volume_key(&mut self, key: u16) -> After {
+        match VIRTUAL_KEY(key) {
+            VK_VOLUME_UP => self.turn_volume(1),
+            VK_VOLUME_DOWN => self.turn_volume(-1),
+            _ => self.show_volume(if cfg!(test) { Ok(0) } else { shell::turn_mute() }),
+        }
+        After::Nothing
+    }
+
+    fn show_volume(&mut self, volume: Result<u8>) {
         let Ok(volume) = volume else { return };
         self.app.status.volume = Some(volume);
         self.stale(Kind::Dock);
@@ -3122,8 +3143,15 @@ impl Glimt {
             if let Some(peek) = &mut self.app.peek {
                 peek.until = Instant::now() + Duration::from_millis(1600);
             }
+            self.stale(Kind::Island);
         }
         self.draw();
+    }
+
+    /// The keys go to Glimt only while the island can show what they do.
+    fn take_volume_keys(&mut self) {
+        let shows = self.surface(Kind::Island).visible && !self.full_screen;
+        shell::VOLUME_TO.store(if shows { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
     }
 
     /// Writing in the settings searches them. All pages are drawn once where nobody sees them, so that each knows its rows.
@@ -3220,7 +3248,11 @@ impl Glimt {
     fn look_around(&mut self, scan: bool) {
         let Some(page) = self.app.page.filter(|_| !self.looking_near && self.app.connecting.is_empty()) else { return };
         self.looking_near = true;
-        self.ask_nearby(if page == Page::Devices { net::Job::Devices } else { net::Job::Networks { scan } });
+        self.ask_nearby(match page {
+            Page::Devices => net::Job::Devices,
+            Page::New => net::Job::Search,
+            Page::Networks => net::Job::Networks { scan },
+        });
     }
 
     fn ask_nearby(&self, job: net::Job) {
@@ -3257,9 +3289,17 @@ impl Glimt {
             self.arrange();
             self.draw();
         }
+        // What was paired is in the list of devices now.
+        if asked && self.app.page == Some(Page::New) && self.app.nearby.message.is_empty() {
+            self.app.page = Some(Page::Devices);
+            self.stale(Kind::Mixer);
+            self.arrange();
+            self.draw();
+        }
         // The user may have gone to the other page meanwhile.
         match self.app.page {
             Some(Page::Devices) if self.app.nearby.devices.is_none() => self.look_around(false),
+            Some(Page::New) if self.app.nearby.fresh.is_none() => self.look_around(false),
             Some(Page::Networks) if self.app.nearby.networks.is_none() => self.look_around(false),
             _ => {}
         }
@@ -4201,9 +4241,14 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
-            Setting::SkipAds => {
-                state.skip_ads ^= true;
-                if !self.app.state.skip_ads {
+            Setting::SpotifyWeb => {
+                if !cfg!(test) && !web::open_spotify(&self.folder, self.app.state.ads) {
+                    tell("Glimt", t("Det behövs Edge eller Chrome").into());
+                }
+            }
+            Setting::Ads(how) => {
+                state.ads = how.min(2);
+                if self.app.state.ads == 0 {
                     self.stop_skipping_ads();
                 }
             }
@@ -4436,11 +4481,11 @@ impl Glimt {
 
     /// Spotify's ads: quiet at once, started again if one goes on, and playing again afterwards.
     fn skip_ads(&mut self) {
-        if !self.app.state.skip_ads || cfg!(test) {
+        if self.app.state.ads == 0 || cfg!(test) {
             return;
         }
         let song = self.song.lock().unwrap().clone();
-        self.ads.gaming = self.full_screen;
+        (self.ads.gaming, self.ads.skips) = (self.full_screen, self.app.state.ads == 2);
         let todo = self.ads.next(song.as_ref(), Instant::now());
         let spotify = || shell::sounds().into_iter().find(|s| s.program.to_lowercase().ends_with(r"\spotify.exe"));
         match todo {
@@ -5345,6 +5390,9 @@ impl Glimt {
                 (self.app.page, self.app.joining, self.app.keyboard) = (page, None, None);
                 self.app.nearby.message = "";
                 self.nearby.lock().unwrap().message = "";
+                if page == Some(Page::New) {
+                    self.app.nearby.fresh = None; // what was there last time may be gone
+                }
                 self.look_around(true);
                 self.stale(Kind::Mixer);
                 self.arrange();
@@ -5354,6 +5402,19 @@ impl Glimt {
                 let on = !device.connected;
                 self.connect(device.name.clone(), net::Job::Connect(device, on));
                 self.stale(Kind::Mixer);
+            }
+            Action::Pair(i) => {
+                let Some(fresh) = self.app.nearby.fresh.as_ref().and_then(|f| f.get(i)).cloned() else { return After::Nothing };
+                self.connect(fresh.name.clone(), net::Job::Pair(fresh));
+                self.stale(Kind::Mixer);
+            }
+            Action::Forget(i) if self.app.page == Some(Page::Devices) => {
+                let Some(device) = self.app.nearby.devices.as_ref().and_then(|d| d.get(i)).cloned() else { return After::Nothing };
+                return self.ask(fill("Ta bort {}?", &device.name), t("Den måste parkopplas igen för att fungera med datorn.").into(), t("Ta bort"), Some(Question::Unpair(device)));
+            }
+            Action::Forget(i) => {
+                let Some(network) = self.app.nearby.networks.as_ref().and_then(|n| n.get(i)).cloned() else { return After::Nothing };
+                return self.ask(fill("Glömma {}?", &network.name), t("Datorn ansluter inte själv längre, och lösenordet behövs nästa gång.").into(), t("Glöm"), Some(Question::Forget(network)));
             }
             Action::Network(i) => {
                 let Some(network) = self.app.nearby.networks.as_ref().and_then(|n| n.get(i)).cloned() else { return After::Nothing };
@@ -5378,7 +5439,7 @@ impl Glimt {
                 self.arrange();
             }
             Action::More => {
-                let page = if self.app.page == Some(Page::Devices) { "ms-settings:bluetooth" } else { "ms-settings:network" };
+                let page = if matches!(self.app.page, Some(Page::Devices | Page::New)) { "ms-settings:bluetooth" } else { "ms-settings:network" };
                 self.close(Kind::Mixer);
                 return After::Launch(page.into());
             }
@@ -6458,6 +6519,12 @@ mod tests {
         g.wheel_turned(240);
         assert!(g.app.status.volume.is_none(), "the wheel was switched off");
         g.set(Setting::Wheel);
+        let peek = g.app.peek.take();
+        for (key, volume) in [(VK_VOLUME_UP, 52), (VK_VOLUME_DOWN, 48), (VK_VOLUME_MUTE, 0)] {
+            g.volume_key(key.0);
+            assert!(g.app.status.volume == Some(volume) && g.app.peek.as_ref().is_some_and(|p| p.notice.as_ref().is_some_and(|n| n.app == t("Ljud"))));
+        }
+        g.app.peek = peek;
         (0..40).for_each(|_| _ = g.set(Setting::City(1)));
         (0..30).for_each(|i| _ = g.set(Setting::Countdown(i % 4)));
         for action in [Action::Timer(5), Action::Timer(view::POMODORO), Action::Timer(0), Action::EndHog(3), Action::EmptyBin] {

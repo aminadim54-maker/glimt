@@ -142,8 +142,6 @@ Av	Off	Aus	No
 Arbetar med {}…	Working on {}…	Arbeite an {}…	Trabajando en {}…
 Lösenord till {}	Password for {}	Passwort für {}	Contraseña de {}
 Windows visar bara nätverken om platsen är på	Windows only shows networks when location is on	Windows zeigt Netzwerke nur mit Standort	Windows solo muestra redes con la ubicación activa
-Lägg till ny enhet…	Add a new device…	Neues Gerät hinzufügen…	Añadir dispositivo…
-Fler inställningar…	More settings…	Weitere Einstellungen…	Más ajustes…
 Skriv lösenordet	Type the password	Passwort eingeben	Escribe la contraseña
 Anslut	Connect	Verbinden	Conectar
 Koppla från	Disconnect	Trennen	Desconectar
@@ -687,8 +685,6 @@ Klicka för att använda den. Finns i {} färger	Click to use it. Comes in {} co
 stängdes	ended	beendet	cerrado
 körs kanske fortfarande	may still be running	läuft vielleicht noch	puede seguir en marcha
 {}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.	{}\n\nIt is not Discord. If you do not know it: remove the program, change your Discord password and log out all devices there.	{}\n\nDas ist nicht Discord. Kennst du es nicht: entferne das Programm, ändere dein Discord-Passwort und melde dort alle Geräte ab.	{}\n\nNo es Discord. Si no lo conoces: elimina el programa, cambia tu contraseña de Discord y cierra la sesión en todos los dispositivos.
-Hoppa över reklam i Spotify	Skip ads in Spotify	Werbung in Spotify überspringen	Saltar anuncios en Spotify
-Tyst direkt. Spotify startas om och spelar vidare	Quiet at once. Spotify starts again and plays on	Sofort stumm. Spotify startet neu und spielt weiter	Silencio al instante. Spotify se reinicia y sigue sonando
 Rulla för fler	Scroll for more	Scrollen für mehr	Desliza para más
 Peka och släpp	Point and let go	Zeigen und loslassen	Apunta y suelta
 Hajen	The shark	Der Hai	El tiburón
@@ -805,3 +801,27 @@ Egna bilder och videor	Your pictures and videos	Eigene Bilder und Videos	Tus im�
 Bilder och videor	Pictures and videos	Bilder und Videos	Imágenes y vídeos
 Dina bilder och videor hamnar här	Your pictures and videos end up here	Deine Bilder und Videos erscheinen hier	Tus imágenes y vídeos aparecen aquí
 Windows kunde inte använda {} av filerna	Windows could not use {} of the files	Windows konnte {} der Dateien nicht verwenden	Windows no pudo usar {} de los archivos
+Lägg till enhet	Add device	Gerät hinzufügen	Añadir dispositivo
+Alla inställningar…	All settings…	Alle Einstellungen…	Todos los ajustes…
+Sätt den i parkopplingsläge, så dyker den upp här	Put it in pairing mode and it shows up here	Kopplungsmodus einschalten, dann erscheint es	Ponlo en modo de emparejamiento y aparecerá
+Datorns adress: {}	This computer's address: {}	Adresse dieses PCs: {}	Dirección de este equipo: {}
+Ny	New	Neu	Nuevo
+Parkoppla	Pair	Koppeln	Emparejar
+Letar…	Searching…	Sucht…	Buscando…
+Hittar inget nytt än	Nothing new found yet	Noch nichts Neues gefunden	Aún no hay nada nuevo
+Den måste parkopplas igen för att fungera med datorn.	It has to be paired again to work with this computer.	Es muss neu gekoppelt werden, um mit diesem PC zu funktionieren.	Hay que emparejarlo de nuevo para usarlo con este equipo.
+Glömma {}?	Forget {}?	{} vergessen?	¿Olvidar {}?
+Datorn ansluter inte själv längre, och lösenordet behövs nästa gång.	The computer no longer connects by itself, and you need the password next time.	Der PC verbindet sich nicht mehr selbst, und das Passwort wird wieder gebraucht.	El equipo ya no se conectará solo y hará falta la contraseña.
+Glöm	Forget	Vergessen	Olvidar
+Det gick inte. Kräver den en kod, lägg till den i Windows	That failed. If it needs a code, add it in Windows	Fehlgeschlagen. Mit Code bitte in Windows hinzufügen	No se pudo. Si pide un código, añádelo en Windows
+Det gick inte att ta bort den	It could not be removed	Es konnte nicht entfernt werden	No se pudo quitar
+Det gick inte att glömma nätverket	The network could not be forgotten	Das Netzwerk konnte nicht vergessen werden	No se pudo olvidar la red
+Det behövs Edge eller Chrome	This needs Edge or Chrome	Dafür wird Edge oder Chrome benötigt	Se necesita Edge o Chrome
+Öppna	Open	Öffnen	Abrir
+Reklam i Spotify	Ads in Spotify	Werbung in Spotify	Anuncios en Spotify
+Spotify startas om. Mot deras regler, på egen risk	Starts Spotify again. Against their rules, at your own risk	Startet Spotify neu. Gegen deren Regeln, auf eigenes Risiko	Reinicia Spotify. Contra sus normas, bajo tu riesgo
+Hoppa över startar om Spotify	Skip starts Spotify again	Überspringen startet Spotify neu	Saltar reinicia Spotify
+Tyst	Silent	Stumm	Silencio
+Hoppa över	Skip	Überspringen	Saltar
+Spotify på webben	Spotify on the web	Spotify im Web	Spotify en la web
+Eget fönster med samma val. Logga in en gång	A window of its own, same choice. Log in once	Eigenes Fenster, gleiche Wahl. Einmal anmelden	Ventana propia, misma opción. Inicia sesión una vez

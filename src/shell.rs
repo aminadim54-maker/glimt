@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -1009,6 +1009,15 @@ pub fn turn_volume(by: f32) -> Result<u8> {
     }
 }
 
+/// Silent, or as loud as before. Says what it became.
+pub fn turn_mute() -> Result<u8> {
+    unsafe {
+        let master: IAudioEndpointVolume = sound_part()?;
+        master.SetMute(!master.GetMute()?.as_bool(), std::ptr::null())?;
+    }
+    turn_volume(0.0)
+}
+
 pub fn set_sound(sound: &Sound) -> Result<()> {
     unsafe {
         if sound.program == MASTER {
@@ -1356,6 +1365,11 @@ pub const START: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// Off when the user wants the Start of Windows.
 pub static OWN_START: AtomicBool = AtomicBool::new(false);
 
+/// The window that answers the volume keys, or 0 when Windows does it with a box of its own.
+pub static VOLUME_TO: AtomicIsize = AtomicIsize::new(0);
+/// Posted to it with the key in WPARAM.
+pub const VOLUME_KEY: u32 = WM_APP + 23;
+
 /// Turns the Windows key, pressed on its own, into Glimt's shortcut. The hook goes away together with the process.
 pub fn watch_windows_key() {
     if cfg!(test) {
@@ -1391,7 +1405,11 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     if code == HC_ACTION as i32 {
         // SAFETY: Windows promises this structure for HC_ACTION.
         let key = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode };
-        if alone(&LATEST, key, matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)) && OWN_START.load(Ordering::Relaxed) {
+        let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if takes_volume(key, down, VOLUME_TO.load(Ordering::Relaxed)) {
+            return LRESULT(1);
+        }
+        if alone(&LATEST, key, down) && OWN_START.load(Ordering::Relaxed) {
             let press = |key, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } };
             let keys = [press(START, Default::default()), press(START, KEYEVENTF_KEYUP), press(VIRTUAL_KEY(key as u16), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
             // The release comes back as the last of these. If Windows refuses them the real one goes on, so the key never sticks.
@@ -1403,9 +1421,24 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Whether the key is taken from Windows, so that its box does not come up too.
+fn takes_volume(key: u32, down: bool, window: isize) -> bool {
+    window != 0
+        && matches!(VIRTUAL_KEY(key as u16), VK_VOLUME_UP | VK_VOLUME_DOWN | VK_VOLUME_MUTE)
+        && (!down || unsafe { PostMessageW(Some(HWND(window as _)), VOLUME_KEY, WPARAM(key as usize), LPARAM(0)) }.is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_volume_keys_are_only_taken_when_somebody_answers() {
+        let up = VK_VOLUME_UP.0 as u32;
+        assert!(!takes_volume(up, true, 0) && !takes_volume(up, false, 0), "Windows keeps them");
+        assert!(takes_volume(up, false, 1) && !takes_volume(VK_A.0 as u32, false, 1));
+        assert!(!takes_volume(up, true, 1), "that window does not exist, so the key goes on to Windows");
+    }
 
     #[test]
     fn the_latest_copies_are_kept_once_each() {
