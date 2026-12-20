@@ -9,12 +9,13 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
+use crate::film::is_film;
 use crate::draw::{Gfx, Picture, save_png};
 use crate::{settings, sys, wallpaper};
 
 const THUMB: (u32, u32) = (376, 212);
 /// What the file dialog offers. Windows can read the last ones if it has got the extensions for them.
-pub const KINDS: PCWSTR = w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.tif;*.tiff;*.heic;*.avif;*.jxl");
+pub const KINDS: PCWSTR = w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.tif;*.tiff;*.heic;*.avif;*.jxl;*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.webm;*.avi");
 /// The earlier wallpaper: how it was laid out, and then for each screen its name, the picture and Glimt's copy of it.
 const BEFORE: &str = "wallpaper-before.txt";
 
@@ -64,6 +65,21 @@ fn use_still(folder: &Path, still: usize) -> Result<()> {
     Ok(())
 }
 
+/// What Windows shows for one of the user's own: the picture itself, or one out of the film, which is what is left when the film gives way to a game.
+fn shown_as(picture: &Path) -> PathBuf {
+    if is_film(picture) { picture.with_file_name("film").join(format!("{}.png", picture.file_name().unwrap_or_default().to_string_lossy())) } else { picture.into() }
+}
+
+/// The film that belongs to what Windows shows.
+pub fn film_now(folder: &Path) -> Option<PathBuf> {
+    film_of(folder, Path::new(&sys::wallpaper_path()))
+}
+
+fn film_of(folder: &Path, shown: &Path) -> Option<PathBuf> {
+    let film = home(folder).join(shown.file_stem()?);
+    (shown_as(&film).to_string_lossy().eq_ignore_ascii_case(&shown.to_string_lossy()) && is_film(&film) && film.is_file()).then_some(film)
+}
+
 fn thumb(picture: &Path) -> PathBuf {
     picture.with_file_name("små").join(format!("{}.png", picture.file_name().unwrap_or_default().to_string_lossy()))
 }
@@ -72,9 +88,9 @@ pub fn can_go_back(folder: &Path) -> bool {
     folder.join(BEFORE).exists()
 }
 
-/// The pictures in Glimt's folder by name.
+/// The pictures and films in Glimt's folder by name.
 pub fn list(folder: &Path) -> Vec<PathBuf> {
-    let ours = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "bmp"].contains(&e.to_string_lossy().to_lowercase().as_str()));
+    let ours = |p: &PathBuf| p.is_file() && (is_film(p) || p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "bmp"].contains(&e.to_string_lossy().to_lowercase().as_str())));
     let mut found: Vec<PathBuf> = std::fs::read_dir(home(folder)).into_iter().flatten().flatten().map(|f| f.path()).filter(ours).collect();
     found.sort_by_key(|p| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
     found
@@ -84,7 +100,7 @@ pub fn list(folder: &Path) -> Vec<PathBuf> {
 pub fn small(g: &Gfx, picture: &Path) -> Result<Picture> {
     let (file, (width, height)) = (thumb(picture), THUMB);
     g.picture_from_file(&file.to_string_lossy(), width, height).or_else(|_| {
-        let small = g.picture_from_file(&picture.to_string_lossy(), width, height)?;
+        let small = g.picture_from_file(&shown_as(picture).to_string_lossy(), width, height)?;
         _ = std::fs::create_dir_all(file.parent().unwrap_or(picture));
         _ = save_png(&g.images, &file.to_string_lossy(), width, height, &small.pixels);
         Ok(small)
@@ -132,11 +148,22 @@ fn import(g: &Gfx, folder: &Path, file: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&home).map_err(|_| E_ACCESSDENIED)?;
     let kind = file.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let free = |kind: &str| (1..).map(|n| home.join(if n == 1 { format!("{name}.{kind}") } else { format!("{name} ({n}).{kind}") })).find(|p| !p.exists()).unwrap();
+    if is_film(file) {
+        let film = free(&kind);
+        let write = || {
+            std::fs::create_dir_all(home.join("film")).map_err(|_| E_ACCESSDENIED)?;
+            std::fs::copy(file, &film).map_err(|_| E_ACCESSDENIED)?;
+            make_poster(&film, &shown_as(&film))?;
+            small(g, &film)
+        };
+        return write().map(|_| film.clone()).inspect_err(|_| _ = (std::fs::remove_file(&film), std::fs::remove_file(shown_as(&film))));
+    }
     let frame = unsafe { g.images.CreateDecoderFromFilename(&HSTRING::from(file.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?.GetFrame(0)? };
     let turn = turned(&frame);
     let plain = turn == WICBitmapTransformRotate0 && matches!(kind.as_str(), "jpg" | "jpeg" | "png" | "bmp");
     let kind = if plain { kind.as_str() } else { "png" };
-    let picture = (1..).map(|n| home.join(if n == 1 { format!("{name}.{kind}") } else { format!("{name} ({n}).{kind}") })).find(|p| !p.exists()).unwrap();
+    let picture = free(kind);
     let write = || unsafe {
         if plain {
             std::fs::copy(file, &picture).map_err(|_| E_ACCESSDENIED)?;
@@ -161,6 +188,19 @@ fn import(g: &Gfx, folder: &Path, file: &Path) -> Result<PathBuf> {
         return Err(error);
     }
     Ok(picture)
+}
+
+/// In a process of its own: the player is large, and a damaged film must not take Glimt with it.
+#[cfg(not(test))]
+fn make_poster(film: &Path, poster: &Path) -> Result<()> {
+    let made = std::env::current_exe().and_then(|glimt| std::process::Command::new(glimt).arg("--poster").arg(film).arg(poster).status());
+    if made.is_ok_and(|status| status.success()) { Ok(()) } else { Err(E_FAIL.into()) }
+}
+
+/// The tests are another program.
+#[cfg(test)]
+fn make_poster(film: &Path, poster: &Path) -> Result<()> {
+    crate::film::poster(film, &poster.to_string_lossy())
 }
 
 /// How a photo has to be turned to stand up, as the camera has written it down.
@@ -192,7 +232,7 @@ fn is_ours(folder: &Path, picture: &str) -> bool {
 /// Which of the pictures Windows shows.
 pub fn now(pictures: &[PathBuf]) -> Option<usize> {
     let shown = sys::wallpaper_path().to_lowercase();
-    pictures.iter().position(|p| p.to_string_lossy().to_lowercase() == shown)
+    pictures.iter().position(|p| shown_as(p).to_string_lossy().to_lowercase() == shown)
 }
 
 fn desktop() -> Result<IDesktopWallpaper> {
@@ -250,7 +290,7 @@ fn show(folder: &Path, picture: &Path) -> Result<()> {
     let desktop = desktop()?;
     remember(folder, read(&desktop)?)?;
     unsafe {
-        desktop.SetWallpaper(None, &HSTRING::from(picture.as_os_str()))?;
+        desktop.SetWallpaper(None, &HSTRING::from(shown_as(picture).as_os_str()))?;
         desktop.SetPosition(DWPOS_FILL)
     }
 }
@@ -280,7 +320,18 @@ fn remove(folder: &Path, picture: &Path) -> Result<()> {
     if now(&[picture.to_path_buf()]).is_some() && can_go_back(folder) {
         back(folder)?;
     }
-    settings::recycle(picture)?;
+    // A film is held open until it has faded away, which begins within a second.
+    let mut tries = if is_film(picture) { 12 } else { 1 };
+    while let Err(error) = settings::recycle(picture) {
+        tries -= 1;
+        if tries == 0 {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if is_film(picture) {
+        _ = std::fs::remove_file(shown_as(picture));
+    }
     _ = std::fs::remove_file(thumb(picture));
     Ok(())
 }
@@ -346,6 +397,22 @@ mod tests {
         let top = g.picture_from_file(&stands.to_string_lossy(), 100, 400).unwrap().pixels;
         assert!(top[2] > 200 && top[0] < 60, "the left side of a photo like that is up");
         assert!(thumb(&first).exists() && small(&g, &first).unwrap().width == THUMB.0);
+
+        // A film is copied with a picture of it, which is what Windows gets to show.
+        let film = folder.join("Min film.mp4");
+        crate::film::tests::write_film(&film, (320, 180), 30, 2, |_, pixels| pixels.chunks_mut(4).for_each(|p| p.copy_from_slice(&[0, 0, 240, 255]))).unwrap();
+        let copied = import(&g, &folder, &film).unwrap();
+        assert!(copied.ends_with("bakgrunder/Min film.mp4") && list(&folder).contains(&copied) && shown_as(&copied).ends_with("bakgrunder/film/Min film.mp4.png") && is_ours(&folder, &shown_as(&copied).to_string_lossy()));
+        let poster = small(&g, &copied).unwrap().pixels;
+        assert!(poster[2] > 180 && poster[0] < 60 && poster[3] == 255, "it is red: {:?}", &poster[..4]);
+        let shown = shown_as(&copied);
+        assert_eq!(film_of(&folder, Path::new(&shown.to_string_lossy().to_uppercase())).map(|f| f.exists()), Some(true));
+        assert!([&copied, &first, &folder.join("Min film.mp4.png"), Path::new("")].iter().all(|other| film_of(&folder, other).is_none()), "only the picture that belongs to a film plays it");
+        let bad = folder.join("trasig.mp4");
+        std::fs::write(&bad, b"not a film").unwrap();
+        assert!(import(&g, &folder, &bad).is_err() && list(&folder).len() == 4, "nothing is left of it");
+        std::fs::remove_file(&copied).unwrap();
+        assert!(film_of(&folder, &shown).is_none(), "without the film there is only the picture");
 
         // The earlier wallpaper: its own file, then the copy of it.
         assert!(!can_go_back(&folder));

@@ -1061,7 +1061,7 @@ pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
 pub const PRESETS: usize = 9;
 
 /// How many clocks there are for the desktop.
-pub const CLOCKS: usize = 18;
+pub const CLOCKS: usize = 19;
 
 /// Minutes until the next wallpaper, for those who want it to change.
 pub const CHANGES: [u16; 3] = [10, 30, 60];

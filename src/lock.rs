@@ -133,7 +133,7 @@ fn show(folder: &Path) -> Result<()> {
             let small = g.small_screen();
             let still = painter.still(small, 60.0, hour())?;
             g.set_wallpaper(Some(Picture { width: small.0, height: small.1, pixels: still }));
-            let chain = painter.chain(sky, pixels)?;
+            let chain = wallpaper::chain(&painter.device, sky, pixels)?;
             Ok((painter, chain))
         });
         for window in [dark, sky, front] {

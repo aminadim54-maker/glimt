@@ -36,6 +36,11 @@ pub fn set(chosen: usize) {
 }
 
 /// A click on the wallpaper that has not been heard yet, from 0 at the left to 1 at the right.
+/// How loud a film may be now, from 0 to 1. None if it should be silent.
+pub fn loud() -> Option<f64> {
+    (ON.load(Relaxed) && FOCUS.load(Relaxed)).then(|| VOLUME.load(Relaxed) as f64 / 10.0)
+}
+
 static TOUCH: Mutex<Option<f32>> = Mutex::new(None);
 
 pub fn touched(side: f32) {

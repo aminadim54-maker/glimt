@@ -144,6 +144,8 @@ pub struct Gfx {
     pub theme: Cell<Option<Theme>>,
     /// Words are written like in an old terminal.
     pub typed: Cell<bool>,
+    /// For the few words that are not in the usual letters.
+    pub face: Cell<Face>,
     /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
     /// See `kept`.
@@ -152,6 +154,14 @@ pub struct Gfx {
     read: Option<(String, Option<std::time::SystemTime>, (u32, u32))>,
     /// Counts the wallpapers.
     turn: u32,
+}
+
+/// Both come with every Windows 11.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Face {
+    Plain,
+    Poster,
+    Hand,
 }
 
 /// Everything that small pictures of docks take their look from, and where they lie.
@@ -210,7 +220,7 @@ impl Gfx {
                 floating: Cell::new(false),
                 corners: Cell::new(1.0),
                 theme: Cell::new(None),
-                typed: Cell::new(false),
+                typed: Cell::new(false), face: Cell::new(Face::Plain),
                 kept: Default::default(),
             read: None,
             turn: 0,
@@ -1079,13 +1089,16 @@ impl Gfx {
 
     fn font(&self, size: f32, weight: i32, align: Align, symbol: bool) -> Result<IDWriteTextFormat> {
         let typed = self.typed.get() && !symbol;
-        let key = ((size * 10.0) as u32, weight + typed as i32, align as u8, symbol);
+        let face = if symbol { Face::Plain } else { self.face.get() };
+        let key = ((size * 10.0) as u32, weight + typed as i32 + 2 * face as i32, align as u8, symbol);
         if let Some(font) = self.fonts.borrow().get(&key) {
             return Ok(font.clone());
         }
         // Every size has a cut that was drawn for it.
         let family = match (symbol, self.modern) {
             (true, _) => if self.symbols { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") },
+            _ if face == Face::Poster => w!("Impact"),
+            _ if face == Face::Hand => w!("Ink Free"),
             _ if typed => w!("Consolas"),
             (_, false) => w!("Segoe UI"),
             _ if size < 11.5 => w!("Segoe UI Variable Small"),

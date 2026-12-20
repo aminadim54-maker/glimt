@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Glimt for Spotify on the web",
+  "description": "Ads in Spotify's web player are silent and over in a moment. Sees only open.spotify.com and sends nothing anywhere.",
+  "version": "1.0",
+  "minimum_chrome_version": "111",
+  "content_scripts": [{ "matches": ["https://open.spotify.com/*"], "js": ["skip.js"], "run_at": "document_start", "world": "MAIN" }]
+}

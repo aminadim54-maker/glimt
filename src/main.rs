@@ -7,6 +7,7 @@ mod calls;
 mod clean;
 mod desktop;
 mod draw;
+mod film;
 mod lang;
 mod lock;
 mod look;
@@ -57,6 +58,7 @@ use draw::{Gfx, Picture, contains, rect};
 use lang::{fill, t};
 use logic::{LIVELY, QUICK, SOFT, Spring, State};
 use settings::{Job, Power};
+use wallpaper::Show;
 use view::{Action, App, Ask, Hits, Kind, Page, Peek, Program, Setting, Splash, bar_at, level_at};
 
 const SECOND: usize = 1;
@@ -360,6 +362,8 @@ struct Glimt {
     themed: HashMap<isize, (logic::Rgb, usize)>,
     /// The process that draws the moving wallpaper.
     wallpaper: Option<std::process::Child>,
+    /// What that one was started with.
+    shows: Option<Show>,
     /// The ones before it, and when they are ended if they have not done so themselves.
     leaving: Vec<(std::process::Child, Instant)>,
     /// The same as in `app.pictures`, with their places on the disk.
@@ -554,11 +558,20 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let [_, flag, process, scene, sound, look] = &arguments[..]
-        && flag == "--wallpaper"
-        && let (Ok(process), Ok(scene), Ok(sound), Ok(look)) = (process.parse(), scene.parse(), sound.parse(), look.parse())
+    if let [_, flag, show, process, sound, look] = &arguments[..]
+        && let (Ok(process), Ok(sound), Ok(look)) = (process.parse(), sound.parse(), look.parse())
+        && let Some(show) = match flag.as_str() {
+            "--wallpaper" => show.parse().ok().filter(|scene| *scene < wallpaper::SCENES.len()).map(Show::Scene),
+            "--film" => Some(Show::Film(show.into())),
+            _ => None,
+        }
     {
-        return wallpaper::run(process, scene, sound, look);
+        return wallpaper::run(process, show, sound, look);
+    }
+    if let [_, flag, file, picture] = &arguments[..]
+        && flag == "--poster"
+    {
+        return film::save_poster(file.as_ref(), picture);
     }
     if let [_, flag, family, number, file] = &arguments[..]
         && flag == "--still"
@@ -869,6 +882,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             own_front: false,
             themed: HashMap::new(),
             wallpaper: None,
+            shows: None,
             leaving: vec![],
             picture_files: vec![],
             behind: None,
@@ -2476,7 +2490,8 @@ impl Glimt {
             self.stale(Kind::Often);
         }
         if self.surface(Kind::Frame).visible {
-            let (files, now) = (pictures::list(&self.folder), self.app.now);
+            let (mut files, now) = (pictures::list(&self.folder), self.app.now);
+            files.retain(|file| !film::is_film(file));
             let file = files.get((now.wDay as usize * 24 + now.wHour as usize) % files.len().max(1)).cloned();
             if file != self.photo || self.app.photo.is_none() {
                 self.app.photo = file.as_ref().and_then(|file| self.g.bitmap(&self.g.picture_from_file(&file.to_string_lossy(), 560, 336).ok()?).ok());
@@ -2531,12 +2546,16 @@ impl Glimt {
             self.hung_since = None;
             self.wallpaper.take().into_iter().for_each(end);
         }
-        let scene = self.previewed.or(self.saved_scene());
+        let show = self.previewed.or(self.saved_scene()).map(Show::Scene).or_else(|| pictures::film_now(&self.folder).map(Show::Film));
+        // Back from a look at another wallpaper, or on to another film. A new scene has already sent the one before it away.
+        if matches!(show, Some(Show::Film(_))) && show != self.shows {
+            self.leave_wallpaper();
+        }
         // Another wallpaper program always wins, and a game gets all of the memory back.
         if std::mem::replace(&mut self.app.other_wallpaper, other.is_some()) != other.is_some() {
             self.stale(Kind::Settings);
         }
-        let wanted = scene.filter(|_| other.is_none() && !self.full_screen);
+        let wanted = show.clone().filter(|_| other.is_none() && !self.full_screen);
         let running = self.wallpaper.as_mut().is_some_and(|process| matches!(process.try_wait(), Ok(None)));
         let gone: Vec<_> = self.leaving.extract_if(.., |(process, until)| !matches!(process.try_wait(), Ok(None)) || *until < Instant::now()).collect();
         if !gone.is_empty() && self.leaving.is_empty() {
@@ -2544,7 +2563,7 @@ impl Glimt {
         }
         gone.into_iter().for_each(|(process, _)| end(process));
         match wanted {
-            None if scene.is_some() => self.stop_wallpaper(),
+            None if show.is_some() => self.stop_wallpaper(),
             None => {
                 if let Some(process) = &self.wallpaper {
                     let mut owner = 0;
@@ -2559,7 +2578,11 @@ impl Glimt {
                 }
             }
             // After a failure it waits a while before the next attempt.
-            Some(scene) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => self.wallpaper = wallpaper::start(scene, wallpaper::loudness(&self.app.state), wallpaper::look_of(&self.app.state, wallpaper::SCENES[scene])).ok(),
+            Some(wanted) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => {
+                let look = if let Show::Scene(scene) = wanted { wallpaper::look_of(&self.app.state, wallpaper::SCENES[scene]) } else { 0 };
+                self.wallpaper = wallpaper::start(&wanted, wallpaper::loudness(&self.app.state), look).ok();
+                self.shows = Some(wanted);
+            }
             Some(_) => {}
         }
         if !desktop::marking() {
@@ -3437,9 +3460,15 @@ impl Glimt {
 
     /// The dots only move while somebody works and the island is on screen.
     /// The friend dances only while it can be seen and someone works.
+    /// What moves to the sound and can be seen: the widget, and the clock with a line of its own.
+    fn waves(&mut self) -> impl Iterator<Item = Kind> + use<> {
+        let shown = [self.surface(Kind::Wave).visible, self.surface(Kind::Clock).visible && self.app.state.clock == view::SOUND_CLOCK];
+        [Kind::Wave, Kind::Clock].into_iter().zip(shown).filter_map(|(kind, shown)| shown.then_some(kind))
+    }
+
     /// Starts the wave when something plays and the wave can be seen.
     fn update_wave(&mut self) {
-        let shown = self.surface(Kind::Wave).visible && self.animated() && !cfg!(test);
+        let shown = self.waves().next().is_some() && self.animated() && !cfg!(test);
         if shown && !self.waving {
             if self.meter.is_none() {
                 self.meter = shell::meter();
@@ -3461,14 +3490,14 @@ impl Glimt {
         self.waving = false;
         _ = unsafe { KillTimer(Some(self.surfaces[0].window), WAVE) };
         self.app.wave.clear();
-        self.stale(Kind::Wave);
+        self.waves().for_each(|kind| self.stale(kind));
         self.draw();
     }
 
     fn wave_step(&mut self) -> After {
         let level = self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok()).unwrap_or(0.0);
         self.quiet = if level > 0.001 { 0 } else { self.quiet + 1 };
-        if self.quiet > 50 || !self.surface(Kind::Wave).visible {
+        if self.quiet > 50 || self.waves().next().is_none() {
             self.stop_wave(); // two seconds of silence
             return After::Nothing;
         }
@@ -3476,7 +3505,7 @@ impl Glimt {
         if self.app.wave.len() > 2 * view::WAVE {
             self.app.wave.pop_front();
         }
-        self.stale(Kind::Wave);
+        self.waves().for_each(|kind| self.stale(kind));
         self.draw();
         After::Nothing
     }
@@ -3677,7 +3706,7 @@ impl Glimt {
         self.app.picture_now = pictures::now(&files);
         self.app.still_now = pictures::still_now(&self.folder);
         self.app.picture_before = pictures::can_go_back(&self.folder).then(|| self.g.bitmap(&pictures::small_before(&self.g, &self.folder)?).ok());
-        self.app.pictures = files.iter().map(|file| (file.file_stem().unwrap_or_default().to_string_lossy().into_owned(), pictures::small(&self.g, file).and_then(|p| self.g.bitmap(&p)).ok())).collect();
+        self.app.pictures = files.iter().map(|file| (if film::is_film(file) { file.file_name() } else { file.file_stem() }.unwrap_or_default().to_string_lossy().into_owned(), pictures::small(&self.g, file).and_then(|p| self.g.bitmap(&p)).ok())).collect();
         self.picture_files = files;
         self.app.scroll_page(0); // there may be fewer now
     }
@@ -3702,7 +3731,7 @@ impl Glimt {
             self.unsaved = true;
             self.save();
         }
-        self.app.picture_note = if failed > 0 { fill("Windows kunde inte använda {} av bilderna", &failed.to_string()) } else { String::new() };
+        self.app.picture_note = if failed > 0 { fill("Windows kunde inte använda {} av filerna", &failed.to_string()) } else { String::new() };
         if self.surface(Kind::Settings).visible {
             self.load_pictures();
         }
@@ -3727,7 +3756,7 @@ impl Glimt {
     /// After the wallpaper, with a number if there is one already.
     fn new_name(&self) -> String {
         let state = &self.app.state;
-        let own = self.app.picture_now.and_then(|i| self.app.pictures.get(i)).map(|p| p.0.as_str());
+        let own = self.app.picture_now.and_then(|i| self.app.pictures.get(i)).map(|p| if film::is_film(p.0.as_ref()) { p.0.rsplit_once('.').map_or("", |n| n.0) } else { p.0.as_str() });
         let name = wallpaper::SCENES.iter().find(|name| **name == state.wallpaper).map(|name| t(name)).or(own).unwrap_or(t("Mitt skrivbord"));
         let name: String = name.chars().take(14).collect();
         (1..).map(|n| if n == 1 { name.clone() } else { format!("{name} {n}") }).find(|name| state.presets.iter().all(|p| p.0 != *name)).unwrap_or(name)
@@ -4431,6 +4460,12 @@ impl Glimt {
                 ads::restart(sound.map(|s| s.program).unwrap_or_default());
             }
             ads::Do::Play => _ = self.media.send(Some(media::Command::Toggle)),
+            ads::Do::PlayWindow => {
+                const PLAY_PAUSE: isize = 14 << 16;
+                if let Some((window, _)) = shell::app_windows().into_iter().find(|(_, path)| path.to_lowercase().ends_with(r"\spotify.exe")) {
+                    _ = unsafe { PostMessageW(Some(window), WM_APPCOMMAND, WPARAM(window.0 as usize), LPARAM(PLAY_PAUSE)) };
+                }
+            }
             ads::Do::Nothing => {}
         }
     }

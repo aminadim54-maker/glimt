@@ -309,7 +309,7 @@ pub fn choose_icon(window: HWND) -> Option<PathBuf> {
 
 /// One or more pictures for the wallpaper.
 pub fn choose_pictures(window: HWND) -> Vec<PathBuf> {
-    let name = HSTRING::from(t("Bilder"));
+    let name = HSTRING::from(t("Bilder och videor"));
     choose_files::<IFileOpenDialog>(window, &FileOpenDialog, "", &[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: crate::pictures::KINDS }], FOS_ALLOWMULTISELECT).unwrap_or_default()
 }
 

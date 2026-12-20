@@ -376,12 +376,9 @@ Bildskärmens inställningar	Display settings	Anzeigeeinstellungen	Configuració
 Fler val från Windows…	More from Windows…	Mehr von Windows…	Más opciones de Windows…
 Levande	Live	Live	En vivo
 Egna bilder	Your pictures	Eigene Bilder	Tus imágenes
-Bilder	Pictures	Bilder	Imágenes
 Lägg till…	Add…	Hinzufügen…	Añadir…
 Förra	Previous	Vorheriges	Anterior
 Kopieras till Glimt. Växlande bilder från Windows stängs av	Copied to Glimt. Daily pictures from Windows are turned off	In Glimt kopiert. Tägliche Bilder von Windows werden beendet	Se copian a Glimt. Las imágenes diarias de Windows se desactivan
-Dina bilder hamnar här	Your pictures end up here	Deine Bilder erscheinen hier	Tus imágenes aparecen aquí
-Windows kunde inte använda {} av bilderna	Windows could not use {} of the pictures	Windows konnte {} der Bilder nicht verwenden	Windows no pudo usar {} de las imágenes
 Arbetar…	Working…	Arbeitet…	Trabajando…
 Blomma	Flower	Blume	Flor
 Spara det jag har nu	Save what I have now	Jetzigen speichern	Guardar el actual
@@ -691,7 +688,7 @@ stängdes	ended	beendet	cerrado
 körs kanske fortfarande	may still be running	läuft vielleicht noch	puede seguir en marcha
 {}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.	{}\n\nIt is not Discord. If you do not know it: remove the program, change your Discord password and log out all devices there.	{}\n\nDas ist nicht Discord. Kennst du es nicht: entferne das Programm, ändere dein Discord-Passwort und melde dort alle Geräte ab.	{}\n\nNo es Discord. Si no lo conoces: elimina el programa, cambia tu contraseña de Discord y cierra la sesión en todos los dispositivos.
 Hoppa över reklam i Spotify	Skip ads in Spotify	Werbung in Spotify überspringen	Saltar anuncios en Spotify
-Tyst direkt, och Spotify startas om om reklamen fortsätter	Quiet at once, and Spotify starts again if the ad goes on	Sofort stumm, und Spotify startet neu, wenn die Werbung weitergeht	Silencio al instante, y Spotify se reinicia si el anuncio sigue
+Tyst direkt. Spotify startas om och spelar vidare	Quiet at once. Spotify starts again and plays on	Sofort stumm. Spotify startet neu und spielt weiter	Silencio al instante. Spotify se reinicia y sigue sonando
 Rulla för fler	Scroll for more	Scrollen für mehr	Desliza para más
 Peka och släpp	Point and let go	Zeigen und loslassen	Apunta y suelta
 Hajen	The shark	Der Hai	El tiburón
@@ -803,3 +800,8 @@ Kallt ljus	Cold light	Kaltes Licht	Luz fría
 Kallt	Cold	Kühl	Frío
 Stad	City	Stadt	Ciudad
 Frutiger	Frutiger	Frutiger	Frutiger
+Affisch	Poster	Plakat	Cartel
+Egna bilder och videor	Your pictures and videos	Eigene Bilder und Videos	Tus imágenes y vídeos
+Bilder och videor	Pictures and videos	Bilder und Videos	Imágenes y vídeos
+Dina bilder och videor hamnar här	Your pictures and videos end up here	Deine Bilder und Videos erscheinen hier	Tus imágenes y vídeos aparecen aquí
+Windows kunde inte använda {} av filerna	Windows could not use {} of the files	Windows konnte {} der Dateien nicht verwenden	Windows no pudo usar {} de los archivos

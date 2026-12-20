@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -12,6 +13,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
@@ -22,6 +25,7 @@ use windows::core::{BOOL, Interface, Result, w};
 
 use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
+use crate::film::Film;
 use crate::{sound, sys};
 
 pub const SCENES: [&str; 50] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall", "Hajen", "Räfflat ljus"];
@@ -181,7 +185,7 @@ impl Touch {
 }
 
 pub struct Painter {
-    device: ID3D11Device,
+    pub device: ID3D11Device,
     context: ID3D11DeviceContext,
     now: ID3D11Buffer,
     picture: ID3D11PixelShader,
@@ -270,26 +274,52 @@ impl Painter {
     }
 }
 
-impl Painter {
-    /// What a window shows. `pixels` is stretched to the size of the window.
-    pub fn chain(&self, window: HWND, pixels: (u32, u32)) -> Result<IDXGISwapChain1> {
-        let about = DXGI_SWAP_CHAIN_DESC1 {
-            Width: pixels.0,
-            Height: pixels.1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            ..Default::default()
-        };
-        unsafe {
-            let factory: IDXGIFactory2 = self.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
-            factory.CreateSwapChainForHwnd(&self.device, window, &about, None, None)
-        }
+/// What a window shows. `pixels` is stretched to the size of the window.
+pub fn chain(device: &ID3D11Device, window: HWND, pixels: (u32, u32)) -> Result<IDXGISwapChain1> {
+    let about = DXGI_SWAP_CHAIN_DESC1 {
+        Width: pixels.0,
+        Height: pixels.1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        ..Default::default()
+    };
+    unsafe {
+        let factory: IDXGIFactory2 = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+        factory.CreateSwapChainForHwnd(device, window, &about, None, None)
     }
+}
 
+/// Something to paint on that nobody sees.
+pub fn canvas(device: &ID3D11Device, size: (u32, u32)) -> Result<ID3D11Texture2D> {
+    let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+    let mut canvas = None;
+    unsafe { device.CreateTexture2D(&about, None, Some(&mut canvas))? };
+    Ok(canvas.unwrap())
+}
+
+/// What is on a canvas, as rows of BGRA pixels.
+pub fn read_back(device: &ID3D11Device, context: &ID3D11DeviceContext, canvas: &ID3D11Texture2D, size: (u32, u32)) -> Result<Vec<u8>> {
+    let (mut about, mut copy) = (D3D11_TEXTURE2D_DESC::default(), None);
+    unsafe {
+        canvas.GetDesc(&mut about);
+        let readable = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
+        device.CreateTexture2D(&readable, None, Some(&mut copy))?;
+        let copy: ID3D11Texture2D = copy.unwrap();
+        context.CopyResource(&copy, canvas);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let rows = std::slice::from_raw_parts(map.pData as *const u8, (map.RowPitch * size.1) as usize);
+        let pixels = rows.chunks(map.RowPitch as usize).flat_map(|row| &row[..size.0 as usize * 4]).copied().collect();
+        context.Unmap(&copy, 0);
+        Ok(pixels)
+    }
+}
+
+impl Painter {
     /// One picture as rows of BGRA pixels.
     pub fn still(&self, size: (u32, u32), time: f32, hour: f32) -> Result<Vec<u8>> {
         self.touched(size, time, hour, Touch::default())
@@ -301,24 +331,11 @@ impl Painter {
 
     /// The picture after all of these, one every thirtieth of a second.
     fn pulled(&self, size: (u32, u32), time: f32, hour: f32, touches: &[Touch], look: [f32; 4]) -> Result<Vec<u8>> {
-        let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
-        let readable = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
-        let (mut canvas, mut copy) = (None, None);
-        unsafe {
-            self.device.CreateTexture2D(&about, None, Some(&mut canvas))?;
-            self.device.CreateTexture2D(&readable, None, Some(&mut copy))?;
-            let (canvas, copy) = (canvas.unwrap(), copy.unwrap());
-            for touch in touches {
-                self.paint(&canvas, size, time, hour, (*touch, 1.0 / 30.0), look)?;
-            }
-            self.context.CopyResource(&copy, &canvas);
-            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let rows = std::slice::from_raw_parts(map.pData as *const u8, (map.RowPitch * size.1) as usize);
-            let pixels = rows.chunks(map.RowPitch as usize).flat_map(|row| &row[..size.0 as usize * 4]).copied().collect();
-            self.context.Unmap(&copy, 0);
-            Ok(pixels)
+        let canvas = canvas(&self.device, size)?;
+        for touch in touches {
+            self.paint(&canvas, size, time, hour, (*touch, 1.0 / 30.0), look)?;
         }
+        read_back(&self.device, &self.context, &canvas, size)
     }
 }
 
@@ -463,6 +480,8 @@ pub const LEAVE: u32 = WM_APP + 2;
 /// A new number from `look_of`.
 pub const LOOK: u32 = WM_APP + 3;
 static LEAVING: AtomicBool = AtomicBool::new(false);
+/// The screen is turned off.
+static DARK: AtomicBool = AtomicBool::new(false);
 /// How long one wallpaper takes to become another.
 const FADE: f32 = 0.9;
 
@@ -471,8 +490,22 @@ pub fn loudness(state: &crate::logic::State) -> usize {
     state.sound as usize | (!state.no_effects as usize) << 1 | state.volume << 2
 }
 
-pub fn start(scene: usize, sound: usize, look: usize) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(std::env::current_exe()?).args(["--wallpaper", &std::process::id().to_string(), &scene.to_string(), &sound.to_string(), &look.to_string()]).spawn()
+/// What lies behind the icons and moves.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Show {
+    /// One of Glimt's own, by its place in `SCENES`.
+    Scene(usize),
+    /// A film of the user's.
+    Film(PathBuf),
+}
+
+pub fn start(show: &Show, sound: usize, look: usize) -> std::io::Result<std::process::Child> {
+    let mut process = std::process::Command::new(std::env::current_exe()?);
+    match show {
+        Show::Scene(scene) => process.arg("--wallpaper").arg(scene.to_string()),
+        Show::Film(file) => process.arg("--film").arg(file),
+    };
+    process.args([std::process::id() as usize, sound, look].map(|n| n.to_string())).spawn()
 }
 
 pub fn is_desktop(window: HWND) -> bool {
@@ -505,12 +538,30 @@ pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
     if matches!(SCENES[scene], "Neonstad" | "Regn" | "Sakura" | "Paradis" | "Snöstuga" | "Kod" | "Krom" | "Lava" | "Planeten" | "Sommaräng" | "Dimskog" | "Ögat" | "Blomman" | "Glastangenter" | "Stad från ovan" | "Bladverk" | "Rymdfönster" | "Röd skog" | "Drömträdet" | "Band" | "Splittrad ring" | "Svärdet" | "Pixelträdgård" | "Pixelstad" | "Pixelhav" | "Pixelrymd" | "Pixelvinter" | "Pixelfall" | "Hajen" | "Räfflat ljus") { (width, height) } else { (width * 2 / 3, height * 2 / 3) }
 }
 
+/// Asks Windows to tell the window when the screen goes dark. It answers at once with how it is now.
+fn follow_screen(window: HWND) -> Result<()> {
+    unsafe { RegisterPowerSettingNotification(HANDLE(window.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE)? };
+    Ok(())
+}
+
+/// Whether the screen is dark, if that is what the message is about.
+unsafe fn dark(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<bool> {
+    if message != WM_POWERBROADCAST || wparam.0 as u32 != PBT_POWERSETTINGCHANGE || lparam.0 == 0 {
+        return None;
+    }
+    let setting = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
+    (setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE).then(|| setting.Data[0] == 0)
+}
+
 /// Draws until Glimt ends, the screen changes or the desktop disappears. Glimt starts it again if it is still wanted.
 // shortcut: the main screen only, start one for each screen when somebody asks for it
-pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
+pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
     unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if message == SOUND {
             sound::set(wparam.0);
+        }
+        if let Some(dark) = unsafe { dark(message, wparam, lparam) } {
+            DARK.store(dark, Relaxed);
         }
         if message == LOOK {
             LOOK_NOW.store(wparam.0, Relaxed);
@@ -536,9 +587,16 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
         let window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT, w!("GlimtWallpaper"), w!(""), WS_POPUP, 0, 0, size.0, size.1, None, None, Some(instance), None)?;
         SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA)?;
 
-        let painter = Painter::new(scene)?;
-        let pixels = sharpness((size.0 as u32, size.1 as u32), scene);
-        let chain = painter.chain(window, pixels)?;
+        let full = (size.0 as u32, size.1 as u32);
+        let (painter, pixels) = match &show {
+            Show::Scene(scene) => (Ok(Painter::new(*scene)?), sharpness(full, *scene)),
+            Show::Film(file) => {
+                let film = Film::open(file)?;
+                let pixels = film.sharpness(full);
+                (Err(film), pixels)
+            }
+        };
+        let chain = chain(match &painter { Ok(painter) => &painter.device, Err(film) => &film.device }, window, pixels)?;
 
         SetWindowLongW(window, GWL_STYLE, WS_CHILD.0 as i32);
         SetParent(window, Some(parent))?;
@@ -551,7 +609,10 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
 
         LOOK_NOW.store(look, Relaxed);
         sound::set(sound);
-        sound::start(scene);
+        if let Show::Scene(scene) = show {
+            sound::start(scene);
+        }
+        _ = follow_screen(window);
         let mut message = MSG::default();
         let (mut frame, mut hidden, mut busy, mut battery) = (0u32, false, false, false);
         let (mut touch, mut last, mut down) = (Touch::default(), Instant::now(), false);
@@ -568,11 +629,17 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
         let mut clock = 0.0f32;
         while IsWindow(Some(window)).as_bool() && screen() == size {
             if frame.is_multiple_of(15) || hidden {
-                hidden = covered();
+                hidden = covered() || DARK.load(Relaxed);
                 battery = on_battery();
                 sound::FOCUS.store(!hidden && in_focus(process), Relaxed);
             }
-            if !hidden || frame <= THERE {
+            if let Err(film) = &painter {
+                film.play(!hidden)?;
+                film.sound()?;
+                if (!hidden || frame <= THERE) && film.paint(&chain.GetBuffer(0)?, pixels, frame <= THERE)? {
+                    chain.Present(0, DXGI_PRESENT(0)).ok()?;
+                }
+            } else if let Ok(painter) = &painter && (!hidden || frame <= THERE) {
                 let now = sys::now();
                 let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
                 let passed = last.elapsed().as_secs_f32().min(0.1);
@@ -613,7 +680,7 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
             }
             changed = Instant::now();
             frame = frame.wrapping_add(1);
-            let next = Instant::now() + if fading { QUICK } else if hidden { Duration::from_millis(400) } else if busy { QUICK } else if battery { FRAME * 2 } else { FRAME };
+            let next = Instant::now() + if fading { QUICK } else if hidden { Duration::from_millis(400) } else if busy || painter.is_err() && !battery { QUICK } else if battery { FRAME * 2 } else { FRAME };
             // The desktop waits for this window's answers, so messages are handled during the pause as well.
             while let wait = next.saturating_duration_since(Instant::now()) && !wait.is_zero() {
                 if MsgWaitForMultipleObjects(Some(&[glimt]), false, wait.as_millis() as u32 + 1, QS_ALLINPUT) == WAIT_OBJECT_0 {
@@ -631,6 +698,39 @@ pub fn run(glimt: u32, scene: usize, sound: usize, look: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_hears_whether_the_screen_is_dark() {
+        use std::sync::atomic::AtomicI32;
+        static HEARD: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if let Some(dark) = unsafe { dark(message, wparam, lparam) } {
+                HEARD.store(dark as i32, Relaxed);
+            }
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtDarkTest"), ..Default::default() });
+            let window = CreateWindowExW(WS_EX_NOACTIVATE, w!("GlimtDarkTest"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None).unwrap();
+            follow_screen(window).unwrap();
+            let (began, mut message) = (Instant::now(), MSG::default());
+            while HEARD.load(Relaxed) < 0 && began.elapsed() < Duration::from_secs(5) {
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(HEARD.load(Relaxed) >= 0, "Windows answers at once");
+            for (state, wanted) in [(0, Some(true)), (1, Some(false)), (2, Some(false))] {
+                let setting = POWERBROADCAST_SETTING { PowerSetting: GUID_CONSOLE_DISPLAY_STATE, DataLength: 4, Data: [state] };
+                let about = LPARAM(&setting as *const _ as isize);
+                assert_eq!(dark(WM_POWERBROADCAST, WPARAM(PBT_POWERSETTINGCHANGE as usize), about), wanted, "on or only dimmed is not dark");
+                assert_eq!((dark(WM_POWERBROADCAST, WPARAM(4), about), dark(WM_CLOSE, WPARAM(PBT_POWERSETTINGCHANGE as usize), about)), (None, None));
+            }
+            _ = DestroyWindow(window);
+        }
+    }
 
     /// GLIMT_LOOK=24,25 draws those scenes, and the sheet with the stills if it is empty.
     #[test]

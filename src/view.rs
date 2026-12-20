@@ -926,8 +926,10 @@ const DISKS: usize = 5;
 pub const LOADS: usize = 60;
 pub const OFTEN: usize = 8;
 /// Every clock on the desktop. The first is no clock at all.
-const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0)];
-const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad"];
+const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0), (520.0, 214.0)];
+const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad", "Affisch"];
+/// The clock with a line that moves to what plays.
+pub const SOUND_CLOCK: usize = 19;
 /// Room above the dock for the name of the program under the pointer.
 pub const DOCK_TOP: f32 = 38.0;
 /// Between a dock that floats and the edge of the screen.
@@ -1884,7 +1886,9 @@ impl App {
     pub fn paint(&self, g: &Gfx, kind: Kind) -> Hits {
         let (own, look, on_dock) = (self.state.look == 0, self.look(), matches!(kind, Kind::Dock | Kind::Island));
         // What stands by itself on the wallpaper has no panel behind its words.
-        let loose = matches!(kind, Kind::Clock | Kind::Buddy) || kind == Kind::Splash && self.state.opening != 2;
+        let loose = matches!(kind, Kind::Clock | Kind::Buddy) || kind == Kind::Splash && self.state.opening != 2
+            // The wallpapers to choose from have a dark plate of their own, whatever the style. Only the row lies on the style's card.
+            || kind == Kind::Menu && (self.ring.is_some() || self.strip.is_some() && self.state.picker >= 2);
         let card = if self.state.style_all { look.card.ink } else { [1.0; 3] };
         // Windows can lie behind the dock and the panels, and then words would be lost in clear glass.
         g.clear.set(look.bends() && (kind == Kind::Dock && !self.covered || Kind::WIDGETS.contains(&kind) && self.state.style_all));
@@ -3401,7 +3405,7 @@ impl App {
             }
             page::WALLPAPER => {
                 let note = if self.picture_note.is_empty() { t("Kopieras till Glimt. Växlande bilder från Windows stängs av") } else { &self.picture_note };
-                let area = row(t("Egna bilder"), note);
+                let area = row(t("Egna bilder och videor"), note);
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 120.0, area.top + 10.0, 120.0, 32.0), t("Lägg till…"), true, Some(Action::Set(Setting::AddPictures)));
                 let (gap, high) = (6.0, 54.0);
                 let wide = (r.right - left - (PICTURES_WIDE - 1) as f32 * gap) / PICTURES_WIDE as f32;
@@ -3415,6 +3419,11 @@ impl App {
                     // The picture says more than its file name, unless it cannot be read.
                     let short: String = if own.is_some() && bitmap.is_some() { String::new() } else { name.chars().take(9).collect() };
                     picture(card, bitmap.as_ref(), &short, own.is_some() && own == self.picture_now && state.wallpaper.is_empty());
+                    if own.is_some() && crate::film::is_film(name.as_ref()) {
+                        let corner = rect(card.right - 20.0, card.bottom - 20.0, 15.0, 15.0);
+                        g.fill(corner, 7.5, Color { a: 0.60, ..Default::default() });
+                        g.symbol("\u{E768}", corner, 7.0, bright(1.0));
+                    }
                     if let Some(i) = own {
                         g.fill(cross, 10.0, Color { a: if self.pointed(Kind::Settings, &cross) { 0.9 } else { 0.55 }, ..Default::default() });
                         g.symbol("\u{E711}", cross, 8.5, bright(1.0));
@@ -3423,7 +3432,7 @@ impl App {
                     hits.push((card, Action::Set(setting)));
                 }
                 if self.pictures.is_empty() && self.picture_before.is_none() {
-                    g.text(t("Dina bilder hamnar här"), rect(left, top.get() + 60.0, r.right - left, 24.0), 13.0, 500, Align::Center, white(0.55));
+                    g.text(t("Dina bilder och videor hamnar här"), rect(left, top.get() + 60.0, r.right - left, 24.0), 13.0, 500, Align::Center, white(0.55));
                 }
             }
             page::DESKTOP => {
@@ -3468,7 +3477,7 @@ impl App {
                 self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
                 let area = row(t("Volym med mushjulet"), t("Rulla över dockan eller ön"));
                 self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);
-                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt, och Spotify startas om om reklamen fortsätter"));
+                let area = row(t("Hoppa över reklam i Spotify"), t("Tyst direkt. Spotify startas om och spelar vidare"));
                 self.switch(g, &mut hits, area, state.skip_ads, Setting::SkipAds);
             }
             page::DOCK => {
@@ -5185,6 +5194,29 @@ impl App {
                 g.text(day, rect(leaf.left, leaf.top + 140.0, 180.0, 30.0), 14.0, 600, Align::Center, shade(0.6));
                 line(&time, 204.0, 22.0, 600, 0.1, small);
             }
+            SOUND_CLOCK => {
+                // The month as on a poster, the day written over it by hand, and the sound below them.
+                let soft = |far: f32, color: Color| [(0.0, 2.0, 0.16), (2.0, 3.0, 0.12), (-2.0, 3.0, 0.12), (0.0, 5.0, 0.08)].map(|(x, y, a)| (x * far, y * far, shade(a))).into_iter().chain([(0.0, 0.0, color)]).collect::<Vec<_>>();
+                g.face.set(Face::Poster);
+                _ = g.centred(&t(MONTHS[(n.wMonth as usize + 11) % 12]).to_uppercase(), rect(16.0, -6.0, wide - 32.0, 120.0), 92.0, 400, 0.02, &soft(1.0, white(0.97)));
+                g.face.set(Face::Hand);
+                _ = g.centred(&format!("{} {}", capitalised(day), n.wDay), rect(16.0, 76.0, wide - 32.0, 76.0), 50.0, 700, 0.0, &soft(1.0, mix(0.75)));
+                g.face.set(Face::Plain);
+                let step = 8.0;
+                for i in 0..=WAVE {
+                    // The newest in the middle, and the line alone while nothing plays.
+                    let back = (i as i32 - WAVE as i32 / 2).unsigned_abs() as usize;
+                    let level = self.wave.iter().rev().nth(back * 2).copied().unwrap_or(0.0).sqrt();
+                    let tall = 2.0 + level * 26.0 * (1.0 - back as f32 / WAVE as f32);
+                    let x = wide / 2.0 + (i as f32 - WAVE as f32 / 2.0) * step;
+                    g.fill(rect(x - step / 2.0, 168.0, step, 4.0), 0.0, shade(0.16));
+                    g.fill(rect(x - step / 2.0, 169.0, step, 2.0), 0.0, white(0.85));
+                    if tall > 3.0 {
+                        g.fill(rect(x - 2.0, 170.0 - tall / 2.0, 4.0, tall), 2.0, mix(0.55));
+                    }
+                }
+                line(&time, 181.0, 17.0, 600, 0.15, small);
+            }
             _ => {
                 line(&day.replace('A', "Λ"), 0.0, 62.0, 400, 0.30, large);
                 line(&format!("{date}, {}", n.wYear), 92.0, 15.0, 600, 0.25, small);
@@ -5988,7 +6020,7 @@ mod tests {
         };
         let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)],
             &[(0, 216), (224, 250)], &[(0, 250)], &[(0, 165), (174, 206)], &[(0, 50)], &[(10, 145), (150, 182)], &[(4, 36), (86, 115)], &[(0, 168), (176, 204)],
-            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)]];
+            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)], &[(0, 80), (182, 212)]];
         let mut app = App::new(State::new(), SYSTEMTIME::default());
         for day in 0..84 {
             app.now = SYSTEMTIME { wYear: 2026, wMonth: 1 + day % 12, wDay: 1 + day % 31, wDayOfWeek: day % 7, wHour: day % 24, wMinute: day * 7 % 60, ..Default::default() };
@@ -6024,7 +6056,7 @@ mod tests {
             for (i, wall) in walls.iter().enumerate() {
                 let (x, y) = ((i % 2) as f32 * 640.0, (i / 2) as f32 * 360.0);
                 g.picture(wall, rect(x, y, 640.0, 360.0), 0.0, 1.0);
-                app.state.clock = i % crate::logic::CLOCKS + 1;
+                app.state.clock = [SOUND_CLOCK, 2, 3, 4, SOUND_CLOCK, 5][i];
                 // Its own canvas, because every part starts in its corner.
                 let (w, h) = app.size(Kind::Clock);
                 let part = Gfx::new().unwrap();
@@ -6529,7 +6561,7 @@ mod tests {
         (app.own_ready, app.naming) = (false, None);
         // More of the user's own pictures than there is room for, one that cannot be read, and then none at all.
         (app.tab, app.gallery, app.row, app.picture_now, app.picture_before) = (page::WALLPAPER, 1, 0, Some(1), Some(app.scenes.get(3).cloned()));
-        app.pictures = (0..60).map(|i| (format!("Semester {i}"), app.scenes.get((i * 5) % 23).cloned())).collect();
+        app.pictures = (0..60).map(|i| (format!("Semester {i}{}", if i % 4 == 1 { ".mp4" } else { "" }), app.scenes.get((i * 5) % 23).cloned())).collect();
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-egna.png");
         assert!(hits.contains(&Action::Set(Setting::Picture(0))) && hits.contains(&Action::Set(Setting::DropPicture(0))) && !hits.contains(&Action::Set(Setting::Picture(60))));
         assert!(app.scroll_page(9) && !app.scroll_page(1));
@@ -6583,6 +6615,7 @@ mod tests {
         assert!(draw(&app, &g, Kind::Music, "glimt-widget-Music.png").contains(&Action::Media(Command::Toggle)));
         app.set_song(&g, None);
 
+        app.wave = (0..2 * WAVE).map(|i| ((i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.6).collect();
         for clock in 1..=CLOCKS {
             app.state.clock = clock;
             draw(&app, &g, Kind::Clock, &format!("glimt-klocka-{clock}.png"));
@@ -6635,6 +6668,22 @@ mod tests {
                 assert!(hits[0] == Action::StripKeep && hits.iter().filter(|h| matches!(h, Action::StripTo(_))).count() >= 4, "{name}");
             }
         }
+        // The words are light on their dark plates, also in a style with dark ones.
+        let all_same = std::mem::replace(&mut app.state.style_all, true);
+        app.state.look = LOOKS.iter().position(|l| l.name == "Soft").unwrap();
+        for picker in [0, 2, 3, 4] {
+            app.state.picker = picker;
+            let strip = if picker == 0 { app.ring = Some(Ring { shown: [0; RING] }); app.strip.take() } else { None };
+            let (wide, high) = app.size(Kind::Menu);
+            let words = if picker == 0 { rect(wide / 2.0 - 60.0, TOP + RING_SIZE / 2.0 - 10.0, 120.0, 20.0) } else { rect(wide / 2.0 - 170.0, TOP + stage(picker).1 - 44.0, 340.0, 38.0) };
+            let light = g.canvas(wide as i32, high as i32, 1.0, |g| _ = app.paint(g, Kind::Menu), |_, pixels| {
+                Ok((words.top as usize..words.bottom as usize).flat_map(|y| (words.left as usize..words.right as usize).map(move |x| (y * wide as usize + x) * 4)).filter(|i| pixels[*i..*i + 3].iter().all(|c| *c > 150)).count())
+            }).unwrap();
+            assert!(light > 60, "picker {picker}: {light}");
+            (app.ring, app.strip) = (None, strip.or(app.strip.take()));
+        }
+        draw(&app, &g, Kind::Menu, "glimt-byte-ljus.png");
+        (app.state.look, app.state.style_all) = (look, all_same);
         app.state.picker = 0;
         (app.ring, app.strip, app.menu, app.pointer) = (None, None, menu, pointer);
         app.ask = Some(Ask { title: "Stänga av datorn?".into(), text: "Program med osparat arbete får fråga först.".into(), yes: t("Stäng av"), other: "" });
