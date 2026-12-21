@@ -782,6 +782,22 @@ impl Gfx {
         self.shine(r, radius);
     }
 
+    /// Let live windows show through the centre. Retain a stronger blur under text.
+    pub fn liquid(&self, r: Rect, radius: f32, panel: bool) {
+        let radius = radius.min((r.bottom-r.top).min(r.right-r.left)*0.5);
+        if let Some(bitmap) = self.over(false)
+            && let Ok(brush) = self.picture_brush(bitmap, self.behind(bitmap), if panel { 0.73 } else { 0.32 }) {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r, radius), &brush) };
+        }
+        if let Some(bitmap) = self.over(true).or_else(|| self.over(false)) {
+            self.bend(bitmap, self.behind(bitmap), r, radius, radius.min(12.0));
+        }
+        let shade = ((if panel { 0.49 } else { 0.17 }) * self.tint).clamp(0.10, 0.76);
+        self.sheen(r, radius, Color { r:0.11, g:0.13, b:0.17, a:shade*0.88 },
+            Color { r:0.055, g:0.07, b:0.095, a:shade }, false);
+        self.shine(r, radius);
+    }
+
     /// The light along the edge of something round and clear, from above at one side and weaker out again at the other.
     fn shine(&self, r: Rect, radius: f32) {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);

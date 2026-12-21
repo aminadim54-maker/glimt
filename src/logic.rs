@@ -588,7 +588,9 @@ pub struct State {
     pub volume: usize,
     /// The wallpaper does not answer the pointer with sounds.
     pub no_effects: bool,
+    pub harmony: bool,
     pub separate_wallpaper: bool,
+    pub(crate) mac_before: Option<String>,
     /// The desktop belongs to Windows: its menu, its selection, and no touching of the wallpaper.
     pub plain_desktop: bool,
     /// How a wallpaper is chosen on the desktop: 0 in a ring, 1 in a row of pictures.
@@ -709,7 +711,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, separate_wallpaper: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, harmony: false, separate_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -744,6 +746,8 @@ impl State {
                 "no_hover" => state.no_hover = true,
                 "locked" => _ = state.locked.insert(rest.into()),
                 "volume" => state.volume = rest.parse().unwrap_or(6).min(10),
+                "mac_before" if rest.len() < 2048 => state.mac_before = Some(rest.into()),
+                "harmony" => state.harmony = true,
                 "separate_wallpaper" => state.separate_wallpaper = true,
                 "no_effects" => state.no_effects = true,
                 "plain_desktop" => state.plain_desktop = true,
@@ -962,8 +966,42 @@ impl State {
         }
     }
 
+    pub fn mac(&self) -> bool {
+        self.mac_before.is_some()
+    }
+
+    /// Keep a small, reversible layout snapshot across restarts. Never copy pins or personal files.
+    pub fn switch_mac(&mut self) {
+        if let Some(before) = self.mac_before.take() {
+            let old = Self::parse(&before.replace('\t', "\n"));
+            (self.dock, self.wide, self.place, self.look) = (old.dock, old.wide, old.place, old.look);
+            self.windows_start = old.windows_start;
+            (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
+            (self.no_field, self.no_hover, self.lights, self.style_all) = (old.no_field, old.no_hover, old.lights, old.style_all);
+            (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (old.dock_song, old.windows_taskbar, old.hide_dock, old.keep_dock);
+            for k in [Kind::Dock, Kind::Island] {
+                if old.hidden.contains(k.name()) { self.hidden.insert(k.name().into()); } else { self.hidden.remove(k.name()); }
+            }
+        } else {
+            self.mac_before = Some(self.to_text().lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""),
+                "dock" | "bar" | "place" | "look" | "play" | "flight" | "icon_look" | "deep" | "no_field" | "no_hover" |
+                "windows_start" | "lights" | "plain_panels" | "dock_song" | "windows_taskbar" | "hide_dock" | "keep_dock" | "auto_dock" | "hidden" | "shown"
+            )).collect::<Vec<_>>().join("\t"));
+            (self.dock, self.wide, self.place, self.look) = (2, 0, 0, 1);
+            self.windows_start = false;
+            (self.play, self.flight, self.icon_look) = (3, 1, 4);
+            (self.no_field, self.no_hover, self.lights, self.style_all) = (false, true, false, true);
+            (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (false, false, false, true);
+            self.hidden.remove(Kind::Island.name());
+            self.hidden.remove(Kind::Dock.name());
+        }
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = String::new();
+        if let Some(before) = &self.mac_before {
+            text += &format!("mac_before {before}\n");
+        }
         for (name, (x, y)) in &self.positions {
             text += &format!("position {x} {y} {name}\n");
         }
@@ -982,7 +1020,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.separate_wallpaper, "separate_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.harmony, "harmony"), (self.separate_wallpaper, "separate_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }

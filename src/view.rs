@@ -8,6 +8,9 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use crate::ai::Work;
 use crate::clean::Package;
 use crate::draw::*;
+#[path = "mac.rs"]
+mod mac;
+pub use mac::mac_menu;
 use crate::logic::*;
 use crate::lang::{self, LANGUAGES, fill, t};
 use crate::look::{self, LOOKS, Look, Parts, Places, Shape, Tile};
@@ -117,6 +120,10 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    MacMenu(usize),
+    Spotlight,
+    MacOpen(&'static str),
+    MacWifi,
     Classic(usize),
     /// Opens the ring of wallpapers where the menu was, and picks from it.
     Ring,
@@ -338,7 +345,9 @@ pub enum Setting {
     StyleAll,
     /// The colour and the dock follow the live wallpaper.
     MatchStyle,
+    Harmony,
     PairWallpaper,
+    Mac,
     /// Takes the latest change back, see `App::undo`.
     Undo,
     /// Everything on the open page becomes as it is for someone new.
@@ -529,6 +538,7 @@ pub struct Line {
 
 #[derive(Default)]
 pub struct Search {
+    pub spotlight: bool,
     pub query: String,
     /// With nothing typed: the pinned programs first and then all of them, as a grid.
     pub results: Vec<Found>,
@@ -761,6 +771,8 @@ pub struct App {
     pub status: Status,
     /// Width of the screen.
     pub room: f32,
+    pub desktop_size: (f32, f32),
+    pub mac_boot: Option<std::time::Instant>,
     pub search: Search,
     pub clean: Clean,
     pub mixer: Vec<Channel>,
@@ -1324,6 +1336,8 @@ impl App {
             ghosts: vec![],
             carried: None,
             tab: page::DOCK,
+            desktop_size: (1440.0, 900.0),
+            mac_boot: None,
             sidebar: None,
             selection: None,
             undo: vec![],
@@ -1632,6 +1646,13 @@ impl App {
         };
         let search = &mut self.search;
         search.chosen = 0;
+        if query.is_empty() && search.spotlight {
+            search.results.clear();
+            search.lines.clear();
+            search.pins = 0;
+            search.scroll = 0;
+            return;
+        }
         if query.is_empty() {
             search.results = self.items.iter().filter(|i| i.pinned).take(2 * COLUMNS).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
@@ -1853,6 +1874,7 @@ impl App {
             Kind::Dock if self.stands() => (self.look().depth() + NAME, self.room),
             Kind::Dock if self.wide() => (self.room + 2.0 * SIDE, DOCK_TOP + self.look().depth()),
             Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + self.look().depth() + AIR),
+            Kind::Search if self.search.spotlight && self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 68.0 + SIDE),
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 80.0 + self.pin_area() + 28.0 + LINES as f32 * LINE_HIGH + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
@@ -1874,6 +1896,8 @@ impl App {
                 let lines: usize = self.ask.iter().flat_map(|a| a.text.lines()).map(|line| line.chars().count() / 58 + 1).sum();
                 (ASK + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
             }
+            Kind::Island if self.state.mac() => (self.desktop_size.0, 30.0),
+            Kind::Splash if self.mac_boot.is_some() => self.desktop_size,
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
             Kind::Windows => (2.0 * SIDE + 28.0 + self.windows.len().max(1) as f32 * (PICTURE.0 + PICTURE_GAP) - PICTURE_GAP, TOP + 54.0 + PICTURE.1 + SIDE),
             Kind::Island => (ISLAND.1 + 2.0 * (SHELF + 7.0 + 20.0), if self.player || self.shelf_open || self.days || self.grow > 0.0 || self.peek.as_ref().is_some_and(|p| p.card) { PLAYER + 28.0 } else { 66.0 }),
@@ -1956,7 +1980,7 @@ impl App {
         let loose = matches!(kind, Kind::Clock | Kind::Buddy) || kind == Kind::Splash && self.state.opening != 2
             // The wallpapers to choose from have a dark plate of their own, whatever the style. Only the row lies on the style's card.
             || kind == Kind::Menu && (self.ring.is_some() || self.strip.is_some() && self.state.picker >= 2);
-        let card = if self.state.style_all { look.card.ink } else { [1.0; 3] };
+        let card = if self.state.mac() && kind.is_panel() { [1.0; 3] } else if self.state.style_all { look.card.ink } else { [1.0; 3] };
         // Windows can lie behind the dock and the panels, and then words would be lost in clear glass.
         g.windows.set(self.state.through && !Kind::WIDGETS.contains(&kind));
         g.clear.set(look.bends() && (kind == Kind::Dock && !self.covered || Kind::WIDGETS.contains(&kind) && self.state.style_all));
@@ -1970,6 +1994,7 @@ impl App {
         g.corners.set(if on_dock && own && self.state.corners == 0 { 0.0 } else { 1.0 });
         let mut hits = match kind {
             Kind::Dock => self.dock(g),
+            Kind::Island if self.state.mac() => self.mac_bar(g),
             Kind::Island => self.island(g),
             Kind::Computer => self.computer(g),
             Kind::Month => self.month(g),
@@ -2041,6 +2066,10 @@ impl App {
     /// The card behind a widget, in the look the user chose for it. Panels always have the style's.
     fn widget_sheet(&self, g: &Gfx, kind: Kind, r: Rect) {
         g.keep(r);
+        if self.state.mac() && matches!(kind, Kind::Search | Kind::Mixer | Kind::Settings | Kind::Menu | Kind::Notices | Kind::Tray) {
+            g.liquid(r, 21.0, true);
+            return;
+        }
         match self.state.widget_looks.get(kind.name()).copied().filter(|_| Kind::WIDGETS.contains(&kind)).unwrap_or(0) {
             1 => g.plain(None, 1.0, || g.glass(r, self.round())),
             2 => {
@@ -2096,6 +2125,7 @@ impl App {
 
     fn field(&self) -> f32 {
         if self.state.no_field { return 0.0; }
+        if self.state.mac() { return 36.0; }
         if self.stands() || self.room < self.base_width() + FIELD + STEP { 38.0 } else { FIELD }
     }
 
@@ -2158,6 +2188,7 @@ impl App {
     }
 
     fn symbol_width(&self) -> f32 {
+        if self.state.mac() { return 76.0 + self.bin_button(); }
         self.tray_button() + self.status_width() + 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 }
     }
 
@@ -2191,7 +2222,10 @@ impl App {
         } else { SIDE + 6.0 };
         let apps_at = first + lead + gap;
         let system_at = if stands || wide { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
-        if own {
+        if self.state.mac() && look.name == "Liquid Glass" {
+            g.keep(whole);
+            g.liquid(whole, 16.0, false);
+        } else if own {
             g.glass(whole, if wide { 0.0 } else { look.radius });
         } else if look.shape == Shape::Line {
             let line = match edge {
@@ -2236,8 +2270,8 @@ impl App {
             let area = if stands { rect(dock_left + inset, *x, depth - 2.0 * inset, wide) } else { rect(*x, dock_top + inset, wide, depth - 2.0 * inset) };
             *x += wide;
             let app = matches!(action, Action::Item(_));
-            let start = name == Some("Start");
-            let special = start && look.start(g, area, whole, !stands);
+            let start = name == Some("Start") || action == Action::MacOpen("explorer.exe");
+            let special = start && !self.state.mac() && look.start(g, area, whole, !stands);
             // The bottoms of the flag, field and icons meet the same plane of glass.
             let area = if shelf && !matches!(action, Action::Source | Action::Media(_)) {
                 let up = if start { 1.0 } else if app { 2.0 } else if matches!(action, Action::Search) { 3.0 } else { 4.0 };
@@ -2282,7 +2316,9 @@ impl App {
             area
         };
 
-        let start = button(&mut x, self.start_width(), Action::Search, Some("Start"));
+        let start = if self.state.mac() {
+            button(&mut x, self.start_width(), Action::MacOpen("explorer.exe"), Some("Windows · Finder"))
+        } else { button(&mut x, self.start_width(), Action::Search, Some("Start")) };
         let flag = || {
             let paint = || look.logo(g, start);
             if self.start_lift.at == 0.0 && self.start_play.at == 0.0 || start.right - start.left > 60.0 {
@@ -2305,8 +2341,10 @@ impl App {
         }
         x += 4.0;
         if !self.state.no_field {
-            let field = button(&mut x, self.field(), Action::Search, compact.then_some(t("Sök")));
-            if compact {
+            let field = button(&mut x, self.field(), Action::Search, compact.then_some(if self.state.mac() { "Launchpad" } else { t("Sök") }));
+            if self.state.mac() {
+                mac::launcher(g, field);
+            } else if compact {
                 g.symbol("\u{E721}", field, 15.0, ink(0.9));
             } else {
                 let paint_field = || {
@@ -2384,6 +2422,8 @@ impl App {
                 g.fill(rect(area.left + 1.0, area.top + 1.0, area.right - area.left - 2.0, area.bottom - area.top - 2.0), 10.0, ink(0.18)); // held
             }
             let paint = move || match if still { &item.icon } else { &item.big } {
+                Some(_) if self.state.mac() && item.launch.rsplit(['/', '\\']).next().is_some_and(|s| s.eq_ignore_ascii_case("explorer.exe")) => mac::finder(g, place),
+                Some(icon) if self.state.mac() => g.icon(icon, mac::app_tile(g,place)),
                 Some(icon) => g.icon(icon, place),
                 None => g.symbol("\u{E7C3}", place, 18.0, ink(0.9)),
             };
@@ -2452,6 +2492,18 @@ impl App {
             }
             x += 8.0;
         }
+        if self.state.mac() {
+            let separator = if stands { rect(dock_left + 9.0, x - 5.0, depth - 18.0, 1.0) } else { rect(x - 5.0, dock_top + 9.0, 1.0, depth - 18.0) };
+            g.fill(separator, 0.5, white(0.35));
+            let settings = button(&mut x, 38.0, Action::Settings, Some(t("Inställningar")));
+            mac::utility(g, settings, "\u{E713}", 0);
+            let folder = button(&mut x, 38.0, Action::MacOpen("shell:Downloads"), Some(t("Hämtade filer")));
+            mac::utility(g, folder, "\u{E896}", 1);
+            if !self.state.no_bin {
+                let bin = button(&mut x, 34.0, Action::Bin, Some(t("Papperskorg")));
+                mac::utility(g, bin, "\u{E74D}", 2);
+            }
+        } else {
         // Bubbles belong to launchers. Leave the system symbols and clock unframed.
         if look.parts == Parts::Loose && (look.tiles == Tile::Bubble || self.state.no_tiles) {
             g.floating.set(true);
@@ -2501,6 +2553,7 @@ impl App {
             }
         }
 
+        }
         // Names of programs, looked up here because they live as long as the list itself.
         for (area, action) in &hits {
             if let Action::Item(i) = action
@@ -2538,6 +2591,12 @@ impl App {
         let r = self.card(g, Kind::Search);
         let search = &self.search;
         let mut hits = vec![];
+        if search.spotlight && self.is_grid() {
+            g.symbol("\u{E721}", rect(r.left, r.top, 32., 38.), 22., white(0.85));
+            g.text("Spotlight", rect(r.left+48., r.top, 220., 38.), 23., 400, Align::Left, white(0.65));
+            if self.caret { g.fill(rect(r.left+42., r.top+6., 2., 26.), 1., tone(g.light, 1.)); }
+            return hits;
+        }
         let field = rect(r.left + 40.0, r.top, r.right - r.left - 80.0, 38.0);
         for (x, symbol, action) in [(r.left - 4.0, "\u{E713}", Action::Settings), (r.right - 34.0, "\u{E7E8}", Action::PowerMenu)] {
             let place = rect(x, field.top, 38.0, 38.0);
@@ -3028,6 +3087,12 @@ impl App {
     }
 
     fn splash(&self, g: &Gfx) -> Hits {
+        if self.mac_boot.is_some() {
+            let (w, h) = self.desktop_size;
+            g.fill(rect(0.0, 0.0, w, h), 0.0, tone([0.0; 3], 1.0));
+            mac::apple(g, w / 2.0, h / 2.0, 70.0);
+            return vec![];
+        }
         let Some(splash) = &self.splash else { return vec![] };
         let t = splash.t.at;
         let (middle_x, middle_y) = (SIDE + SPLASH / 2.0, TOP + SPLASH / 2.0);
@@ -3165,7 +3230,11 @@ impl App {
         }
         let r = self.card(g, Kind::Settings);
         let mut hits = vec![];
-        g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
+        if self.state.mac() {
+            mac::sidebar(g, r, &mut hits, self.state.panels);
+        } else {
+            g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
+        }
         // Six parts, each with its pages beside each other above what they show.
         let part = self.section();
         let sidebar = |at: f32| rect(r.left - 4.0, r.top + 40.0 + at * 56.0, SIDEBAR - 16.0, 52.0);
@@ -3180,7 +3249,11 @@ impl App {
             if (i != part || !self.finding.is_empty()) && self.pointed(Kind::Settings, &row) {
                 g.fill(row, radius, white(0.07));
             }
-            g.symbol(symbol, rect(row.left + 8.0, row.top, 32.0, 52.0), 18.0, tone(g.light, 1.0));
+            if self.state.mac() {
+                mac::badge(g, row, i, symbol);
+            } else {
+                g.symbol(symbol, rect(row.left + 8.0, row.top, 32.0, 52.0), 18.0, tone(g.light, 1.0));
+            }
             g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 68.0, 20.0), 14.5, 600, Align::Left, white(0.97));
             g.text(t(detail), rect(row.left + 48.0, row.top + 27.0, SIDEBAR - 66.0, 16.0), 11.0, 400, Align::Left, white(0.62));
             hits.push((row, Action::Set(opens(pages[0]))));
@@ -3387,6 +3460,8 @@ impl App {
                 }
             }
             page::COLOUR => {
+                let area = row("macOS", t("Menyrad, Finder och en docka av glas"));
+                self.switch(g, &mut hits, area, state.mac(), Setting::Mac);
                 let area = row(t("Färg"), t("Vit eller stilens egen först, dagens ljus sist"));
                 self.colours(g, &mut hits, area);
                 let area = row(t("Fler färger"), t("Används på knappar, markeringar och ljus"));
@@ -3417,6 +3492,8 @@ impl App {
             page::WALLPAPER if self.gallery == 2 => {
                 let area = row(t("Matcha Windows-stilen"), t("Byt även bakgrund när du väljer en Windows-docka"));
                 self.switch(g, &mut hits, area, !state.separate_wallpaper, Setting::PairWallpaper);
+                let area = row(t("Windows 7 med blå logotyp"), t("Av använder den gröna kullen från Windows XP"));
+                self.switch(g, &mut hits, area, state.harmony, Setting::Harmony);
                 let wide = (r.right - left - 20.0) / 3.0;
                 for (i, (name, file, _)) in crate::pictures::CLASSICS.iter().enumerate() {
                     let tile = rect(left + (i % 3) as f32 * (wide + 10.0), top.get() + 10.0 + (i / 3) as f32 * 164.0, wide, 154.0);
@@ -4139,7 +4216,8 @@ impl App {
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
             WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
-            PairWallpaper => Some(Back { settings: vec![PairWallpaper], worn: None }),
+            Mac => None,
+            Harmony | PairWallpaper => Some(Back { settings: vec![setting], worn: None }),
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
@@ -4159,7 +4237,7 @@ impl App {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
-            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
+            page::COLOUR => switches(&[(s.mac(), Mac), (s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::ADVANCED => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.through != plain.through, Through), (s.plain_desktop, Mouse)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
@@ -4450,14 +4528,23 @@ impl App {
     }
 
     fn quick_row(&self, g: &Gfx, row: Quick, r: Rect, hits: &mut Hits) {
-        let back = |area: &Rect| g.fill(*area, 13.0, white(if self.pointed(Kind::Mixer, area) { 0.16 } else { 0.08 }));
+        let back = |area: &Rect| {
+            let hover = self.pointed(Kind::Mixer, area);
+            if self.state.mac() {
+                g.sheen(*area, 16., white(if hover {0.30} else {0.17}), white(0.065), false);
+                g.outline(*area, 16., white(0.23), 0.85);
+            } else { g.fill(*area, 13.0, white(if hover { 0.16 } else { 0.08 })); }
+        };
         // So many places beside each other.
         let places = |count: usize| {
             let wide = (r.right - r.left - 10.0 * (count - 1) as f32) / count as f32;
             (0..count).map(move |i| rect(r.left + i as f32 * (wide + 10.0), r.top, wide, r.bottom - r.top))
         };
         let tile = |area: Rect, on: bool, symbol: &str, name: &str| {
-            if on { g.fill(area, 13.0, tone(g.light, 1.0)) } else { back(&area) }
+            if on && self.state.mac() {
+                g.sheen(area,16.,tone(g.light,0.94),tone(g.light,0.74),false);
+                g.outline(area,16.,white(0.65),1.);
+            } else if on { g.fill(area, 13.0, tone(g.light, 1.0)) } else { back(&area) }
             let color = if on { INK } else { white(1.0) };
             // Some have a second line that tells how it is set.
             let (name, below) = name.split_once('\n').unwrap_or((name, ""));
@@ -4583,7 +4670,7 @@ impl App {
             return self.near_panel(g, page);
         }
         let r = self.card(g, Kind::Mixer);
-        self.heading(g, r, if self.quick { t("Snabbval") } else { t("Ljud") });
+        self.heading(g, r, if self.quick && self.state.mac() { t("Kontrollcenter") } else if self.quick { t("Snabbval") } else { t("Ljud") });
         let mut hits = vec![];
         if self.quick {
             let mut top = r.top + 32.0;
@@ -6081,6 +6168,8 @@ mod tests {
         let mut g = Gfx::new().unwrap();
         g.screen = (1600.0, 900.0);
         let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 16, wDayOfWeek: 3, wHour: 16, wMinute: 42, ..Default::default() });
+        // Avoid duplicate launch aliases and variable pin counts from the user's taskbar.
+        app.state.pins = Some([r"C:\Windows\explorer.exe",r"C:\Windows\System32\notepad.exe",r"C:\Windows\System32\cmd.exe",r"C:\Windows\System32\mmc.exe"].map(String::from).into());
         app.load_pins(&g, 1.0);
         assert!(app.items.iter().all(|i| i.icon.is_some()), "every pinned program has an icon");
         let pinned = app.items.len();
@@ -6542,6 +6631,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mac_layout_and_program_list() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        g.screen = (1440., 900.);
+        g.load_wallpaper(&sys::wallpaper_path());
+        let mut state = State::new();
+        state.look = 16;
+        state.wide = 2;
+        state.play = 6;
+        state.windows_start = true;
+        state.hidden.insert(Kind::Island.name().into());
+        state.switch_mac();
+        let mut app = App::new(State::parse(&state.to_text()), sys::now());
+        assert!(app.state.mac());
+        assert!(!app.state.windows_start);
+        g.bends = true;
+        g.load_wallpaper(&sys::wallpaper_path());
+        assert_eq!((app.state.wide, app.state.play, app.state.flight), (0, 3, 1));
+        app.room = 1200.;
+        app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe", "cmd.exe", "mmc.exe", "taskmgr.exe"].map(|f| if matches!(f,"explorer.exe"|"regedit.exe") { format!(r"C:\Windows\{f}") } else { format!(r"C:\Windows\System32\{f}") }).into());
+        app.load_pins(&g, 1.0);
+        let programs: Vec<_> = ["About Java", "Click to Do", "Console RAR manual", "Feedback Hub", "AntiGravity.exe", "Brave", "Blender", "Claude", "ChatGPT", "Cursor", "Discord", "Google Chrome", "FigCraft", "Liner"].into_iter().map(|name| Program { name: name.into(), target: name.into(), icon: None }).collect();
+        app.find(&g, &programs);
+        assert_eq!(app.search.results.len() - app.search.pins, 9);
+        app.search.query = "Feedback Hub".into();
+        app.find(&g, &programs);
+        assert!(app.search.results.iter().any(|r| r.name == "Feedback Hub"));
+        app.search.query.clear();
+        app.find(&g, &programs);
+        let draw = |app: &App, kind: Kind, name: &str| {
+            let (w,h) = app.size(kind);
+            let mut hits = vec![];
+            g.canvas(w.ceil() as i32, h.ceil() as i32, 1.0, |g| hits = app.paint(g,kind), |_,pixels| save_png(&g.images,&format!("glimt-mac-{name}.png"),w.ceil() as u32,h.ceil() as u32,pixels)).unwrap();
+            hits
+        };
+        app.status.battery = Some((87,false));
+        app.status.online = true;
+        for width in [700., 1024., 1440.] {
+            app.desktop_size.0 = width;
+            let bar = draw(&app,Kind::Island,"bar");
+            for action in [Action::MacMenu(0), Action::MacWifi, Action::Quick, Action::Spotlight, Action::Notices, Action::Tray, Action::Mixer, Action::MacOpen("ms-settings:powersleep")] {
+                assert!(bar.iter().any(|h| h.1 == action));
+            }
+            for (i,(r,_)) in bar.iter().enumerate() {
+                assert!(r.left >= 0. && r.right <= width && bar[i+1..].iter().all(|(s,_)| s.left >= r.right-0.01 || s.right <= r.left+0.01));
+            }
+        }
+        let dock = draw(&app,Kind::Dock,"dock");
+        assert!(dock.iter().any(|h| h.1 == Action::MacOpen("explorer.exe")));
+        assert!(dock.iter().any(|h| h.1 == Action::Bin));
+        for (i,_) in (0..8).enumerate() { assert!(!mac_menu(i).is_empty()); }
+        app.tab = page::COLOUR;
+        draw(&app,Kind::Settings,"settings");
+        draw(&app,Kind::Search,"launchpad");
+        app.search.spotlight = true;
+        app.find(&g, &programs);
+        assert!(app.search.results.is_empty());
+        draw(&app,Kind::Search,"spotlight");
+        app.quick = true;
+        app.bright = Some(0.68);
+        draw(&app,Kind::Mixer,"control");
+        app.state.switch_mac();
+        assert_eq!((app.state.look,app.state.wide,app.state.play), (16,2,6));
+        assert!(app.state.hidden.contains(Kind::Island.name()));
+        assert!(app.state.windows_start);
+        app.tab = page::WALLPAPER;
+        app.gallery = 2;
+        app.classics = (0..crate::pictures::CLASSICS.len()).map(|i| g.bitmap(&g.picture_from_bytes(&crate::pictures::classic_bytes(i)?,376,212).ok()?).ok()).collect();
+        assert!(app.classics[..4].iter().all(Option::is_some));
+        draw(&app,Kind::Settings,"classic");
     }
 
     #[test]
@@ -7050,7 +7213,7 @@ mod tests {
             let icon = app.icon(&g, &path, 18.0);
             app.small_icons.insert(path, icon);
         }
-        app.looks = [(r"C:\Windows\explorer.exe", "Utforskaren", 0x3b9cff), (r"C:\Windows\System32\notepad.exe", "Anteckningar", 0xf4c430), (r"C:\Windows\System32\Taskmgr.exe", "Aktivitetshanteraren", 0x1ed760)].iter().map(|(p, n, c)| (p.to_string(), (n.to_string(), hex(*c)))).collect();
+        app.looks = [(r"C:\Windows\explorer.exe", "Utforskaren", 0x3b9cff), (r"C:\Windows\System32\notepad.exe", "Anteckningar", 0xf4c430), (r"C:\Windows\System32\Taskmgr.exe", t("Aktivitetshanteraren"), 0x1ed760)].iter().map(|(p, n, c)| (p.to_string(), (n.to_string(), hex(*c)))).collect();
         app.state.trail.minutes[480..700].fill(1);
         app.state.trail.minutes[700..790].fill(2);
         app.state.trail.minutes[790..820].fill(3);
@@ -7062,7 +7225,7 @@ mod tests {
         draw(&app, &g, Kind::Wave, "glimt-widget-Wave.png");
         // Boxes on the desktop: apps, a full one with a way to the rest, and an empty one.
         let found = |name: &str, path: &str| Found { name: name.into(), target: path.into(), icon: g.bitmap(&sys::icon(path, 32).unwrap()).ok(), symbol: "\u{E7C3}" };
-        app.boxes[0] = [("Utforskaren", r"C:\Windows\explorer.exe"), ("Anteckningar", r"C:\Windows\System32\notepad.exe"), ("Aktivitetshanteraren", r"C:\Windows\System32\Taskmgr.exe"), ("Kontrollpanelen", r"C:\Windows\System32\control.exe"), ("Registret", r"C:\Windows\regedit.exe")].map(|(n, p)| found(n, p)).into();
+        app.boxes[0] = [("Utforskaren", r"C:\Windows\explorer.exe"), ("Anteckningar", r"C:\Windows\System32\notepad.exe"), (t("Aktivitetshanteraren"), r"C:\Windows\System32\Taskmgr.exe"), ("Kontrollpanelen", r"C:\Windows\System32\control.exe"), ("Registret", r"C:\Windows\regedit.exe")].map(|(n, p)| found(n, p)).into();
         (app.pointer, app.poked) = (Some((Kind::Box(0), 60.0, 60.0)), None);
         assert_eq!(draw(&app, &g, Kind::Box(0), "glimt-widget-Box-0.png").len(), 5);
         app.boxes[2] = (0..20).map(|i| found(&format!("Rapport {i}.pdf"), r"C:\Windows\System32\notepad.exe")).collect();
