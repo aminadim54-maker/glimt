@@ -1,5 +1,8 @@
 //! Drawing with Direct2D in software mode: no graphics driver is loaded, which keeps memory low.
 
+#[path = "liquid.rs"]
+mod liquid;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -147,6 +150,7 @@ pub struct Gfx {
     pub clear: Cell<bool>,
     /// Words and symbols get a soft shadow, because nothing lies between them and the wallpaper.
     pub floating: Cell<bool>,
+    pub light_shadow: Cell<bool>,
     /// How round the corners are: 1 as they are written, 0 for right angles. Circles stay round.
     pub corners: Cell<f32>,
     pub theme: Cell<Option<Theme>>,
@@ -156,6 +160,7 @@ pub struct Gfx {
     pub face: Cell<Face>,
     /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
+    rims: RefCell<Vec<(liquid::Lens, ID2D1Bitmap)>>,
     /// See `kept`.
     kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
     /// See `lamps`.
@@ -232,9 +237,11 @@ impl Gfx {
                 bends: false,
                 clear: Cell::new(false),
                 floating: Cell::new(false),
+                light_shadow: Cell::new(false),
                 corners: Cell::new(1.0),
                 theme: Cell::new(None),
                 typed: Cell::new(false), face: Cell::new(Face::Plain),
+                rims: Default::default(),
                 kept: Default::default(),
                 lamps: Default::default(),
             read: None,
@@ -550,6 +557,7 @@ impl Gfx {
         (self.read, self.turn) = (None, self.turn.wrapping_add(1));
         let bitmap = |picture: &Picture| self.bitmap(picture).ok();
         (self.wallpaper, self.sharp) = backdrop.as_ref().map_or((None, None), |b| (bitmap(&b.soft), b.sharp.as_ref().and_then(bitmap)));
+        self.rims.get_mut().clear();
         self.backdrop = backdrop.map(Into::into);
         self.forget_behind();
     }
@@ -782,20 +790,68 @@ impl Gfx {
         self.shine(r, radius);
     }
 
-    /// Let live windows show through the centre. Retain a stronger blur under text.
-    pub fn liquid(&self, r: Rect, radius: f32, panel: bool) {
+    /// A layered HWND is composited over the actual desktop at refresh rate.
+    /// Never paint a wallpaper bitmap across the centre of a transparent bar.
+    /// Only sample a window when the user has enabled window sampling.
+    pub fn glass_bar(&self, r: Rect, radius: f32, cursor: Option<(f32,f32)>, desktop: bool) {
+        self.keep(r);
+        self.glassy.set(true);
+        let radius = radius.min((r.bottom-r.top).min(r.right-r.left)*0.5);
+        let amount = self.tint.clamp(0.65,1.35);
+        if self.windows.get() && let Some(live) = &self.over[0]
+            && let Ok(brush) = self.picture_brush(live,self.behind(live),0.28*amount) {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r,radius),&brush) };
+        }
+        self.rim(r,radius,6.,desktop);
+        // Keep the middle neutral so that a bright or dark desktop sets the colour.
+        self.sheen(r,radius,white(0.135*amount),Color{r:0.14,g:0.17,b:0.21,a:0.105*amount},false);
+        if let Some((x,y)) = cursor {
+            self.glow_in(r,radius,(x,y),86.,white(0.105));
+            // The strongest highlight follows the pointer along the nearer rim.
+            let p = if r.right-r.left > r.bottom-r.top {
+                (x,if y < (r.top+r.bottom)*0.5 {r.top-12.} else {r.bottom+12.})
+            } else { (if x < (r.left+r.right)*0.5 {r.left-12.} else {r.right+12.},y) };
+            self.glow_in(r,radius,p,25.,white(0.44));
+        }
+        self.glint(r,radius,0.48);
+    }
+
+    /// Use a stronger blur behind text.
+    pub fn liquid(&self, r: Rect, radius: f32) {
         let radius = radius.min((r.bottom-r.top).min(r.right-r.left)*0.5);
         if let Some(bitmap) = self.over(false)
-            && let Ok(brush) = self.picture_brush(bitmap, self.behind(bitmap), if panel { 0.73 } else { 0.32 }) {
+            && let Ok(brush) = self.picture_brush(bitmap, self.behind(bitmap), 0.75) {
             unsafe { self.target.FillRoundedRectangle(&self.round(r, radius), &brush) };
         }
         if let Some(bitmap) = self.over(true).or_else(|| self.over(false)) {
-            self.bend(bitmap, self.behind(bitmap), r, radius, radius.min(12.0));
+            self.bend(bitmap, self.behind(bitmap), r, radius, radius.min(6.0));
         }
-        let shade = ((if panel { 0.49 } else { 0.17 }) * self.tint).clamp(0.10, 0.76);
+        let shade = (0.49 * self.tint).clamp(0.10, 0.76);
         self.sheen(r, radius, Color { r:0.11, g:0.13, b:0.17, a:shade*0.88 },
             Color { r:0.055, g:0.07, b:0.095, a:shade }, false);
         self.shine(r, radius);
+    }
+
+    /// One lens per control, with the same screen-space image through every lens.
+    pub fn control_glass(&self, r: Rect, radius: f32, hover: bool) {
+        self.keep(r);
+        let radius = radius.min((r.bottom-r.top)*0.5);
+        let w = r.right-r.left;
+        let h = r.bottom-r.top;
+        // Thin strokes outside the bevel keep the centre completely clear.
+        for i in 1..=4 {
+            let b=i as f32-0.5;
+            self.outline(rect(r.left-b,r.top-b+0.6,w+2.*b,h+2.*b),radius+b,
+                Color{a:0.020*(5.-i as f32),..Default::default()},1.);
+        }
+        if let Some(soft) = self.over(false)
+            && let Ok(brush) = self.picture_brush(soft,self.behind(soft),if self.windows.get() {0.6} else {0.18}) {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r,radius),&brush) };
+        }
+        self.rim(r,radius,(radius*0.32).clamp(4.5,14.),true);
+        self.sheen(r,radius,Color { r:0.12,g:0.18,b:0.24,a:0.12 },Color { r:0.01,g:0.04,b:0.12,a:0.22 },false);
+        if hover { self.fill(r,radius,white(0.14)); }
+        self.glint(r,radius,0.45);
     }
 
     /// The light along the edge of something round and clear, from above at one side and weaker out again at the other.
@@ -819,6 +875,10 @@ impl Gfx {
 
     /// Shows a picture along the inside of the edge as far as `deep`. The closer to the edge, the further in lies what is seen.
     fn bend(&self, bitmap: &ID2D1Bitmap, place: Matrix3x2, r: Rect, radius: f32, deep: f32) {
+        self.refract(bitmap,place,r,radius,deep,1.);
+    }
+
+    fn refract(&self,bitmap:&ID2D1Bitmap,place:Matrix3x2,r:Rect,radius:f32,deep:f32,opacity:f32) {
         const STEP: f32 = 1.5;
         let (half_wide, half_high) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
         let (x, y) = (r.left + half_wide, r.top + half_high);
@@ -829,7 +889,7 @@ impl Gfx {
             // The picture is made larger to show what lies further in, around the middle of the glass.
             let grow = |half: f32| half / (half - by).max(half * 0.3);
             let bent = place * Matrix3x2::translation(-x, -y) * Matrix3x2::scale(grow(half_wide), grow(half_high)) * Matrix3x2::translation(x, y);
-            let Ok(brush) = self.picture_brush(bitmap, bent, (near * 2.5).min(1.0)) else { return };
+            let Ok(brush) = self.picture_brush(bitmap, bent, opacity * (near * 2.5).min(1.0)) else { return };
             let line = rect(r.left + inset, r.top + inset, 2.0 * (half_wide - inset), 2.0 * (half_high - inset));
             unsafe { self.target.DrawRoundedRectangle(&self.round(line, (radius - inset).max(0.0)), &brush, STEP + 0.4, None) };
         }
@@ -1149,7 +1209,10 @@ impl Gfx {
         if self.floating.get() && color.r + color.g + color.b > 1.5
             && let (Ok(font), Ok(brush)) = (self.font(size, weight, align, symbol), self.solid(Color { r: 0.0, g: 0.0, b: 0.04, a: 0.22 * color.a }))
         {
-            for (x, y) in [(0.0, 1.0), (-0.8, 0.4), (0.8, 0.4), (0.0, 2.0)] {
+            let shadow = if self.light_shadow.get() {
+                &[(0.0,0.6)][..]
+            } else { &[(0.0, 1.0), (-0.8, 0.4), (0.8, 0.4), (0.0, 2.0)][..] };
+            for &(x,y) in shadow {
                 let r = Rect { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
                 unsafe { self.target.DrawText(&text, &font, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) }
             }
@@ -1366,6 +1429,69 @@ mod tests {
                 assert!(picture(&g, true).iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 2));
             }
             assert_eq!(times.get(), 1);
+        }
+    }
+
+    #[test]
+    fn transparent_bar_keeps_the_desktop_visible() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (640.,480.);
+        g.bends = true;
+        g.load_wallpaper(&crate::sys::wallpaper_path());
+        for scale in [1.,1.25,1.5,2.] {
+            let w = (240.*scale) as i32;
+            let h = (80.*scale) as i32;
+            for desktop in [false,true] {
+                let r = rect(10.,10.,220.,60.);
+                g.canvas(w,h,scale,|g| g.glass_bar(r,16.,None,desktop),|_,pixels| {
+                    let alpha = |x:i32,y:i32| pixels[((y*w+x)*4+3) as usize];
+                    assert_eq!(alpha(0,0),0);
+                    assert!((15..100).contains(&alpha(w/2,h/2)), "the centre must show most of the live desktop");
+                    assert!(alpha(w/2,(10.*scale) as i32)>alpha(w/2,h/2));
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs an unobstructed interactive Windows desktop"]
+    fn compositor_updates_behind_unchanged_glass() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::Win32::UI::HiDpi::*;
+        use windows::core::w;
+        unsafe {
+            _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let g = Gfx::new().unwrap();
+            let make = || CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("Static"),None,WS_POPUP,90,90,240,80,None,None,None,None).unwrap();
+            let back = make();
+            let front = make();
+            let paint = |c| g.show(back,(90,90),(240,80),1.,1.,|g|g.fill(rect(0.,0.,240.,80.),0.,tone(c,1.))).unwrap();
+            paint([1.,0.,0.]);
+            _ = ShowWindow(back,SW_SHOWNOACTIVATE);
+            g.show(front,(90,90),(240,80),1.,1.,|g|g.glass_bar(rect(10.,10.,220.,60.),16.,None,false)).unwrap();
+            _ = ShowWindow(front,SW_SHOWNOACTIVATE);
+            let sample = || {
+                _ = DwmFlush();
+                _ = DwmFlush();
+                let dc = GetDC(None);
+                let pixel = GetPixel(dc,210,130).0;
+                ReleaseDC(None,dc);
+                (pixel&255,(pixel>>8)&255,(pixel>>16)&255)
+            };
+            let red = sample();
+            paint([0.,0.,1.]);
+            let blue = sample();
+            _ = DestroyWindow(front);
+            _ = DestroyWindow(back);
+            _ = SetThreadDpiAwarenessContext(previous);
+            assert!(red.0>145 && blue.2>145 && red.2<100 && blue.0<100 && red.1>0 && blue.1>0,"{red:?} {blue:?}");
         }
     }
 

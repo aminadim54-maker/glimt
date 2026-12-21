@@ -1385,7 +1385,7 @@ impl Glimt {
         self.scale * if self.app.state.mac() && kind == Kind::Island {
             1.0
         } else if kind == Kind::Dock {
-            view::DOCK_SIZES[self.app.state.dock]
+            view::DOCK_SIZES[self.app.state.dock] * if self.app.state.mac() {1.24} else {1.}
         } else if Kind::WIDGETS.contains(&kind) {
             view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1)]
         } else if kind.is_panel() && kind != Kind::Splash {
@@ -1568,6 +1568,11 @@ impl Glimt {
         // Search opened over a game brings the dock with it, before Windows has given Glimt the keyboard.
         let (island, own_front) = (!self.app.state.mac() && !self.app.state.no_game_island, self.own_front || searching);
         let (tucked, aside, full_dock) = (self.tucked, self.aside || self.reborn.is_some(), self.app.state.full_dock);
+        let control_open = self.app.state.mac() && self.app.quick && self.surface(Kind::Mixer).visible && self.app.page.is_none();
+        if self.app.control_open != control_open {
+            self.app.control_open = control_open;
+            self.stale(Kind::Island);
+        }
         if searching != self.app.searching {
             self.app.searching = searching;
             self.stale(Kind::Dock);
@@ -1645,7 +1650,11 @@ impl Glimt {
             Kind::Tray => Some(Action::Tray),
             _ => None,
         };
-        let button = button.and_then(|button| self.place_of(Kind::Dock, button)).map(|r| ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0));
+        let button = button.and_then(|button| {
+            if self.app.state.mac() {
+                self.place_of(Kind::Island,if button == Action::Search { Action::Spotlight } else { button })
+            } else { self.place_of(Kind::Dock,button) }
+        }).map(|r| ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0));
         let from = if kind == Kind::Menu { Some((self.menu_at.0 as f32, self.menu_at.1 as f32)) } else { button };
         if kind == Kind::Search {
             self.app.caret = true;
@@ -5127,7 +5136,7 @@ impl Glimt {
             self.stale(Kind::Menu);
         }
         for (kind, ..) in old.into_iter().chain(pointer) {
-            let spot = kind == Kind::Dock && self.app.state.tap == view::SPOT; // the light follows every move
+            let spot = kind == Kind::Dock && (self.app.state.tap == view::SPOT || self.app.look().name == "Liquid Glass"); // the light follows every move
             if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island) || Kind::WIDGETS.contains(&kind)) {
                 self.stale(kind);
             }
@@ -5451,7 +5460,10 @@ impl Glimt {
         }
         let focus = &mut self.app.focus;
         match action {
-            Action::MacOpen(path) => return After::Launch(path.into()),
+            Action::MacOpen(path) => {
+                if self.surface(Kind::Mixer).visible { self.close(Kind::Mixer); }
+                return After::Launch(path.into());
+            }
             Action::MacMenu(index) => {
                 self.app.menu = view::mac_menu(index);
                 let x = self.place_of(Kind::Island, action).map_or(6, |r| r.left);
@@ -5462,6 +5474,7 @@ impl Glimt {
             Action::MacWifi => {
                 if self.surface(Kind::Mixer).visible { self.close(Kind::Mixer); }
                 self.app.quick = true;
+                self.app.mac_edit = false;
                 let after = self.toggle(Kind::Mixer);
                 self.carry_out(Action::Page(Some(Page::Networks)));
                 return after;
@@ -5470,6 +5483,15 @@ impl Glimt {
                 if cfg!(test) { return After::Nothing; }
                 self.dressing = true;
                 return self.work_with_pictures(pictures::Job::Classic(i));
+            }
+            Action::MacEdit(tool) => {
+                if let Some(i) = tool {
+                    self.app.state.mac_tools ^= 1 << i;
+                    self.save();
+                } else { self.app.mac_edit ^= true; }
+                self.app.keyboard = None;
+                self.stale(Kind::Mixer);
+                self.draw();
             }
             Action::Spotlight => {
                 if self.surface(Kind::Search).visible { return self.dismiss(Kind::Search); }
@@ -5485,6 +5507,7 @@ impl Glimt {
                 if self.surface(Kind::Mixer).visible && self.app.quick != quick {
                     self.close(Kind::Mixer); // the other one takes its place
                 }
+                self.app.mac_edit = false;
                 self.app.quick = quick;
                 if quick {
                     (self.app.layouts, self.app.layout) = (sys::keyboard_layouts(), sys::keyboard_layout(self.last_front));
@@ -5878,6 +5901,7 @@ impl Glimt {
                     self.sought = Some(Instant::now());
                 }
                 self.stale(Kind::Music);
+                self.stale(Kind::Mixer);
                 self.stale(Kind::Island);
                 self.stale(Kind::Dock);
                 self.draw();

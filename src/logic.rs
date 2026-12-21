@@ -588,6 +588,7 @@ pub struct State {
     pub volume: usize,
     /// The wallpaper does not answer the pointer with sounds.
     pub no_effects: bool,
+    pub mac_tools: u8,
     pub harmony: bool,
     pub separate_wallpaper: bool,
     pub(crate) mac_before: Option<String>,
@@ -711,7 +712,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, harmony: false, separate_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_tools: 15, harmony: false, separate_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -746,6 +747,7 @@ impl State {
                 "no_hover" => state.no_hover = true,
                 "locked" => _ = state.locked.insert(rest.into()),
                 "volume" => state.volume = rest.parse().unwrap_or(6).min(10),
+                "mac_tools" => state.mac_tools = rest.parse::<u8>().unwrap_or(15) & 15,
                 "mac_before" if rest.len() < 2048 => state.mac_before = Some(rest.into()),
                 "harmony" => state.harmony = true,
                 "separate_wallpaper" => state.separate_wallpaper = true,
@@ -859,6 +861,10 @@ impl State {
                 }
                 _ => {}
             }
+        }
+        // Migrate the first Mac preset once, leaving a later deliberate Soft choice alone.
+        if state.mac() && state.icon_look == 4 && !text.lines().any(|l| l == "mac_color") {
+            state.icon_look = 0;
         }
         state.keep_dock = kept.unwrap_or(!state.hide_dock);
         // A dock that always stayed used to get a bar from edge to edge behind it.
@@ -989,7 +995,7 @@ impl State {
             )).collect::<Vec<_>>().join("\t"));
             (self.dock, self.wide, self.place, self.look) = (2, 0, 0, 1);
             self.windows_start = false;
-            (self.play, self.flight, self.icon_look) = (3, 1, 4);
+            (self.play, self.flight, self.icon_look) = (3, 1, 0);
             (self.no_field, self.no_hover, self.lights, self.style_all) = (false, true, false, true);
             (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (false, false, false, true);
             self.hidden.remove(Kind::Island.name());
@@ -999,6 +1005,7 @@ impl State {
 
     pub fn to_text(&self) -> String {
         let mut text = String::new();
+        if self.mac_tools != 15 { text += &format!("mac_tools {}\n",self.mac_tools); }
         if let Some(before) = &self.mac_before {
             text += &format!("mac_before {before}\n");
         }
@@ -1030,6 +1037,9 @@ impl State {
         }
         if !self.mine.is_empty() {
             text += &format!("mine {}\n", self.mine);
+        }
+        if self.mac() {
+            text += "mac_color\n";
         }
         if self.icon_look > 1 {
             text += &format!("icon_look {}\n", self.icon_look);
