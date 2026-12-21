@@ -223,17 +223,32 @@ fn rounded(pieces: usize, (w, h): (i32, i32), place: (f32, f32, f32, f32), radiu
 /// Lets a window grow out of its icon in the dock, or shrink back into it, in the way `style` says. Windows does not know where that icon is.
 /// It flies over everything, or just behind `under`.
 pub fn fly(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>) {
+    // A rapid second click retires the previous overlay for this window only.
+    static ACTIVE: Mutex<Vec<(isize,u32)>> = Mutex::new(Vec::new());
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let (window, under) = (window.0 as isize, under.map(|w| w.0 as isize));
+    let ticket = (window, NEXT.fetch_add(1, Ordering::Relaxed));
+    {
+        let mut active = ACTIVE.lock().unwrap();
+        active.retain(|(w,_)| *w != window);
+        active.push(ticket);
+    }
     std::thread::spawn(move || {
         let (window, under) = (HWND(window as _), under.map(|w| HWND(w as _)));
         let calm = |on: bool| _ = unsafe { DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(on) as *const _ as *const c_void, 4) };
+        let current = || ACTIVE.lock().unwrap().contains(&ticket);
+        if !current() { return; }
         calm(true);
         let change = || if out { show_window(window) } else { minimise(window) };
-        if fly_picture(window, icon, out, style, pace, under, change).is_err() {
+        if fly_picture(window, icon, out, style, pace, under, change, current).is_err() && current() {
             change();
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
-        calm(false);
+        let mut active = ACTIVE.lock().unwrap();
+        if let Some(i) = active.iter().position(|t| *t == ticket) {
+            active.swap_remove(i);
+            calm(false);
+        }
     });
 }
 
@@ -355,7 +370,7 @@ fn gone(style: usize, out: bool, t: f32) -> f32 {
 }
 
 /// Moves a living picture of the window, and does `change` with the window itself where nobody sees it.
-fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>, change: impl Fn()) -> Result<()> {
+fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>, change: impl Fn(), current: impl Fn() -> bool) -> Result<()> {
     unsafe {
         let corner = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let mut large = RECT::default();
@@ -383,6 +398,17 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, u
         }
         // The picture of the window may not be as large as the window; the parts are cut from it in its own size.
         let source = DwmQueryThumbnailSourceSize(pictures[0]).ok().filter(|s| s.cx > 0 && s.cy > 0);
+        // Maximised windows usually extend several pixels beyond the work area.
+        // Match the source margins before the first frame to avoid a last-frame zoom.
+        if out && let Some(s) = source {
+            let (dx,dy) = (s.cx - (large.right-large.left), s.cy - (large.bottom-large.top));
+            if (1..=48).contains(&dx) && (1..=48).contains(&dy) {
+                large.left -= dx/2;
+                large.top -= dy/2;
+                large.right = large.left+s.cx;
+                large.bottom = large.top+s.cy;
+            }
+        }
         let show = |gone: f32, large: RECT, opacity: f32| {
             for (picture, (part, place, clear)) in pictures.iter().zip(flight(style, pieces, large, icon, gone)) {
                 let part = source.map_or(part, |s| {
@@ -390,7 +416,7 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, u
                     RECT { left: (part.left as f32 * fx).round() as i32, top: (part.top as f32 * fy).round() as i32, right: (part.right as f32 * fx).round() as i32, bottom: (part.bottom as f32 * fy).round() as i32 }
                 });
                 let place = RECT { left: place.left - corner.0, top: place.top - corner.1, right: place.right - corner.0, bottom: place.bottom - corner.1 };
-                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * opacity * 255.0) as u8, fVisible: (place.right > place.left && place.bottom > place.top).into(), ..Default::default() };
+                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * opacity * 255.0) as u8, fVisible: (part.right > part.left && part.bottom > part.top && place.right > place.left && place.bottom > place.top).into(), ..Default::default() };
                 _ = DwmUpdateThumbnailProperties(*picture, &look);
             }
             _ = DwmFlush(); // waits for the screen
@@ -399,28 +425,29 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, u
         _ = SetWindowPos(stage, under, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if !out {
             _ = DwmFlush();
-            change();
+            if current() { change(); }
         }
         let long = flight_time(style, pace);
         let since = std::time::Instant::now();
-        loop {
+        while current() {
             let t = (since.elapsed().as_secs_f32() / long).min(1.0);
             show(gone(style, out, t), large, 1.0);
             if t == 1.0 {
                 break;
             }
         }
-        if out {
+        if out && current() {
             change();
             // SW_RESTORE is asynchronous. Let the compositor finish, then blend
             // to the actual frame, including invisible resize margins on maximised apps.
             let until = std::time::Instant::now() + std::time::Duration::from_millis(180);
-            while IsIconic(window).as_bool() && std::time::Instant::now() < until {
+            while current() && IsIconic(window).as_bool() && std::time::Instant::now() < until {
                 if DwmFlush().is_err() { break; }
             }
             let mut actual = RECT::default();
             if !IsIconic(window).as_bool() && GetWindowRect(window, &mut actual).is_ok() {
                 for step in 1..=4 {
+                    if !current() { break; }
                     let t = step as f32 / 4.0;
                     let mix = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
                     let frame = RECT { left: mix(large.left, actual.left), top: mix(large.top, actual.top), right: mix(large.right, actual.right), bottom: mix(large.bottom, actual.bottom) };
@@ -1677,7 +1704,10 @@ mod tests {
     /// With a window of the test's own.
     #[test]
     fn a_window_lands_exactly_in_its_place() {
+        use windows::Win32::UI::HiDpi::*;
         unsafe {
+            // Use physical pixels for both GetWindowRect and DWM, as in main.
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("Glimt testar"), WS_OVERLAPPEDWINDOW, 50, 50, 300, 200, None, None, None, None).unwrap();
             _ = ShowWindow(window, SW_SHOWNOACTIVATE);
             assert!(!can_share(window), "never Glimt's own windows");
@@ -1685,8 +1715,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(60));
             let mut seen = RECT::default();
             DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).unwrap();
-            assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
             DestroyWindow(window).unwrap();
+            _ = SetThreadDpiAwarenessContext(previous);
+            assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
         }
     }
 
