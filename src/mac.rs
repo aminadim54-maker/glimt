@@ -69,22 +69,6 @@ pub(super) fn utility(g: &Gfx, area: Rect, symbol: &str, i: usize) {
     g.symbol(symbol, face, if i == 0 { 22. } else { 16. }, if i == 1 { white(0.95) } else { tone([0.19,0.24,0.31],0.94) });
 }
 
-pub(super) fn sidebar(g: &Gfx, r: Rect, hits: &mut Hits, panels: usize) {
-    g.fill(rect(r.left-12.,r.top-8.,194.,r.bottom-r.top+16.),16.,white(0.08));
-    for (i,c) in [[1.,0.36,0.33],[1.,0.75,0.18],[0.15,0.79,0.25]].into_iter().enumerate() {
-        let dot = rect(r.left+6.+i as f32*21.,r.top+6.,13.,13.);
-        g.fill(dot,6.5,tone(c,1.));
-        hits.push((dot,[Action::Close(Kind::Settings),Action::Close(Kind::Settings),Action::Set(Setting::Panels(if panels==2 {1} else {2}))][i]));
-    }
-}
-
-pub(super) fn badge(g: &Gfx, row: Rect, i: usize, symbol: &str) {
-    let color = [[0.15,0.5,1.],[0.63,0.33,0.97],[0.05,0.71,0.66],[0.09,0.57,0.96],[0.46,0.51,0.59],[0.94,0.45,0.17]][i];
-    let b = rect(row.left+7.,row.top+7.,21.,21.);
-    g.fill(b,6.,tone(color,1.));
-    g.symbol(symbol,b,12.,white(1.));
-}
-
 fn transport(g:&Gfx,r:Rect,command:Command,playing:bool,compact:bool,alpha:f32) {
     let (x,y) = ((r.left+r.right)*0.5,(r.top+r.bottom)*0.5);
     let c = white(alpha);
@@ -330,11 +314,14 @@ impl App {
         let n = self.now;
         let day: String = capitalised(WEEKDAYS[n.wDayOfWeek as usize%7]).chars().take(3).collect();
         let month: String = capitalised(MONTHS[(n.wMonth as usize+11)%12]).chars().take(3).collect();
-        let clock = format!("{day} {month} {}  {}:{:02}",n.wDay,n.wHour,n.wMinute);
+        let shown = |n:u8| self.state.mac_status & (1<<n) != 0;
+        let clock = if shown(5) {format!("{day} {month} {}  {}:{:02}",n.wDay,n.wHour,n.wMinute)}
+            else {format!("{}:{:02}",n.wHour,n.wMinute)};
         let w = g.width(&clock,12.5,600)+20.;
         let mut right = width-w-5.;
         g.text(&clock,add(right,w,Action::Notices),12.5,600,Align::Center,white(1.));
         for (symbol,action) in [("",Action::Tray),("",Action::Quick),("\u{E721}",Action::Spotlight),(if self.status.online {"\u{E701}"} else {"\u{E783}"},Action::MacWifi)] {
+            if matches!(action,Action::Tray) && !shown(4) || action==Action::Spotlight && !shown(3) || action==Action::MacWifi && !shown(0) {continue;}
             if right < 152. { break; }
             let w=if action==Action::Quick {42.} else {31.};
             right -= w;
@@ -354,18 +341,18 @@ impl App {
                 }
             } else { g.symbol(symbol,slot,14.,white(1.)); }
         }
-        if let Some((level,charging)) = self.status.battery && right>240. {
+        if let Some((level,charging)) = self.status.battery && shown(2) && right>240. {
             right-=42.;
             add(right,42.,Action::MacOpen("ms-settings:powersleep"));
             g.outline(rect(right+8.,9.5,23.,11.),3.,white(0.85),1.);
             g.fill(rect(right+32.,13.,2.,4.),1.,white(0.85));
             g.fill(rect(right+9.5,11.,20.*level.min(100) as f32/100.,8.),1.5,if charging {tone([0.4,1.,0.6],1.)} else {white(1.)});
         }
-        if right>240. {
+        if shown(1) && right>240. {
             right-=30.;
             g.symbol("\u{E767}",add(right,30.,Action::Mixer),13.,white(1.));
         }
-        let active = self.items.iter().find(|i| !explorer(i) && i.windows.contains(&self.front)).map_or("Finder",|i|i.name.as_str());
+        let active = if self.prefs.active {t("Systeminställningar")} else { self.items.iter().find(|i| !explorer(i) && i.windows.contains(&self.front)).map_or("Finder",|i|i.name.as_str()) };
         let mut x = 40.;
         for (i,name) in [active,t("Arkiv"),t("Redigera"),t("Visning"),t("Gå"),t("Fönstermeny"),t("Hjälp")].into_iter().enumerate() {
             let weight = if i == 0 { 700 } else { 500 };

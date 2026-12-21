@@ -584,6 +584,11 @@ impl Gfx {
         }
     }
 
+    /// Only the desktop image belongs in the gallery, even when glass shows other windows.
+    pub fn wallpaper_preview(&self) -> Option<&ID2D1Bitmap> {
+        self.sharp.as_ref().or(self.wallpaper.as_ref())
+    }
+
     fn over(&self, sharp: bool) -> Option<&ID2D1Bitmap> {
         self.glassy.set(true);
         self.over[sharp as usize].as_ref().filter(|_| self.windows.get()).or(if sharp { self.sharp.as_ref() } else { self.wallpaper.as_ref() })

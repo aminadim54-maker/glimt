@@ -1382,6 +1382,15 @@ impl Glimt {
 
     /// Pixels per unit. The user can make the dock smaller or larger.
     fn zoom(&self, kind: Kind) -> f32 {
+        if self.app.state.mac() && kind==Kind::Settings && self.screen.1>0 {
+            let (w,h) = self.app.size(kind);
+            let budget = (self.screen.0 as f32/w).min((self.screen.1 as f32-self.scale*106.).max(1.)/h);
+            let preferred=self.scale*logic::PANEL_SIZES[self.app.state.panels];
+            let normal=preferred.min(budget);
+            return if self.app.prefs.zoomed {
+                if budget>normal+0.03 {budget.min(preferred*1.35)} else {normal*0.88}
+            } else { normal };
+        }
         self.scale * if self.app.state.mac() && kind == Kind::Island {
             1.0
         } else if kind == Kind::Dock {
@@ -2765,6 +2774,11 @@ impl Glimt {
         }
         // A game is still there while Start is open on top of it, Glimt's or that of Windows, and the dock comes as the taskbar would.
         let panel = sys::is_shell_panel(front);
+        let settings_active = self.app.state.mac() && self.kind_of(front)==Some(Kind::Settings);
+        if self.app.prefs.active != settings_active {
+            self.app.prefs.active=settings_active;
+            self.stale(Kind::Island);
+        }
         self.own_front = self.kind_of(front).is_some() || panel;
         self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
         self.take_volume_keys();
@@ -4207,6 +4221,9 @@ impl Glimt {
             }
             Setting::Mac => {
                 state.switch_mac();
+                self.app.prefs=Default::default();
+                self.app.sidebar=None;
+                self.app.selection=None;
                 shell::OWN_START.store(!state.windows_start, Ordering::Relaxed);
                 let (mac, island, dock) = (state.mac(), !state.hidden.contains(Kind::Island.name()), !state.hidden.contains(Kind::Dock.name()));
                 self.surface(Kind::Island).visible = island;
@@ -4224,6 +4241,10 @@ impl Glimt {
                     splash.at = (0, 0);
                     self.start_moving();
                 }
+            }
+            Setting::MacStatus(i) => {
+                state.mac_status ^= 1 << i;
+                self.stale(Kind::Island);
             }
             Setting::Harmony => state.harmony ^= true,
             Setting::PairWallpaper => state.separate_wallpaper ^= true,
@@ -4953,6 +4974,8 @@ impl Glimt {
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) if stands => (if edge == 2 { first } else { last - w }, (above_dock - h).max(area.top)),
                 // Beside their buttons, at the right end of the dock.
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
+                (Kind::Settings, _) if self.app.state.mac() && self.app.prefs.zoomed =>
+                    (middle(w), ((self.screen.1-h-(38.*self.scale) as i32)/2).max((30.*self.scale) as i32)),
                 (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
                 (Kind::Menu, _) if self.app.strip.is_some() && self.app.state.picker == view::DEPTH => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
@@ -5471,18 +5494,44 @@ impl Glimt {
                 self.stale(Kind::Menu);
                 return self.open(Kind::Menu);
             }
-            Action::MacWifi => {
+            Action::MacZoom => {
+                self.app.prefs.zoomed ^= true;
+                self.stale(Kind::Settings);
+                self.arrange();
+                self.draw();
+                return After::Focus(self.surface(Kind::Settings).window);
+            }
+            Action::MacMinimise => return self.dismiss(Kind::Settings),
+            Action::MacHistory(forward) => {
+                let current=self.app.current_page();
+                if let Some(page)=self.app.prefs.go(current,forward) {
+                    if self.animated() {
+                        self.app.sidebar=Some(Spring::resting(self.app.sidebar_index()));
+                        self.app.selection=Some((current,page,0.));
+                        self.start_moving();
+                    }
+                    return self.set(page);
+                }
+                return After::Nothing;
+            }
+            Action::MacWifi | Action::MacBluetooth => {
                 if self.surface(Kind::Mixer).visible { self.close(Kind::Mixer); }
                 self.app.quick = true;
                 self.app.mac_edit = false;
                 let after = self.toggle(Kind::Mixer);
-                self.carry_out(Action::Page(Some(Page::Networks)));
+                self.carry_out(Action::Page(Some(if action==Action::MacWifi {Page::Networks} else {Page::Devices})));
                 return after;
             }
             Action::Classic(i) => {
                 if cfg!(test) { return After::Nothing; }
                 self.dressing = true;
                 return self.work_with_pictures(pictures::Job::Classic(i));
+            }
+            Action::MacEditControls => {
+                self.close(Kind::Mixer);
+                self.app.quick=true;
+                self.app.mac_edit=true;
+                return self.toggle(Kind::Mixer);
             }
             Action::MacEdit(tool) => {
                 if let Some(i) = tool {
@@ -5532,7 +5581,9 @@ impl Glimt {
             Action::Settings => return self.toggle(Kind::Settings),
             Action::SettingsAt(page) => {
                 if self.app.state.mac() && self.surface(Kind::Settings).visible {
-                    self.set(Setting::Tab(page.unwrap_or(self.app.tab)));
+                    if let Some(tab)=page {
+                        self.carry_out(Action::Set(Setting::Tab(tab)));
+                    }
                     return After::Focus(self.surface(Kind::Settings).window);
                 }
                 if let Some(page) = page {
@@ -5557,12 +5608,18 @@ impl Glimt {
             }
             Action::WindowsMenu => desktop::windows_menu(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::Clean => return self.toggle(Kind::Clean),
+            Action::Close(Kind::Settings) if self.app.state.mac() => {
+                self.app.prefs=Default::default();
+                self.stale(Kind::Island);
+                return self.dismiss(Kind::Settings);
+            }
             Action::Close(kind) => return self.dismiss(kind),
             Action::Set(setting) => {
                 const MOST: usize = 40;
                 let animated = self.animated() && self.surface(Kind::Settings).visible;
-                let section = self.app.section();
-                let mut from = self.app.current_page();
+                let section = self.app.sidebar_index();
+                let before=self.app.current_page();
+                let mut from = before;
                 // Only what the user has chosen can be taken back, not what follows from it or happens by itself.
                 if let Some(back) = self.app.back_from(setting) {
                     from = match setting {
@@ -5581,10 +5638,14 @@ impl Glimt {
                 }
                 if animated && !matches!(setting, Setting::Still) {
                     self.app.selection = Some((from, setting, 0.0));
-                    self.app.sidebar.get_or_insert_with(|| Spring::resting(section as f32));
+                    self.app.sidebar.get_or_insert_with(|| Spring::resting(section));
                     self.start_moving();
                 }
                 let after = self.set(setting);
+                if self.app.state.mac() && matches!(setting,Setting::Gallery(_)|Setting::Tab(_)|Setting::OwnReady(_)) {
+                    self.app.prefs.visit(before,self.app.current_page());
+                    self.stale(Kind::Settings);
+                }
                 if let Setting::Look(i) = setting && !self.app.state.separate_wallpaper
                     && let Some(n) = pictures::CLASSICS.iter().position(|c| c.0 == match look::LOOKS[i].name {
                         "Windows 7" if !self.app.state.harmony => "Windows XP",
@@ -6203,7 +6264,7 @@ impl Glimt {
                 self.arrange(); // what stands beside it finds its place when it lies still
             }
         }
-        let section = self.app.section() as f32;
+        let section = self.app.sidebar_index();
         if let Some(spring) = &mut self.app.sidebar {
             if go(spring, section, QUICK) {
                 self.stale(Kind::Settings);
@@ -7285,6 +7346,22 @@ mod tests {
         g.draw();
         assert!(g.app.state.mac());
         assert!(g.place_of(Kind::Island, Action::Quick).is_some());
+        let previous = g.app.current_page();
+        g.carry_out(Action::Set(Setting::Tab(view::page::COLOUR)));
+        g.carry_out(Action::Set(Setting::Tab(view::page::ISLAND)));
+        g.carry_out(Action::MacHistory(false));
+        assert_eq!(g.app.tab, view::page::COLOUR);
+        g.carry_out(Action::MacHistory(true));
+        assert_eq!(g.app.tab, view::page::ISLAND);
+        let visible = g.app.state.mac_status;
+        g.set(Setting::MacStatus(0));
+        assert_eq!(g.app.state.mac_status, visible ^ 1);
+        g.set(Setting::MacStatus(0));
+        g.carry_out(Action::MacZoom);
+        assert!(g.app.prefs.zoomed);
+        g.carry_out(Action::MacZoom);
+        assert!(!g.app.prefs.zoomed);
+        g.set(previous);
         if g.app.mac_boot.is_some() {
             g.app.mac_boot = Some(Instant::now() - Duration::from_secs(2));
             for _ in 0..40 { g.step(0.03); }

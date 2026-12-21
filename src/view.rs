@@ -10,6 +10,8 @@ use crate::clean::Package;
 use crate::draw::*;
 #[path = "mac.rs"]
 mod mac;
+#[path = "mac_settings.rs"]
+mod mac_settings;
 pub use mac::mac_menu;
 use crate::logic::*;
 use crate::lang::{self, LANGUAGES, fill, t};
@@ -122,9 +124,14 @@ impl Kind {
 pub enum Action {
     MacMenu(usize),
     MacEdit(Option<u8>),
+    MacEditControls,
     Spotlight,
     MacOpen(&'static str),
     MacWifi,
+    MacBluetooth,
+    MacZoom,
+    MacMinimise,
+    MacHistory(bool),
     Classic(usize),
     /// Opens the ring of wallpapers where the menu was, and picks from it.
     Ring,
@@ -347,6 +354,7 @@ pub enum Setting {
     /// The colour and the dock follow the live wallpaper.
     MatchStyle,
     Harmony,
+    MacStatus(u8),
     PairWallpaper,
     Mac,
     /// Takes the latest change back, see `App::undo`.
@@ -814,6 +822,7 @@ pub struct App {
     pub carried: Option<usize>,
     pub tab: usize,
     /// Selection moving between sections, and between two choices on the same page.
+    pub prefs: mac_settings::Navigation,
     pub sidebar: Option<Spring>,
     pub selection: Option<(Setting, Setting, f32)>,
     /// What the user has changed in the settings since Glimt started, the latest last.
@@ -1241,6 +1250,7 @@ pub const TRAY_ICON: f32 = 16.0;
 /// Room beside a standing dock for the name of what the pointer is at.
 pub const NAME: f32 = 220.0;
 const SETTING: f32 = 52.0;
+const GAP: f32 = 5.0;
 /// The widgets as the settings show them, with their symbols.
 const GROUPS: [(&str, &[(Kind, &str)]); 4] = [
     ("Tid", &[(Kind::Month, "\u{E787}"), (Kind::World, "\u{E774}"), (Kind::Countdown, "\u{E916}"), (Kind::Focus, "\u{E823}"), (Kind::Year, "\u{E163}"), (Kind::Moon, "\u{E708}")]),
@@ -1341,6 +1351,7 @@ impl App {
             tab: page::DOCK,
             desktop_size: (1440.0, 900.0),
             mac_boot: None,
+            prefs: Default::default(),
             sidebar: None,
             selection: None,
             undo: vec![],
@@ -1811,7 +1822,7 @@ impl App {
 
     /// How many wallpapers stand beside and below each other: all of them small, or a few of them larger.
     fn motifs_wide(&self) -> (usize, usize) {
-        if wallpaper::motifs(self.kinds).len() > 30 { (9, 8) } else { (6, 5) }
+        if self.state.mac() { (4, 3) } else if wallpaper::motifs(self.kinds).len() > 30 { (9, 8) } else { (6, 5) }
     }
 
     /// The wallpaper that is on, if it is one of those that Glimt has.
@@ -2079,7 +2090,7 @@ impl App {
         g.keep(r);
         if self.state.mac() && kind==Kind::Settings {
             g.liquid(r,21.);
-            g.fill(r,21.,tone([0.11,0.11,0.14],0.81));
+            g.fill(r,21.,tone([0.142,0.14,0.173],0.93));
             g.glint(r,21.,0.35);
             return;
         }
@@ -3242,60 +3253,45 @@ impl App {
 
     fn settings_panel(&self, g: &Gfx) -> Hits {
         const SIDEBAR: f32 = 196.0;
-        const GAP: f32 = 5.0;
         if let Some(step) = self.guide {
             return self.guide_panel(g, step);
         }
         let r = self.card(g, Kind::Settings);
         let mut hits = vec![];
+        let part = self.section();
         if self.state.mac() {
-            mac::sidebar(g, r, &mut hits, self.state.panels);
+            self.mac_header(g,r,&mut hits);
         } else {
             g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
-        }
-        // Six parts, each with its pages beside each other above what they show.
-        let part = self.section();
-        let sidebar = |at: f32| if self.state.mac() {
-            rect(r.left - 4., r.top + 81. + at*39., SIDEBAR-16., 35.)
-        } else { rect(r.left - 4.0, r.top + 40.0 + at * 56.0, SIDEBAR - 16.0, 52.0) };
-        let radius = (self.round() * 0.6).min(18.0);
-        if self.finding.is_empty() {
-            let row = sidebar(self.sidebar.map_or(part as f32, |s| s.at));
-            if self.state.mac() {
-                g.fill(row,9.,white(0.17));
-            } else {
+            // Six parts, each with its pages beside each other above what they show.
+            let sidebar = |at: f32| rect(r.left - 4.0, r.top + 40.0 + at * 56.0, SIDEBAR - 16.0, 52.0);
+            let radius = (self.round() * 0.6).min(18.0);
+            if self.finding.is_empty() {
+                let row = sidebar(self.sidebar.map_or(part as f32, |s| s.at));
                 g.fill(row, radius, tone(g.light, 0.16));
                 g.fill(rect(row.left, row.top + 15.0, 3.0, 22.0), 1.5, tone(g.light, 1.0));
             }
-        }
-        for (i, (symbol, name, detail, pages)) in PARTS.iter().enumerate() {
-            let row = sidebar(i as f32);
-            if (i != part || !self.finding.is_empty()) && self.pointed(Kind::Settings, &row) {
-                g.fill(row, radius, white(0.07));
-            }
-            if self.state.mac() {
-                mac::badge(g, row, i, symbol);
-                let label = match i { 1=>t("Visningsläge"),2=>t("Skrivbordsbild"),_=>t(name) };
-                g.text(label,rect(row.left+37.,row.top,SIDEBAR-55.,35.),13.,if i==part {600} else {400},Align::Left,white(0.98));
-                hits.push((row,Action::Set(opens(pages[0]))));
-                continue;
-            } else {
+            for (i, (symbol, name, detail, pages)) in PARTS.iter().enumerate() {
+                let row = sidebar(i as f32);
+                if (i != part || !self.finding.is_empty()) && self.pointed(Kind::Settings, &row) {
+                    g.fill(row, radius, white(0.07));
+                }
                 g.symbol(symbol, rect(row.left + 8.0, row.top, 32.0, 52.0), 18.0, tone(g.light, 1.0));
+                g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 68.0, 20.0), 14.5, 600, Align::Left, white(0.97));
+                g.text(t(detail), rect(row.left + 48.0, row.top + 27.0, SIDEBAR - 66.0, 16.0), 11.0, 400, Align::Left, white(0.62));
+                hits.push((row, Action::Set(opens(pages[0]))));
             }
-            g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 68.0, 20.0), 14.5, 600, Align::Left, white(0.97));
-            g.text(t(detail), rect(row.left + 48.0, row.top + 27.0, SIDEBAR - 66.0, 16.0), 11.0, 400, Align::Left, white(0.62));
-            hits.push((row, Action::Set(opens(pages[0]))));
+            // Nothing that is tried out here is hard to get away from.
+            for (i, (symbol, name, setting)) in [("\u{E7A7}", t("Ångra"), (!self.undo.is_empty()).then_some(Setting::Undo)), ("\u{E72C}", t("Återställ sidan"), (!self.changed_on_page().is_empty()).then_some(Setting::ResetPage))].into_iter().enumerate() {
+                let place = rect(r.left - 4.0, r.bottom - 78.0 + i as f32 * 40.0, SIDEBAR - 16.0, 34.0);
+                let on = setting.is_some();
+                g.fill(place, 9.0, white(if on && self.pointed(Kind::Settings, &place) { 0.15 } else if on { 0.08 } else { 0.03 }));
+                g.symbol(symbol, rect(place.left + 8.0, place.top, 28.0, 34.0), 13.0, if on { tone(g.light, 1.0) } else { white(0.3) });
+                g.text(name, rect(place.left + 44.0, place.top, SIDEBAR - 64.0, 34.0), 13.0, 600, Align::Left, white(if on { 0.95 } else { 0.35 }));
+                hits.extend(setting.map(|s| (place, Action::Set(s))));
+            }
+            self.close_button(g, Kind::Settings, &mut hits, r);
         }
-        // Nothing that is tried out here is hard to get away from.
-        for (i, (symbol, name, setting)) in [("\u{E7A7}", t("Ångra"), (!self.undo.is_empty()).then_some(Setting::Undo)), ("\u{E72C}", t("Återställ sidan"), (!self.changed_on_page().is_empty()).then_some(Setting::ResetPage))].into_iter().enumerate() {
-            let place = rect(r.left - 4.0, r.bottom - 78.0 + i as f32 * 40.0, SIDEBAR - 16.0, 34.0);
-            let on = setting.is_some();
-            g.fill(place, 9.0, white(if on && self.pointed(Kind::Settings, &place) { 0.15 } else if on { 0.08 } else { 0.03 }));
-            g.symbol(symbol, rect(place.left + 8.0, place.top, 28.0, 34.0), 13.0, if on { tone(g.light, 1.0) } else { white(0.3) });
-            g.text(name, rect(place.left + 44.0, place.top, SIDEBAR - 64.0, 34.0), 13.0, 600, Align::Left, white(if on { 0.95 } else { 0.35 }));
-            hits.extend(setting.map(|s| (place, Action::Set(s))));
-        }
-        if !self.state.mac() { self.close_button(g, Kind::Settings, &mut hits, r); }
 
         let left = r.left + SIDEBAR;
         // Write anywhere in the settings to search them.
@@ -3306,7 +3302,7 @@ impl App {
         g.text(if empty && self.state.mac() { t("Sök") } else if empty { t("Skriv för att söka i inställningarna") } else { &self.finding }, rect(field.left + 32.0, field.top, field.right - field.left - 40.0, 30.0), 12.0, 400, Align::Left, white(if empty { 0.5 } else { 0.97 }));
         hits.push((field, Action::Set(Setting::Find)));
         if !empty {
-            g.text(t("Sökresultat"), rect(left, r.top - 4.0, 300.0, 28.0), 20.0, 600, Align::Left, white(1.0));
+            g.text(t("Sökresultat"), rect(left+if self.state.mac() {79.} else {0.}, r.top - 4.0, 300.0, 28.0), 17.0, 600, Align::Left, white(1.0));
             let found = self.found_settings();
             if found.is_empty() {
                 g.text(t("Inget hittades"), rect(left, r.top + 54.0, r.right - left, SETTING), 14.0, 500, Align::Left, white(0.65));
@@ -3323,8 +3319,12 @@ impl App {
             }
             return hits;
         }
-        g.text(t(PARTS[part].1), rect(left, r.top - 4.0, 340.0, 28.0), 20.0, 600, Align::Left, white(1.0));
-        let pages = PARTS[part].3;
+        let pages = if self.state.mac() {
+            mac_settings::tabs(self.tab)
+        } else {
+            g.text(t(PARTS[part].1), rect(left, r.top - 4.0, 340.0, 28.0), 20.0, 600, Align::Left, white(1.0));
+            PARTS[part].3
+        };
         if pages.len() > 1 {
             let mut x = left;
             let controls: Vec<_> = pages.iter().map(|page| {
@@ -3335,12 +3335,13 @@ impl App {
                 (place, name, opens(*page))
             }).collect();
             self.segments(g, &mut hits, &controls, self.current_page(), 13.0);
-        } else {
+        } else if !self.state.mac() {
             let hint = PARTS[part].2;
             g.text(t(hint), rect(left, r.top + 24.0, r.right - left, 18.0), 12.5, 400, Align::Left, white(0.65));
         }
-        let top = std::cell::Cell::new(if pages.len() > 1 { r.top + 80.0 } else { r.top + 56.0 });
-        // Each setting on a plate of its own.
+        let top = std::cell::Cell::new(if pages.len() > 1 { r.top + 80.0 } else if self.state.mac() { r.top+44. } else { r.top + 56.0 });
+        // Group adjacent Mac controls. Pages with previews can also insert space between groups.
+        let previous = std::cell::Cell::new((0usize, -1000.0f32));
         let row = |name: &str, detail: &str| {
             let mut seen = self.seen_rows.borrow_mut();
             // The first page only repeats what has its place on another.
@@ -3348,7 +3349,13 @@ impl App {
                 seen.push((self.tab, name.into(), detail.into()));
             }
             let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
-            g.fill(plate, 11.0, white(0.05));
+            if self.state.mac() {
+                let (index, last) = previous.get();
+                mac_settings::grouped_row(g, plate, self.tab, index, last);
+                previous.set((index + 1, plate.bottom));
+            } else {
+                g.fill(plate, 11.0, white(0.05));
+            }
             let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
             if detail.is_empty() {
                 g.text(name, rect(area.left, area.top, 400.0, SETTING), 14.0, 500, Align::Left, white(0.97));
@@ -3381,7 +3388,7 @@ impl App {
             }
             if chosen || self.pointed(Kind::Settings, &card) {
                 let around = rect(card.left - 2.0, card.top - 2.0, card.right - card.left + 4.0, card.bottom - card.top + 4.0);
-                g.outline(around, 9.0, if chosen { tone(g.light, 1.0) } else { white(0.6) }, if chosen { 2.5 } else { 1.5 });
+                g.outline(around, 9.0, if chosen { tone(if self.state.mac() { mac_settings::BLUE } else { g.light }, 1.0) } else { white(0.6) }, if chosen { 2.5 } else { 1.5 });
             }
         };
         let state = &self.state;
@@ -3540,11 +3547,19 @@ impl App {
             page::WALLPAPER if self.gallery == 0 => {
                 // One wallpaper large, the one that is pointed at or else the one that is on, and all of them small below it.
                 let (motifs, (columns, room), now) = (wallpaper::motifs(self.kinds), self.motifs_wide(), self.motif_now());
-                let large = rect(left, top.get() + 2.0, 256.0, 144.0);
-                let kinds = large.bottom + 14.0;
-                let (gap, wide) = (7.0, (r.right - left - (columns - 1) as f32 * 7.0) / columns as f32);
+                let mac = self.state.mac();
+                let large = if mac {
+                    g.fill(rect(left, top.get(), r.right - left, 168.0), 13.0, mac_settings::GROUP);
+                    rect(left + 12.0, top.get() + 12.0, 256.0, 144.0)
+                } else {
+                    rect(left, top.get() + 2.0, 256.0, 144.0)
+                };
+                let kinds = large.bottom + if mac { 26.0 } else { 14.0 };
+                let gap = if mac { 14.0 } else { 7.0 };
+                let wide = (r.right - left - (columns - 1) as f32 * gap) / columns as f32;
                 let high = (wide * 9.0 / 16.0).floor();
-                let place = |n: usize| rect(left + (n % columns) as f32 * (wide + gap), kinds + 40.0 + (n / columns) as f32 * (high + gap), wide, high);
+                let stride = high + gap + if mac { 20.0 } else { 0.0 };
+                let place = |n: usize| rect(left + (n % columns) as f32 * (wide + gap), kinds + 40.0 + (n / columns) as f32 * stride, wide, high);
                 let adjusting = self.adjusting && matches!(now, Some(Motif::Live(_)));
                 let seen = || motifs.iter().copied().skip(self.row * columns).take(if adjusting { 0 } else { room * columns }).enumerate();
                 let shown = seen().find(|(n, _)| self.pointed(Kind::Settings, &place(*n))).map(|(_, motif)| motif).or(now);
@@ -3552,7 +3567,7 @@ impl App {
                 // Beside the large one: what it is, and what can be done with it.
                 let x = large.right + 18.0;
                 let mut bitmap = shown.map_or_else(|| self.picture_now.and_then(|i| self.pictures.get(i)).and_then(|p| p.1.as_ref()), |motif| self.motif_picture(motif));
-                g.text(shown.map_or(t("Din egen bild"), |motif| t(motif.name())), rect(x, large.top, r.right - x, 28.0), 20.0, 600, Align::Left, white(1.0));
+                g.text(shown.map_or(t("Din egen bild"), |motif| t(motif.name())), rect(x, large.top, r.right - x, 28.0), if mac { 16.0 } else { 20.0 }, 600, Align::Left, white(1.0));
                 let detail = match shown {
                     Some(Motif::Live(_)) if shown == now && self.other_wallpaper => t("Väntar, ett annat program är igång"),
                     Some(Motif::Live(_)) => t("Rör sig och svarar när du klickar"),
@@ -3586,6 +3601,10 @@ impl App {
                             Motif::Live(_) => t("Klicka för att använda den").into(),
                         };
                         g.text(&text, rect(x, buttons.top, r.right - x, 32.0), 12.5, 500, Align::Left, white(0.80));
+                    }
+                    None if mac => {
+                        bitmap = bitmap.or_else(|| g.wallpaper_preview());
+                        self.button(g, Kind::Settings, &mut hits, buttons, t("Lägg till…"), false, Some(Action::Set(Setting::AddPictures)));
                     }
                     None => {}
                 }
@@ -3642,10 +3661,15 @@ impl App {
                     sign(rect(r.right - about - 22.0, kinds + 7.0, 14.0, 14.0));
                 }
                 top.set(kinds + 37.0);
-                scroll(&mut hits, high + gap);
+                scroll(&mut hits, stride);
                 for (n, motif) in seen() {
                     let card = place(n);
-                    small(card, self.motif_picture(motif), now == Some(motif));
+                    let selected = now == Some(motif);
+                    small(card, self.motif_picture(motif), selected);
+                    if mac {
+                        let label = rect(card.left + 2.0, card.bottom + 3.0, wide - 4.0, 19.0);
+                        g.text(t(motif.name()), label, 12.0, 500, Align::Center, white(if selected { 1.0 } else { 0.88 }));
+                    }
                     if let Motif::Live(_) = motif {
                         sign(rect(card.right - 18.0, card.bottom - 18.0, 14.0, 14.0));
                     }
@@ -3713,6 +3737,10 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
             }
             page::SOUND => {
+                if state.mac() {
+                    let area=row(t("Ljudutgång"),t("Volym och ljudutgång"));
+                    self.button(g,Kind::Settings,&mut hits,rect(area.right-145.,area.top+10.,145.,32.),t("Ljudinställningar"),false,Some(Action::Mixer));
+                }
                 let area = row(t("Ljud till bakgrunden"), t("Hörs när skrivbordet är i fokus, tar inget minne annars"));
                 self.switch(g, &mut hits, area, state.sound, Setting::Sound);
                 let area = row(t("Volym"), t("Bara för bakgrundens ljud"));
@@ -3806,8 +3834,9 @@ impl App {
                 self.hint(g, &mut hits, rect(left, r.bottom - 42.0, r.right - left, 42.0));
             }
             page::ICONS => {
-                let area = row(t("Visa i dockan"), t("Sökfält, musik, papperskorg och appar"));
+                let area = row(t("Visa i dockan"), if state.mac() {t("Musik, papperskorg och appar")} else {t("Sökfält, musik, papperskorg och appar")});
                 for (i, (name, on, setting)) in [(t("Sök"), !state.no_field, Setting::Field), (t("Musik"), state.dock_song, Setting::DockSong), (t("Papperskorg"), !state.no_bin, Setting::Bin), (t("Appar"), !state.no_apps, Setting::Apps)].into_iter().enumerate() {
+                    if state.mac() && setting==Setting::Field { continue; }
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - (4 - i) as f32 * 94.0 + 4.0, area.top + 10.0, 90.0, 32.0), name, on, Some(Action::Set(setting)));
                 }
                 if !state.no_apps && !self.items.is_empty() {
@@ -3866,6 +3895,23 @@ impl App {
                     let names: Vec<_> = PLAY_ORDER.iter().map(|play| (*play, t(PLAY_NAMES[*play]))).collect();
                     picker(&mut hits, &names, state.play, Setting::Play, &|stage| self.play_picture(g, stage));
                 }
+            }
+            page::ISLAND if state.mac() => {
+                let area=row(t("Visa menyraden"),t("Alltid högst upp när du använder macOS"));
+                self.switch(g,&mut hits,area,on(Kind::Island),Setting::Part(Kind::Island));
+                for (i,(name,detail)) in [
+                    ("Wi-Fi",t("Nätverk och internet")),
+                    (t("Ljud"),t("Volym och ljudutgång")),
+                    (t("Batteri"),t("Visas på datorer med batteri")),
+                    ("Spotlight",t("Sök program, filer och webben")),
+                    (t("Program i bakgrunden"),t("Öppna ikonerna i meddelandefältet")),
+                    (t("Visa datum"),t("Veckodag och datum bredvid klockan")),
+                ].into_iter().enumerate() {
+                    let area=row(name,detail);
+                    self.switch(g,&mut hits,area,state.mac_status & (1<<i)!=0,Setting::MacStatus(i as u8));
+                }
+                let area=row(t("Kontrollcenter"),t("Välj genvägar för de nedersta knapparna"));
+                self.button(g,Kind::Settings,&mut hits,rect(area.right-160.,area.top+10.,160.,32.),t("Redigera reglage"),false,Some(Action::MacEditControls));
             }
             page::ISLAND => {
                 let area = row(t("Ön"), t("Klocka, musik och programmet du använder"));
@@ -4245,7 +4291,7 @@ impl App {
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
             WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
             Mac => None,
-            Harmony | PairWallpaper => Some(Back { settings: vec![setting], worn: None }),
+            MacStatus(_) | Harmony | PairWallpaper => Some(Back { settings: vec![setting], worn: None }),
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
@@ -4270,6 +4316,8 @@ impl App {
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.ads != plain.ads, Ads(plain.ads))]),
+            page::ISLAND if s.mac() => switches(&[(hidden(Kind::Island), Part(Kind::Island))]).into_iter()
+                .chain((0..6).filter(|n| s.mac_status & (1 << n) == 0).map(MacStatus)).collect(),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.no_quiet, Quiet), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
@@ -4366,6 +4414,7 @@ impl App {
     }
 
     fn switch(&self, g: &Gfx, hits: &mut Hits, area: Rect, on: bool, setting: Setting) {
+        if self.state.mac() {return self.mac_switch(g,hits,area,on,setting);}
         let track = rect(area.right - 42.0, area.top + (SETTING - 24.0) / 2.0, 42.0, 24.0);
         let bright = if self.pointed(Kind::Settings, &area) { 0.22 } else { 0.14 };
         g.fill(track, 12.0, if on { tone(g.light, 1.0) } else { white(bright) });
@@ -4388,6 +4437,7 @@ impl App {
 
     /// Choices as words in a row. The chosen one is bright with a line under it, which slides to the next one chosen; the one pointed at gets a faint line.
     fn segments(&self, g: &Gfx, hits: &mut Hits, controls: &[(Rect, &str, Setting)], chosen: Setting, size: f32) {
+        if self.state.mac() {return self.mac_segments(g,hits,controls,chosen,size);}
         let line = |place: Rect, name: &str| {
             let wide = (g.width(name, size, 600) + 10.0).min(place.right - place.left - 6.0);
             rect((place.left + place.right - wide) / 2.0, place.bottom - 5.0, wide, 3.0)
@@ -6668,7 +6718,7 @@ mod tests {
         let mut g = Gfx::new().unwrap();
         g.light = WHITE;
         g.screen = (1440., 900.);
-        g.load_wallpaper(&sys::wallpaper_path());
+        let preview=std::env::var("GLIMT_PREVIEW_FILE").unwrap_or_else(|_|"bilder/vista.jpg".into());
         let mut state = State::new();
         state.look = 16;
         state.wide = 2;
@@ -6680,7 +6730,7 @@ mod tests {
         assert!(app.state.mac());
         assert!(!app.state.windows_start);
         g.bends = true;
-        g.load_wallpaper(&sys::wallpaper_path());
+        g.load_wallpaper(&preview);
         assert_eq!((app.state.wide, app.state.play, app.state.flight), (0, 3, 1));
         app.room = 1200.;
         let pins = [r"C:\Windows\explorer.exe", r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
@@ -6718,6 +6768,23 @@ mod tests {
         assert!(dock.iter().any(|h| h.1 == Action::MacOpen("explorer.exe")));
         assert!(dock.iter().any(|h| h.1 == Action::Bin));
         for (i,_) in (0..8).enumerate() { assert!(!mac_menu(i).is_empty()); }
+        app.state.mac_status = 0;
+        let minimal = draw(&app, Kind::Island, "minimal");
+        assert!(minimal.iter().any(|h|h.1 == Action::Quick));
+        assert!(!minimal.iter().any(|h| matches!(h.1, Action::MacWifi | Action::Spotlight | Action::Tray | Action::Mixer)));
+        app.state.mac_status = 63;
+        app.tab = page::ISLAND;
+        let bar_settings = draw(&app, Kind::Settings, "menubar");
+        assert_eq!(bar_settings.iter().filter(|h| matches!(h.1, Action::Set(Setting::MacStatus(_)))).count(), 6);
+        assert!(bar_settings.iter().any(|h| h.1 == Action::MacEditControls));
+        app.tab = page::WALLPAPER;
+        app.gallery = 0;
+        app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| g.bitmap(&g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+        let sheet = g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).unwrap();
+        app.stills = (0..wallpaper::stills().len()).map(|i| g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).unwrap()).collect();
+        let gallery = draw(&app, Kind::Settings, "wallpaper");
+        assert!(gallery.iter().any(|h| h.1 == Action::Set(Setting::AddPictures)));
+        assert!(gallery.iter().all(|(r,_)| r.bottom <= app.size(Kind::Settings).1));
         app.tab = page::COLOUR;
         draw(&app,Kind::Settings,"settings");
         draw(&app,Kind::Search,"apps");
@@ -6751,7 +6818,6 @@ mod tests {
         }));
         let music=draw(&app,Kind::Music,"music");
         assert!(music.iter().any(|h|h.1==Action::Seek));
-        let preview=std::env::var("GLIMT_PREVIEW_FILE").unwrap_or_else(|_|"bilder/vista.jpg".into());
         let (w,h)=(1160.,680.);
         app.desktop_size=(w,h);
         g.screen=(w,h);
