@@ -351,6 +351,20 @@ impl Gfx {
         self.reset_transform();
     }
 
+    /// Compress the artwork around its centre without changing hit testing or
+    /// the size and position of the sampled glass in the cache.
+    pub fn elastic(&self, r: Rect, scale: f32, paint: impl FnOnce()) {
+        if scale == 1.0 {
+            return paint();
+        }
+        let x = (1. - scale) * (r.left + r.right) * 0.5;
+        let y = (1. - scale) * (r.top + r.bottom) * 0.5;
+        let change = Matrix3x2::scale(scale, scale) * Matrix3x2::translation(x, y) * self.base();
+        unsafe { self.target.SetTransform(&change) };
+        paint();
+        self.reset_transform();
+    }
+
     // ---------- pictures ----------
 
     /// Decodes and crops an image so that it covers the given size.
@@ -812,13 +826,8 @@ impl Gfx {
         self.rim(r,radius,6.,desktop);
         // Keep the middle neutral so that a bright or dark desktop sets the colour.
         self.sheen(r,radius,white(0.135*amount),Color{r:0.14,g:0.17,b:0.21,a:0.105*amount},false);
-        if let Some((x,y)) = cursor {
-            self.glow_in(r,radius,(x,y),86.,white(0.105));
-            // The strongest highlight follows the pointer along the nearer rim.
-            let p = if r.right-r.left > r.bottom-r.top {
-                (x,if y < (r.top+r.bottom)*0.5 {r.top-12.} else {r.bottom+12.})
-            } else { (if x < (r.left+r.right)*0.5 {r.left-12.} else {r.right+12.},y) };
-            self.glow_in(r,radius,p,25.,white(0.44));
+        if cursor.is_some() {
+            self.moving_light(r, radius, cursor, self.ambient_light(r));
         }
         self.edge_light(r, radius, 0.52);
         self.glint(r, radius, 0.31);
@@ -841,7 +850,7 @@ impl Gfx {
     }
 
     /// One lens per control, with the same screen-space image through every lens.
-    pub fn control_glass(&self, r: Rect, radius: f32, hover: bool) {
+    pub fn control_glass(&self, r: Rect, radius: f32, pointer: Option<(f32,f32)>) {
         self.keep(r);
         let radius = radius.min((r.bottom-r.top)*0.5);
         let w = r.right-r.left;
@@ -853,20 +862,20 @@ impl Gfx {
                 Color{a:0.020*(5.-i as f32),..Default::default()},1.);
         }
         if let Some(soft) = self.over(false)
-            && let Ok(brush) = self.picture_brush(soft,self.behind(soft),if self.windows.get() {0.6} else {0.18}) {
+            && let Ok(brush) = self.picture_brush(soft,self.behind(soft),if self.windows.get() && self.over[0].is_some() {0.48} else {0.135}) {
             unsafe { self.target.FillRoundedRectangle(&self.round(r,radius),&brush) };
         }
-        self.rim(r,radius,(radius*0.32).clamp(4.5,14.),true);
+        self.rim(r, radius, (radius * 0.44).clamp(4.5, 15.), true);
         let ambient = self.ambient_light(r);
-        let lift = (1.0 - ambient * 2.15).clamp(0.0, 1.0).powi(2);
-        let shade = (0.214 + 0.15 * ambient.powi(2)) * self.tint.clamp(0.65, 1.35);
-        let top = 0.115 + 0.61 * lift;
-        let bottom = 0.056 + 0.52 * lift;
-        self.sheen(r, radius, tone([top, top + 0.006, top + 0.028], shade),
-            tone([bottom, bottom + 0.004, bottom + 0.019], shade + 0.02), false);
-        if hover { self.fill(r, radius, white(0.105)); }
-        self.edge_light(r, radius, if hover { 1.0 } else { 0.91 });
-        self.glint(r, radius, 0.17);
+        let lift = (1.0 - ambient * 2.0).clamp(0.0, 1.0).powi(2);
+        let shade = (0.18 + 0.18 * ambient.powi(2)) * self.tint.clamp(0.65, 1.35);
+        let top = 0.093 + 0.665 * lift;
+        let bottom = 0.048 + 0.58 * lift;
+        self.sheen(r, radius, tone([top, top + 0.006, top + 0.026], shade),
+            tone([bottom, bottom + 0.004, bottom + 0.021], shade + 0.023), false);
+        self.edge_light(r, radius, 0.92);
+        self.glint(r, radius, 0.125);
+        self.moving_light(r, radius, pointer, ambient);
     }
 
     /// The light along the edge of something round and clear, from above at one side and weaker out again at the other.

@@ -1382,6 +1382,12 @@ impl Glimt {
 
     /// Pixels per unit. The user can make the dock smaller or larger.
     fn zoom(&self, kind: Kind) -> f32 {
+        if kind == Kind::Mixer && self.app.showing_controls() && self.screen.1 > 0 {
+            // Reserve enough height for the editor so shortcuts never make the panel jump in size.
+            let high = view::controls_max_height();
+            return (self.scale * logic::PANEL_SIZES[self.app.state.panels])
+                .min((self.screen.1 as f32 - 40.*self.scale).max(1.) / high);
+        }
         if self.app.state.mac() && kind==Kind::Settings && self.screen.1>0 {
             let (w,h) = self.app.size(kind);
             let budget = (self.screen.0 as f32/w).min((self.screen.1 as f32-self.scale*106.).max(1.)/h);
@@ -1473,7 +1479,10 @@ impl Glimt {
                 }).collect();
             }
             let settled = wanted && t == 1.0;
-            let opacity = if settled { 1.0 } else { (t * 1.7).clamp(0.0, 1.0) };
+            let control = kind == Kind::Mixer && self.app.showing_controls();
+            let opacity = if settled { 1.0 } else if control {
+                view::controls_motion(t)
+            } else { (t * 1.7).clamp(0.0, 1.0) };
             // Slide Start as a single layer so reversing it never needs a scaled copy.
             // The dock has ways of its own to hide, which take its picture apart.
             let tucks = kind == Kind::Dock && !settled && self.app.state.tuck != logic::GLIDE;
@@ -1551,7 +1560,9 @@ impl Glimt {
             }
             // What has a place it belongs to grows all the way out of it.
             let from = self.surfaces[i].from;
-            let factor = if kind == Kind::Splash { 1.0 + 0.12 * (1.0 - t) } else if from.is_some() { 0.06 + 0.94 * t } else { 0.86 + 0.14 * t };
+            let factor = if control {
+                view::controls_scale(t)
+            } else if kind == Kind::Splash { 1.0 + 0.12 * (1.0 - t) } else if from.is_some() { 0.06 + 0.94 * t } else { 0.86 + 0.14 * t };
             let from = from.unwrap_or((at.0 as f32 + size.0 as f32 / 2.0, at.1 as f32 + size.1 as f32 / 2.0));
             let (x, y) = (from.0 + (at.0 as f32 - from.0) * factor, from.1 + (at.1 as f32 - from.1) * factor);
             let place = (x.floor() as i32, y.floor() as i32);
@@ -1590,7 +1601,7 @@ impl Glimt {
         let dock_was_up = self.surface(Kind::Dock).wanted;
         for surface in &mut self.surfaces {
             let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
-            if surface.kind == Kind::Search && show != surface.wanted {
+            if (surface.kind == Kind::Search || surface.kind == Kind::Mixer && self.app.showing_controls()) && show != surface.wanted {
                 surface.progress.speed = 0.0;
             }
             surface.stale |= show && !surface.wanted;
@@ -1912,6 +1923,10 @@ impl Glimt {
                 self.find();
             }
             Kind::Mixer => {
+                if self.app.showing_controls() {
+                    self.app.tweaks[0] = settings::is_on(settings::REAL, &logic::TWEAKS[0]);
+                    self.app.mac_press = None;
+                }
                 self.read_sounds();
                 self.read_brightness();
                 self.ask_windows(Job::Look);
@@ -2416,6 +2431,7 @@ impl Glimt {
                 beep(MB_ICONEXCLAMATION);
             }
             self.stale(Kind::Focus);
+            if self.app.control_open { self.stale(Kind::Mixer); }
         }
 
         if self.app.work_done.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(8)) {
@@ -5055,6 +5071,16 @@ impl Glimt {
 
     // ---------- pointer ----------
 
+    // The popup is scaled inside a moving layered window. Win32 already
+    // accounts for the translation when it sends client coordinates.
+    fn local_pointer(&mut self, kind: Kind, x: i32, y: i32) -> (f32, f32) {
+        let scale = if kind == Kind::Mixer && self.app.showing_controls() {
+            view::controls_scale(self.surface(kind).progress.at)
+        } else { 1. };
+        let zoom = self.zoom(kind) * scale;
+        (x as f32 / zoom, y as f32 / zoom)
+    }
+
     fn pointer_moved(&mut self, window: HWND, (x, y): (i32, i32)) -> After {
         if window == self.edge {
             return self.reach();
@@ -5111,15 +5137,18 @@ impl Glimt {
             self.draw();
             return After::Nothing;
         }
+        let at = self.local_pointer(kind,x,y);
         if self.sliding.is_some() {
-            self.slide(x as f32 / self.zoom(kind));
+            if kind == Kind::Mixer && self.app.showing_controls() {
+                self.app.pointer = Some((kind,at.0,at.1));
+            }
+            self.slide(at.0);
             return After::Nothing;
         }
         if self.app.pointer.is_none_or(|p| p.0 != kind) {
             let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
             _ = unsafe { TrackMouseEvent(&mut track) };
         }
-        let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
         self.point_at(Some((kind, at.0, at.1)));
         if kind == Kind::Settings
             && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0
@@ -5159,10 +5188,18 @@ impl Glimt {
             self.stale(Kind::Menu);
         }
         for (kind, ..) in old.into_iter().chain(pointer) {
-            let spot = kind == Kind::Dock && (self.app.state.tap == view::SPOT || self.app.look().name == "Liquid Glass"); // the light follows every move
+            let spot = kind == Kind::Dock && (self.app.state.tap == view::SPOT || self.app.look().name == "Liquid Glass")
+                || kind == Kind::Mixer && self.app.showing_controls()
+                || kind == Kind::Music && self.app.state.mac();
             if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island) || Kind::WIDGETS.contains(&kind)) {
                 self.stale(kind);
             }
+        }
+        // Coalesce mouse reports on the same piece of glass to one redraw per frame.
+        if !changed && pointer.is_some_and(|(kind,..)| kind == Kind::Mixer && self.app.showing_controls()
+            || kind == Kind::Music && self.app.state.mac()) {
+            self.start_moving();
+            return;
         }
         let bar = pointer.and_then(|(kind, x, y)| self.hit(kind, x, y)).filter(|(_, action)| *action == Action::Trail).map(|(area, _)| bar_at(&area, pointer.unwrap().1));
         if bar != self.app.trail_bar {
@@ -5320,10 +5357,16 @@ impl Glimt {
         if !self.surface(kind).visible {
             return After::Nothing; // on its way out
         }
-        let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
+        let at = self.local_pointer(kind,x,y);
         (self.holding, self.app.carried) = (None, None); // a new press, so an old hold is over
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
+            if kind == Kind::Mixer && self.app.showing_controls() && self.animated()
+                && !matches!(action, Action::Bright | Action::Level(_)) {
+                self.app.press_control(at.0, at.1);
+                self.stale(Kind::Mixer);
+                self.start_moving();
+            }
             if matches!(action, Action::Level(_) | Action::Bright | Action::Seek) {
                 let program = match action {
                     Action::Level(i) => self.app.mixer.get(i).map(|m| m.sound.program.clone()),
@@ -5526,6 +5569,12 @@ impl Glimt {
                 if cfg!(test) { return After::Nothing; }
                 self.dressing = true;
                 return self.work_with_pictures(pictures::Job::Classic(i));
+            }
+            Action::MacRecord => {
+                self.close(Kind::Mixer);
+                if !shell::recording_picker() && !cfg!(test) {
+                    return After::Launch("SnippingTool.exe".into());
+                }
             }
             Action::MacEditControls => {
                 self.close(Kind::Mixer);
@@ -6017,6 +6066,7 @@ impl Glimt {
                     focus.left = focus.length;
                 }
                 focus.end = if focus.end.is_some() { None } else { Some(Instant::now() + focus.left) };
+                if self.app.control_open { self.stale(Kind::Mixer); }
             }
             Action::FocusStart(minutes) => {
                 focus.length = Duration::from_secs(minutes * 60);
@@ -6264,6 +6314,10 @@ impl Glimt {
                 self.arrange(); // what stands beside it finds its place when it lies still
             }
         }
+        if self.app.mac_press.is_some() {
+            moving |= self.app.advance_press(animated, time);
+            self.stale(Kind::Mixer);
+        }
         let section = self.app.sidebar_index();
         if let Some(spring) = &mut self.app.sidebar {
             if go(spring, section, QUICK) {
@@ -6366,6 +6420,7 @@ impl Glimt {
         let (mut gone, pops, tuck) = (vec![], self.pops, self.app.state.tuck);
         for surface in self.surfaces.iter_mut().filter(|s| s.shown) {
             let feel = match surface.kind {
+                Kind::Mixer if self.app.showing_controls() => view::controls_spring(surface.wanted),
                 Kind::Dock if tuck != logic::GLIDE => if surface.wanted { SOFT } else { TUCKING },
                 _ if !surface.wanted || surface.kind == Kind::Search => QUICK,
                 Kind::Island if pops => LIVELY,
@@ -6462,6 +6517,70 @@ mod tests {
             move || monkey(folder, seed, steps)
         }).join().unwrap();
         _ = std::fs::remove_dir_all(folder);
+    }
+
+    // Exercise the real popup and the same client coordinates Windows gives
+    // us mid-animation. This desktop is isolated from the user's session.
+    fn glass_controls(g: &mut Glimt) {
+        let saved = (g.app.state.still, g.app.bright, g.app.state.mac_tools, g.app.quick, g.app.pointer);
+        let timer = (g.app.focus.left,g.app.focus.end);
+        g.close(Kind::Mixer);
+        g.app.state.mac_tools = 0;
+        g.app.state.still = false;
+        g.app.bright = Some(0.5);
+        g.app.focus.end = None;
+        g.carry_out(Action::Quick);
+        let mixer = Kind::Mixer;
+        let window = g.surface(mixer).window;
+        assert!(g.app.control_open);
+        let click = |g: &mut Glimt, action: Action, u:f32| {
+            let r = g.surface(mixer).hits.iter().find(|h|h.1 == action).expect("control").0;
+            let scale = g.zoom(mixer) * view::controls_scale(g.surface(mixer).progress.at);
+            let xy = (((r.left+(r.right-r.left)*u)*scale).round() as i32, ((r.top+r.bottom)*0.5*scale).round() as i32);
+            g.pressed(window,xy);
+            _ = g.released();
+        };
+        g.step(0.035);
+        g.draw();
+        click(g,Action::Bright,0.36);
+        assert!((g.app.bright.unwrap() - 0.36).abs() < 0.018);
+        // Reverse the transition before it has settled.
+        g.carry_out(Action::Quick);
+        g.step(0.016);
+        g.draw();
+        g.carry_out(Action::Quick);
+        for _ in 0..40 { g.step(0.025); }
+        g.draw();
+        assert_eq!(g.surface(mixer).progress,Spring::resting(1.));
+        assert!(g.surface(mixer).snapshot.is_none());
+        let before = g.surface(mixer).hits.clone();
+        click(g,Action::FocusToggle,0.5);
+        assert!(g.app.focus.end.is_some());
+        g.step(0.016);
+        g.draw();
+        if g.animated() { assert!(g.app.mac_press.is_some_and(|p| p.2.at > 0.32)); }
+        for _ in 0..40 { g.step(0.025); }
+        g.draw();
+        assert!(g.app.mac_press.is_none());
+        assert_eq!(before, g.surface(mixer).hits);
+        click(g,Action::FocusToggle,0.5);
+        assert!(g.app.focus.end.is_none());
+        click(g,Action::MacEdit(None),0.5);
+        assert!(g.app.mac_edit);
+        click(g,Action::MacEdit(Some(0)),0.5);
+        click(g,Action::MacEdit(None),0.5);
+        assert!(g.surface(mixer).hits.iter().any(|h| h.1 == Action::Page(Some(Page::Networks))));
+        g.app.state.still = true;
+        g.close(mixer);
+        g.carry_out(Action::Quick);
+        assert_eq!(g.surface(mixer).progress,Spring::resting(1.));
+        click(g,Action::FocusToggle,0.5);
+        assert!(g.app.mac_press.is_none());
+        g.close(mixer);
+        (g.app.state.still,g.app.bright,g.app.state.mac_tools,g.app.quick,g.app.pointer) = saved;
+        (g.app.focus.left,g.app.focus.end) = timer;
+        g.app.mac_edit = false;
+        g.update_shown();
     }
 
     /// The place in the song is pulled, and only goes to the player when it is let go.
@@ -7367,6 +7486,7 @@ mod tests {
             for _ in 0..40 { g.step(0.03); }
             assert!(!g.surface(Kind::Splash).visible);
         }
+        glass_controls(&mut g);
         g.set(Setting::Mac);
         assert_eq!(g.app.state.windows_start, windows_start);
         // Reverse Start in flight. Its buttons must still work without a stretched snapshot.

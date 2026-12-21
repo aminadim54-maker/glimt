@@ -714,7 +714,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 15, harmony: false, separate_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, harmony: false, separate_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -750,7 +750,7 @@ impl State {
                 "locked" => _ = state.locked.insert(rest.into()),
                 "volume" => state.volume = rest.parse().unwrap_or(6).min(10),
                 "mac_status" => state.mac_status = rest.parse::<u8>().unwrap_or(63) & 63,
-                "mac_tools" => state.mac_tools = rest.parse::<u8>().unwrap_or(15) & 15,
+                "mac_tools" => state.mac_tools = rest.parse::<u8>().unwrap_or(0) & 15,
                 "mac_before" if rest.len() < 2048 => state.mac_before = Some(rest.into()),
                 "harmony" => state.harmony = true,
                 "separate_wallpaper" => state.separate_wallpaper = true,
@@ -1009,7 +1009,7 @@ impl State {
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         if self.mac_status != 63 { text += &format!("mac_status {}\n",self.mac_status); }
-        if self.mac_tools != 15 { text += &format!("mac_tools {}\n",self.mac_tools); }
+        if self.mac_tools != 0 { text += &format!("mac_tools {}\n",self.mac_tools); }
         if let Some(before) = &self.mac_before {
             text += &format!("mac_before {before}\n");
         }

@@ -22,7 +22,10 @@ pub(super) struct Bevel {
 
 fn edge(dx: f32, dy: f32, base: (f32, f32), radius: f32, depth: f32) -> Option<(f32, f32, f32)> {
     let (qx, qy) = (dx.abs() - base.0, dy.abs() - base.1);
-    if qx.max(qy) < radius - depth { return None; }
+    // Along a side the larger component is enough. In a corner both
+    // components contribute. Testing only the larger one would cut a square
+    // hole in the light and refraction on a round button.
+    if qx.max(qy) <= 0. && qx.max(qy) < radius - depth { return None; }
     let (cx, cy) = (qx.max(0.), qy.max(0.));
     let length = (cx * cx + cy * cy).sqrt();
     let inside = radius - length - qx.max(qy).min(0.);
@@ -58,8 +61,8 @@ impl Bevel {
                 let shoulder = (1. - position).powi(2);
                 // A narrow white glint, an inset shadow and a broader reflected band.
                 let rim = lobe((distance - 0.49) / 0.88) * (0.052 + 0.275 * grazing);
-                let light = shoulder * (0.032 + 0.115 * top.powi(2) + 0.078 * lower.powi(2));
-                let shade = lobe((position - 0.43) / 0.54) * (0.049 + 0.077 * lower + 0.036 * top);
+                let light = shoulder * (0.009 + 0.108 * top.powi(2) + 0.124 * lower.powi(2));
+                let shade = lobe((position - 0.44) / 0.54) * (0.117 + 0.034 * lower - 0.044 * top);
                 let white = (rim + light).clamp(0., 1.);
                 let alpha = white + shade * (1. - white);
                 let v = (white * 255.).round() as u8;
@@ -107,7 +110,7 @@ impl Lens {
                 let cos = (1.-slope*slope).sqrt();
                 let sin_t = slope/1.49;
                 let cos_t = (1.-sin_t*sin_t).sqrt();
-                let lift = self.depth*1.95*(slope*cos_t - cos*sin_t)/(cos*cos_t+slope*sin_t);
+                let lift = self.depth*2.28*(slope*cos_t - cos*sin_t)/(cos*cos_t+slope*sin_t);
                 let alpha = slope*slope*(3.-2.*slope)*0.88;
                 let i = (y*width+x) as usize*4;
                 for c in 0..3 {
@@ -216,6 +219,30 @@ impl Gfx {
         }
     }
 
+    // A broad light moves over the face. The narrow reflection follows the
+    // perimeter of the rounded rectangle, so it travels smoothly around corners.
+    pub(super) fn moving_light(&self, r: Rect, radius: f32, pointer: Option<(f32, f32)>, ambient: f32) {
+        let Some((x,y)) = pointer else { return };
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        let distance = (x - x.clamp(r.left, r.right)).hypot(y - y.clamp(r.top, r.bottom));
+        if distance >= 22. || w < 2. || h < 2. { return; }
+        let gain = (1. - distance/22.).powi(2) * (0.78 + 0.22 * ambient);
+        let extent = w.min(h).clamp(26., 84.);
+        self.glow_in(r, radius, (x, y), extent * 1.36, white(0.135 * gain));
+        let shape = self.round(rect(r.left + 0.8, r.top + 0.8, w - 1.6, h - 1.6), (radius - 0.8).max(0.));
+        _ = (|| unsafe {
+            let gradient = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 { x, y }, gradientOriginOffset: Vector2 { x: 0., y: 0. },
+                radiusX: extent * 0.79, radiusY: extent * 0.79,
+            };
+            let stops = self.stops(white(0.73 * gain), white(0.))?;
+            let brush = self.target.CreateRadialGradientBrush(&gradient, None, &stops)?;
+            self.target.DrawRoundedRectangle(&shape, &brush, 1.45, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
     // One thin reflection, brightest where the rim catches the light.
     pub(crate) fn glint(&self, r:Rect, radius:f32, light:f32) {
         let w = r.right-r.left;
@@ -239,6 +266,51 @@ impl Gfx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reflections_follow_the_pointer_and_leave_the_middle_clear() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (w,h) = ((160.*scale) as i32, (80.*scale) as i32);
+            let render = |cursor| g.canvas(w,h,scale,|g| {
+                g.control_glass(rect(10.,10.,140.,60.),24.,cursor);
+            }, |_,pixels| {
+                let at = |x: f32, y: f32| {
+                    let i = (((y*scale) as i32*w + (x*scale) as i32)*4) as usize;
+                    (pixels[i],pixels[i+3])
+                };
+                Ok([at(11.,40.),at(148.,40.),at(80.,40.),at(0.,0.)])
+            }).unwrap();
+            let base = render(None);
+            let left = render(Some((14.,40.)));
+            let right = render(Some((146.,40.)));
+            assert!(left[0].0 > right[0].0 + 10);
+            assert!(right[1].0 > left[1].0 + 10);
+            assert!((20..95).contains(&base[2].1));
+            assert_eq!(base[3],(0,0));
+            assert_eq!(left[3],(0,0));
+        }
+        assert_eq!(g.bevels.borrow().len(),4,"cursor motion must reuse the same four masks");
+    }
+
+    #[test]
+    fn curved_shoulders_continue_around_the_diagonal() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let radius = 28. * scale;
+            let depth = 11. * scale;
+            for step in 0..=360 {
+                let angle = (step as f32).to_radians();
+                let (ny,nx) = angle.sin_cos();
+                let d = radius - depth * 0.58;
+                let (inset,x,y) = edge(nx*d,ny*d,(0.,0.),radius,depth).expect("a gap along the round rim");
+                assert!((inset - depth*0.58).abs() < 0.001);
+                assert!((x-nx).abs() < 0.001 && (y-ny).abs() < 0.001);
+            }
+            assert!(edge(0.,0.,(0.,0.),radius,depth).is_none());
+        }
+    }
+
     #[test]
     fn rim_refracts_normal_to_each_edge_and_leaves_middle_clear() {
         let mut image = Picture {width:160,height:80,pixels:vec![255;160*80*4]};

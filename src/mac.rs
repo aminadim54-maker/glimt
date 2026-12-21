@@ -69,7 +69,7 @@ pub(super) fn utility(g: &Gfx, area: Rect, symbol: &str, i: usize) {
     g.symbol(symbol, face, if i == 0 { 22. } else { 16. }, if i == 1 { white(0.95) } else { tone([0.19,0.24,0.31],0.94) });
 }
 
-fn transport(g:&Gfx,r:Rect,command:Command,playing:bool,compact:bool,alpha:f32) {
+pub(super) fn transport(g:&Gfx,r:Rect,command:Command,playing:bool,compact:bool,alpha:f32) {
     let (x,y) = ((r.left+r.right)*0.5,(r.top+r.bottom)*0.5);
     let c = white(alpha);
     let triangle = |x:f32,width:f32,h:f32| g.shape(&[(x,y-h),(x+width,y),(x,y+h)],c,c,false);
@@ -92,15 +92,12 @@ fn transport(g:&Gfx,r:Rect,command:Command,playing:bool,compact:bool,alpha:f32) 
     }
 }
 
-pub(super) const WIDTH: f32 = 248.;
-pub(super) const HEIGHT: f32 = 418.;
-
 impl App {
     pub(super) fn mac_music(&self,g:&Gfx) -> Hits {
         let mut hits = vec![];
         let r = |x,y,w,h|rect(SIDE+x,TOP+y,w,h);
         let full = r(0.,0.,276.,194.);
-        g.control_glass(full,38.,false);
+        g.control_glass(full,38.,self.pointer.filter(|p| p.0 == Kind::Music).map(|p| (p.1,p.2)));
         g.floating.set(true);
         let cover = r(22.,21.,64.,64.);
         if let Some(bitmap) = &self.cover {g.picture(bitmap,cover,16.,1.);}
@@ -139,145 +136,6 @@ impl App {
         }
         hits
     }
-
-    pub(super) fn mac_controls(&self,g:&Gfx) -> Hits {
-        let mut hits = vec![];
-        g.floating.set(true);
-        let cell = |x:f32,y:f32,w:f32,h:f32| rect(SIDE+x,TOP+y,w,h);
-        let glass = |r:Rect,rad:f32| g.control_glass(r,rad,self.pointed(Kind::Mixer,&r));
-        let button = |hits:&mut Hits, r:Rect, symbol:&str, action:Action, on:bool| {
-            glass(r,28.);
-            if on { g.fill(r,28.,white(0.97)); }
-            let c = if on {tone([0.,0.46,0.98],1.)} else {white(1.)};
-            let (x,y) = (r.left+28.,r.top+28.);
-            match symbol {
-                "\u{EBC6}" => {
-                    g.outline(rect(x-11.,y-9.,17.,13.),3.,white(0.55),2.);
-                    g.fill(rect(x-6.,y-4.,17.,13.),3.,tone([0.08,0.18,0.29],0.7));
-                    g.outline(rect(x-6.,y-4.,17.,13.),3.,c,2.);
-                }
-                "\u{E7F4}" => {
-                    g.outline(rect(x-4.,y-8.,16.,16.),3.,c,2.);
-                    for dy in [-7.,0.,7.] { g.fill(rect(x-12.,y+dy-2.,4.,4.),1.,c); }
-                }
-                "\u{E72D}" => {
-                    g.fill(rect(x-2.,y-3.,4.,4.),2.,c);
-                    for i in [5.,8.,11.] {
-                        let arc:Vec<_>=(0..=32).map(|p|{
-                            let a=2.2+5.*p as f32/32.;
-                            (x+i*a.cos(),y-1.+i*a.sin())
-                        }).collect();
-                        for idx in 0..arc.len()-1 {
-                            let (u,v)=arc[idx];
-                            g.fill(rect(u-0.95,v-0.95,1.9,1.9),0.95,c);
-                        }
-                    }
-                }
-                _ => g.symbol(symbol,r,19.,c)
-            }
-            hits.push((r,action));
-        };
-        let (wifi,bt) = self.outside.as_ref().map_or((None,None),|o|(o.wifi,o.bluetooth));
-        let net = cell(0.,0.,120.,56.);
-        glass(net,28.);
-        let radio = cell(7.,7.,42.,42.);
-        let connected = wifi.unwrap_or(self.status.online);
-        g.fill(radio,21.,white(if connected {0.98} else {0.19}));
-        g.symbol(if connected {"\u{E701}"} else {"\u{E783}"},radio,18.,if connected {tone([0.,0.46,1.],1.)} else {white(1.)});
-        g.text(if wifi.is_some() {"Wi-Fi"} else {"Internet"},cell(55.,9.,61.,20.),12.,600,Align::Left,white(1.));
-        let network = self.nearby.networks.as_ref().and_then(|list|list.iter().find(|n|n.connected)).map(|n|n.name.as_str());
-        g.text(if connected {network.unwrap_or(t("På"))} else {t("Av")},cell(55.,27.,60.,17.),11.,400,Align::Left,white(0.85));
-        if wifi.is_some() {
-            hits.push((cell(0.,0.,50.,56.),Action::Wifi));
-            hits.push((cell(50.,0.,70.,56.),Action::Page(Some(Page::Networks))));
-        } else { hits.push((net,Action::Page(Some(Page::Networks)))); }
-        button(&mut hits,cell(0.,64.,56.,56.),"\u{E702}",if bt.is_some() {Action::Bluetooth} else {Action::Page(Some(Page::Devices))},bt==Some(true));
-        button(&mut hits,cell(64.,64.,56.,56.),"\u{E72D}",Action::MacOpen("ms-settings:crossdevice"),false);
-        let media = cell(128.,0.,120.,120.);
-        glass(media,26.);
-        let art = cell(140.,10.,34.,34.);
-        if let Some(bitmap) = &self.cover {g.picture(bitmap,art,8.,1.);}
-        else {
-            g.fill(art,8.,white(0.18));
-            g.symbol("\u{E8D6}",art,16.,white(0.85));
-        }
-        let song = self.song.as_ref();
-        let title = song.map_or(t("Spelas inte"),|s|s.title.as_str());
-        g.text(title,cell(140.,47.,98.,18.),11.5,600,Align::Left,white(1.));
-        if let Some(s) = song {
-            g.text(&s.artist,cell(140.,64.,98.,15.),10.,400,Align::Left,white(0.8));
-            hits.push((cell(128.,0.,120.,80.),Action::Source));
-        }
-        for (i,cmd) in [Command::Previous,Command::Toggle,Command::Next].into_iter().enumerate() {
-            let r = cell(134.+36.*i as f32,80.,36.,34.);
-            if self.pointed(Kind::Mixer,&r) { g.fill(r,17.,white(0.16)); }
-            transport(g,r,cmd,song.is_some_and(|s|s.playing),true,if song.is_some() || i==1 {1.} else {0.58});
-            hits.push((r,Action::Media(cmd)));
-        }
-        let focus = cell(0.,128.,120.,56.);
-        glass(focus,28.);
-        let moon = cell(7.,135.,42.,42.);
-        g.fill(moon,21.,white(0.18));
-        g.symbol("\u{E708}",moon,18.,white(1.));
-        g.text(t("Fokus"),cell(55.,128.,62.,56.),12.,600,Align::Left,white(1.));
-        hits.push((focus,Action::MacOpen("ms-settings:quiethours")));
-        button(&mut hits,cell(128.,128.,56.,56.),"\u{E7F4}",Action::MacOpen("ms-settings:multitasking"),false);
-        button(&mut hits,cell(192.,128.,56.,56.),"\u{EBC6}",Action::MacOpen("DisplaySwitch.exe"),false);
-
-        let master = self.mixer.first().filter(|c|c.sound.program==MASTER);
-        for (y,display) in [(192.,true),(256.,false)] {
-            let r = cell(0.,y,WIDTH,56.);
-            glass(r,21.);
-            g.text(if display {t("Bildskärm")} else {t("Ljud")},cell(14.,y+4.,185.,21.),12.,600,Align::Left,white(1.));
-            let (value,action,symbol) = if display {
-                (self.bright, Action::Bright,"\u{E706}")
-            } else {
-                (master.map(|c|if c.sound.muted {0.} else {c.sound.level}),Action::Level(0),"\u{E995}")
-            };
-            let Some(level) = value else {
-                g.text(t("Inställningar"),cell(14.,y+23.,210.,24.),11.,500,Align::Left,white(0.82));
-                g.symbol("\u{E76C}",cell(210.,y+10.,32.,36.),12.,white(0.96));
-                hits.push((r,if display {Action::Screen} else {Action::Mixer}));
-                continue;
-            };
-            let w = if display {178.} else {150.};
-            let bar = cell(34.,y+34.,w,5.);
-            g.fill(bar,2.5,white(0.27));
-            if level>0. {g.fill(Rect{right:bar.left+w*level.clamp(0.,1.),..bar},2.5,white(1.));}
-            hits.push((cell(34.,y+22.,w,31.),action));
-            g.symbol(if display {symbol} else if master.is_some_and(|c|c.sound.muted) {"\u{E74F}"} else {"\u{E992}"},cell(5.,y+22.,28.,29.),10.,white(1.));
-            g.symbol(symbol,cell(36.+w,y+22.,28.,29.),14.,white(1.));
-            if !display {
-                hits.push((cell(1.,y+20.,32.,34.),Action::Mute(0)));
-                let out = cell(214.,y+23.,26.,26.);
-                g.fill(out,13.,white(0.18));
-                g.symbol("\u{E7F5}",out,13.,white(1.));
-                hits.push((out,Action::Mixer));
-            }
-        }
-        let tools = [("\u{F08C}",Action::Set(Setting::Night(if self.state.night>0 {0} else {1}))),
-            ("\u{E8EF}",Action::MacOpen("calc.exe")),("\u{E916}",Action::MacOpen("ms-clock:")),
-            ("\u{E722}",Action::MacOpen("ms-screenclip:"))];
-        for (i,(symbol,action)) in tools.into_iter().enumerate() {
-            let visible = self.state.mac_tools & (1<<i) != 0;
-            if !visible && !self.mac_edit {continue;}
-            let r = cell(i as f32*64.,320.,56.,56.);
-            button(&mut hits,r,symbol,if self.mac_edit {Action::MacEdit(Some(i as u8))} else {action},i==0 && self.state.night>0);
-            if self.mac_edit {
-                let badge = rect(r.left,r.top,18.,18.);
-                g.fill(badge,9.,white(1.));
-                g.symbol(if visible {"\u{E738}"} else {"\u{E710}"},badge,10.,INK);
-            }
-        }
-        let label = if self.mac_edit {t("Klar")} else {t("Redigera reglage")};
-        let w = g.width(label,11.,500)+23.;
-        let r = cell((WIDTH-w)*0.5,389.,w,24.);
-        glass(r,12.);
-        g.text(label,r,11.,500,Align::Center,white(1.));
-        hits.push((r,Action::MacEdit(None)));
-        hits
-    }
-
 
     pub(super) fn mac_bar(&self, g: &Gfx) -> Hits {
         let width = self.desktop_size.0;

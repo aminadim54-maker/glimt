@@ -10,9 +10,13 @@ use crate::clean::Package;
 use crate::draw::*;
 #[path = "mac.rs"]
 mod mac;
+#[path = "mac_controls.rs"]
+mod mac_controls;
 #[path = "mac_settings.rs"]
 mod mac_settings;
 pub use mac::mac_menu;
+pub use mac_controls::{controls_max_height, controls_motion, controls_spring, controls_scale};
+
 use crate::logic::*;
 use crate::lang::{self, LANGUAGES, fill, t};
 use crate::look::{self, LOOKS, Look, Parts, Places, Shape, Tile};
@@ -125,6 +129,7 @@ pub enum Action {
     MacMenu(usize),
     MacEdit(Option<u8>),
     MacEditControls,
+    MacRecord,
     Spotlight,
     MacOpen(&'static str),
     MacWifi,
@@ -914,6 +919,7 @@ pub struct App {
     /// The panel beside the clock has the radio switches instead of the sound.
     pub control_open: bool,
     pub mac_edit: bool,
+    pub mac_press: Option<(f32, f32, Spring)>,
     pub quick: bool,
     /// The brightness of the screen, if the computer may change it.
     pub bright: Option<f32>,
@@ -1413,6 +1419,7 @@ impl App {
             start_play: Spring::default(),
             control_open: false,
             mac_edit: false,
+            mac_press: None,
             quick: false,
             bright: None,
             days: false,
@@ -1896,7 +1903,7 @@ impl App {
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
-            Kind::Mixer if self.quick && self.state.mac() => (mac::WIDTH + 2. * SIDE, TOP + mac::HEIGHT + SIDE),
+            Kind::Mixer if self.quick && self.state.mac() => (mac_controls::WIDTH + 2. * SIDE, TOP + self.controls_height() + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
@@ -6724,6 +6731,7 @@ mod tests {
         app.quick = true;
         app.control_open = true;
         app.outside = Some(Report { wifi: Some(true), bluetooth: Some(true), ..Default::default() });
+        app.tweaks[0] = true;
         app.bright = Some(0.58);
         app.set_sounds(&g, 1., vec![Sound { program: MASTER.into(), level: 0.68, muted: false }]);
         app.set_song(&g, Some(Song {
@@ -6738,9 +6746,9 @@ mod tests {
         for (i,p) in image.pixels.chunks_exact_mut(4).enumerate() {
             let x = (i as u32 % width) as f32 * w / width as f32;
             let y = (i as u32 / width) as f32 * h / height as f32;
-            let distance = (x - 57.).hypot(y - 326.) - 133.;
-            let intensity = (2. + 76. * (-(distance/48.).powi(2)).exp()
-                + 46. * (-(distance/9.).powi(2)).exp()) * (1.-y/h*0.52);
+            let distance = (x - 52.).hypot(y - 269.) - 142.;
+            let intensity = (1. + 80. * (-(distance/49.).powi(2)).exp()
+                + 50. * (-(distance/7.).powi(2)).exp()) * (1.-y/h*0.46);
             let v = intensity as u8;
             p.copy_from_slice(&[v+v/9, v, v, 255]);
         }
@@ -6796,6 +6804,7 @@ mod tests {
         };
         app.status.battery = Some((87,false));
         app.status.online = true;
+        app.tweaks[0] = true;
         for width in [700., 1024., 1440.] {
             app.desktop_size.0 = width;
             let bar = draw(&app,Kind::Island,"bar");
@@ -6840,7 +6849,8 @@ mod tests {
         app.control_open = true;
         app.outside=Some(Report {wifi:Some(true),bluetooth:Some(true),..Default::default()});
         let control = draw(&app,Kind::Mixer,"control");
-        for a in [Action::Level(0),Action::Bright,Action::MacEdit(None),Action::Page(Some(Page::Networks))] {
+        for a in [Action::Level(0),Action::Bright,Action::MacEdit(None),Action::Page(Some(Page::Devices)),Action::Bluetooth,
+            Action::FocusToggle,Action::MacRecord,Action::Screen,Action::MacOpen("ms-settings:crossdevice"),Action::Mute(0)] {
             assert!(control.iter().any(|h|h.1==a));
         }
         assert!(!dock.iter().any(|h| matches!(h.1,Action::Search|Action::Item(0))));

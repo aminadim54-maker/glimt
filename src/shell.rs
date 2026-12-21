@@ -1495,6 +1495,30 @@ pub fn watch_windows_key() {
     });
 }
 
+/// Opens the Windows 11 recording selector. Windows owns both the region
+/// picker and the Start button. No image or recording passes through Glimt.
+pub fn recording_picker() -> bool {
+    if cfg!(test) { return false; }
+    let input = |key, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+    };
+    let mut keys = Vec::with_capacity(6);
+    let modifiers = [VK_LWIN, VK_SHIFT];
+    // Leave any modifiers already held by the user alone.
+    if [VK_CONTROL, VK_MENU].iter().any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0) { return false; }
+    let held = modifiers.map(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0);
+    for (i,key) in modifiers.into_iter().enumerate() {
+        if !held[i] { keys.push(input(key, if i == 0 {KEYEVENTF_EXTENDEDKEY} else {Default::default()})); }
+    }
+    keys.push(input(VK_R, Default::default()));
+    keys.push(input(VK_R, KEYEVENTF_KEYUP));
+    for (i,key) in modifiers.into_iter().enumerate().rev() {
+        if !held[i] { keys.push(input(key, if i == 0 {KEYEVENTF_EXTENDEDKEY|KEYEVENTF_KEYUP} else {KEYEVENTF_KEYUP})); }
+    }
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) as usize == keys.len() }
+}
+
 /// Whether the Windows key was let go without any other key in between. Remembers the latest key and nothing more.
 fn alone(latest: &AtomicU32, key: u32, down: bool) -> bool {
     if down {
