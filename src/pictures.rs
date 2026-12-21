@@ -19,7 +19,43 @@ pub const KINDS: PCWSTR = w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.tif;*.tiff
 /// The earlier wallpaper: how it was laid out, and then for each screen its name, the picture and Glimt's copy of it.
 const BEFORE: &str = "wallpaper-before.txt";
 
+pub const CLASSICS: [(&str, &str, &[u8]); 5] = [
+    ("Windows 95", "Teal.bmp", include_bytes!("../bilder/teal.bmp")),
+    ("Windows XP", "Bliss.jpg", include_bytes!("../bilder/xp.jpg")),
+    ("Vista", "Aurora.jpg", include_bytes!("../bilder/vista.jpg")),
+    ("Windows 7", "Harmony.png", include_bytes!("../bilder/windows7.png")),
+    ("Windows 11", "Bloom.jpg", &[]),
+];
+
+pub fn classic_bytes(i: usize) -> Option<std::borrow::Cow<'static, [u8]>> {
+    let (_, _, image) = *CLASSICS.get(i)?;
+    if !image.is_empty() { return Some(image.into()); }
+    let root = PathBuf::from(std::env::var_os("WINDIR")?);
+    std::fs::read(root.join(r"Web\Wallpaper\Windows\img0.jpg")).ok().map(Into::into)
+}
+
+fn classic(folder: &Path, i: usize) -> Result<()> {
+    use std::io::Write;
+    let bytes = classic_bytes(i).ok_or(E_FAIL)?;
+    let dir = home(folder);
+    std::fs::create_dir_all(&dir).map_err(|_| E_ACCESSDENIED)?;
+    let name = CLASSICS[i].1;
+    for n in 0..100 {
+        let path = dir.join(if n == 0 { name.into() } else { format!("{n}-{name}") });
+        if path.exists() {
+            if std::fs::read(&path).ok().as_deref() == Some(bytes.as_ref()) { return show(folder, &path); }
+            continue;
+        }
+        let mut file = std::fs::File::create_new(&path).map_err(|_| E_ACCESSDENIED)?;
+        file.write_all(&bytes).map_err(|_| E_FAIL)?;
+        drop(file);
+        return show(folder, &path);
+    }
+    Err(E_FAIL.into())
+}
+
 pub enum Job {
+    Classic(usize),
     Add(Vec<PathBuf>),
     Use(PathBuf),
     Back,
@@ -124,6 +160,7 @@ pub fn start(window: HWND, message: u32, folder: PathBuf, job: Job) {
         let one = |result: Result<()>| (result.is_err() as usize, result.is_ok());
         let (failed, shown) = match job {
             Job::Add(files) => add(&folder, &files),
+            Job::Classic(i) => one(classic(&folder, i)),
             Job::Use(picture) => one(show(&folder, &picture)),
             Job::Back => one(back(&folder)),
             Job::Still(still) => one(use_still(&folder, still)),

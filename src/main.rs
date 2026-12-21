@@ -4026,6 +4026,12 @@ impl Glimt {
             Setting::Gallery(gallery) => {
                 self.set(Setting::Tab(view::page::WALLPAPER));
                 self.app.gallery = gallery;
+                if gallery == 2 && self.app.classics.is_empty() {
+                    self.app.classics = (0..pictures::CLASSICS.len()).map(|i| {
+                        let bytes = pictures::classic_bytes(i)?;
+                        self.g.bitmap(&self.g.picture_from_bytes(&bytes, 376, 212).ok()?).ok()
+                    }).collect();
+                }
                 self.app.show_chosen();
             }
             Setting::Undo => {
@@ -4175,6 +4181,7 @@ impl Glimt {
                 state.through ^= true;
                 self.g.forget_behind();
             }
+            Setting::PairWallpaper => state.separate_wallpaper ^= true,
             Setting::MatchStyle => {
                 state.match_style ^= true;
                 if self.app.state.match_style {
@@ -5404,6 +5411,11 @@ impl Glimt {
         }
         let focus = &mut self.app.focus;
         match action {
+            Action::Classic(i) => {
+                if cfg!(test) { return After::Nothing; }
+                self.dressing = true;
+                return self.work_with_pictures(pictures::Job::Classic(i));
+            }
             Action::Search => return self.toggle(Kind::Search),
             Action::Mixer | Action::Quick => {
                 let quick = action == Action::Quick;
@@ -5482,7 +5494,12 @@ impl Glimt {
                     self.app.sidebar.get_or_insert_with(|| Spring::resting(section as f32));
                     self.start_moving();
                 }
-                return self.set(setting);
+                let after = self.set(setting);
+                if let Setting::Look(i) = setting && !self.app.state.separate_wallpaper
+                    && let Some(n) = pictures::CLASSICS.iter().position(|c| c.0 == look::LOOKS[i].name) {
+                    return self.carry_out(Action::Classic(n));
+                }
+                return after;
             }
             Action::Yes => return self.answer(true),
             Action::No => return self.answer(false),

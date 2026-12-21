@@ -117,6 +117,7 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    Classic(usize),
     /// Opens the ring of wallpapers where the menu was, and picks from it.
     Ring,
     RingPick,
@@ -337,6 +338,7 @@ pub enum Setting {
     StyleAll,
     /// The colour and the dock follow the live wallpaper.
     MatchStyle,
+    PairWallpaper,
     /// Takes the latest change back, see `App::undo`.
     Undo,
     /// Everything on the open page becomes as it is for someone new.
@@ -814,6 +816,7 @@ pub struct App {
     /// The dock lies on a bar of its own instead of on glass.
     pub starts: bool,
     /// Small pictures of the wallpapers, while the settings have been used.
+    pub classics: Vec<Option<ID2D1Bitmap>>,
     pub scenes: Vec<ID2D1Bitmap>,
     /// The user's own pictures: the name, and how it looks if it can be read.
     pub pictures: Vec<(String, Option<ID2D1Bitmap>)>,
@@ -1095,8 +1098,8 @@ pub mod page {
     pub const WINDOWS: usize = 10;
     pub const CLOCK: usize = 11;
     pub const SHAPE: usize = 12;
-    /// What is asked for the most, from several of the others.
-    pub const HOME: usize = 13;
+    /// Advanced display, animation and desktop controls.
+    pub const ADVANCED: usize = 13;
     /// What the wallpaper does: the mouse on it, and when it changes.
     pub const DESKTOP: usize = 14;
     /// Who reads Discord's login, see `watch`.
@@ -1108,12 +1111,12 @@ pub mod page {
 /// The backgrounds and the ready-made desktops show several kinds of things on one page, so the second number tells which.
 type Part = (&'static str, &'static str, &'static str, &'static [(usize, usize, &'static str)]);
 const PARTS: [Part; 6] = [
-    ("\u{E80F}", "Översikt", "Vanliga val", &[(page::HOME, 0, "Översikt")]),
     ("\u{E75B}", "Docka", "Form, stil och ikoner", &[(page::DOCK, 0, "Form och plats"), (page::LOOK, 0, "Stil"), (page::ICONS, 0, "Ikoner")]),
     ("\u{E790}", "Utseende", "Färger och hörn", &[(page::COLOUR, 0, "Färger"), (page::SHAPE, 0, "Hörn och rörelse"), (page::READY, 0, "Färdiga teman"), (page::READY, 1, "Mina skrivbord")]),
-    ("\u{E91B}", "Bakgrund", "Bilder och ljud", &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 1, "Egna bilder"), (page::DESKTOP, 0, "Beteende"), (page::SOUND, 0, "Ljud")]),
+    ("\u{E91B}", "Bakgrund", "Bilder och ljud", &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 2, "Windows"), (page::WALLPAPER, 1, "Egna bilder"), (page::DESKTOP, 0, "Beteende"), (page::SOUND, 0, "Ljud")]),
     ("\u{E7F4}", "På skärmen", "Ön, klocka och widgetar", &[(page::ISLAND, 0, "Ön"), (page::CLOCK, 0, "Klocka"), (page::PARTS, 0, "Widgetar")]),
     ("\u{E713}", "Dator", "Språk, start och Windows", &[(page::GENERAL, 0, "Allmänt"), (page::WINDOWS, 0, "Windows"), (page::DISCORD, 0, "Discord-vakt")]),
+    ("\u{E9D9}", "Avancerat", "Paneler, fart och mus", &[(page::ADVANCED, 0, "Avancerat")]),
 ];
 
 /// What opens a page in one of those parts.
@@ -1279,6 +1282,14 @@ const BAR: f32 = 4.0;
 const WEEKDAYS: [&str; 7] = ["SÖNDAG", "MÅNDAG", "TISDAG", "ONSDAG", "TORSDAG", "FREDAG", "LÖRDAG"];
 const MONTHS: [&str; 12] = ["JANUARI", "FEBRUARI", "MARS", "APRIL", "MAJ", "JUNI", "JULI", "AUGUSTI", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DECEMBER"];
 
+/// Keep helpers searchable by name without filling the launcher's default list.
+fn browse_app(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    !n.is_empty() && !matches!(n.as_str(), "feedback hub" | "feedbackhubben" | "click to do" | "klicka för att göra" | "about java" | "om java" | "get help" | "get started" | "tips" | "windows tools" | "windows administrative tools" | "configure java" | "check for updates" | "antigravity")
+        && ![".exe", ".chm", ".pdf", ".txt", " manual", " documentation", " readme", " release notes", " uninstall", " updater", " uninstaller", " support website"].iter().any(|tail| n.ends_with(tail))
+        && !["uninstall ", "avinstallera ", "readme ", "repair ", "remove ", "about java ", "console rar "].iter().any(|prefix| n.starts_with(prefix))
+}
+
 impl App {
     pub fn new(state: State, now: SYSTEMTIME) -> Self {
         let length = Duration::from_secs(25 * 60);
@@ -1312,7 +1323,7 @@ impl App {
             rooms: vec![],
             ghosts: vec![],
             carried: None,
-            tab: page::HOME,
+            tab: page::DOCK,
             sidebar: None,
             selection: None,
             undo: vec![],
@@ -1323,6 +1334,7 @@ impl App {
             clips: vec![],
             opens_text: false,
             starts: false,
+            classics: vec![],
             scenes: vec![],
             pictures: vec![],
             picture_before: None,
@@ -1624,7 +1636,7 @@ impl App {
             search.results = self.items.iter().filter(|i| i.pinned).take(2 * COLUMNS).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
             // From A to Z, and every letter begins on a line of its own.
-            let mut order: Vec<((u32, char), &Program)> = programs.iter().map(|p| (letter_of(&p.name), p)).collect();
+            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| browse_app(&p.name) && !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target))).map(|p| (letter_of(&p.name), p)).collect();
             order.sort_by_key(|o| o.0.0); // they come in order by name already
             search.lines.clear();
             for together in order.chunk_by(|a, b| a.0 == b.0) {
@@ -1754,7 +1766,7 @@ impl App {
                 let (wide, room) = self.motifs_wide();
                 (wallpaper::motifs(self.kinds).len().div_ceil(wide), room)
             }
-            (page::WALLPAPER, _) => ((self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE), PICTURE_ROWS),
+            (page::WALLPAPER, 1) => ((self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE), PICTURE_ROWS),
             _ => (0, 0),
         }
     }
@@ -1763,7 +1775,7 @@ impl App {
     pub fn show_chosen(&mut self) {
         let (chosen, wide) = match (self.tab, self.gallery) {
             (page::WALLPAPER, 0) => (self.motif_now().and_then(|now| wallpaper::motifs(self.kinds).iter().position(|motif| *motif == now)), self.motifs_wide().0),
-            (page::WALLPAPER, _) => (self.picture_now.map(|i| i + self.picture_before.is_some() as usize), PICTURES_WIDE),
+            (page::WALLPAPER, 1) => (self.picture_now.map(|i| i + self.picture_before.is_some() as usize), PICTURES_WIDE),
             _ => (None, 1),
         };
         self.row = (chosen.unwrap_or(0) / wide).saturating_sub(2);
@@ -3223,7 +3235,7 @@ impl App {
             }).collect();
             self.segments(g, &mut hits, &controls, self.current_page(), 13.0);
         } else {
-            let hint = if self.tab == page::HOME { "Byt docka och bakgrund här. Du ser ändringarna direkt." } else { PARTS[part].2 };
+            let hint = PARTS[part].2;
             g.text(t(hint), rect(left, r.top + 24.0, r.right - left, 18.0), 12.5, 400, Align::Left, white(0.65));
         }
         let top = std::cell::Cell::new(if pages.len() > 1 { r.top + 80.0 } else { r.top + 56.0 });
@@ -3231,7 +3243,7 @@ impl App {
         let row = |name: &str, detail: &str| {
             let mut seen = self.seen_rows.borrow_mut();
             // The first page only repeats what has its place on another.
-            if self.tab != page::HOME && !seen.iter().any(|s| s.0 == self.tab && s.1 == name) {
+            if !seen.iter().any(|s| s.0 == self.tab && s.1 == name) {
                 seen.push((self.tab, name.into(), detail.into()));
             }
             let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
@@ -3290,70 +3302,17 @@ impl App {
             }
         };
         match self.tab {
-            page::HOME => {
-                // A name over some pictures, and the way to the page with all of them.
-                let heading = |hits: &mut Hits, name: &str, more: Option<(String, Setting)>| {
-                    let y = top.replace(top.get() + 26.0);
-                    g.text(name, rect(left + 2.0, y, 300.0, 20.0), 13.5, 600, Align::Left, white(0.90));
-                    if let Some((more, setting)) = more {
-                        let place = rect(r.right - g.width(&more, 12.5, 600) - 34.0, y - 3.0, g.width(&more, 12.5, 600) + 34.0, 26.0);
-                        if self.pointed(Kind::Settings, &place) {
-                            g.fill(place, 9.0, white(0.09));
-                        }
-                        g.text(&more, rect(place.left + 10.0, place.top, place.right - place.left - 30.0, 26.0), 12.5, 600, Align::Left, tone(g.light, 1.0));
-                        g.symbol("\u{E76C}", rect(place.right - 22.0, place.top, 16.0, 26.0), 9.0, tone(g.light, 1.0));
-                        hits.push((place, Action::Set(setting)));
-                    }
-                };
-                let card = |place: Rect, chosen: bool| {
-                    g.fill(place, 11.0, white(if chosen { 0.14 } else if self.pointed(Kind::Settings, &place) { 0.10 } else { 0.05 }));
-                    if chosen {
-                        g.outline(rect(place.left + 1.0, place.top + 1.0, place.right - place.left - 2.0, place.bottom - place.top - 2.0), 10.0, tone(g.light, 1.0), 2.0);
-                    }
-                };
-                heading(&mut hits, t("Dockans form"), Some((t("Mer om dockan").into(), Setting::Tab(page::DOCK))));
-                let (wide, shape) = ((r.right - left - 16.0) / 3.0, if self.stands() { 3 } else { state.wide });
-                for (i, name) in [t("Svävande"), t("Aktivitetsfält"), t("Aktivitetsfält, mitten")].into_iter().enumerate() {
-                    let place = rect(left + i as f32 * (wide + 8.0), top.get(), wide, 70.0);
-                    card(place, shape == i);
-                    g.plain(None, g.corners.get(), || screen_picture(g, rect(place.left + 8.0, place.top + 8.0, 92.0, 54.0), i, 1));
-                    g.text(name, rect(place.left + 108.0, place.top, wide - 112.0, 70.0), 13.0, 600, Align::Left, white(0.97));
-                    hits.push((place, Action::Set(Setting::Wide(i))));
-                }
-                top.set(top.get() + 84.0);
-
-                heading(&mut hits, t("Dockans stil"), Some((fill("Alla {} stilar", LOOKS.len()), Setting::Tab(page::LOOK))));
-                // The one that is worn first, and then some that are far from each other.
-                let wide = (r.right - left - 24.0) / 4.0;
-                let some = [state.look].into_iter().chain([1, 4, 0, 17, 20].into_iter().filter(|i| *i != state.look)).take(4);
-                for (n, i) in some.enumerate() {
-                    let place = rect(left + n as f32 * (wide + 8.0), top.get(), wide, 70.0);
-                    card(place, state.look == i);
-                    let back = rect(place.left + 5.0, place.top + 5.0, wide - 10.0, 40.0);
-                    style_back(g, back);
-                    LOOKS[i].sample(g, rect(back.left + 7.0, back.top + 7.0, wide - 24.0, 26.0));
-                    g.text(LOOKS[i].name, rect(place.left + 3.0, place.bottom - 22.0, wide - 6.0, 19.0), 12.5, 600, Align::Center, white(0.95));
-                    hits.push((place, Action::Set(Setting::Look(i))));
-                }
-                top.set(top.get() + 84.0);
-
-                heading(&mut hits, t("Bakgrund"), Some((t("Alla bakgrunder").into(), Setting::Gallery(0))));
-                let (wide, scene) = ((r.right - left - 40.0) / 6.0, SCENES.iter().position(|name| *name == state.wallpaper));
-                for (n, i) in scene.into_iter().chain([0, 4, 8, 13, 43, 23].into_iter().filter(|i| Some(*i) != scene && *i < SCENES.len())).take(6).enumerate() {
-                    let place = rect(left + n as f32 * (wide + 8.0), top.get(), wide, 58.0);
-                    picture(place, self.scenes.get(i), "", scene == Some(i));
-                    hits.push((place, Action::Set(Setting::Wallpaper(i + 1))));
-                }
-                top.set(top.get() + 72.0);
-
-                let area = row(t("Färg"), t("Vit eller stilens egen först, dagens ljus sist"));
-                self.colours(g, &mut hits, area);
-                let area = row(t("När en app är öppen"), [t("Dockan är gömd tills du pekar vid kanten"), t("Dockan göms när en app behöver platsen"), t("Dockan syns alltid, som i Windows")][if state.hide_dock { 0 } else if state.keep_dock { 2 } else { 1 }]);
-                self.choice(g, &mut hits, area, &[t("Syns alltid"), t("Viker undan"), t("Gömd")], if state.hide_dock { 2 } else if state.keep_dock { 0 } else { 1 }, |i| Setting::Aside(2 - i));
-                let area = row(t("Byt allt på en gång"), t("Teman med bakgrund, färg, dockstil, hörn och rörelser som passar ihop"));
-                let choose = rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0);
-                self.button(g, Kind::Settings, &mut hits, choose, t("Välj…"), false, Some(Action::Set(Setting::OwnReady(0))));
-                self.button(g, Kind::Settings, &mut hits, rect(choose.left - 138.0, choose.top, 130.0, 32.0), t("Överraska mig"), true, Some(Action::Set(Setting::Surprise)));
+            page::ADVANCED => {
+                let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
+                self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
+                let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
+                self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
+                let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
+                self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
+                let area = row(t("Se fönstren bakom glaset"), t("Tar cirka 80 MB minne till. Vilar i spel"));
+                self.switch(g, &mut hits, area, state.through, Setting::Through);
+                let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
+                self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
                 if let Some((version, busy)) = &self.newer {
                     let area = row(&fill("Glimt {} finns", version), if *busy { t("Hämtar och kontrollerar…") } else if state.auto_update { t("Kommer av sig själv när du tar en paus") } else { t("Hämtas från GitHub. Dina inställningar är kvar") });
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Uppdatera"), true, (!busy).then_some(Action::Set(Setting::Update)));
@@ -3442,8 +3401,6 @@ impl App {
                 }
                 let area = row(t("Glas"), t("Hur mycket du ser igenom panelerna"));
                 self.choice(g, &mut hits, area, &[t("Klart"), t("Normalt"), t("Mörkt")], state.glass, Setting::Glass);
-                let area = row(t("Se fönstren bakom glaset"), t("Tar cirka 80 MB minne till. Vilar i spel"));
-                self.switch(g, &mut hits, area, state.through, Setting::Through);
                 let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
                 self.choice(g, &mut hits, area, &[t("Av"), t("Kväll"), t("Alltid")], state.night, Setting::Night);
                 if state.night != 0 {
@@ -3456,6 +3413,24 @@ impl App {
                 self.switch(g, &mut hits, area, !state.plain_windows, Setting::Theme);
                 let area = row(t(TWEAKS[0].name), t(TWEAKS[0].detail));
                 self.switch(g, &mut hits, area, self.tweaks[0], Setting::Tweak(0));
+            }
+            page::WALLPAPER if self.gallery == 2 => {
+                let area = row(t("Matcha Windows-stilen"), t("Byt även bakgrund när du väljer en Windows-docka"));
+                self.switch(g, &mut hits, area, !state.separate_wallpaper, Setting::PairWallpaper);
+                let wide = (r.right - left - 20.0) / 3.0;
+                for (i, (name, file, _)) in crate::pictures::CLASSICS.iter().enumerate() {
+                    let tile = rect(left + (i % 3) as f32 * (wide + 10.0), top.get() + 10.0 + (i / 3) as f32 * 164.0, wide, 154.0);
+                    let bitmap = self.classics.get(i).and_then(Option::as_ref);
+                    let selected = state.wallpaper.is_empty() && self.picture_now.and_then(|n| self.pictures.get(n)).is_some_and(|p| p.0 == file.split('.').next().unwrap_or(""));
+                    g.fill(tile, 12.0, white(if self.pointed(Kind::Settings, &tile) { 0.14 } else { 0.06 }));
+                    if let Some(bitmap) = bitmap {
+                        g.picture(bitmap, rect(tile.left + 5.0, tile.top + 5.0, wide - 10.0, 115.0), 9.0, 1.0);
+                        hits.push((tile, Action::Classic(i)));
+                    }
+                    if selected { g.outline(tile, 12.0, tone(g.light, 1.0), 2.0); }
+                    g.text(name, rect(tile.left, tile.bottom - 34.0, wide, 34.0), 13.0, 600, Align::Center, white(0.96));
+                }
+                g.text(&self.picture_note, rect(left, top.get() + 350.0, r.right - left, 24.0), 12.0, 400, Align::Left, white(0.7));
             }
             page::WALLPAPER if self.gallery == 0 => {
                 // One wallpaper large, the one that is pointed at or else the one that is on, and all of them small below it.
@@ -3608,8 +3583,6 @@ impl App {
                 }
             }
             page::DESKTOP => {
-                let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
-                self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
                 _ = row(t("Byta bakgrund på skrivbordet"), t("Mittenklicka på skrivbordet, eller Byt bakgrund i högerklicksmenyn"));
                 const HIGH: f32 = 78.0;
                 let wide = (r.right - left - 4.0 * GAP) / PICKERS.len() as f32;
@@ -3699,12 +3672,12 @@ impl App {
                 let row = |group: usize| top.get() + 12.0 + group as f32 * (high + 21.0);
                 let samples = || for (group, _) in look::GROUPS.iter().enumerate() {
                     for (n, look) in LOOKS.iter().filter(|l| l.group == group).enumerate() {
-                        let picture = rect(left + n as f32 * wide + 5.0, row(group) + 5.0, wide - gap - 10.0, 37.0);
+                        let picture = rect(left + n as f32 * wide + 5.0, row(group) + 4.0, wide - gap - 10.0, 29.0);
                         style_back(g, picture);
-                        look.sample(g, rect(picture.left + 7.0, picture.top + 6.0, wide - gap - 24.0, 25.0));
+                        look.sample(g, rect(picture.left + 7.0, picture.top + 4.0, wide - gap - 24.0, 21.0));
                     }
                 };
-                // The plates, then the docks on them, and last the words, which reach in over the docks.
+                // Keep a separate caption line below each preview.
                 for (group, _) in look::GROUPS.iter().enumerate() {
                     for (n, (i, _)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, row(group), wide - gap, high);
@@ -3956,14 +3929,8 @@ impl App {
             _ => {
                 let area = row(t("Hörn"), t("Gäller paneler, menyer, widgetar och andra appars fönster"));
                 self.choice(g, &mut hits, area, &[t("Raka"), t("Stilens"), t("Rundare")], state.corners, Setting::Corners);
-                let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
-                self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
                 let area = row(t("Animationer"), t("Mjuka rörelser när appar och paneler öppnas"));
                 self.switch(g, &mut hits, area, !state.still, Setting::Still);
-                let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
-                self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
-                let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
-                self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
                 let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
                 self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
                 let area = row(t("När dockan göms"), if state.keep_dock { t("Du har valt att dockan alltid syns, så det märks bara när den kommer tillbaka") } else { t("Och när den kommer fram. Klicka för att prova dem.") });
@@ -4172,6 +4139,7 @@ impl App {
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
             WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
+            PairWallpaper => Some(Back { settings: vec![PairWallpaper], worn: None }),
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
@@ -4191,9 +4159,10 @@ impl App {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
-            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.through != plain.through, Through), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
-            page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
+            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
+            page::ADVANCED => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.through != plain.through, Through), (s.plain_desktop, Mouse)]),
+            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
+            page::DESKTOP => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel), (s.ads != plain.ads, Ads(plain.ads))]),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.no_boxes, Boxes), (s.no_quiet, Quiet), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
@@ -4229,7 +4198,7 @@ impl App {
     fn settings_with(&self, has: &dyn Fn(&str) -> bool) -> Vec<(usize, String, String)> {
         let pages = PARTS.iter().flat_map(|part| part.3.iter().map(move |p| (p.0, p.2, part.1)));
         let page_name = |page: usize| pages.clone().find(|p| p.0 == page).map_or(String::new(), |p| format!("{} · {}", t(p.2), t(p.1)));
-        let mut found: Vec<(usize, String, String)> = pages.clone().filter(|p| p.0 != page::HOME && (has(t(p.1)) || has(t(p.2)))).map(|p| (p.0, t(p.1).to_string(), t(p.2).to_string())).collect();
+        let mut found: Vec<(usize, String, String)> = pages.clone().filter(|p| has(t(p.1)) || has(t(p.2))).map(|p| (p.0, t(p.1).to_string(), t(p.2).to_string())).collect();
         found.dedup_by_key(|f| f.0); // some are two in one
         for (page, name, detail) in self.seen_rows.borrow().iter().filter(|s| has(&s.1) || has(&s.2)) {
             if !found.iter().any(|f| f.0 == *page && f.1 == *name) {
@@ -6684,7 +6653,7 @@ mod tests {
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
             }
             app.guide = None;
-            for tab in [page::CLOCK, page::READY, page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
+            for tab in [page::CLOCK, page::READY, page::SOUND, page::ADVANCED, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
                 (app.tab, app.state.night) = (tab, 1);
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
@@ -6764,7 +6733,7 @@ mod tests {
         app.find(&g, &programs);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
-        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "klocka", "horn", "hem", "beteende"].into_iter().enumerate() {
+        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "klocka", "horn", "avancerat", "beteende"].into_iter().enumerate() {
             app.tab = tab;
             app.tweaks[0] = true;
             app.state.away.extend(app.items.get(1).map(|i| i.program.clone()));

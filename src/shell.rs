@@ -184,7 +184,7 @@ pub const UNFOLDS: [usize; 6] = [WARP, BECOME, DROP, BLIND, ZOOM, FADE];
 /// The number of strips a window is cut into. More than a hundred, and a fast screen no longer keeps up.
 fn pieces(style: usize) -> usize {
     match style {
-        GENIE => 28,
+        GENIE => 96,
         WARP => 96,
         BECOME | DROP | BLIND => 33,
         _ => 1,
@@ -193,7 +193,7 @@ fn pieces(style: usize) -> usize {
 
 /// How long a flight takes, in seconds.
 pub fn flight_time(style: usize, pace: usize) -> f32 {
-    [1.35, 1.0, 0.7][pace.min(2)] * match style { GENIE => 0.48, WARP | BLIND => 0.55, BECOME => 0.5, DROP => 0.75, _ => 0.28 }
+    [1.35, 1.0, 0.7][pace.min(2)] * match style { GENIE => 0.52, WARP | BLIND => 0.55, BECOME => 0.5, DROP => 0.75, _ => 0.28 }
 }
 
 /// Where the pieces of a window are after `t` of its way out, see `flight`.
@@ -252,17 +252,25 @@ fn flight(style: usize, pieces: usize, large: RECT, icon: RECT, gone: f32) -> Ve
             // Along: toward the icon. Across: the other way.
             let (span, ispan, cross, icross) = if down { ((large.top, large.bottom), (icon.top, icon.bottom), (large.left, large.right), (icon.left, icon.right)) } else { ((large.left, large.right), (icon.left, icon.right), (large.top, large.bottom), (icon.top, icon.bottom)) };
             let ahead = ispan.0 + ispan.1 > span.0 + span.1;
-            let near = between(if ahead { span.1 } else { span.0 }, if ahead { ispan.1 } else { ispan.0 }, ease(0.0, 0.65, gone));
-            let far = between(if ahead { span.0 } else { span.1 }, if ahead { ispan.0 } else { ispan.1 }, ease(0.3, 1.0, gone));
+            let near = between(if ahead { span.1 } else { span.0 }, if ahead { ispan.1 } else { ispan.0 }, ease(0.0, 0.70, gone));
+            let far = between(if ahead { span.0 } else { span.1 }, if ahead { ispan.0 } else { ispan.1 }, ease(0.22, 1.0, gone));
             let (first, last) = if ahead { (far, near) } else { (near, far) };
             let long = if down { h } else { w };
             (0..pieces).map(|k| {
-                let (f0, f1) = (k as f32 / pieces as f32, (k + 1) as f32 / pieces as f32);
+                // Concentrate slices at the moving neck where the silhouette bends fastest.
+                let boundary = |i: usize| {
+                    let u = i as f32 / pieces as f32;
+                    let neck = if ahead { 1.0 - gone } else { gone };
+                    let d = u - neck;
+                    let span = if d < 0.0 { neck } else { 1.0 - neck };
+                    neck + d * (0.65 + 0.35 * d.abs() / span.max(0.001))
+                };
+                let (f0, f1) = (boundary(k), boundary(k + 1));
                 let close = if ahead { (f0 + f1) / 2.0 } else { 1.0 - (f0 + f1) / 2.0 };
-                let squeeze = ease(0.0, 1.0, gone * 1.8 - (1.0 - close) * 0.8);
+                let squeeze = ease(0.0, 1.0, gone * 1.65 - (1.0 - close) * 0.65);
                 let (c0, c1) = (between(cross.0, icross.0, squeeze), between(cross.1, icross.1, squeeze));
-                let (m0, m1) = (first + (last - first) * f0, first + (last - first) * f1 + 1.0);
-                let (s0, s1) = ((long as f32 * f0) as i32, (long as f32 * f1).ceil() as i32);
+                let (m0, m1) = (first + (last - first) * f0, first + (last - first) * f1);
+                let (s0, s1) = ((long as f32 * f0).round() as i32, (long as f32 * f1).round() as i32);
                 let clear = 1.0 - ease(0.85, 1.0, gone);
                 if down { (RECT { top: s0, bottom: s1, ..whole }, round(c0, m0, c1, m1), clear) } else { (RECT { left: s0, right: s1, ..whole }, round(m0, c0, m1, c1), clear) }
             }).collect()
@@ -338,9 +346,11 @@ fn gone(style: usize, out: bool, t: f32) -> f32 {
     match style {
         WARP if out => (1.0 - t.powf(1.2)).powi(3), // starts softly, so nobody sees it jump
         DROP | BLIND => 1.0 - t, // have their own pace inside
-        _ if out => (1.0 - t).powi(3),
-        POUR => 1.0 - (1.0 - t).powi(2),
-        _ => t * t * (3.0 - 2.0 * t),
+        _ => {
+            // Enter and leave the real window at rest, in either direction.
+            let t = if out { 1.0 - t } else { t };
+            t * t * (3.0 - 2.0 * t)
+        }
     }
 }
 
@@ -373,19 +383,19 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, u
         }
         // The picture of the window may not be as large as the window; the parts are cut from it in its own size.
         let source = DwmQueryThumbnailSourceSize(pictures[0]).ok().filter(|s| s.cx > 0 && s.cy > 0);
-        let show = |gone: f32| {
+        let show = |gone: f32, large: RECT, opacity: f32| {
             for (picture, (part, place, clear)) in pictures.iter().zip(flight(style, pieces, large, icon, gone)) {
                 let part = source.map_or(part, |s| {
                     let (fx, fy) = (s.cx as f32 / (large.right - large.left).max(1) as f32, s.cy as f32 / (large.bottom - large.top).max(1) as f32);
-                    RECT { left: (part.left as f32 * fx) as i32, top: (part.top as f32 * fy) as i32, right: (part.right as f32 * fx).ceil() as i32, bottom: (part.bottom as f32 * fy).ceil() as i32 }
+                    RECT { left: (part.left as f32 * fx).round() as i32, top: (part.top as f32 * fy).round() as i32, right: (part.right as f32 * fx).round() as i32, bottom: (part.bottom as f32 * fy).round() as i32 }
                 });
                 let place = RECT { left: place.left - corner.0, top: place.top - corner.1, right: place.right - corner.0, bottom: place.bottom - corner.1 };
-                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, fVisible: (place.right > place.left && place.bottom > place.top).into(), ..Default::default() };
+                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: place, rcSource: part, opacity: (clear.clamp(0.0, 1.0) * opacity * 255.0) as u8, fVisible: (place.right > place.left && place.bottom > place.top).into(), ..Default::default() };
                 _ = DwmUpdateThumbnailProperties(*picture, &look);
             }
             _ = DwmFlush(); // waits for the screen
         };
-        show(if out { 1.0 } else { 0.0 });
+        show(if out { 1.0 } else { 0.0 }, large, 1.0);
         _ = SetWindowPos(stage, under, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if !out {
             _ = DwmFlush();
@@ -395,14 +405,28 @@ fn fly_picture(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, u
         let since = std::time::Instant::now();
         loop {
             let t = (since.elapsed().as_secs_f32() / long).min(1.0);
-            show(gone(style, out, t));
+            show(gone(style, out, t), large, 1.0);
             if t == 1.0 {
                 break;
             }
         }
         if out {
             change();
-            (0..5).for_each(|_| _ = DwmFlush()); // the window is there when its picture goes
+            // SW_RESTORE is asynchronous. Let the compositor finish, then blend
+            // to the actual frame, including invisible resize margins on maximised apps.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(180);
+            while IsIconic(window).as_bool() && std::time::Instant::now() < until {
+                if DwmFlush().is_err() { break; }
+            }
+            let mut actual = RECT::default();
+            if !IsIconic(window).as_bool() && GetWindowRect(window, &mut actual).is_ok() {
+                for step in 1..=4 {
+                    let t = step as f32 / 4.0;
+                    let mix = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
+                    let frame = RECT { left: mix(large.left, actual.left), top: mix(large.top, actual.top), right: mix(large.right, actual.right), bottom: mix(large.bottom, actual.bottom) };
+                    show(0.0, frame, 1.0 - t);
+                }
+            }
         }
         pictures.iter().for_each(|p| _ = DwmUnregisterThumbnail(*p));
         _ = DestroyWindow(stage);
