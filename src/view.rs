@@ -6712,6 +6712,48 @@ mod tests {
         }
     }
 
+    // A black desktop with a soft arc of light crossing the controls. Both the
+    // unbroken reflection and the bend at each lens are visible in this render.
+    #[test]
+    fn mac_glass_on_dark() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        let mut state = State::new();
+        state.switch_mac();
+        let mut app = App::new(state, sys::now());
+        app.quick = true;
+        app.control_open = true;
+        app.outside = Some(Report { wifi: Some(true), bluetooth: Some(true), ..Default::default() });
+        app.bright = Some(0.58);
+        app.set_sounds(&g, 1., vec![Sound { program: MASTER.into(), level: 0.68, muted: false }]);
+        app.set_song(&g, Some(Song {
+            title: "Blue Hour".into(), artist: "Glimt".into(), playing: true,
+            cover: include_bytes!("../bilder/rymden.jpg").to_vec(), source: "Music".into(), time: None,
+        }));
+        let (w,h) = app.size(Kind::Mixer);
+        g.screen = (w,h);
+        g.bends = true;
+        let (width,height) = g.small_screen();
+        let mut image = Picture { width, height, pixels: vec![0; (width*height*4) as usize] };
+        for (i,p) in image.pixels.chunks_exact_mut(4).enumerate() {
+            let x = (i as u32 % width) as f32 * w / width as f32;
+            let y = (i as u32 / width) as f32 * h / height as f32;
+            let distance = (x - 57.).hypot(y - 326.) - 133.;
+            let intensity = (2. + 76. * (-(distance/48.).powi(2)).exp()
+                + 46. * (-(distance/9.).powi(2)).exp()) * (1.-y/h*0.52);
+            let v = intensity as u8;
+            p.copy_from_slice(&[v+v/9, v, v, 255]);
+        }
+        let background = g.bitmap(&image).unwrap();
+        g.set_wallpaper(Some(image));
+        let (width,height) = ((w*2.) as i32,(h*2.) as i32);
+        g.canvas(width,height,2.,|g| {
+            g.picture(&background, rect(0.,0.,w,h), 0., 1.);
+            let hits = app.paint(g, Kind::Mixer);
+            assert!(hits.iter().any(|h|h.1 == Action::Bright));
+        }, |_,pixels| save_png(&g.images,"glimt-mac-dark.png",width as u32,height as u32,pixels)).unwrap();
+    }
+
     #[test]
     fn mac_layout_and_program_list() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };

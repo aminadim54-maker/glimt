@@ -11,6 +11,66 @@ pub(super) struct Lens {
     depth: f32,
 }
 
+// The glass has a curved shoulder and a flat centre. Both the transmitted
+// image and reflected light use the very same surface normal.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Bevel {
+    size: (u32, u32),
+    radius: f32,
+    pixels_per_dip: f32,
+}
+
+fn edge(dx: f32, dy: f32, base: (f32, f32), radius: f32, depth: f32) -> Option<(f32, f32, f32)> {
+    let (qx, qy) = (dx.abs() - base.0, dy.abs() - base.1);
+    if qx.max(qy) < radius - depth { return None; }
+    let (cx, cy) = (qx.max(0.), qy.max(0.));
+    let length = (cx * cx + cy * cy).sqrt();
+    let inside = radius - length - qx.max(qy).min(0.);
+    if inside < 0. || inside >= depth { return None; }
+    let (nx, ny) = if length > 0. {
+        (cx * dx.signum() / length, cy * dy.signum() / length)
+    } else if qx > qy { (dx.signum(), 0.) } else { (0., dy.signum()) };
+    Some((inside, nx, ny))
+}
+
+impl Bevel {
+    fn raster(self) -> Picture {
+        let (width, height) = self.size;
+        let (w, h) = (width as f32 * 0.5, height as f32 * 0.5);
+        let radius = self.radius.min(w.min(h));
+        let base = (w - radius, h - radius);
+        let depth = (radius * 0.46).clamp(4. * self.pixels_per_dip, 14. * self.pixels_per_dip).min(w.min(h));
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        // An area light reflected above the viewer, with softer light from below.
+        // Fall off on both sides of the reflection to keep the middle transparent.
+        let lobe = |x: f32| (1. - x * x).max(0.).powi(2);
+        for y in 0..height {
+            let dy = y as f32 + 0.5 - h;
+            for x in 0..width {
+                let dx = x as f32 + 0.5 - w;
+                let Some((inside, nx, ny)) = edge(dx, dy, base, radius, depth) else { continue };
+                let position = inside / depth;
+                let distance = inside / self.pixels_per_dip;
+                let facing = -0.32 * nx - 0.947 * ny;
+                let top = facing.max(0.);
+                let lower = (-facing).max(0.);
+                let grazing = top.powi(3) + 0.76 * lower.powi(3);
+                let shoulder = (1. - position).powi(2);
+                // A narrow white glint, an inset shadow and a broader reflected band.
+                let rim = lobe((distance - 0.49) / 0.88) * (0.052 + 0.275 * grazing);
+                let light = shoulder * (0.032 + 0.115 * top.powi(2) + 0.078 * lower.powi(2));
+                let shade = lobe((position - 0.43) / 0.54) * (0.049 + 0.077 * lower + 0.036 * top);
+                let white = (rim + light).clamp(0., 1.);
+                let alpha = white + shade * (1. - white);
+                let v = (white * 255.).round() as u8;
+                let i = (y * width + x) as usize * 4;
+                pixels[i..i+4].copy_from_slice(&[v, v, v, (alpha * 255.).round() as u8]);
+            }
+        }
+        Picture { width, height, pixels }
+    }
+}
+
 impl Lens {
     // The sharp backdrop is already lightly filtered. Interpolate here to
     // avoid stair steps where an oblique line crosses a curved corner.
@@ -39,15 +99,7 @@ impl Lens {
             for x in 0..width {
                 let px = x as f32 + 0.5;
                 let dx = px-w;
-                // Signed distance to a rounded rectangle, and its outward normal.
-                let (qx,qy) = (dx.abs()-base.0,dy.abs()-base.1);
-                if qx.max(qy) < radius-self.depth-1. { continue; }
-                let (cx,cy) = (qx.max(0.),qy.max(0.));
-                let l = (cx*cx+cy*cy).sqrt();
-                let inside = radius-l-qx.max(qy).min(0.);
-                if inside<0. || inside>=self.depth { continue; }
-                let (nx,ny) = if l>0. { (cx*dx.signum()/l,cy*dy.signum()/l) }
-                    else if qx>qy { (dx.signum(),0.) } else { (0.,dy.signum()) };
+                let Some((inside, nx, ny)) = edge(dx, dy, base, radius, self.depth) else { continue };
                 // A circular bevel tilts away from the screen. Snell's law
                 // gives the angle inside the lens. Fade the refracted image
                 // smoothly as the surface flattens out.
@@ -72,6 +124,58 @@ impl Lens {
 }
 
 impl Gfx {
+    // Independent of the backdrop and position. Equal-sized buttons share a
+    // single premultiplied surface, even as the desktop moves underneath them.
+    pub(super) fn edge_light(&self, r: Rect, radius: f32, strength: f32) {
+        let (mut dpi, mut other) = (0., 0.);
+        unsafe { self.target.GetDpi(&mut dpi, &mut other) };
+        let k = dpi / 96. * self.small.get().2;
+        let size = (((r.right - r.left) * k).round() as u32, ((r.bottom - r.top) * k).round() as u32);
+        if k <= 0. || size.0 == 0 || size.1 == 0 || size.0.saturating_mul(size.1) > 1_000_000 { return; }
+        let shape = Bevel { size, radius: self.round(r, radius).radiusX * k, pixels_per_dip: k };
+        let mut cache = self.bevels.borrow_mut();
+        let texture = if let Some(i) = cache.iter().position(|(key, _)| *key == shape) {
+            cache.remove(i).1
+        } else {
+            let Ok(bitmap) = self.bitmap(&shape.raster()) else { return };
+            let mut used = size.0 * size.1;
+            let mut keep = 0;
+            for (key, _) in cache.iter().rev() {
+                used += key.size.0 * key.size.1;
+                if used > 1_500_000 || keep >= 23 { break; }
+                keep += 1;
+            }
+            let drop = cache.len() - keep;
+            cache.drain(..drop);
+            bitmap
+        };
+        self.picture(&texture, r, radius, strength);
+        cache.push((shape, texture));
+    }
+
+    /// Dark desktops need a little reflected light inside the lens. Estimate
+    /// that from the existing blurred wallpaper, without reading any windows.
+    pub(super) fn ambient_light(&self, r: Rect) -> f32 {
+        if self.windows.get() && self.over[0].is_some() { return 0.46; }
+        let Some(backdrop) = &self.backdrop else { return 0.57 };
+        let picture = &backdrop.soft;
+        if picture.width == 0 || picture.height == 0 { return 0.57; }
+        let (x, y, zoom) = self.small.get();
+        let mut total = 0.;
+        for v in [0.2, 0.5, 0.8] {
+            for u in [0.2, 0.5, 0.8] {
+                let px = self.origin.0 + x + (r.left + (r.right - r.left) * u) * zoom;
+                let py = self.origin.1 + y + (r.top + (r.bottom - r.top) * v) * zoom;
+                let ix = ((px / self.screen.0 * picture.width as f32) as u32).min(picture.width - 1);
+                let iy = ((py / self.screen.1 * picture.height as f32) as u32).min(picture.height - 1);
+                let i = (iy * picture.width + ix) as usize * 4;
+                let p = &picture.pixels[i..i+3];
+                total += 0.072 * p[0] as f32 + 0.715 * p[1] as f32 + 0.213 * p[2] as f32;
+            }
+        }
+        total / (9. * 255.)
+    }
+
     pub(super) fn rim(&self,r:Rect,radius:f32,depth:f32,desktop:bool) {
         self.glassy.set(true);
         if self.windows.get() && let Some(bitmap) = &self.over[1] {

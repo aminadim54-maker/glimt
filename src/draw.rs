@@ -161,6 +161,7 @@ pub struct Gfx {
     /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
     rims: RefCell<Vec<(liquid::Lens, ID2D1Bitmap)>>,
+    bevels: RefCell<Vec<(liquid::Bevel, ID2D1Bitmap)>>,
     /// See `kept`.
     kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
     /// See `lamps`.
@@ -242,6 +243,7 @@ impl Gfx {
                 theme: Cell::new(None),
                 typed: Cell::new(false), face: Cell::new(Face::Plain),
                 rims: Default::default(),
+                bevels: Default::default(),
                 kept: Default::default(),
                 lamps: Default::default(),
             read: None,
@@ -818,7 +820,8 @@ impl Gfx {
             } else { (if x < (r.left+r.right)*0.5 {r.left-12.} else {r.right+12.},y) };
             self.glow_in(r,radius,p,25.,white(0.44));
         }
-        self.glint(r,radius,0.48);
+        self.edge_light(r, radius, 0.52);
+        self.glint(r, radius, 0.31);
     }
 
     /// Use a stronger blur behind text.
@@ -854,9 +857,16 @@ impl Gfx {
             unsafe { self.target.FillRoundedRectangle(&self.round(r,radius),&brush) };
         }
         self.rim(r,radius,(radius*0.32).clamp(4.5,14.),true);
-        self.sheen(r,radius,Color { r:0.12,g:0.18,b:0.24,a:0.12 },Color { r:0.01,g:0.04,b:0.12,a:0.22 },false);
-        if hover { self.fill(r,radius,white(0.14)); }
-        self.glint(r,radius,0.45);
+        let ambient = self.ambient_light(r);
+        let lift = (1.0 - ambient * 2.15).clamp(0.0, 1.0).powi(2);
+        let shade = (0.214 + 0.15 * ambient.powi(2)) * self.tint.clamp(0.65, 1.35);
+        let top = 0.115 + 0.61 * lift;
+        let bottom = 0.056 + 0.52 * lift;
+        self.sheen(r, radius, tone([top, top + 0.006, top + 0.028], shade),
+            tone([bottom, bottom + 0.004, bottom + 0.019], shade + 0.02), false);
+        if hover { self.fill(r, radius, white(0.105)); }
+        self.edge_light(r, radius, if hover { 1.0 } else { 0.91 });
+        self.glint(r, radius, 0.17);
     }
 
     /// The light along the edge of something round and clear, from above at one side and weaker out again at the other.
