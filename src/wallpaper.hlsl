@@ -777,7 +777,73 @@ float3 snowfall(float2 p, float shift) {
     return sum;
 }
 
+/// The spruce that stands nearest to a place: fifteen times the slope, plus its number.
+int nearSpruce(float2 m, float wide) {
+    float best = 1e9;
+    int found = 0;
+    [loop] for (int i = 0; i < 3; i++) {
+        // Roughly where the slope runs is enough to choose by, and costs nothing.
+        float ground = i == 0 ? 0.37 : i == 1 ? 0.285 + 0.050 * sin(m.x * 1.9 + 0.6) : 0.130 + 0.055 * sin(m.x * 1.5 + 3.6);
+        int first = (int)floor(m.x / wide * 15) - 2;
+        [loop] for (int n = max(first, 0); n < min(first + 4, 15); n++) {
+            float seed = hash(float2(n, i * 13 + 2)), other = hash(float2(n, i * 13 + 7));
+            float at = wide * (n + 0.2 + 0.7 * seed) / 15, high = (0.085 + 0.075 * other) * (1 + 0.75 * i);
+            float foot = ground - 0.058 * high;
+            float away = length(float2(m.x - at, 0.6 * (m.y - clamp(m.y, foot + 0.1 * high, foot + 0.9 * high)))) - 0.02 * i;
+            bool none = i == 1 && abs(at - wide * 0.615) < 0.155 || i == 2 && abs(at - wide * 0.56) < wide * 0.27;
+            if (!none && away < best) {
+                best = away;
+                found = i * 15 + n;
+            }
+        }
+    }
+    return found;
+}
+
+/// The snow that comes off a spruce that has been shaken: powder that billows down the boughs and settles, and lumps that drop.
+float3 powder(float3 color, float2 q, float foot, float high, float seed, float age, float3 white_) {
+    float dense = 0, lumps = 0;
+    for (int c = 0; c < 14; c++) {
+        float h = hash(float2(c, seed)), side = hash(float2(seed, c + 3)) * 2 - 1;
+        float t = age - (1 - h) * 0.28; // the top goes first
+        [branch] if (t <= 0) continue;
+        float2 from = float2(side * (1 - h) * 0.24, 0.12 + 0.82 * h) * high;
+        float2 at = from + float2(side * 0.20 * (1 - exp(-2.2 * t)) * high, -0.34 * (t - (1 - exp(-3 * t)) / 3) * (0.35 + high));
+        at.y = max(at.y, (0.09 + 0.05 * side * side) * high); // it comes to rest at the foot
+        float r = high * (0.045 + 0.085 * (1 - exp(-1.8 * t)));
+        float2 d = (q - float2(0, foot) - at) * float2(1, 1.25) / r;
+        dense += exp(-dot(d, d) * 1.6) * smoothstep(0, 0.07, t) * exp(-t * 0.85) * smoothstep(3.6, 2.4, t);
+    }
+    for (int l = 0; l < 22; l++) {
+        float h = hash(float2(l, seed + 9)), side = hash(float2(seed + 5, l)) * 2 - 1;
+        float t = age - (1 - h) * 0.32 - 0.25 * hash(float2(l, 2));
+        [branch] if (t <= 0 || t > 2) continue;
+        float2 at = float2(side * ((1 - h) * 0.27 + 0.16 * t), 0.1 + 0.85 * h) * high;
+        at.y += (0.05 * t - 0.75 * t * t) * (0.25 + high);
+        float r = 0.0016 + 0.0034 * hash(float2(l, seed)) * (0.4 + 2 * high);
+        float2 d = q - float2(0, foot) - at;
+        d.y /= 1 + 1.4 * min(t, 0.8); // drawn out as it falls
+        lumps = max(lumps, smoothstep(r, r * 0.35, length(d)) * smoothstep(0.02 * high, 0.14 * high, at.y));
+    }
+    float grain = noise(float2(q.x, q.y + age * 0.09) * 190) * 0.65 + noise(q * 70 + age) * 0.6;
+    color = lerp(color, white_ * (0.95 + 0.35 * grain), saturate(dense * (0.25 + 1.1 * grain)));
+    return lerp(color, white_ * 1.55, lumps * 0.95);
+}
+
 float3 cabin(float2 p, float wide) {
+    // Which spruces the latest twelve presses have shaken, and how long ago.
+    float4 shaken[3] = { float4(-1, -1, -1, -1), float4(-1, -1, -1, -1), float4(-1, -1, -1, -1) };
+    float4 shook[3] = { float4(99, 99, 99, 99), float4(99, 99, 99, 99), float4(99, 99, 99, 99) };
+    bool any_ = alive > 0 && marks[0].z < 13;
+    [branch] if (any_) {
+        [loop] for (int k = 0; k < 12; k++) {
+            [branch] if (marks[k].z < 13) {
+                bool4 here = int4(0, 1, 2, 3) == k % 4;
+                shaken[k / 4] = here ? nearSpruce(marks[k].xy, wide) : shaken[k / 4];
+                shook[k / 4] = here ? marks[k].z : shook[k / 4];
+            }
+        }
+    }
     float shift = alive * (pointer.x - wide / 2);
     float3 color = lerp(float3(0.16, 0.25, 0.46), float3(0.012, 0.024, 0.085), smoothstep(0.30, 0.95, p.y));
     color += stars(p) * float3(0.85, 0.92, 1.1) * smoothstep(0.42, 0.65, p.y) * 1.2;
@@ -808,7 +874,19 @@ float3 cabin(float2 p, float wide) {
             [branch] if (abs(x - at) > high * 0.31) continue;
             if (i == 1 && abs(at - wide * 0.615) < 0.155) continue;
             if (i == 2 && abs(at - wide * 0.56) < wide * 0.27) continue;
-            float2 tree = spruce(float2(x, p.y), float2(at, hillside(at, i) - 0.058 * high), high, seed + n);
+            float foot = hillside(at, i) - 0.058 * high, sway = 0, keeps = 1;
+            [branch] if (any_) {
+                float up = saturate((p.y - foot) / high);
+                for (int q = 0; q < 3; q++) {
+                    float4 hit = shaken[q] == i * 15 + n, a = shook[q];
+                    sway += dot(hit, exp(-2.1 * a) * sin(15 * a)) * 0.085 * up * up * high;
+                    // Bare from the top down, and then it snows on again.
+                    float4 bare = hit * smoothstep(0, 0.16, a - (1 - up) * 0.3) * smoothstep(12.5, 4, a);
+                    keeps = min(keeps, 1 - 0.94 * max(max(bare.x, bare.y), max(bare.z, bare.w)));
+                }
+            }
+            float2 tree = spruce(float2(x - sway, p.y), float2(at, foot), high, seed + n);
+            tree.y *= keeps;
             float3 needles = lerp(float3(0.075, 0.125, 0.22), float3(0.012, 0.026, 0.050), i / 2.0);
             float3 white_ = lerp(float3(0.30, 0.41, 0.66), float3(0.44, 0.56, 0.86), i / 2.0);
             float warm = i == 1 ? exp(-abs(at - home.x) * 9) : 0;
@@ -855,6 +933,21 @@ float3 cabin(float2 p, float wide) {
             snow += float3(1.30, 0.55, 0.15) * exp(-dot(spill, spill)) * (i == 1 ? 0.62 : 0.10);
         }
         color = lerp(color, snow, smoothstep(-0.0012, 0.0012, below));
+        [branch] if (any_) {
+            [loop] for (int k = 11; k >= 0; k--) {
+                int id = (int)shaken[k / 4][k % 4];
+                float age = shook[k / 4][k % 4];
+                [branch] if (id < 0 || id / 15 != i || age > 4) continue;
+                int n = id - i * 15;
+                float seed = hash(float2(n, i * 13 + 2)), other = hash(float2(n, i * 13 + 7));
+                float at = wide * (n + 0.2 + 0.7 * seed) / 15;
+                float high = (0.085 + 0.075 * other) * (1 + 0.75 * i);
+                [branch] if (abs(x - at) > high * 0.75 || p.y > hillside(at, i) + high * 1.2) continue;
+                float warm = i == 1 ? exp(-abs(at - home.x) * 9) : 0;
+                float3 white_ = lerp(float3(0.46, 0.60, 0.92), float3(0.66, 0.80, 1.18), i / 2.0) + float3(0.9, 0.38, 0.10) * warm * 0.35;
+                color = powder(color, float2(x - at, p.y), hillside(at, i) - 0.058 * high, high, seed * 37 + k, age, white_);
+            }
+        }
     }
     return color + snowfall(p, shift);
 }
