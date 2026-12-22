@@ -186,10 +186,10 @@ fn device(id: &str) -> Result<IMMDevice> {
 }
 
 /// Everything that uses a microphone or a speaker right now. Windows' own sounds do not count. Of the microphones it also says which are off.
-fn in_use(flow: EDataFlow, mics: &mut Mics) -> Result<Vec<Use>> {
+fn in_use(devices: &IMMDeviceEnumerator, flow: EDataFlow, mics: &mut Mics) -> Result<Vec<Use>> {
     let mut found = vec![];
     unsafe {
-        let all = devices()?.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+        let all = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..all.GetCount()? {
             // One that was just pulled out must not hide the others.
             _ = || -> Result<()> {
@@ -218,10 +218,10 @@ fn in_use(flow: EDataFlow, mics: &mut Mics) -> Result<Vec<Use>> {
 pub static CALLING: AtomicBool = AtomicBool::new(false);
 
 fn look(calling: bool) -> Heard {
-    let mut muted = vec![];
-    let listens = in_use(eCapture, &mut muted).unwrap_or_default();
-    let usual = [eConsole, eCommunications].into_iter().filter_map(|role| unsafe { shell::speaker_id(&devices().ok()?.GetDefaultAudioEndpoint(eCapture, role).ok()?).ok() }).collect();
-    Heard { listens, plays: if calling { in_use(eRender, &mut vec![]).unwrap_or_default() } else { vec![] }, muted, usual, ..Default::default() }
+    let (mut muted, Ok(devices)) = (vec![], devices()) else { return Default::default() };
+    let listens = in_use(&devices, eCapture, &mut muted).unwrap_or_default();
+    let usual = [eConsole, eCommunications].into_iter().filter_map(|role| unsafe { shell::speaker_id(&devices.GetDefaultAudioEndpoint(eCapture, role).ok()?).ok() }).collect();
+    Heard { listens, plays: if calling { in_use(&devices, eRender, &mut vec![]).unwrap_or_default() } else { vec![] }, muted, usual, ..Default::default() }
 }
 
 /// What was heard last, None until it has looked once.

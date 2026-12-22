@@ -1186,9 +1186,9 @@ impl State {
     }
 
     /// Puts a program in a folder of Start, or in none, and with `None` lets it sort itself again. `only` when no other listed program has its name:
-    /// then what was said about that name before an update moved it goes too.
+    /// then what was said about that name before an update moved it goes too. One that has a line of its own was not moved.
     pub fn put(&mut self, key: &str, name: &str, folder: Option<&str>, only: bool) {
-        let lower = name.to_lowercase();
+        let (lower, only) = (name.to_lowercase(), only && !self.own.iter().any(|own| own.1 == key));
         self.own.retain(|own| own.1 != key && !(only && own.2.to_lowercase() == lower));
         if let Some(folder) = folder
             && self.own.len() < MOST_OWN
@@ -1639,6 +1639,13 @@ mod tests {
         assert!(State::parse("own nowhere\ta\tb\nown web\tonly\nown web\t\tb\nown web\ta\tb\tc\nown\n").own.is_empty(), "damaged lines are skipped");
         state.put("chrome", "Google Chrome", None, true);
         assert_eq!(state.own.len(), 1);
+        // Two have the same name, and one of them is away: what was said about it stays.
+        state.put("a", "Same", Some("web"), false);
+        state.put("b", "Same", Some("office"), false);
+        state.put("a", "Same", Some("games"), true);
+        assert!(state.own.iter().any(|own| own.0 == "office" && own.1 == "b") && state.own.len() == 3);
+        state.put("c", "Same", Some("tools"), true);
+        assert!(state.own.len() == 2 && state.own[1].1 == "c", "after an update that moved it");
     }
 
     #[test]

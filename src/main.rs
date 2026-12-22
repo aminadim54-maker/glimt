@@ -2731,13 +2731,13 @@ impl Glimt {
             if self.lift.is_some() {
                 return After::Nothing; // one thing at a time
             }
-            let zoom = self.zoom(Kind::Search);
-            let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
-            let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
             if self.app.search.naming.is_some() {
                 self.stop_naming();
                 return After::Nothing; // a click beside the field only leaves the naming
             }
+            let zoom = self.zoom(Kind::Search);
+            let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
+            let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
             // A folder of the user's own can be renamed and taken away.
             if target.strip_prefix(view::FOLDER).is_some_and(|id| self.app.state.folders.iter().any(|f| f.0 == id)) {
                 self.app.menu = vec![("\u{E8AC}", t("Byt namn…").into(), Action::RenameFolder), ("\u{E74D}", t("Ta bort mappen").into(), Action::RemoveFolder)];
@@ -4144,6 +4144,7 @@ impl Glimt {
         if let Some(members) = self.app.inside() && !members.contains(&self.app.search.chosen) {
             self.app.search.chosen = members.first().copied().unwrap_or(0);
         }
+        self.app.scroll_folder(0); // it can have fewer rows now
         self.app.search.scroll = scroll.min(self.app.last_scroll());
         self.arrange_windows(true);
         self.draw();
@@ -4238,7 +4239,7 @@ impl Glimt {
             moved.then_some(Kind::Search)
         } else if self.surface(Kind::Clean).visible && self.kind_of(front_window()) != Some(Kind::Settings) {
             self.app.scroll_clean(-2 * rows as isize).then_some(Kind::Clean)
-        } else if self.surface(Kind::Mixer).visible && !self.app.quick && self.app.page.is_none() {
+        } else if self.surface(Kind::Mixer).visible && !self.app.quick && self.app.page.is_none() && self.app.mixer.len() > self.app.channels_shown().1 {
             self.app.scroll_mixer(-rows as isize).then_some(Kind::Mixer)
         } else {
             (self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize)).then_some(Kind::Settings)
@@ -4602,6 +4603,8 @@ impl Glimt {
         self.asking_sounds = Some((Instant::now(), false));
         self.heard_sounds = Default::default();
         let (heard, window) = (self.heard_sounds.clone(), self.surfaces[0].window.0 as isize);
+        // Only the sound panel itself shows which programs have a loudspeaker of their own.
+        let known = (self.app.quick || self.app.page.is_some()).then(|| self.app.routes.clone());
         std::thread::spawn(move || {
             _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if let Some(speaker) = speaker {
@@ -4609,7 +4612,7 @@ impl Glimt {
             }
             let sounds = shell::sounds();
             sounds.iter().filter(|s| s.program.contains('\\')).for_each(|s| _ = sys::name_of(&s.program)); // read here, where nobody waits
-            *heard.lock().unwrap() = Some((sounds, shell::speakers(), shell::routes()));
+            *heard.lock().unwrap() = Some((sounds, shell::speakers(), known.unwrap_or_else(shell::routes)));
             _ = unsafe { PostMessageW(Some(HWND(window as _)), SOUNDS_DONE, WPARAM(0), LPARAM(0)) };
         });
     }
@@ -7751,6 +7754,11 @@ impl Glimt {
             Action::Route(i) => {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
                 self.app.routing = (self.app.routing.as_ref() != Some(&program)).then_some(program);
+                // The list takes room from the rows, and the one that was pressed must stay in sight.
+                let (first, shown) = self.app.channels_shown();
+                if i >= first + shown {
+                    self.app.mixer_scroll = i + 1 - shown;
+                }
                 self.stale(Kind::Mixer);
                 self.arrange();
                 self.draw();

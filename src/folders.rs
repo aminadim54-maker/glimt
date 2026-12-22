@@ -51,7 +51,7 @@ const KNOWN: [(Folder, &str); 8] = [
 ];
 
 /// Those whose names end with a version, and the consoles that makers of developers' tools put in Start under their own names.
-const BEGINNINGS: [(Folder, &str); 10] = [(Folder::Create, "gimp-"), (Folder::Create, "godot"), (Folder::Code, "canonicalgrouplimited.ubuntu"), (Folder::Code, "developer command prompt for vs"), (Folder::Code, "developer powershell for vs"), (Folder::Code, "x64 native tools command prompt"), (Folder::Code, "x86 native tools command prompt"), (Folder::Code, "x64_x86 cross tools command prompt"), (Folder::Code, "x86_x64 cross tools command prompt"), (Folder::Code, "node.js command prompt")];
+const BEGINNINGS: [(Folder, &str); 12] = [(Folder::Create, "gimp-"), (Folder::Create, "godot"), (Folder::Code, "canonicalgrouplimited.ubuntu"), (Folder::Code, "developer command prompt for vs"), (Folder::Code, "developer powershell for vs"), (Folder::Code, "x64 native tools command prompt"), (Folder::Code, "x86 native tools command prompt"), (Folder::Code, "x64_x86 cross tools command prompt"), (Folder::Code, "x86_x64 cross tools command prompt"), (Folder::Code, "node.js command prompt"), (Folder::Code, "install additional tools for node.js"), (Folder::Code, "debuggable package manager")];
 
 /// Addresses of game shops.
 const GAME_ADDRESSES: [&str; 6] = ["steam://", "com.epicgames.launcher://", "uplay://", "origin://", "origin2://", "battlenet://"];
@@ -141,6 +141,7 @@ mod tests {
             ("Git GUI", r"{6D8}\Git\cmd\git-gui.exe", r"C:\Program Files\Git\cmd\git-gui.exe", Some(Code)),
             ("Office Language Preferences", "Microsoft.Office.SETLANG.EXE.15", r"C:\Program Files\Microsoft Office\root\Office16\SETLANG.EXE", Some(Office)),
             ("Some Tool", "x", r"C:\Program Files\JetBrains\bin\some.exe", Some(Code)),
+            ("Install Additional Tools for Node.js", "x", r"C:\Windows\System32\cmd.exe", Some(Code)),
             ("Unknown", "x", r"C:\Program Files\Unknown\unknown.exe", None),
             ("Some Browser", "x", r"C:\Program Files\x\some.exe", None), // a word in a name is a guess
             // What is no program.

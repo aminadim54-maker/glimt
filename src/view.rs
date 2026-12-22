@@ -3344,9 +3344,9 @@ impl App {
                 let row = n / COLUMNS - search.inner;
                 let tile = rect(sheet.left + 6.0 + (n % COLUMNS) as f32 * wide + 1.0, sheet.top + 46.0 + row as f32 * TILE, wide - 2.0, TILE - 2.0);
                 if *i == search.chosen || self.pointed(Kind::Search, &tile) {
-                    g.fill(tile, self.corner(12.0), white(if *i == search.chosen { 0.12 } else { 0.07 }));
+                    g.fill(tile, self.corner(12.0), white(if *i == search.chosen { 0.12 } else { 0.07 } * fade));
                 }
-                self.program_tile(g, &search.results[*i], tile, fade);
+                self.program_tile(g, &search.results[*i], tile, fade * self.faded(&search.results[*i].target));
                 hits.push((tile, Action::Result(*i)));
             }
             // How far down the folder has been scrolled.
@@ -5639,7 +5639,7 @@ impl App {
             }
             Quick::Switches => {
                 // As the radios, with a press on all of it: the symbol, what it is, how it stands and the fill it has when it is not as usual.
-                let mic = self.has_mic.then(|| if self.mic_off { ("\u{EC54}", t("Mikrofon"), t("Avstängd").to_string(), Some(hex(MUTED)), Action::Mic) } else { ("\u{E720}", t("Mikrofon"), t("Påslagen").to_string(), None, Action::Mic) });
+                let mic = self.has_mic.then(|| if self.mic_off { ("\u{EC54}", t("Mikrofon"), t("Avstängd").to_string(), Some(self.talk_color(true, 1.0)), Action::Mic) } else { ("\u{E720}", t("Mikrofon"), t("Påslagen").to_string(), None, Action::Mic) });
                 // A press goes on to the next: off, one hour, on, off.
                 let (stands, next) = match &self.awake {
                     None => (t("Avstängd").to_string(), Some(60)),
@@ -5675,9 +5675,9 @@ impl App {
         self.routes.as_ref()?.iter().find(|r| r.program.eq_ignore_ascii_case(program))
     }
 
-    /// Windows can give it a loudspeaker of its own, and there is more than one to choose from.
+    /// Windows can give it a loudspeaker of its own, and there is more than one to choose from, or a choice to take back.
     fn can_route(&self, program: &str) -> bool {
-        self.routes.is_some() && self.speakers.len() >= 2 && program != MASTER && program != SYSTEM_SOUNDS
+        self.routes.is_some() && (self.speakers.len() >= 2 || self.route_of(program).is_some()) && program != MASTER && program != SYSTEM_SOUNDS
     }
 
     /// The row of the program whose list of loudspeakers is open.
@@ -5703,9 +5703,9 @@ impl App {
         list
     }
 
-    /// With a single one there is nothing to choose.
+    /// With a single one there is nothing to choose, except to follow the computer again.
     fn speakers_high(&self) -> f32 {
-        if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speaker_list().len() as f32 * SPEAKER }
+        if self.speakers.len() < 2 && self.routing_row().is_none() { 0.0 } else { 34.0 + self.speaker_list().len() as f32 * SPEAKER }
     }
 
     /// The first row of programs that shows, and how many do: no more than there is room for. The wheel reaches the others.
@@ -8538,6 +8538,10 @@ mod tests {
         app.state.own = vec![("office".into(), r"c:\old\3utools.exe".into(), "3uTools".into())];
         app.find(&g, &programs);
         assert!(named(&app, "office").contains(&"3uTools".to_string()));
+        let mut twins = sorted_programs(&SORTED);
+        twins.insert(0, Program { name: "3uTools".into(), target: r"shell:AppsFolder\another".into(), icon: None, folder: None });
+        app.find(&g, &twins);
+        assert!(!named(&app, "office").contains(&"3uTools".to_string()), "nobody knows which of the two it was");
         app.state.put("3utools", "3uTools", None, true);
         assert!(app.state.own.is_empty());
 
@@ -9982,7 +9986,10 @@ mod tests {
         assert!([Action::RouteTo(0), Action::RouteTo(1), Action::RouteTo(2), Action::Route(explorer)].iter().all(|a| pressed.contains(a)));
         assert!(!pressed.iter().any(|h| matches!(h, Action::Speaker(_) | Action::RouteTo(3))), "the one that is away cannot be pressed");
         app.speakers.truncate(1);
-        assert!(!draw(&app, &g, "glimt-ljud-en-hogtalare.png").iter().any(|h| matches!(h, Action::Route(_) | Action::RouteTo(_))), "with one there is nothing to choose");
+        let pressed = draw(&app, &g, "glimt-ljud-en-hogtalare.png");
+        assert!(pressed.contains(&Action::RouteTo(0)) && !pressed.contains(&Action::RouteTo(2)), "a choice can be taken back also when only one is there");
+        (app.routing, app.routes) = (None, Some(vec![]));
+        assert!(!draw(&app, &g, "glimt-ljud-en-hogtalare-ingen.png").iter().any(|h| matches!(h, Action::Route(_) | Action::RouteTo(_))), "with one there is nothing to choose");
 
         // Nine programs and five loudspeakers on a screen of 1280 x 720: the panel stays on it, and the wheel reaches every row.
         app.speakers = (0..5).map(|i| speaker(["Speakers (Realtek(R) Audio)", "LG Monitor (HDMI)", "Headphones (WH-1000XM4 Stereo)", "Buds (Stereo)", "Digital Output"][i], i == 0)).collect();

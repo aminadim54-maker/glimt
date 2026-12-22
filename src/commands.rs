@@ -234,7 +234,13 @@ impl Glimt {
             "restart" => return self.carry_out(Action::Power(Power::Restart)),
             "off" => return self.carry_out(Action::Power(Power::Off)),
             "micoff" | "micon" if !self.app.has_mic => self.mic_said(t("Ingen mikrofon hittades")),
-            "micoff" | "micon" => self.mic_switch(what == "micoff", false),
+            "micoff" | "micon" => {
+                let off = what == "micoff";
+                if self.app.mic_off == off {
+                    self.mic_said(if off { t("Mikrofonen är av") } else { t("Mikrofonen är på") }); // it was so already
+                }
+                self.mic_switch(off, false);
+            }
             "awake" | "rest" => _ = self.carry_out(Action::Awake((what == "awake").then_some(0))),
             "timer" => _ = self.carry_out(Action::Timer(number.min(600) as u16)),
             "pomodoro" => _ = self.carry_out(Action::Timer(view::POMODORO)),
