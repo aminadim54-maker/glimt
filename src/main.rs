@@ -4638,6 +4638,7 @@ impl Glimt {
         if self.hush.wake.len() != waiting {
             _ = self.hush.write(&self.folder);
         }
+        // shortcut: asked once each time it comes; one whose "on" fails stays off until it comes again. Ask again if that is ever met.
         let back = heard.muted.iter().filter(|m| m.1 && self.hush.wake.contains(&m.0) && !before.iter().any(|b| b.0 == m.0)).map(|m| m.0.clone()).collect();
         self.order_mics(back, false);
         let asked = std::mem::take(&mut self.mic_asked);
@@ -9336,6 +9337,14 @@ mod tests {
         assert!(!g.app.mic_off && g.app.peek.is_none());
         g.leave_mic(false);
         assert!(!note.exists());
+        // By hand, with its own away and the other one off in Windows: a press still gives the usual one.
+        look(g, &[("desk", true), ("head", false)], &[]);
+        g.mic_switch(true, false);
+        look(g, &[("desk", true)], &[]);
+        _ = ordered.try_iter().count();
+        _ = g.act(Action::Mic);
+        assert!(ordered.try_recv() == Ok(order(&["desk"], false)) && g.hush.wake == ["head"] && !g.app.mic_off);
+        g.leave_mic(false);
         *g.heard.lock().unwrap() = None;
         g.app.has_mic = false;
         // Kept awake for an hour, until the time is up, until the computer has slept, or until told otherwise.
