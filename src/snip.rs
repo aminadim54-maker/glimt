@@ -1,4 +1,4 @@
-//! Glimt's own snip: the screen stands still, a frame is pulled, and the piece is copied, saved, put on top, or read as text. The picture of
+//! Glimt's own snip: the screen stands still, a frame is pulled, and the piece is copied, saved, put on top, read as text or drawn on. The picture of
 //! the screen is only in memory, and only while the snip is open. The snip has window procedures of its own on Glimt's thread.
 
 use std::cell::RefCell;
@@ -19,6 +19,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::System::SystemServices::MK_SHIFT;
 use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KF_FLAG_CREATE, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
@@ -34,6 +35,8 @@ pub const SHEET: f32 = 90.0;
 /// A still pin keeps at most so many points on its longer side.
 const MOST_PINNED: i32 = 1920;
 const PULL: f32 = 4.0; // units: less than this is a click
+const PEN: Color = Color { r: 0.90, g: 0.16, b: 0.22, a: 1.0 };
+const PEN_WIDE: f32 = 4.0;
 const DIB: u32 = 8; // CF_DIB
 /// The magnifier, in units, and so many points of the screen across.
 const GLASS: (f32, f32) = (126.0, 166.0);
@@ -54,7 +57,10 @@ pub enum Tool {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tile {
     Tool(Tool),
+    Pen,
     All,
+    Undo,
+    Done,
     Close,
 }
 
@@ -62,6 +68,11 @@ pub enum Tile {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Bar {
     pub lit: Tool,
+    /// Draw on the piece before it is taken.
+    pub pen: bool,
+    /// The piece is taken and is being drawn on.
+    pub drawing: bool,
+    pub strokes: usize,
     pub pointed: Option<Tile>,
 }
 
@@ -101,6 +112,8 @@ enum Stage {
     Pointing,
     /// The left button is down, from this place. `pulled` once it has gone far enough to be a frame.
     Pulling { from: (i32, i32), pulled: bool },
+    /// The piece waits for the pen. `down` while a stroke is pulled.
+    Drawing { piece: RECT, down: bool },
 }
 
 // ---------- the sums ----------
@@ -143,6 +156,23 @@ fn changed(old: Option<RECT>, new: Option<RECT>) -> Vec<RECT> {
         (Some(a), Some(b)) => around(RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }, common(a, b)),
         (Some(a), None) | (None, Some(a)) => vec![a],
     }
+}
+
+/// Pieces that lie mostly on each other become one, so that what lies there is painted once.
+fn merged(pieces: Vec<RECT>) -> Vec<RECT> {
+    let size = |r: RECT| (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+    let mut out: Vec<RECT> = vec![];
+    for mut piece in pieces {
+        while let Some((i, both)) = out.iter().enumerate().find_map(|(i, &o)| {
+            let both = RECT { left: o.left.min(piece.left), top: o.top.min(piece.top), right: o.right.max(piece.right), bottom: o.bottom.max(piece.bottom) };
+            (size(both) <= size(o) + size(piece)).then_some((i, both))
+        }) {
+            out.swap_remove(i);
+            piece = both;
+        }
+        out.push(piece);
+    }
+    out
 }
 
 /// The window at a point: the topmost. None over the desktop and over Glimt's own parts.
@@ -252,6 +282,26 @@ fn screenshots() -> Option<PathBuf> {
         let path = found.to_string().ok().map(PathBuf::from);
         CoTaskMemFree(Some(found.0 as *const c_void));
         path
+    }
+}
+
+/// Where a stroke through these points paints.
+fn stroke_area(points: &[(i32, i32)], wide: f32) -> Option<RECT> {
+    let reach = wide.ceil() as i32;
+    let first = *points.first()?;
+    let r = points.iter().fold(RECT { left: first.0, top: first.1, right: first.0, bottom: first.1 }, |r, &(x, y)| RECT { left: r.left.min(x), top: r.top.min(y), right: r.right.max(x), bottom: r.bottom.max(y) });
+    Some(RECT { left: r.left - reach, top: r.top - reach, right: r.right + reach, bottom: r.bottom + reach })
+}
+
+/// The stroke with the pointer now at `to`, which is kept inside the piece. A straight one has only its two ends.
+fn drawn(stroke: &mut Vec<(i32, i32)>, to: (i32, i32), piece: RECT, straight: bool) {
+    let to = (to.0.clamp(piece.left, piece.right - 1), to.1.clamp(piece.top, piece.bottom - 1));
+    let Some(&last) = stroke.last() else { return };
+    if straight {
+        stroke.truncate(1);
+        stroke.push(to);
+    } else if (to.0 - last.0).abs().max((to.1 - last.1).abs()) >= 2 {
+        stroke.push(to);
     }
 }
 
@@ -369,6 +419,13 @@ fn screens(origin: (i32, i32)) -> Vec<(RECT, f32)> {
     found
 }
 
+/// What lies over the picture just now. Reckoned once for each painting, as measuring a text takes time.
+struct Things {
+    frame: Option<RECT>,
+    label: Option<(String, RECT)>,
+    glass: Option<RECT>,
+}
+
 /// The picture, its two copies and what was where when it was taken. No windows, so that a test can paint a made-up one.
 struct Shot {
     /// Never painted on.
@@ -378,6 +435,8 @@ struct Shot {
     screens: Vec<(RECT, f32)>,
     layers: Vec<Layer>,
     tool: Tool,
+    pen: bool,
+    strokes: Vec<Vec<(i32, i32)>>,
     /// The tile of the bar under the pointer.
     pointed: Option<Tile>,
     /// How round the corners of the two plates are.
@@ -390,7 +449,7 @@ struct Shot {
 impl Shot {
     fn new(still: Dib, screens: Vec<(RECT, f32)>, layers: Vec<Layer>, tool: Tool, at: (i32, i32)) -> Option<Shot> {
         let shown = Dib::new(still.wide, still.high)?;
-        Some(Shot { still, shown, screens, layers, tool, pointed: None, round: 7.0, stage: Stage::Pointing, at })
+        Some(Shot { still, shown, screens, layers, tool, pen: false, strokes: vec![], pointed: None, round: 7.0, stage: Stage::Pointing, at })
     }
 
     fn all(&self) -> RECT {
@@ -420,20 +479,21 @@ impl Shot {
     }
 
     /// Where the magnifier stands.
-    fn glass(&self, g: &Gfx) -> Option<RECT> {
-        if self.over_bar() {
+    fn glass(&self, label: Option<RECT>) -> Option<RECT> {
+        if self.over_bar() || matches!(self.stage, Stage::Drawing { .. }) {
             return None;
         }
         let (screen, scale) = self.screen(self.at);
         let size = ((GLASS.0 * scale).round() as i32, (GLASS.1 * scale).round() as i32);
-        let avoid: Vec<RECT> = self.label(g).map(|l| l.1).into_iter().chain(self.bar_sheet()).collect();
+        let avoid: Vec<RECT> = label.into_iter().chain(self.bar_sheet()).collect();
         Some(glass_place(self.at, size, screen, (18.0 * scale).round() as i32, &avoid))
     }
 
     /// The bar lies at the foot of the screen of the pointer, and is away while a frame is pulled.
     fn bar_window(&self) -> Option<(RECT, f32)> {
         let (screen, scale) = self.screen(self.at);
-        (!matches!(self.stage, Stage::Pulling { pulled: true, .. })).then(|| bar_place(screen, scale, None))
+        let piece = if let Stage::Drawing { piece, .. } = self.stage { Some(piece) } else { None };
+        (!matches!(self.stage, Stage::Pulling { pulled: true, .. })).then(|| bar_place(screen, scale, piece))
     }
 
     fn bar_sheet(&self) -> Option<RECT> {
@@ -445,7 +505,7 @@ impl Shot {
     }
 
     fn bar(&self) -> Bar {
-        Bar { lit: self.tool, pointed: self.pointed }
+        Bar { lit: self.tool, pen: self.pen, drawing: matches!(self.stage, Stage::Drawing { .. }), strokes: self.strokes.len(), pointed: self.pointed }
     }
 
     fn bright(&self) -> Option<RECT> {
@@ -455,6 +515,7 @@ impl Shot {
         }
         match self.stage {
             Stage::Pulling { from, pulled: true } => Some(frame(from, self.at, (self.still.wide, self.still.high))),
+            Stage::Drawing { piece, .. } => Some(piece),
             _ => None,
         }
     }
@@ -480,16 +541,45 @@ impl Shot {
         around(r, Some(RECT { left: r.left + wide, top: r.top + wide, right: r.right - wide, bottom: r.bottom - wide }))
     }
 
-    /// Everything that is painted over the picture.
-    fn elements(&self, g: &Gfx) -> Vec<RECT> {
-        self.edges().into_iter().chain(self.label(g).map(|l| l.1)).chain(self.glass(g)).collect()
+    fn things(&self, g: &Gfx) -> Things {
+        let label = self.label(g);
+        let glass = self.glass(label.as_ref().map(|l| l.1));
+        Things { frame: self.outlined().map(|o| o.0), label, glass }
+    }
+
+    /// Where everything that is painted over the picture lies, but for the strokes.
+    fn elements(&self, things: &Things) -> Vec<RECT> {
+        self.edges().into_iter().chain(things.label.as_ref().map(|l| l.1)).chain(things.glass).collect()
+    }
+
+    fn pen_wide(&self) -> f32 {
+        let Stage::Drawing { piece, .. } = self.stage else { return 0.0 };
+        PEN_WIDE * self.scale((piece.left, piece.top))
+    }
+
+    /// Where the strokes paint.
+    fn stroked(&self) -> impl Iterator<Item = RECT> {
+        self.strokes.iter().filter_map(|stroke| stroke_area(stroke, self.pen_wide()))
+    }
+
+    /// The strokes, in the places of the picture. They never leave the piece.
+    fn draw_strokes(&self, g: &Gfx) {
+        let Stage::Drawing { piece, .. } = self.stage else { return };
+        g.clipped(rect(piece.left as f32, piece.top as f32, (piece.right - piece.left) as f32, (piece.bottom - piece.top) as f32), || {
+            for stroke in &self.strokes {
+                let points: Vec<(f32, f32)> = stroke.iter().map(|&(x, y)| (x as f32 + 0.5, y as f32 + 0.5)).collect();
+                g.line(&points, PEN, self.pen_wide());
+            }
+        });
     }
 
     /// The overlay things, painted into the piece `r` of `shown`.
-    fn overlay(&self, g: &Gfx, r: RECT) {
+    fn overlay(&self, g: &Gfx, things: &Things, r: RECT) {
         g.smaller(-r.left as f32, -r.top as f32, 1.0, || {
             let area = |p: RECT| rect(p.left as f32, p.top as f32, (p.right - p.left) as f32, (p.bottom - p.top) as f32);
-            if let Some((piece, _)) = self.outlined() {
+            self.draw_strokes(g);
+            let here = |p: RECT| common(p, r).is_some();
+            if let Some(piece) = things.frame.filter(|&p| here(p)) {
                 let line = self.scale((piece.left, piece.top)).round().max(1.0);
                 let ring = |from: f32, wide: f32, color: Color| {
                     let (l, t, right, b) = (piece.left as f32 + from, piece.top as f32 + from, piece.right as f32 - from, piece.bottom as f32 - from);
@@ -505,12 +595,12 @@ impl Shot {
                 let inner = rect(p.left as f32 + 0.5, p.top as f32 + 0.5, (p.right - p.left) as f32 - 1.0, (p.bottom - p.top) as f32 - 1.0);
                 g.outline(inner, self.round * scale, white(0.10), scale);
             };
-            if let Some((text, place)) = self.label(g) {
+            if let Some((text, place)) = things.label.as_ref().filter(|l| here(l.1)).map(|l| (&l.0, l.1)) {
                 let scale = self.scale((place.left, place.top));
                 plate(place, scale);
-                g.text(&text, area(place), 12.0 * scale, 600, Align::Center, bright(0.97));
+                g.text(text, area(place), 12.0 * scale, 600, Align::Center, bright(0.97));
             }
-            if let Some(place) = self.glass(g) {
+            if let Some(place) = things.glass.filter(|&p| here(p)) {
                 let (screen, scale) = self.screen(self.at);
                 plate(place, scale);
                 let part = |x: f32, y: f32, w: f32, h: f32| rect(place.left as f32 + x * scale, place.top as f32 + y * scale, w * scale, h * scale);
@@ -543,8 +633,12 @@ impl Shot {
             let (clear_from, clear_to) = bright.filter(|b| y >= b.top && y < b.bottom).map_or((r.right, r.right), |b| (b.left, b.right));
             for (from, to) in [(r.left, clear_from), (clear_to, r.right)] {
                 let range = span(from, to);
-                // 0.55 of each colour, as black at 0.45 over it.
-                shown[range.clone()].iter_mut().zip(&still[range]).for_each(|(to, from)| *to = ((*from as u32 * 141) >> 8) as u8);
+                // 0.55 of each colour, as black at 0.45 over it. Red and blue at once, a whole screen has millions of points.
+                for (to, from) in shown[range.clone()].chunks_exact_mut(4).zip(still[range].chunks_exact(4)) {
+                    let v = u32::from_le_bytes([from[0], from[1], from[2], from[3]]);
+                    let dim = ((v & 0x00FF_00FF) * 141 >> 8 & 0x00FF_00FF) | ((v & 0x0000_FF00) * 141 >> 8 & 0x0000_FF00) | 0xFF00_0000;
+                    to.copy_from_slice(&dim.to_le_bytes());
+                }
             }
             let range = span(clear_from, clear_to);
             shown[range.clone()].copy_from_slice(&still[range]);
@@ -552,12 +646,13 @@ impl Shot {
     }
 
     /// Paints these pieces of `shown` anew.
-    fn paint(&mut self, g: &Gfx, pieces: &[RECT]) {
+    fn paint(&mut self, g: &Gfx, things: &Things, pieces: &[RECT]) {
+        let lies: Vec<RECT> = self.elements(things).into_iter().chain(self.stroked()).collect();
         for &piece in pieces {
             let Some(piece) = common(piece, self.all()) else { continue };
             self.restore(piece);
-            if self.elements(g).iter().any(|e| common(*e, piece).is_some()) {
-                _ = g.onto(self.shown.dc, piece, |g| self.overlay(g, piece));
+            if lies.iter().any(|e| common(*e, piece).is_some()) {
+                _ = g.onto(self.shown.dc, piece, |g| self.overlay(g, things, piece));
             }
         }
     }
@@ -565,21 +660,36 @@ impl Shot {
     /// The first picture: all of it dimmed, then what lies on it.
     fn first(&mut self, g: &Gfx) {
         self.restore(self.all());
-        let elements = self.elements(g);
-        self.paint(g, &elements);
+        let things = self.things(g);
+        let lies: Vec<RECT> = self.elements(&things).into_iter().chain(self.stroked()).collect();
+        self.paint(g, &things, &merged(lies));
     }
 
     /// Changes something, and says which pieces that painted anew.
     fn change(&mut self, g: &Gfx, edit: impl FnOnce(&mut Shot)) -> Vec<RECT> {
         let before = (self.bright(), self.outlined(), self.at, self.tool, self.over_bar());
-        let mut pieces = self.elements(g);
+        let (count, last, wide) = (self.strokes.len(), self.strokes.last().cloned().unwrap_or_default(), self.pen_wide());
+        let mut pieces = self.elements(&self.things(g));
         edit(self);
-        if before == (self.bright(), self.outlined(), self.at, self.tool, self.over_bar()) {
+        let now = self.strokes.last().map_or(&[][..], Vec::as_slice);
+        let same_strokes = count == self.strokes.len() && last == now;
+        if same_strokes && before == (self.bright(), self.outlined(), self.at, self.tool, self.over_bar()) {
             return vec![];
         }
+        if !same_strokes {
+            // A stroke that only grows paints its new end, else what was and what is.
+            if count == self.strokes.len() && now.starts_with(&last) {
+                pieces.extend(stroke_area(&now[last.len().saturating_sub(1)..], wide));
+            } else {
+                pieces.extend(stroke_area(&last, wide));
+                pieces.extend(stroke_area(now, self.pen_wide()));
+            }
+        }
         pieces.extend(changed(before.0, self.bright()));
-        pieces.extend(self.elements(g));
-        self.paint(g, &pieces);
+        let things = self.things(g);
+        pieces.extend(self.elements(&things));
+        let pieces = merged(pieces);
+        self.paint(g, &things, &pieces);
         pieces
     }
 
@@ -747,11 +857,11 @@ fn sync_bar() {
 
 /// Takes what is under the pointer, or `piece`, and closes. What takes time is done on a thread of its own.
 fn take(piece: RECT) {
-    let taken = with_snip(|s| (s.shot.job(piece), s.shot.tool, s.home.0 as isize, s.origin));
+    let taken = crate::with(|glimt| with_snip(|s| (s.shot.job(&glimt.g, piece), s.shot.tool, s.home.0 as isize, s.origin))).flatten();
     let Some((job, tool, home, origin)) = taken else { return };
     if tool == Tool::Pin {
         let cut = RECT { left: piece.left + origin.0, top: piece.top + origin.1, right: piece.right + origin.0, bottom: piece.bottom + origin.1 };
-        let picture = with_snip(|s| Picture { width: (piece.right - piece.left) as u32, height: (piece.bottom - piece.top) as u32, pixels: s.shot.cut(piece) });
+        let picture = crate::with(|glimt| with_snip(|s| Picture { width: (piece.right - piece.left) as u32, height: (piece.bottom - piece.top) as u32, pixels: s.shot.cut(&glimt.g, piece) })).flatten();
         end(true);
         if let Some(picture) = picture {
             let longest = picture.width.max(picture.height) as i32;
@@ -793,13 +903,30 @@ fn copy_text(text: &str) -> bool {
 }
 
 impl Shot {
+    /// The picture that the piece is taken from: the still one, or with strokes, `shown` with only those painted on it.
+    fn source(&mut self, g: &Gfx, piece: RECT) -> &Dib {
+        if self.strokes.is_empty() {
+            return &self.still;
+        }
+        self.restore(piece);
+        _ = g.onto(self.shown.dc, piece, |g| g.smaller(-piece.left as f32, -piece.top as f32, 1.0, || self.draw_strokes(g)));
+        // Painting may leave the alpha as anything.
+        let wide = self.shown.wide as usize;
+        for y in piece.top..piece.bottom {
+            let row = &mut self.shown.pixels_mut()[(y as usize * wide + piece.left as usize) * 4..(y as usize * wide + piece.right as usize) * 4];
+            row.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        }
+        &self.shown
+    }
+
     /// The rows of a piece, from the top.
-    fn cut(&self, piece: RECT) -> Vec<u8> {
-        let (wide, pixels) = (self.still.wide as usize, self.still.pixels());
+    fn cut(&mut self, g: &Gfx, piece: RECT) -> Vec<u8> {
+        let source = self.source(g, piece);
+        let (wide, pixels) = (source.wide as usize, source.pixels());
         (piece.top..piece.bottom).flat_map(|y| pixels[(y as usize * wide + piece.left as usize) * 4..(y as usize * wide + piece.right as usize) * 4].iter().copied()).collect()
     }
 
-    fn job(&self, piece: RECT) -> Option<Job> {
+    fn job(&mut self, g: &Gfx, piece: RECT) -> Option<Job> {
         let (wide, high) = (piece.right - piece.left, piece.bottom - piece.top);
         Some(match self.tool {
             Tool::Copy => {
@@ -812,13 +939,14 @@ impl Shot {
                         _ = GlobalFree(Some(block));
                         return None;
                     }
-                    dib(std::slice::from_raw_parts_mut(start, size), self.still.pixels(), self.still.wide, piece);
+                    let source = self.source(g, piece);
+                    dib(std::slice::from_raw_parts_mut(start, size), source.pixels(), source.wide, piece);
                     _ = GlobalUnlock(block);
                     Job::Copy(block.0 as isize, wide, high)
                 }
             }
-            Tool::Save => Job::Save(wide as u32, high as u32, self.cut(piece)),
-            Tool::Text => Job::Text(wide as u32, high as u32, self.cut(piece)),
+            Tool::Save => Job::Save(wide as u32, high as u32, self.cut(g, piece)),
+            Tool::Text => Job::Text(wide as u32, high as u32, self.cut(g, piece)),
             Tool::Colour => Job::Colour(hex(colour(self.still.pixels(), (self.still.wide, self.still.high), self.at))),
             // Made into a window on this thread, see `take`.
             Tool::Pin => return None,
@@ -859,13 +987,51 @@ fn update(edit: impl FnOnce(&mut Shot)) {
     sync_bar();
 }
 
+/// A piece has been chosen: taken at once, or first drawn on.
+fn chosen(piece: RECT) {
+    if with_snip(|s| s.shot.pen && s.shot.tool != Tool::Colour) != Some(true) {
+        return take(piece);
+    }
+    update(|shot| {
+        // Words and colours are not read from a drawing.
+        if matches!(shot.tool, Tool::Text | Tool::Colour) {
+            shot.tool = Tool::Copy;
+        }
+        shot.stage = Stage::Drawing { piece, down: false };
+    });
+}
+
+/// Back to pointing, without the strokes.
+fn back_to_pointing() {
+    _ = unsafe { ReleaseCapture() };
+    update(|shot| {
+        shot.strokes.clear();
+        shot.stage = Stage::Pointing;
+    });
+}
+
+fn drawing() -> Option<RECT> {
+    with_snip(|s| if let Stage::Drawing { piece, .. } = s.shot.stage { Some(piece) } else { None }).flatten()
+}
+
+fn undo() {
+    update(|shot| _ = shot.strokes.pop());
+}
+
 /// A tile of the bar was pressed. A tool only moves the light.
 fn press(tile: Tile) {
     match tile {
         Tile::Tool(tool) => update(|shot| shot.tool = tool),
+        Tile::Pen => update(|shot| shot.pen ^= true),
         Tile::All => {
             if let Some(screen) = with_snip(|s| s.shot.screen(s.shot.at).0) {
-                take(screen);
+                chosen(screen);
+            }
+        }
+        Tile::Undo => undo(),
+        Tile::Done => {
+            if let Some(piece) = drawing() {
+                take(piece);
             }
         }
         Tile::Close => end(true),
@@ -920,10 +1086,24 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
         },
         WM_LBUTTONDOWN => {
             _ = unsafe { SetCapture(window) };
-            update(|shot| (shot.at, shot.stage) = (point, Stage::Pulling { from: point, pulled: false }));
+            update(|shot| {
+                shot.at = point;
+                match shot.stage {
+                    Stage::Drawing { piece, .. } => {
+                        if inside(&piece, point) {
+                            shot.strokes.push(vec![point]);
+                            shot.stage = Stage::Drawing { piece, down: true };
+                        }
+                    }
+                    _ => shot.stage = Stage::Pulling { from: point, pulled: false },
+                }
+            });
         }
         WM_MOUSEMOVE => update(|shot| {
             (shot.at, shot.pointed) = (point, None);
+            if let Stage::Drawing { piece, down: true } = shot.stage && let Some(stroke) = shot.strokes.last_mut() {
+                drawn(stroke, point, piece, wparam.0 & MK_SHIFT.0 as usize != 0);
+            }
             if let Stage::Pulling { from, pulled } = shot.stage {
                 let least = PULL * shot.scale(from);
                 let far = (point.0 - from.0).abs() as f32 >= least || (point.1 - from.1).abs() as f32 >= least;
@@ -934,21 +1114,33 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             update(|shot| shot.at = point);
             let piece = with_snip(|s| s.shot.released()).flatten();
             _ = unsafe { ReleaseCapture() };
-            match piece {
-                Some(piece) => take(piece),
-                None => update(|shot| shot.stage = Stage::Pointing),
+            if drawing().is_some() {
+                update(|shot| {
+                    if let Stage::Drawing { piece, .. } = shot.stage {
+                        shot.stage = Stage::Drawing { piece, down: false };
+                    }
+                });
+            } else if let Some(piece) = piece {
+                chosen(piece);
+            } else {
+                update(|shot| shot.stage = Stage::Pointing);
             }
         }
         WM_RBUTTONUP => end(true),
         // Esc goes back one step. Alt and the Windows key are on their way to something else.
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
             if with_snip(|s| s.shot.stage != Stage::Pointing) == Some(true) {
-                _ = unsafe { ReleaseCapture() };
-                update(|shot| shot.stage = Stage::Pointing);
+                back_to_pointing();
             } else {
                 end(true);
             }
         }
+        WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
+            if let Some(piece) = drawing() {
+                take(piece);
+            }
+        }
+        WM_KEYDOWN if wparam.0 == 'Z' as usize && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => undo(),
         WM_KEYDOWN if [VK_LWIN.0, VK_RWIN.0].contains(&(wparam.0 as u16)) => end(false),
         WM_SYSKEYDOWN => end(true),
         WM_ACTIVATE if wparam.0 as u16 == WA_INACTIVE as u16 => end(false),
@@ -1061,6 +1253,46 @@ mod tests {
     }
 
     #[test]
+    fn strokes_stay_inside_and_are_in_what_is_taken() {
+        let piece = r(10, 10, 50, 40);
+        let mut stroke = vec![(20, 20)];
+        drawn(&mut stroke, (21, 20), piece, false);
+        drawn(&mut stroke, (30, 20), piece, false);
+        drawn(&mut stroke, (90, -5), piece, false);
+        assert_eq!(stroke, [(20, 20), (30, 20), (49, 10)], "a near point is left out, a far one is held inside");
+        drawn(&mut stroke, (20, 90), piece, true);
+        assert_eq!(stroke, [(20, 20), (20, 39)], "straight");
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let mut shot = Shot::new(still(400, 300), vec![(r(0, 0, 400, 300), 1.0)], vec![], Tool::Copy, (390, 5)).unwrap();
+        shot.first(&g);
+        let piece = r(50, 50, 350, 250);
+        shot.change(&g, |s| s.stage = Stage::Drawing { piece, down: false });
+        let clean = shot.cut(&g, piece);
+        shot.change(&g, |s| s.strokes.push(vec![(100, 100)]));
+        for x in [150, 200, 390] {
+            shot.change(&g, |s| drawn(s.strokes.last_mut().unwrap(), (x, 100), piece, false));
+        }
+        let pieces = shot.shown.pixels().to_vec();
+        shot.first(&g);
+        assert!(pieces == shot.shown.pixels(), "a stroke painted bit by bit is the same as painted at once");
+        let taken = shot.cut(&g, piece);
+        let at = |pixels: &[u8], x: usize, y: usize| pixels[((y - 50) * 300 + (x - 50)) * 4..][..4].to_vec();
+        assert_eq!(at(&taken, 175, 100), [56, 41, 230, 255], "red");
+        assert_eq!(at(&taken, 175, 120), at(&clean, 175, 120));
+        assert!(taken.chunks(4).all(|p| p[3] == 255));
+        // Taken back, it is as it was.
+        shot.change(&g, |s| _ = s.strokes.pop());
+        assert!(shot.cut(&g, piece) == clean);
+    }
+
+    #[test]
+    fn pieces_on_each_other_are_painted_once() {
+        assert_eq!(merged(vec![r(0, 0, 10, 10), r(2, 2, 12, 12), r(100, 0, 110, 10)]), [r(0, 0, 12, 12), r(100, 0, 110, 10)]);
+        assert_eq!(merged(vec![r(0, 0, 100, 3), r(0, 0, 3, 100)]).len(), 2, "a cross of two thin bands stays two");
+    }
+
+    #[test]
     fn a_colour_is_read_and_written() {
         let pixels = [3, 2, 1, 255, 0x56, 0x34, 0x12, 255];
         assert_eq!(hex(colour(&pixels, (2, 1), (1, 0))), "#123456");
@@ -1103,15 +1335,24 @@ mod tests {
         assert_eq!(at(&shot.shown, 200, 200), at(&shot.still, 200, 200));
         assert!(at(&shot.shown, 30, 250) < at(&shot.still, 30, 250));
         assert_eq!(shot.released(), Some(r(50, 50, 391, 291)));
-        assert_eq!(shot.cut(r(50, 50, 52, 51)), shot.still.pixels()[(50 * 400 + 50) * 4..(50 * 400 + 52) * 4]);
+        assert_eq!(shot.cut(&g, r(50, 50, 52, 51)), shot.still.pixels()[(50 * 400 + 50) * 4..(50 * 400 + 52) * 4]);
         shot.change(&g, |s| s.at = (120, 110));
         let pieces = shot.shown.pixels().to_vec();
         shot.first(&g);
         assert!(pieces == shot.shown.pixels(), "painting only what changed gives the same picture as painting it all");
     }
 
-    fn keep(g: &Gfx, shot: &Shot, file: &str) {
+    fn keep(g: &Gfx, shot: &mut Shot, file: &str) {
+        // The bar is a window of its own: its place is marked, and the plates must keep clear of it.
+        if let Some(sheet) = shot.bar_sheet() {
+            let things = shot.things(g);
+            for plate in things.label.map(|l| l.1).into_iter().chain(things.glass) {
+                assert!(common(plate, sheet).is_none(), "{file}: {plate:?} under the bar at {sheet:?}");
+            }
+            _ = g.onto(shot.shown.dc, sheet, |g| g.fill(rect(0.0, 0.0, (sheet.right - sheet.left) as f32, (sheet.bottom - sheet.top) as f32), 0.0, Color { r: 1.0, g: 0.5, b: 0.0, a: 0.5 }));
+        }
         crate::draw::save_png(&g.images, file, shot.shown.wide as u32, shot.shown.high as u32, shot.shown.pixels()).unwrap();
+        shot.first(g);
     }
 
     /// The time that the real screen takes, by hand: `cargo test --release a_snip_for_real -- --ignored --nocapture`.
@@ -1182,17 +1423,24 @@ mod tests {
         };
         let mut shot = made(960, 600, Tool::Copy);
         shot.first(&g);
-        keep(&g, &shot, "glimt-klipp.png");
+        keep(&g, &mut shot, "glimt-klipp.png");
         shot.change(&g, |s| (s.at, s.stage) = ((800, 500), Stage::Pulling { from: (240, 130), pulled: true }));
-        keep(&g, &shot, "glimt-klipp-drar.png");
+        keep(&g, &mut shot, "glimt-klipp-drar.png");
         shot.change(&g, |s| (s.at, s.stage) = ((700, 300), Stage::Pointing));
-        keep(&g, &shot, "glimt-klipp-skyddat.png");
+        keep(&g, &mut shot, "glimt-klipp-skyddat.png");
         // The pointer and the frame against every edge and corner.
         for (name, x, y) in [("uppe-vanster", 0, 0), ("uppe-hoger", 959, 0), ("nere-vanster", 0, 599), ("nere-hoger", 959, 599), ("uppe", 480, 0), ("nere", 480, 599), ("vanster", 0, 300), ("hoger", 959, 300)] {
             shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pulling { from: (480, 300), pulled: true }));
-            keep(&g, &shot, &format!("glimt-klipp-kant-{name}.png"));
+            keep(&g, &mut shot, &format!("glimt-klipp-kant-{name}.png"));
             shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pointing));
         }
+        // Drawing on the whole screen: the bar goes to the top.
+        let mut shot = made(960, 600, Tool::Copy);
+        shot.first(&g);
+        shot.change(&g, |s| (s.pen, s.stage) = (true, Stage::Drawing { piece: r(200, 150, 760, 598), down: false }));
+        shot.change(&g, |s| s.strokes.extend([vec![(260, 200), (300, 260), (380, 240), (420, 300), (430, 360)], vec![(500, 200), (700, 450)]]));
+        keep(&g, &mut shot, "glimt-klipp-ritar.png");
+        assert_eq!(shot.bar_window().unwrap().0.top, 12);
         // White and black behind, with each tool that changes what is painted.
         for (name, shade) in [("vit", 255u8), ("svart", 0)] {
             let mut pic = still(960, 600);
@@ -1200,17 +1448,17 @@ mod tests {
             let mut shot = Shot::new(pic, vec![(r(0, 0, 960, 600), 1.0)], vec![], Tool::Copy, (500, 300)).unwrap();
             shot.first(&g);
             shot.change(&g, |s| (s.at, s.stage) = ((500, 300), Stage::Pulling { from: (240, 130), pulled: true }));
-            keep(&g, &shot, &format!("glimt-klipp-{name}.png"));
+            keep(&g, &mut shot, &format!("glimt-klipp-{name}.png"));
         }
         shot.change(&g, |s| (s.at, s.stage, s.tool) = ((300, 300), Stage::Pointing, Tool::Colour));
         assert_eq!(shot.outlined(), None);
-        keep(&g, &shot, "glimt-klipp-farg.png");
+        keep(&g, &mut shot, "glimt-klipp-farg.png");
         // Two screens side by side, the second at 180 %.
         let two = vec![(r(0, 0, 960, 600), 1.0), (r(960, 0, 1920, 600), 1.8)];
         let layers = vec![Layer { place: r(1100, 100, 1700, 500), own: false, hidden: false }];
         let mut shot = Shot::new(still(1920, 600), two, layers, Tool::Copy, (1300, 250)).unwrap();
         shot.first(&g);
-        keep(&g, &shot, "glimt-klipp-tva.png");
+        keep(&g, &mut shot, "glimt-klipp-tva.png");
         assert_eq!(g.bad_texts.take(), Vec::<String>::new());
         g.hears.set(false);
         // The time on a large screen: the first picture and a move of the frame.

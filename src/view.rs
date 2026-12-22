@@ -4857,8 +4857,8 @@ impl App {
     }
 
     /// A square button with a symbol over its name.
-    fn tile(&self, g: &Gfx, area: Rect, fill: Color, color: Color, symbol: &str, name: &str) {
-        g.fill(area, 13.0, fill);
+    fn tile(&self, g: &Gfx, area: Rect, radius: f32, fill: Color, color: Color, symbol: &str, name: &str) {
+        g.fill(area, radius, fill);
         // Some have a second line that tells how it is set.
         let (name, below) = name.split_once('\n').unwrap_or((name, ""));
         let middle = (area.top + area.bottom) / 2.0 - if below.is_empty() { 0.0 } else { 6.0 };
@@ -4880,19 +4880,29 @@ impl App {
         let tiles = [
             (8.0, Tile::Tool(Tool::Copy), "\u{E8C8}", t("Kopiera")), (84.0, Tile::Tool(Tool::Save), "\u{E74E}", t("Spara")),
             (160.0, Tile::Tool(Tool::Pin), "\u{E718}", t("Överst")), (236.0, Tile::Tool(Tool::Text), "\u{E8C1}", t("Text")),
-            (312.0, Tile::Tool(Tool::Colour), "\u{EF3C}", t("Färg")), (480.0, Tile::All, "\u{E740}", t("Allt")), (556.0, Tile::Close, "\u{E711}", ""),
+            (312.0, Tile::Tool(Tool::Colour), "\u{EF3C}", t("Färg")),
+            // While drawing, Undo and Done stand where Draw and All stood.
+            if bar.drawing { (396.0, Tile::Undo, "\u{E7A7}", t("Ångra")) } else { (396.0, Tile::Pen, "\u{E70F}", t("Rita")) },
+            if bar.drawing { (480.0, Tile::Done, "\u{E73E}", t("Klar")) } else { (480.0, Tile::All, "\u{E740}", t("Allt")) },
+            (556.0, Tile::Close, "\u{E711}", ""),
         ];
         for (x, what, symbol, name) in tiles {
             let area = rect(SIDE + x, TOP + 8.0, if name.is_empty() { 40.0 } else { 72.0 }, 52.0);
-            let grey = what == Tile::All && bar.lit == Tool::Colour;
-            let lit = what == Tile::Tool(bar.lit);
+            let grey = match what {
+                Tile::All => bar.lit == Tool::Colour,
+                Tile::Undo => bar.strokes == 0,
+                Tile::Tool(Tool::Text | Tool::Colour) => bar.drawing,
+                _ => false,
+            };
+            let lit = what == Tile::Tool(bar.lit) || what == Tile::Pen && bar.pen;
             let fill = if lit { tone(g.light, 1.0) } else { white(if grey { 0.04 } else if bar.pointed == Some(what) { 0.16 } else { 0.08 }) };
             let color = if lit { INK } else { white(if grey { 0.4 } else { 1.0 }) };
+            let radius = self.corner(13.0);
             if name.is_empty() {
-                g.fill(area, 13.0, fill);
+                g.fill(area, radius, fill);
                 g.symbol(symbol, area, 15.0, color);
             } else {
-                self.tile(g, area, fill, color, symbol, name);
+                self.tile(g, area, radius, fill, color, symbol, name);
             }
             if !grey {
                 hits.push((area, what));
@@ -4904,8 +4914,12 @@ impl App {
             Some(Tile::Tool(Tool::Pin)) => t("Bilden stannar överst på skärmen när du släpper"),
             Some(Tile::Tool(Tool::Text)) => t("Texten i bilden kopieras när du släpper"),
             Some(Tile::Tool(Tool::Colour)) => t("Färgen du klickar på kopieras"),
+            Some(Tile::Pen) => t("Rita i bilden innan den tas"),
+            Some(Tile::Undo) => t("Ta tillbaka det senaste strecket"),
             Some(Tile::All) => t("Hela den här skärmen"),
             Some(Tile::Close) => t("Stäng utan att ta något"),
+            None | Some(Tile::Done) if bar.drawing => t("Rita i bilden. Enter eller Klar tar den, Ctrl+Z ångrar"),
+            Some(Tile::Done) => "",
             None if bar.lit == Tool::Colour => t("Klicka på en färg för att kopiera den"),
             None => t("Dra en ram eller klicka på ett fönster. Esc stänger"),
         };
@@ -4923,7 +4937,7 @@ impl App {
         };
         let tile = |area: Rect, on: bool, symbol: &str, name: &str| {
             let fill = if on { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Mixer, &area) { 0.16 } else { 0.08 }) };
-            self.tile(g, area, fill, if on { INK } else { white(1.0) }, symbol, name);
+            self.tile(g, area, 13.0, fill, if on { INK } else { white(1.0) }, symbol, name);
         };
         match row {
             Quick::Radios => {
@@ -7472,12 +7486,12 @@ mod tests {
         use crate::snip::{BAR, Bar, Tile, Tool};
         let (wide, high) = (BAR.0 as i32, BAR.1 as i32);
         let mut bad = vec![];
-        for lit in [Tool::Copy, Tool::Save, Tool::Pin, Tool::Text, Tool::Colour] {
-            for pointed in [None, Some(Tile::Tool(Tool::Copy)), Some(Tile::Tool(Tool::Save)), Some(Tile::Tool(Tool::Pin)), Some(Tile::Tool(Tool::Text)), Some(Tile::Tool(Tool::Colour)), Some(Tile::All), Some(Tile::Close)] {
+        for (lit, drawing) in [(Tool::Copy, false), (Tool::Save, false), (Tool::Pin, false), (Tool::Text, false), (Tool::Colour, false), (Tool::Copy, true), (Tool::Save, true)] {
+            for pointed in [None, Some(Tile::Tool(Tool::Copy)), Some(Tile::Tool(Tool::Save)), Some(Tile::Tool(Tool::Pin)), Some(Tile::Tool(Tool::Text)), Some(Tile::Tool(Tool::Colour)), Some(Tile::All), Some(Tile::Close), Some(Tile::Pen), Some(Tile::Undo), Some(Tile::Done)] {
                 let mut hits = vec![];
-                g.canvas(wide, high, 1.0, |g| hits = app.snip_bar(g, &Bar { lit, pointed }), |_, pixels| save_png(&g.images, file, wide as u32, high as u32, pixels)).unwrap();
+                g.canvas(wide, high, 1.0, |g| hits = app.snip_bar(g, &Bar { lit, pen: drawing, drawing, strokes: drawing as usize * 2, pointed }), |_, pixels| save_png(&g.images, file, wide as u32, high as u32, pixels)).unwrap();
                 assert!(hits.iter().all(|(r, _)| r.left >= SIDE && r.top >= TOP && r.right <= BAR.0 - SIDE && r.bottom <= TOP + crate::snip::SHEET), "{file}");
-                assert_eq!(hits.len(), if lit == Tool::Colour { 6 } else { 7 });
+                assert_eq!(hits.len(), if lit == Tool::Colour || drawing { if drawing { 6 } else { 7 } } else { 8 });
                 bad.extend(g.bad_texts.take().into_iter().map(|text| format!("{file} {text}")));
             }
         }
@@ -7499,7 +7513,7 @@ mod tests {
             g.fill(rect(0.0, 0.0, (2 * wide) as f32, (rows * high) as f32), 0.0, Color { r: 0.45, g: 0.47, b: 0.5, a: 1.0 });
             for i in 0..look::LOOKS.len() {
                 app.state.look = i;
-                g.smaller((i as i32 % 2 * wide) as f32, (i as i32 / 2 * high) as f32, 1.0, || _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pointed: Some(snip::Tile::Tool(snip::Tool::Save)) }));
+                g.smaller((i as i32 % 2 * wide) as f32, (i as i32 / 2 * high) as f32, 1.0, || _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: false, drawing: false, strokes: 0, pointed: Some(snip::Tile::Tool(snip::Tool::Save)) }));
             }
         }, |_, pixels| save_png(&g.images, "glimt-klipp-stilar.png", (2 * wide) as u32, (rows * high) as u32, pixels)).unwrap();
         g.hears.set(true);
@@ -7584,6 +7598,8 @@ mod tests {
             bad.extend(snip_bars(&app, &g, &format!("glimt-klipp-balk-{name}.png")));
         }
         lang::choose(0);
+        let (wide, high) = (crate::snip::BAR.0 as u32, crate::snip::BAR.1 as u32);
+        g.canvas(wide as i32, high as i32, 1.0, |g| _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: true, drawing: true, strokes: 2, pointed: None }), |_, pixels| save_png(&g.images, "glimt-klipp-balk-ritar.png", wide, high, pixels)).unwrap();
         assert_eq!(bad, [""; 0]);
     }
 

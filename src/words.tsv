@@ -513,6 +513,10 @@ Bilden stannar överst på skärmen när du släpper	The picture stays on top of
 Texten i bilden kopieras när du släpper	The text in the picture is copied when you let go	Der Text im Bild wird beim Loslassen kopiert	Al soltar, se copia el texto de la imagen
 Färgen du klickar på kopieras	The colour you click is copied	Die angeklickte Farbe wird kopiert	Se copia el color en el que hagas clic
 Hela den här skärmen	This whole screen	Der ganze Bildschirm	Toda esta pantalla
+Rita	Draw	Zeichnen	Dibujar
+Rita i bilden innan den tas	Draw on the picture before it is taken	Vor dem Aufnehmen ins Bild zeichnen	Dibuja en la imagen antes de tomarla
+Ta tillbaka det senaste strecket	Take back the last stroke	Den letzten Strich zurücknehmen	Quitar el último trazo
+Rita i bilden. Enter eller Klar tar den, Ctrl+Z ångrar	Draw on the picture. Enter or Done takes it, Ctrl+Z undoes	Ins Bild zeichnen. Enter oder Fertig nimmt es, Strg+Z macht rückgängig	Dibuja en la imagen. Intro o Listo la toma, Ctrl+Z deshace
 Stäng utan att ta något	Close without taking anything	Schließen, ohne etwas aufzunehmen	Cerrar sin tomar nada
 Klicka på en färg för att kopiera den	Click a colour to copy it	Auf eine Farbe klicken, um sie zu kopieren	Haz clic en un color para copiarlo
 Dra en ram eller klicka på ett fönster. Esc stänger	Pull a frame or click a window. Esc closes	Rahmen ziehen oder ein Fenster anklicken. Esc schließt	Arrastra un marco o haz clic en una ventana. Esc cierra
