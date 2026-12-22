@@ -2371,12 +2371,39 @@ float3 gold(float2 p, float wide) {
 
 // ---------- Splittrad ring ----------
 
+/// How hard the splinters at u are thrown: most where the ring was struck. a, b and c are the presses summed, as waves round the ring.
+float thrown(float2 u, float a, float2 b, float2 c) {
+    float near_ = 0.375 * a + 0.5 * dot(b, u) + 0.125 * dot(c, float2(u.x * u.x - u.y * u.y, 2 * u.x * u.y));
+    return min(near_ * near_ / max(a, 1e-4), 1.3);
+}
+
 float3 shattered(float2 p, float wide) {
-    float2 d = p - float2(wide / 2, 0.5) - 0.012 * float2(sin(time * 0.31), cos(time * 0.23));
+    float2 d = p - float2(wide / 2, 0.5) - 0.012 * float2(sin(time * 0.31), cos(time * 0.23)), centre = p - d;
     d = turned(d, 0.22);
     d.y *= 1.06;
     float r = length(d), turn = atan2(d.y, d.x) + time * 0.018;
-    float hitwave = alive * exp(-since * 1.1) * sin(min(since * 5, PI * 0.5));
+    // A press throws the splinters out on its side, and leaves the ring swinging from round to oval.
+    float a_ = 0;
+    float2 b_ = 0, c_ = 0, swing = 0;
+    [branch] if (marks[0].z < 10) {
+        [loop] for (int m = 0; m < 16; m++) {
+            float age = marks[m].z;
+            [branch] if (age < 10) {
+                float2 way = turned(marks[m].xy - centre, 0.22) * float2(1, 1.06);
+                float2 v = turned(way / max(length(way), 1e-4), time * 0.018) * smoothstep(0.0, 0.14, length(way));
+                float2 twice = float2(v.x * v.x - v.y * v.y, 2 * v.x * v.y);
+                float push = 1.3 * (1 - exp(-age * 11)) * exp(-age * 0.8);
+                a_ += push;
+                b_ += push * v;
+                c_ += push * twice;
+                swing += exp(-age * 1.8) * sin(age * 17) * twice;
+            }
+        }
+    }
+    float2 here; // the way to this dot, round the ring
+    sincos(turn, here.y, here.x);
+    float struck = thrown(here, a_, b_, c_);
+    float oval_ = 0.017 * dot(swing, float2(here.x * here.x - here.y * here.y, 2 * here.x * here.y));
     float3 cold = float3(0.55, 0.78, 1.35), color = float3(0.0015, 0.002, 0.005);
     color += stars(p * 0.9) * 0.35 + float3(0.020, 0.030, 0.065) * clouds(p * 2.4 + time * 0.01, 5) * smoothstep(0.9, 0.2, r);
     float beat = 0.85 + 0.15 * sin(time * 0.9);
@@ -2386,25 +2413,31 @@ float3 shattered(float2 p, float wide) {
         for (int k = -1; k <= 1; k++) {
             float n = id + k - many * floor((id + k) / many);
             float seed = hash(float2(n, l + 2)), other = hash(float2(n, l + 31));
-            float loose = pow(seed, 4) * (l + 1) * 0.10 + hitwave * (0.02 + 0.09 * other);
+            float still = pow(seed, 4) * (l + 1) * 0.10, kick = 0;
+            [branch] if (a_ > 0) {
+                float2 u;
+                sincos((id + k + 0.5 - l * 3.3) / many * 2 * PI, u.y, u.x);
+                kick = thrown(u, a_, b_, c_);
+            }
+            float loose = still + kick * (0.025 + 0.17 * other * other);
             float at = 0.285 + (l - 1.2) * 0.013 + loose + 0.004 * sin(time * 0.6 + seed * 40);
             float2 q = float2((a - (id + k + 0.5)) / many * 2 * PI * at, r - at);
-            q = turned(q, (seed - 0.5) * (2.0 + 22 * loose) + time * 0.10 * (other - 0.5) * min(loose * 60, 1));
+            q = turned(q, (seed - 0.5) * (2.0 + 22 * loose) + time * 0.10 * (other - 0.5) * min(still * 60, 1));
             // A splinter with four uneven sides.
             float2 s = float2(0.010 + 0.014 * other, 0.004 + 0.008 * hash(float2(n, l + 77)));
             float shape = max(abs(q.x + q.y * (other - 0.5) * 1.6) - s.x, abs(q.y - q.x * (seed - 0.5) * 0.9) - s.y);
-            float lit = (0.35 + 0.9 * other) * beat;
+            float lit = (0.35 + 0.9 * other) * beat * (1 + kick * 0.7);
             float inside = smoothstep(0.0011, -0.0007, shape);
             color = lerp(color, cold * (0.10 + 0.22 * lit * saturate(0.5 + q.y / s.y * 0.5)), inside * 0.93);
             color += (cold + 0.5) * smoothstep(0.0017, 0.0, abs(shape)) * lit * 1.15;
         }
     }
-    float ring_ = abs(r - 0.283);
-    color += cold * (exp(-ring_ * 26) * 0.34 + exp(-ring_ * 7.5) * 0.11) * beat * (0.7 + 0.6 * noise(float2(turn * 3, time * 0.3)));
-    color += float3(1.3, 1.4, 1.7) * exp(-ring_ * ring_ * 90000) * (0.35 + 0.65 * noise(float2(turn * 9, time * 0.2))) * beat;
+    float ring_ = abs(r - 0.283 - oval_), flare = 1 + struck * 1.5;
+    color += cold * (exp(-ring_ * 26) * 0.34 + exp(-ring_ * 7.5) * 0.11) * beat * (0.7 + 0.6 * noise(float2(turn * 3, time * 0.3))) * flare;
+    color += float3(1.3, 1.4, 1.7) * exp(-ring_ * ring_ * 90000) * (0.35 + 0.65 * noise(float2(turn * 9, time * 0.2))) * beat * flare;
     // Splinters as fine as dust, thrown outwards.
     for (int g = 0; g < 3; g++) {
-        float2 polar_ = float2(turn / (2 * PI) * (60 + 40 * g), log(max(r, 0.02)) * (11 + 6 * g) - time * (0.05 + 0.02 * g) - hitwave * 1.5), cell = floor(polar_);
+        float2 polar_ = float2(turn / (2 * PI) * (60 + 40 * g), log(max(r, 0.02)) * (11 + 6 * g) - time * (0.05 + 0.02 * g) - struck * 1.2), cell = floor(polar_);
         float seed = hash(float2(cell.x - (60 + 40 * g) * floor(cell.x / (60 + 40 * g)), cell.y) + g * 9);
         float2 in_ = frac(polar_) - 0.5 - 0.5 * (float2(hash(cell + 4), hash(cell + 6)) - 0.5);
         color += (cold + 0.2) * step(0.80, seed) * smoothstep(0.13, 0.02, abs(in_.x) + abs(in_.y) * 1.3) * exp(-abs(r - 0.31) * 6.5) * (0.4 + 0.6 * sin(time * 1.7 + seed * 80)) * 0.9;
