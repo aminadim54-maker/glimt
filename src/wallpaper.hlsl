@@ -5153,7 +5153,7 @@ float3 hill(float3 color, float2 p, float4 w, float px) {
 }
 
 /// The trunk and branches: xyz is what shows here, w how much. `snow` covers their upper sides.
-float3 boughs(float3 color, float2 p, float snowy, float px) {
+float3 boughs(float3 color, float2 p, float px) {
     float4 near_ = float4(9, 0, 0, 0); // how far the nearest branch is, which piece, and how far along it
     float2 round_ = 0; // how far to the lit side of the wood, blended over the joints
     float cap = 9;
@@ -5367,7 +5367,7 @@ float3 seasons(float2 p, float wide) {
     bool near_ = p.x < 1.08 && p.y > 0.11;
     [branch] if (near_) {
         color = foliage(color, p, 0, BACK, 0.66, px);
-        color = boughs(color, p, w.x, px);
+        color = boughs(color, p, px);
         color = foliage(color, p, BACK, CLUSTERS, 1.0, px);
     }
     color = grass(color, p, w, 2, 6, px);
