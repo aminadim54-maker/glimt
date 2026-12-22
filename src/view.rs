@@ -12,6 +12,8 @@ use crate::draw::*;
 mod mac;
 #[path = "mac_controls.rs"]
 mod mac_controls;
+#[path = "mac_icons.rs"]
+mod mac_icons;
 #[path = "mac_settings.rs"]
 mod mac_settings;
 pub use mac::{dock_menu, mac_menu, part_menu};
@@ -185,6 +187,8 @@ pub enum Action {
     Bluetooth,
     /// The bar for the brightness of the screen.
     Bright,
+    /// One of the lines in the settings that are dragged. It needs a place, as those for sound do.
+    Slide(Slider),
     /// The next keyboard language, or with false the language settings of Windows.
     Keyboard(bool),
     /// None goes back to the sound.
@@ -361,6 +365,7 @@ pub enum Setting {
     Watch,
     Night(usize),
     NightStrength(usize),
+    /// In hundredths, as for the dock.
     Panels(usize),
     Corners(usize),
     StyleAll,
@@ -376,6 +381,8 @@ pub enum Setting {
     ResetPage,
     /// Empties the search field of the settings.
     Find,
+    /// Opens the page of one of those that were found.
+    Found(usize),
     /// Opens or closes the speed, light and colour of the live wallpaper.
     Adjust,
     /// One of those three, and its new value.
@@ -388,6 +395,7 @@ pub enum Setting {
     App(usize),
     Colour(usize),
     Glass(usize),
+    /// Its size in hundredths of the usual one.
     Dock(usize),
     /// 0 for none.
     Wallpaper(usize),
@@ -542,6 +550,8 @@ pub struct Program {
     pub name: String,
     pub target: String,
     pub icon: Option<Picture>,
+    /// It belongs to Windows or to another app, so it is only found by its name, see `apps::Kind`.
+    pub tool: bool,
 }
 
 pub struct Found {
@@ -796,7 +806,11 @@ pub struct App {
     /// What is written in the search field of the settings.
     pub finding: String,
     /// The rows that the pages of the settings have shown, for the search: page, name and detail.
-    pub seen_rows: std::cell::RefCell<Vec<(usize, String, String)>>,
+    pub seen_rows: std::cell::RefCell<Vec<(Setting, String, String)>>,
+    /// The row that a search led to. It is marked until another page is opened.
+    pub sought: String,
+    /// What is dragged in the settings: its value now, and the one before.
+    pub pulling: Option<(Slider, usize, usize)>,
     pub now: SYSTEMTIME,
     pub items: Vec<Item>,
     pub icon_loader: Option<std::sync::mpsc::Sender<LoadIcon>>,
@@ -910,6 +924,8 @@ pub struct App {
     /// How loud it has played lately, the newest last.
     pub wave: VecDeque<f32>,
     pub bin_full: bool,
+    /// Pictures of the user's own for the icons at the ends of the macOS dock.
+    pub own_icons: mac_icons::Own,
     /// A window reaches in under the dock.
     pub covered: bool,
     /// Small icons of the programs in the screen time and the top apps, by file.
@@ -1151,57 +1167,153 @@ pub mod page {
     pub const GENERAL: usize = 9;
     pub const WINDOWS: usize = 10;
     pub const CLOCK: usize = 11;
-    pub const SHAPE: usize = 12;
-    /// The list of everything that most people never have to change.
+    /// Everything that moves.
+    pub const MOTION: usize = 12;
+    /// What most people never have to change.
     pub const ADVANCED: usize = 13;
-    /// What the wallpaper does: the mouse on it, and when it changes.
-    pub const DESKTOP: usize = 14;
-    /// Who reads Discord's login, see `watch`.
+    /// How another wallpaper is chosen on the desktop, and when it changes by itself.
+    pub const CHANGE: usize = 14;
+    /// Who reads Discord's login, see `watch`. It opens from ADVANCED.
     pub const DISCORD: usize = 15;
-    /// The pages behind that list, together with SHAPE, DESKTOP, WINDOWS and DISCORD.
-    pub const SYSTEM: usize = 16;
-    pub const DOCK_MORE: usize = 17;
-    pub const LOOK_MORE: usize = 18;
-    pub const ISLAND_MORE: usize = 19;
-    pub const SOUND_MORE: usize = 20;
-    pub const COUNT: usize = 21;
+    /// What lies on the desktop, and the mouse there.
+    pub const DESKTOP: usize = 16;
+    pub const NOTICES: usize = 17;
+    pub const SCREEN: usize = 18;
+    pub const LOCK: usize = 19;
+    #[cfg(test)]
+    pub const COUNT: usize = 20;
 }
 
-/// A part of the settings as it stands in the list: its symbol, its name, what is in it, and its pages with their names.
-/// The backgrounds and the ready-made desktops show several kinds of things on one page, so the second number tells which.
-type Part = (&'static str, &'static str, &'static str, &'static [(usize, usize, &'static str)]);
-const PARTS: [Part; 6] = [
-    ("\u{E75B}", "Docka", "Form, stil och ikoner", &[(page::DOCK, 0, "Form och plats"), (page::LOOK, 0, "Stil"), (page::ICONS, 0, "Ikoner")]),
-    ("\u{E790}", "Utseende", "Färger och teman", &[(page::COLOUR, 0, "Färger"), (page::READY, 0, "Färdiga teman"), (page::READY, 1, "Mina skrivbord")]),
-    ("\u{E91B}", "Bakgrund", "Bilder och ljud", &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 2, "Windows"), (page::WALLPAPER, 1, "Egna bilder"), (page::SOUND, 0, "Ljud")]),
-    ("\u{E7F4}", "På skärmen", "Ön, klocka och widgetar", &[(page::ISLAND, 0, "Ön"), (page::CLOCK, 0, "Klocka"), (page::PARTS, 0, "Widgetar")]),
-    ("\u{E713}", "Allmänt", "Språk och start", &[(page::GENERAL, 0, "Allmänt")]),
-    ("\u{E9E9}", "Avancerade inställningar", "För dig som vill mer", &[
-        (page::ADVANCED, 0, "Avancerade inställningar"), (page::DOCK_MORE, 0, "Mer om dockan"), (page::LOOK_MORE, 0, "Mer om färger"), (page::SHAPE, 0, "Hörn och rörelse"),
-        (page::DESKTOP, 0, "Skrivbordet"), (page::SOUND_MORE, 0, "Ljud och Spotify"), (page::ISLAND_MORE, 0, "Mer om ön"), (page::SYSTEM, 0, "Paneler och mus"), (page::WINDOWS, 0, "Windows"), (page::DISCORD, 0, "Discord-vakt"),
-    ]),
+/// A part of the settings as it stands in the list, in every layout.
+struct Part {
+    symbol: &'static str,
+    /// Behind the symbol in the macOS layout.
+    colour: u32,
+    name: &'static str,
+    /// There is some room above it in the macOS layout.
+    gap: bool,
+    /// The wallpapers and the themes show several kinds of things on one page, so the second number tells which.
+    pages: &'static [(usize, usize, &'static str)],
+}
+
+const fn part(symbol: &'static str, colour: u32, name: &'static str, gap: bool, pages: &'static [(usize, usize, &'static str)]) -> Part {
+    Part { symbol, colour, name, gap, pages }
+}
+
+const PARTS: [Part; 14] = [
+    part("\u{E713}", 0x85878d, "Allmänt", true, &[(page::GENERAL, 0, "Allmänt")]),
+    part("\u{E790}", 0x5c69db, "Utseende", false, &[(page::COLOUR, 0, "Utseende")]),
+    part("\u{E7B5}", 0x875adf, "Teman", false, &[(page::READY, 0, "Färdiga teman"), (page::READY, 1, "Mina skrivbord")]),
+    part("\u{E91B}", 0x098fe1, "Skrivbordsbild", false, &[(page::WALLPAPER, 0, "Bläddra"), (page::WALLPAPER, 1, "Egna bilder"), (page::WALLPAPER, 2, "Bilder från Windows"), (page::CHANGE, 0, "Byta bild")]),
+    part("\u{E75B}", 0x448cea, "Docka", true, &[(page::DOCK, 0, "Storlek och plats"), (page::LOOK, 0, "Stil"), (page::ICONS, 0, "Ikoner")]),
+    part("\u{E8A1}", 0x787981, "Ön", false, &[(page::ISLAND, 0, "Ön")]),
+    part("\u{ECA5}", 0x398ef8, "Widgetar och skrivbord", false, &[(page::PARTS, 0, "Widgetar"), (page::CLOCK, 0, "Klocka"), (page::DESKTOP, 0, "Skrivbordet")]),
+    part("\u{EA8F}", 0xfb404b, "Aviseringar", false, &[(page::NOTICES, 0, "Aviseringar")]),
+    part("\u{E7C4}", 0x2fa86a, "Animationer", true, &[(page::MOTION, 0, "Animationer")]),
+    part("\u{E767}", 0xf45767, "Ljud", false, &[(page::SOUND, 0, "Ljud")]),
+    part("\u{E7F4}", 0x168afa, "Skärm och pekare", false, &[(page::SCREEN, 0, "Skärm och pekare")]),
+    part("\u{E72E}", 0x4c505c, "Låsskärm", false, &[(page::LOCK, 0, "Låsskärm")]),
+    part(PANES, 0x1f7fd4, "Windows", true, &[(page::WINDOWS, 0, "Windows")]),
+    part("\u{E9E9}", 0x797b83, "Avancerat", false, &[(page::ADVANCED, 0, "Avancerat"), (page::DISCORD, 0, "Discord-vakt")]),
 ];
 
-/// The list on the first page of the advanced settings: the page, its symbol and what is on it. Their names are those in `PARTS`.
-const DEEPER: [(usize, &str, &str); 9] = [
-    (page::DOCK_MORE, "\u{E75B}", "Plats, klick och rörelser i dockan"),
-    (page::LOOK_MORE, "\u{E790}", "Fler färger och samma stil överallt"),
-    (page::SHAPE, "\u{E7C4}", "Runda hörn och animationer"),
-    (page::DESKTOP, "\u{E91B}", "Hur bakgrunden byts"),
-    (page::SOUND_MORE, "\u{E767}", "Ljud när du klickar, och reklam"),
-    (page::ISLAND_MORE, "\u{E7F4}", "Helskärm, belastning och AI"),
-    (page::SYSTEM, "\u{E9E9}", "Storlek, fart, glas och urklipp"),
-    (page::WINDOWS, "\u{E782}", "Aktivitetsfält, fönster och låsskärm"),
-    (page::DISCORD, "\u{E72E}", "Vem som läser din inloggning"),
+/// The other words that people look for a setting by, in all languages, by the name of its row.
+const ALSO: [(&str, &str); 45] = [
+    ("Glas", "genomskinlig|frostat|glass|transparent|transparency|frosted|blur|see-through|durchsichtig|cristal|transparencia"),
+    ("Färg", "accentfärg|accent color|farbe|acento"),
+    ("Fler färger", "accentfärg|accent color|farbe|acento"),
+    ("Mörkt i Utforskaren och Windows", "mörkt läge|ljust tema|dark mode|light theme|dunkel|dunkelmodus|oscuro|claro"),
+    ("Hörn", "rundade|fyrkantiga|rounded|square|radius|ecken|esquinas"),
+    ("Samma tema på alla fönster", "ram|titelrad|title bar|border|rahmen"),
+    ("Panelernas storlek", "större|mindre|skala|zoom|text|ui|scale|scaling|bigger|smaller|größer|tamaño|escala"),
+    ("Dockans storlek", "större|mindre|skala|ikonstorlek|icon size|bigger|smaller|scale|taskbar|aktivitetsfält|größer|tamaño|escala"),
+    ("Sida av skärmen", "plats|position|flytta|left|right|top|bottom|move|side|taskbar|seite|lado"),
+    ("Läge längs kanten", "plats|position|centrera|center|align|left|right|mitte|centro"),
+    ("Syns också i helskärm", "spel|game|fullscreen|vollbild|juego"),
+    ("Visa i dockan", "sökfält|papperskorg|musik|appar|search|trash|recycle bin|music|papierkorb|papelera"),
+    ("Välj appar", "dölj|hide|show|apps|verstecken|ocultar"),
+    ("Ikonernas utseende", "ikoner|3d|skugga|icon|style|shadow|symbole|iconos"),
+    ("Bakom ikonerna", "rutor|cirkel|markering|tile|circle|highlight|background"),
+    ("Ljusslinga", "jul|lampor|christmas lights|lamps|weihnachten|navidad"),
+    ("Se fönstren i dockan", "förhandsvisning|miniatyr|preview|thumbnail|hover|vorschau|vista previa"),
+    ("Animationer", "rörelser|effekter|motion|effects|reduce|bewegung|movimiento"),
+    ("Animationernas fart", "hastighet|snabbare|långsam|speed|fast|slow|geschwindigkeit|velocidad"),
+    ("Fönster till och från dockan", "minimera|genie|minimize|minimieren|minimizar|effect"),
+    ("När du pekar på en ikon", "förstora|magnification|hover|zoom|bounce|vergrößern|ampliar"),
+    ("När du klickar i dockan", "klick|effekt|click effect|tap|klicken|clic"),
+    ("När dockan göms", "dölj|automatiskt|auto hide|ausblenden|ocultar"),
+    ("När en app öppnas", "starta|start|launch|splash|öffnen|abrir"),
+    ("Nattljus", "blått ljus|varm|ögon|night shift|blue light|warm|eyes|nachtmodus|luz nocturna"),
+    ("Upplösning och ljusstyrka", "skärm|hz|resolution|brightness|display|monitor|bildschirm|pantalla|brillo"),
+    ("Muspekare som i macOS", "markör|mus|cursor|mouse|pointer|zeiger|ratón"),
+    ("Glimts mus på skrivbordet", "högerklick|markera|right click|select|desktop|rechtsklick"),
+    ("Ikoner på skrivbordet", "filer|dölj|papperskorgen|desktop icons|files|hide|symbole|iconos"),
+    ("Lås alla delars plats", "flytta|widget|lock|move|position|sperren|bloquear"),
+    ("Byt av sig själv", "bildspel|automatiskt|slideshow|automatic|timer|rotate|diashow|automático"),
+    ("Byta bakgrund på skrivbordet", "hjul|mittenklick|wheel|middle click|wallpaper"),
+    ("Starta Glimt med datorn", "autostart|uppstart|startup|boot|login|inicio"),
+    ("Windows-knappen öppnar Spotlight", "tangent|start key|keyboard shortcut|taste|tecla"),
+    ("Windows-knappen öppnar Glimts Start", "tangent|start key|keyboard shortcut|taste|tecla"),
+    ("Ta bort Glimt", "avinstallera|uninstall|remove|deinstallieren|desinstalar"),
+    ("Avsluta Glimt", "stäng av|stoppa|quit|exit|close|beenden|salir"),
+    ("Ljudutgång", "högtalare|hörlurar|speaker|headphones|output|volume|lautsprecher|altavoz"),
+    ("Volym med mushjulet", "rulla|scroll wheel|volume|lautstärke|volumen"),
+    ("Reklam i Spotify", "annonser|ads|mute|skip|werbung|anuncios"),
+    ("Bara Glimts notiser", "aviseringar|rutor|toast|popup|banner|notifications|benachrichtigungen"),
+    ("Ordna fönster automatiskt", "dela skärm|sida vid sida|tiling|snap|split|anordnen|mosaico"),
+    ("Se fönstren bakom glaset", "genomskinlig|minne|transparent|blur|memory|speicher|memoria"),
+    ("Urklippshistorik", "kopiera|klistra in|copy|paste|clipboard|kopieren|portapapeles"),
+    ("Vakta Discords inloggning", "säkerhet|lösenord|token|security|password|sicherheit|seguridad"),
 ];
 
-/// What a page is called.
-fn page_name(tab: usize) -> &'static str {
-    PARTS.iter().flat_map(|part| part.3).find(|p| p.0 == tab).map_or("Inställningar", |p| p.2)
+/// Drags over a line to one of many values, see `Action::Slide`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slider {
+    Dock,
+    Panels,
+    Volume,
+}
+
+impl Slider {
+    pub fn range(self) -> (usize, usize) {
+        match self {
+            Slider::Dock => crate::logic::DOCK_RANGE,
+            Slider::Panels => crate::logic::PANEL_RANGE,
+            Slider::Volume => (0, 10),
+        }
+    }
+
+    pub fn setting(self, value: usize) -> Setting {
+        match self {
+            Slider::Dock => Setting::Dock(value),
+            Slider::Panels => Setting::Panels(value),
+            Slider::Volume => Setting::Volume(value),
+        }
+    }
+
+    pub fn value(self, state: &State) -> usize {
+        match self {
+            Slider::Dock => state.dock,
+            Slider::Panels => state.panels,
+            Slider::Volume => state.volume,
+        }
+    }
+
+    /// The value at a part of the way from the left end. The usual size is easy to hit.
+    pub fn at(self, part: f32) -> usize {
+        let (low, high) = self.range();
+        let value = low + (part.clamp(0.0, 1.0) * (high - low) as f32).round() as usize;
+        if self != Slider::Volume && value.abs_diff(100) <= 2 { 100 } else { value }
+    }
+}
+
+/// What a page or a part is called. The island is the menu bar in the macOS layout.
+fn page_title(name: &'static str, mac: bool) -> &'static str {
+    t(if mac && name == "Ön" { "Menyrad" } else { name })
 }
 
 /// What opens a page in one of those parts.
-fn opens((page, which, _): (usize, usize, &str)) -> Setting {
+pub fn opens((page, which, _): (usize, usize, &str)) -> Setting {
     match page {
         page::READY => Setting::OwnReady(which),
         page::WALLPAPER => Setting::Gallery(which),
@@ -1209,9 +1321,14 @@ fn opens((page, which, _): (usize, usize, &str)) -> Setting {
     }
 }
 
+/// Every page there is.
+pub fn all_pages() -> impl Iterator<Item = Setting> {
+    PARTS.iter().flat_map(|part| part.pages).map(|page| opens(*page))
+}
+
 #[cfg(test)]
 pub fn page_words() -> impl Iterator<Item = &'static str> {
-    PARTS.iter().flat_map(|part| part.3.iter().map(|p| p.2).chain([part.1, part.2])).chain(DEEPER.iter().map(|d| d.2))
+    PARTS.iter().flat_map(|part| part.pages.iter().map(|p| p.2).chain([part.name])).chain(ALSO.iter().map(|a| a.0))
 }
 
 /// Takes one change in the settings back: these settings, and then the whole look as it was if more than that had changed.
@@ -1245,6 +1362,8 @@ pub const SMALL_DOCK: (f32, f32) = (230.0, 80.0);
 const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
 /// The height of that list.
 const PICKER: f32 = 134.0;
+/// The two kinds of glass to choose between, with their names below.
+const GLASS_CARD: f32 = 128.0;
 
 /// How an icon of the dock lies: its size along the dock and away from it, how far it is lifted from its place and moved along the dock, and how far it is turned around a point this part of its height from the top.
 #[derive(Debug, PartialEq)]
@@ -1349,8 +1468,8 @@ const PICTURE_ROWS: usize = 8;
 /// The dock styles beside each other in the settings, one row for each kind.
 const LOOKS_WIDE: usize = 4;
 pub const SPLASH: f32 = 150.0;
-pub const DOCK_SIZES: [f32; 3] = [0.85, 1.0, 1.2];
-pub const TINTS: [f32; 3] = [0.72, 1.0, 1.28];
+/// Clear and normal glass.
+pub const TINTS: [f32; 2] = [0.72, 1.0];
 const CLEAN: f32 = 760.0;
 const MIXER: f32 = 360.0;
 const CHANNEL: f32 = 52.0;
@@ -1379,14 +1498,6 @@ const BAR: f32 = 4.0;
 /// In capitals so that `capitalised` can write them the way they are needed.
 const WEEKDAYS: [&str; 7] = ["SÖNDAG", "MÅNDAG", "TISDAG", "ONSDAG", "TORSDAG", "FREDAG", "LÖRDAG"];
 const MONTHS: [&str; 12] = ["JANUARI", "FEBRUARI", "MARS", "APRIL", "MAJ", "JUNI", "JULI", "AUGUSTI", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DECEMBER"];
-
-/// Keep helpers searchable by name without filling the launcher's default list.
-fn browse_app(name: &str) -> bool {
-    let n = name.trim().to_lowercase();
-    !n.is_empty() && !matches!(n.as_str(), "feedback hub" | "feedbackhubben" | "click to do" | "klicka för att göra" | "about java" | "om java" | "get help" | "get started" | "tips" | "windows tools" | "windows administrative tools" | "configure java" | "check for updates" | "antigravity")
-        && ![".exe", ".chm", ".pdf", ".txt", " manual", " documentation", " readme", " release notes", " uninstall", " updater", " uninstaller", " support website"].iter().any(|tail| n.ends_with(tail))
-        && !["uninstall ", "avinstallera ", "readme ", "repair ", "remove ", "about java ", "console rar "].iter().any(|prefix| n.starts_with(prefix))
-}
 
 impl App {
     pub fn new(state: State, now: SYSTEMTIME) -> Self {
@@ -1457,6 +1568,8 @@ impl App {
             adjusting: false,
             finding: String::new(),
             seen_rows: Default::default(),
+            sought: String::new(),
+            pulling: None,
             picture_note: String::new(),
             other_wallpaper: false,
             used: HWND::default(),
@@ -1467,6 +1580,7 @@ impl App {
             hogs: vec![],
             wave: VecDeque::new(),
             bin_full: false,
+            own_icons: Default::default(),
             covered: false,
             small_icons: HashMap::new(),
             watch_on: false,
@@ -1776,19 +1890,12 @@ impl App {
             search.results = self.items.iter().filter(|i| i.pinned && !(mac && mac::explorer(i))).take(if mac { COLUMNS } else { 2 * COLUMNS }).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
             // From A to Z, and every letter begins on a line of its own.
-            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| browse_app(&p.name) && (mac || !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target)))).map(|p| (letter_of(&p.name), p)).collect();
+            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| !p.tool && (mac || !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target)))).map(|p| (letter_of(&p.name), p)).collect();
             order.sort_by_key(|o| o.0.0); // they come in order by name already
             search.lines.clear();
-            if mac {
-                // One grid from A to Z, like Apps in macOS.
-                for beside in order.chunks(COLUMNS) {
-                    search.lines.push(Line { letter: None, first: search.results.len(), count: beside.len() });
-                    search.results.extend(beside.iter().map(|o| found(o.1)));
-                }
-                return;
-            }
+            // As large icons in the macOS layout, and otherwise as a list.
             for together in order.chunk_by(|a, b| a.0 == b.0) {
-                for (n, beside) in together.chunks(LIST_COLUMNS).enumerate() {
+                for (n, beside) in together.chunks(if mac { COLUMNS } else { LIST_COLUMNS }).enumerate() {
                     search.lines.push(Line { letter: (n == 0).then_some(together[0].0.1), first: search.results.len(), count: beside.len() });
                     search.results.extend(beside.iter().map(|o| found(o.1)));
                 }
@@ -1812,7 +1919,11 @@ impl App {
         let settings = windows_settings(&query);
         // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
-        let mut ranked: Vec<_> = programs.iter().enumerate().filter(|(_, p)| settings.is_empty() || !own(p)).filter_map(|(i, p)| Some((rank(&p.name, &query)?, p.name.len(), i))).collect();
+        let mut ranked: Vec<_> = programs.iter().enumerate().filter(|(_, p)| settings.is_empty() || !own(p)).filter_map(|(i, p)| {
+            let rank = rank(&p.name, &query)?;
+            // Tools come after the apps, and only when somebody begins to write their name.
+            (!p.tool || rank < 2 && query.chars().count() > 2).then_some((2 * rank + p.tool as usize, p.name.len(), i))
+        }).collect();
         if ranked.is_empty() && settings.iter().all(|s| s.1 != WINDOWS_SETTINGS) {
             ranked = programs.iter().enumerate().filter_map(|(i, p)| Some((slips(&p.name, &query)?, p.name.len(), i))).collect(); // misspelt
         }
@@ -1831,9 +1942,6 @@ impl App {
             search.results.truncate(5);
             search.results.insert(0, Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" });
         }
-        let address = encoded(&query);
-        search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
-        search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
         // Last, so that Enter never turns it on by mistake.
         if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
             let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
@@ -2488,7 +2596,7 @@ impl App {
             button(&mut x, self.start_width(), Action::MacOpen("explorer.exe"), Some("Finder"))
         } else if !begins { rect(x, dock_top, 0.0, 0.0) } else { button(&mut x, self.start_width(), Action::Search, Some("Start")) };
         let flag = || {
-            let paint = || if self.state.mac() { mac::finder(g,start) } else { look.logo(g, start) };
+            let paint = || if self.state.mac() { self.own_icons.draw(g, start, mac_icons::FINDER) } else { look.logo(g, start) };
             if self.start_lift.at == 0.0 && self.start_play.at == 0.0 || start.right - start.left > 60.0 {
                 return paint();
             }
@@ -2673,12 +2781,12 @@ impl App {
             let separator = if stands { rect(dock_left + 9.0, x - 5.0, depth - 18.0, 1.0) } else { rect(x - 5.0, dock_top + 9.0, 1.0, depth - 18.0) };
             g.fill(separator, 0.5, white(0.35));
             let settings = button(&mut x, STEP, Action::Settings, Some(t("Inställningar")));
-            mac::utility(g, settings, "\u{E713}", 0);
+            self.own_icons.draw(g, settings, mac_icons::SETTINGS);
             let folder = button(&mut x, STEP, Action::MacOpen("shell:Downloads"), Some(t("Hämtade filer")));
-            mac::utility(g, folder, "\u{E896}", 1);
+            self.own_icons.draw(g, folder, mac_icons::DOWNLOADS);
             if !self.state.no_bin {
                 let bin = button(&mut x, STEP, Action::Bin, Some(t("Papperskorg")));
-                mac::utility(g, bin, "\u{E74D}", 2);
+                self.own_icons.draw(g, bin, if self.bin_full { mac_icons::FULL_TRASH } else { mac_icons::TRASH });
             }
         } else {
         // Bubbles belong to launchers. Leave the system symbols and clock unframed.
@@ -2810,7 +2918,7 @@ impl App {
             hits.push((place, Action::Clips));
         }
         if search.query.is_empty() {
-            g.text(t("Sök program, filer och webben"), text, 14.5, 400, Align::Left, white(0.55));
+            g.text(t("Sök appar och inställningar"), text, 14.5, 400, Align::Left, white(0.55));
             if self.caret {
                 g.fill(rect(text.left - 3.0, text.top + 10.0, 2.0, 18.0), 1.0, tone(g.light, 1.0));
             }
@@ -2820,6 +2928,9 @@ impl App {
         }
         if self.is_grid() {
             self.grid(g, &mut hits, Rect { top: field.bottom, left: r.left - 4.0, right: r.right + 4.0, ..r });
+        }
+        if search.results.is_empty() && !self.is_grid() {
+            g.text(t("Inget hittades"), rect(r.left + 44.0, field.bottom + 8.0, r.right - r.left - 60.0, ROW), 14.0, 400, Align::Left, white(0.6));
         }
         for (i, found) in search.results.iter().enumerate().filter(|_| !self.is_grid()) {
             let row = rect(r.left - 4.0, field.bottom + 8.0 + i as f32 * ROW, r.right - r.left + 8.0, ROW);
@@ -3034,6 +3145,7 @@ impl App {
                 g.symbol(symbol, rect(row.left + 5.0, row.top, 26.0, high), 13.0, ink(0.96));
                 // The keys that do the same stand at the right.
                 let (name, keys) = text.split_once('\t').unwrap_or((text, ""));
+                let keys = &mac::keys(keys);
                 let room = if keys.is_empty() { 0.0 } else { g.width(keys, 12.0, 400) + 8.0 };
                 g.text(t(name), rect(row.left + 36.0, row.top, MENU - 56.0 - room, high), 13.0, 500, Align::Left, ink(1.0));
                 g.text(keys, rect(row.right - room - 8.0, row.top, room, high), 12.0, 400, Align::Right, ink(0.62));
@@ -3354,7 +3466,7 @@ impl App {
     // ---------- settings ----------
 
     pub fn section(&self) -> usize {
-        PARTS.iter().position(|part| part.3.iter().any(|p| p.0 == self.tab)).unwrap_or(0)
+        PARTS.iter().position(|part| part.pages.iter().any(|p| p.0 == self.tab)).unwrap_or(0)
     }
 
     pub fn current_page(&self) -> Setting {
@@ -3431,10 +3543,10 @@ impl App {
                 hits.push((place, Action::Set(Setting::Wallpaper(i + 1))));
             },
             _ => for (i, (symbol, name, detail)) in [
-                ("\u{E721}", "Windows-knappen öppnar Start", "Skriv för att hitta appar, filer och inställningar"),
+                ("\u{E721}", "Windows-knappen öppnar Start", "Skriv för att hitta appar och inställningar"),
                 ("\u{E713}", "Högerklicka på dockan", "Där finns inställningarna och alla stilar och bakgrunder"),
                 ("\u{E8D6}", "Klicka på ön högst upp", "Musiken, kalendern och dina aviseringar"),
-                ("\u{E7A7}", "Windows går alltid att få tillbaka", "Inställningar, Dator, Ta bort Glimt ställer tillbaka allt"),
+                ("\u{E7A7}", "Windows går alltid att få tillbaka", "Inställningar, Allmänt, Ta bort Glimt ställer tillbaka allt"),
             ].into_iter().enumerate() {
                 let place = place(i, 1, 76.0);
                 g.fill(place, 14.0, white(0.05));
@@ -3471,23 +3583,21 @@ impl App {
             self.mac_header(g,r,&mut hits);
         } else {
             g.text(t("Inställningar"), rect(r.left + 4.0, r.top - 4.0, SIDEBAR, 28.0), 20.0, 600, Align::Left, white(1.0));
-            // Six parts, each with its pages beside each other above what they show.
-            let sidebar = |at: f32| rect(r.left - 4.0, r.top + 40.0 + at * 56.0, SIDEBAR - 16.0, 52.0);
+            let sidebar = |at: f32| rect(r.left - 4.0, r.top + 40.0 + at * 35.0, SIDEBAR - 16.0, 33.0);
             let radius = (self.round() * 0.6).min(18.0);
             if self.finding.is_empty() {
                 let row = sidebar(self.sidebar.map_or(part as f32, |s| s.at));
-                g.fill(row, radius, tone(g.light, 0.16));
-                g.fill(rect(row.left, row.top + 15.0, 3.0, 22.0), 1.5, tone(g.light, 1.0));
+                g.fill(row, radius.min(12.0), tone(g.light, 0.16));
+                g.fill(rect(row.left, row.top + 8.0, 3.0, 17.0), 1.5, tone(g.light, 1.0));
             }
-            for (i, (symbol, name, detail, pages)) in PARTS.iter().enumerate() {
+            for (i, Part { symbol, name, pages, .. }) in PARTS.iter().enumerate() {
                 let row = sidebar(i as f32);
                 if (i != part || !self.finding.is_empty()) && self.pointed(Kind::Settings, &row) {
-                    g.fill(row, radius, white(0.07));
+                    g.fill(row, radius.min(12.0), white(0.07));
                 }
-                g.symbol(symbol, rect(row.left + 8.0, row.top, 32.0, 52.0), 18.0, tone(g.light, 1.0));
-                let size = if g.width(t(name), 14.5, 600) > SIDEBAR - 70.0 { 12.0 } else { 14.5 };
-                g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 66.0, 20.0), size, 600, Align::Left, white(0.97));
-                g.text(t(detail), rect(row.left + 48.0, row.top + 27.0, SIDEBAR - 66.0, 16.0), 11.0, 400, Align::Left, white(0.62));
+                g.symbol(symbol, rect(row.left + 8.0, row.top, 28.0, 33.0), 15.0, tone(g.light, 1.0));
+                let size = if g.width(t(name), 13.5, 600) > SIDEBAR - 62.0 { 11.7 } else { 13.5 };
+                g.text(t(name), rect(row.left + 42.0, row.top, SIDEBAR - 60.0, 33.0), size, 600, Align::Left, white(0.97));
                 hits.push((row, Action::Set(opens(pages[0]))));
             }
             // Nothing that is tried out here is hard to get away from.
@@ -3509,6 +3619,8 @@ impl App {
         }
 
         let left = r.left + SIDEBAR;
+        // Around what is chosen.
+        let accent = if self.state.mac() { mac_settings::BLUE } else { g.light };
 
         // Write anywhere in the settings to search them.
         let field = if self.state.mac() { rect(r.left-3.,r.top+37.,SIDEBAR-18.,29.) } else { rect(r.right - 290.0, r.top - 6.0, 250.0, 30.0) };
@@ -3518,7 +3630,7 @@ impl App {
         g.text(if empty && self.state.mac() { t("Sök") } else if empty { t("Skriv för att söka i inställningarna") } else { &self.finding }, rect(field.left + 32.0, field.top, field.right - field.left - 40.0, 30.0), 12.0, 400, Align::Left, white(if empty { 0.5 } else { 0.97 }));
         hits.push((field, Action::Set(Setting::Find)));
         if !empty {
-            g.text(t("Sökresultat"), rect(left+if self.state.mac() {79.} else {0.}, r.top - 4.0, 300.0, 28.0), 17.0, 600, Align::Left, white(1.0));
+            g.text(t("Sökresultat"), if self.state.mac() { rect(left + 79.0, r.top - 2.0, 300.0, 31.0) } else { rect(left, r.top - 4.0, 300.0, 28.0) }, 17.0, 600, Align::Left, white(1.0));
             let found = self.found_settings();
             if found.is_empty() {
                 g.text(t("Inget hittades"), rect(left, r.top + 54.0, r.right - left, SETTING), 14.0, 500, Align::Left, white(0.65));
@@ -3526,32 +3638,29 @@ impl App {
             for (i, (page, name, detail)) in found.iter().enumerate() {
                 let plate = rect(left, r.top + 54.0 + i as f32 * (SETTING + 5.0), r.right - left, SETTING);
                 g.fill(plate, 11.0, white(if self.pointed(Kind::Settings, &plate) { 0.11 } else { 0.05 }));
-                let symbol = PARTS.iter().find(|part| part.3.iter().any(|p| p.0 == *page)).map_or("", |part| part.0);
+                let symbol = PARTS.iter().find(|part| part.pages.iter().any(|p| opens(*p) == *page)).map_or("", |part| part.symbol);
                 g.symbol(symbol, rect(plate.left + 10.0, plate.top, 26.0, SETTING), 15.0, tone(g.light, 1.0));
                 g.text(name, rect(plate.left + 46.0, plate.top + 7.0, 520.0, 20.0), 14.0, 500, Align::Left, white(0.97));
                 g.text(detail, rect(plate.left + 46.0, plate.top + 27.0, 560.0, 17.0), 11.5, 400, Align::Left, white(0.65));
                 g.symbol("\u{E76C}", rect(plate.right - 34.0, plate.top, 24.0, SETTING), 11.0, white(0.6));
-                hits.push((plate, Action::Set(Setting::Tab(*page))));
+                hits.push((plate, Action::Set(Setting::Found(i))));
             }
             return hits;
         }
-        // A page behind the list of the advanced settings has a way back to it instead of others beside it.
-        let deeper = part == PARTS.len() - 1 && self.tab != page::ADVANCED;
-        let pages = if self.state.mac() {
-            mac_settings::tabs(self.tab)
-        } else {
-            g.text(t(if deeper { page_name(self.tab) } else { PARTS[part].1 }), rect(left, r.top - 4.0, 340.0, 28.0), 20.0, 600, Align::Left, white(1.0));
-            if part == PARTS.len() - 1 { &PARTS[part].3[..1] } else { PARTS[part].3 }
-        };
+        // The page behind a row of the advanced settings has a way back to them instead of others beside it.
+        let deeper = self.tab == page::DISCORD;
+        let pages = if deeper || self.tab == page::ADVANCED { &[] } else { PARTS[part].pages };
+        if !self.state.mac() {
+            g.text(self.part_title(), rect(left, r.top - 4.0, 340.0, 28.0), 20.0, 600, Align::Left, white(1.0));
+        }
         if deeper {
-            let name = t("Avancerade inställningar");
+            let name = t("Avancerat");
             let back = rect(left - 2.0, r.top + 32.0, g.width(name, 12.5, 500) + 40.0, 28.0);
             g.fill(back, 14.0, white(if self.pointed(Kind::Settings, &back) { 0.16 } else { 0.08 }));
             g.symbol("\u{E76B}", rect(back.left + 6.0, back.top, 20.0, 28.0), 10.0, white(0.85));
             g.text(name, rect(back.left + 26.0, back.top, back.right - back.left - 32.0, 28.0), 12.5, 500, Align::Left, white(0.92));
             hits.push((back, Action::Set(Setting::Tab(page::ADVANCED))));
         }
-
         if pages.len() > 1 {
             let mut x = left;
             let controls: Vec<_> = pages.iter().map(|page| {
@@ -3562,27 +3671,39 @@ impl App {
                 (place, name, opens(*page))
             }).collect();
             self.segments(g, &mut hits, &controls, self.current_page(), 13.0);
-        } else if !self.state.mac() && !deeper {
-            let hint = PARTS[part].2;
-            g.text(t(hint), rect(left, r.top + 24.0, r.right - left, 18.0), 12.5, 400, Align::Left, white(0.65));
         }
-        let top = std::cell::Cell::new(if pages.len() > 1 { r.top + 80.0 } else if deeper { r.top + 72.0 } else if self.state.mac() { r.top+44. } else { r.top + 56.0 });
+        let top = std::cell::Cell::new(r.top + if pages.len() > 1 { 80.0 } else if deeper { 72.0 } else { 44.0 });
         // Group adjacent Mac controls. Pages with previews can also insert space between groups.
         let previous = std::cell::Cell::new((0usize, -1000.0f32));
-        let row = |name: &str, detail: &str| {
-            let mut seen = self.seen_rows.borrow_mut();
-            // The first page only repeats what has its place on another.
-            if !seen.iter().any(|s| s.0 == self.tab && s.1 == name) {
-                seen.push((self.tab, name.into(), detail.into()));
+        // Remembers what there is to search for, and marks what a search led to.
+        let noted = |name: &str, detail: &str, place: Rect| {
+            let (page, mut seen) = (self.current_page(), self.seen_rows.borrow_mut());
+            if !seen.iter().any(|s| s.0 == page && s.1 == name) {
+                seen.push((page, name.into(), detail.into()));
             }
+            if self.sought == name {
+                g.fill(place, 10.0, tone(accent, 0.20));
+                g.outline(rect(place.left + 1.0, place.top + 1.0, place.right - place.left - 2.0, place.bottom - place.top - 2.0), 9.0, tone(accent, 1.0), 2.0);
+            }
+        };
+        // The name of the rows below it, up to the next one.
+        let head = |name: &str| {
+            let y = top.get() + if previous.get().0 > 0 { 7.0 } else { 0.0 };
+            g.text(name, rect(left + 2.0, y, 400.0, 20.0), 13.0, 600, Align::Left, white(0.85));
+            top.set(y + 24.0);
+            previous.set((0, -1000.0));
+        };
+        let row = |name: &str, detail: &str| {
             let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
             if self.state.mac() {
                 let (index, last) = previous.get();
-                mac_settings::grouped_row(g, plate, self.tab, index, last);
+                mac_settings::grouped_row(g, plate, index == 0, last);
                 previous.set((index + 1, plate.bottom));
             } else {
+                previous.set((1, plate.bottom));
                 g.fill(plate, 11.0, white(0.05));
             }
+            noted(name, detail, plate);
             let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
             if detail.is_empty() {
                 g.text(name, rect(area.left, area.top, 400.0, SETTING), 14.0, 500, Align::Left, white(0.97));
@@ -3604,7 +3725,7 @@ impl App {
                 g.text(name, label, 11.5, 600, Align::Center, bright(1.0));
             }
             if chosen || self.pointed(Kind::Settings, &card) {
-                g.outline(card, 12.0, if chosen { tone(g.light, 1.0) } else { white(0.5) }, if chosen { 3.0 } else { 1.5 });
+                g.outline(card, 12.0, if chosen { tone(accent, 1.0) } else { white(0.5) }, if chosen { 3.0 } else { 1.5 });
             }
         };
         // A small one among many, without a name.
@@ -3615,7 +3736,7 @@ impl App {
             }
             if chosen || self.pointed(Kind::Settings, &card) {
                 let around = rect(card.left - 2.0, card.top - 2.0, card.right - card.left + 4.0, card.bottom - card.top + 4.0);
-                g.outline(around, 9.0, if chosen { tone(if self.state.mac() { mac_settings::BLUE } else { g.light }, 1.0) } else { white(0.6) }, if chosen { 2.5 } else { 1.5 });
+                g.outline(around, 9.0, if chosen { tone(accent, 1.0) } else { white(0.6) }, if chosen { 2.5 } else { 1.5 });
             }
         };
         let state = &self.state;
@@ -3654,110 +3775,101 @@ impl App {
             };
         match self.tab {
             page::ADVANCED => {
-                for (page, symbol, detail) in DEEPER.into_iter().filter(|d| d.0 != page::ISLAND_MORE || !state.mac()) {
-                    let area = row("", "");
-                    let plate = Rect { left: area.left - 14.0, right: area.right + 14.0, ..area };
-                    if self.pointed(Kind::Settings, &plate) {
-                        g.fill(plate, 10.0, white(0.06));
-                    }
-                    g.symbol(symbol, rect(area.left, area.top, 28.0, SETTING), 16.0, tone(g.light, 1.0));
-                    g.text(t(page_name(page)), rect(area.left + 42.0, area.top + 7.0, 480.0, 20.0), 14.0, 500, Align::Left, white(0.97));
-                    g.text(t(detail), rect(area.left + 42.0, area.top + 27.0, 500.0, 17.0), 11.5, 400, Align::Left, white(0.65));
-                    g.symbol("\u{E76C}", rect(area.right - 22.0, area.top, 22.0, SETTING), 11.0, white(0.6));
-                    hits.push((plate, Action::Set(Setting::Tab(page))));
+                let area = row(t("Se fönstren bakom glaset"), t("Tar cirka 80 MB minne till. Vilar i spel"));
+                self.switch(g, &mut hits, area, state.through, Setting::Through);
+                let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
+                self.switch(g, &mut hits, area, state.clips, Setting::Clips);
+                let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
+                self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
+                let area = row(t("Discord-vakt"), t("Vem som läser din inloggning"));
+                let plate = Rect { left: area.left - 14.0, right: area.right + 14.0, ..area };
+                if self.pointed(Kind::Settings, &plate) {
+                    g.fill(plate, 10.0, white(0.06));
                 }
-                self.hint(g, &mut hits, rect(left, r.bottom - 42.0, r.right - left, 42.0));
+                g.symbol("\u{E76C}", rect(area.right - 22.0, area.top, 22.0, SETTING), 11.0, white(0.6));
+                hits.push((plate, Action::Set(Setting::Tab(page::DISCORD))));
             }
-            page::DOCK_MORE => {
-                if !self.stands() && !self.wide() {
-                    let area = row(t("Läge längs kanten"), t("Var den svävande dockan ligger"));
-                    self.choice(g, &mut hits, area, &[t("Vänster"), t("Mitten"), t("Höger")], state.along(), Setting::Along);
-                }
-                let area = row(t("Syns också i helskärm"), t("Även över spel och film"));
-                self.switch(g, &mut hits, area, state.full_dock, Setting::FullDock);
-                let area = row(t("Bakom ikonerna"), [t("Det som hör till dockstilen"), t("En cirkel där du pekar"), t("En fyrkant där du pekar"), t("Ingenting alls")][state.behind()]);
-                self.choice(g, &mut hits, area, &[t("Stilens"), t("Cirkel"), t("Fyrkant"), t("Inget")], state.behind(), Setting::Behind);
-                list(&mut hits, MENU_TAP, t("När du klickar i dockan"), t("Hur dockan svarar"), t(TAP_NAMES[state.tap]));
-                if self.list_open == MENU_TAP {
-                    let names: Vec<_> = TAP_NAMES.iter().enumerate().map(|(i, name)| (i, t(name))).collect();
-                    picker(&mut hits, &names, state.tap, Setting::Tap, &|stage| self.tap_picture(g, stage));
-                }
+            page::MOTION => {
+                let area = row(t("Animationer"), t("Mjuka rörelser när appar och paneler öppnas"));
+                self.switch(g, &mut hits, area, !state.still, Setting::Still);
+                let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
+                self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
+                head(t("Appar och fönster"));
+                let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
+                self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
+                let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
+                self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
+                head(t("Docka"));
                 list(&mut hits, MENU_PLAY, t("När du pekar på en ikon"), t("Klicka för att se alla och prova dem"), t(PLAY_NAMES[state.play]));
                 if self.list_open == MENU_PLAY {
                     let names: Vec<_> = PLAY_ORDER.iter().map(|play| (*play, t(PLAY_NAMES[*play]))).collect();
                     picker(&mut hits, &names, state.play, Setting::Play, &|stage| self.play_picture(g, stage));
                 }
-            }
-            page::LOOK_MORE => {
-                let area = row(t("Fler färger"), t("Används på knappar, markeringar och ljus"));
-                for (n, color) in MORE.into_iter().enumerate() {
-                    let dot = rect(area.right - 30.0 * (MORE.len() - n) as f32, area.top + 12.0, 28.0, 28.0);
-                    g.fill(rect(dot.left + 4.0, dot.top + 4.0, 20.0, 20.0), 10.0, tone(color, 1.0));
-                    let chosen = state.colour == COLOURS.len() + 1 + n;
-                    if chosen || self.pointed(Kind::Settings, &dot) {
-                        g.outline(dot, 14.0, white(if chosen { 1.0 } else { 0.4 }), 2.0);
-                    }
-                    hits.push((dot, Action::Set(Setting::Colour(COLOURS.len() + 1 + n))));
+                list(&mut hits, MENU_TAP, t("När du klickar i dockan"), t("Hur dockan svarar"), t(TAP_NAMES[state.tap]));
+                if self.list_open == MENU_TAP {
+                    let names: Vec<_> = TAP_NAMES.iter().enumerate().map(|(i, name)| (i, t(name))).collect();
+                    picker(&mut hits, &names, state.tap, Setting::Tap, &|stage| self.tap_picture(g, stage));
                 }
-                let area = row(t("Samma stil överallt"), t("Start, inställningarna, menyer och widgetar ser ut som dockan"));
-                self.switch(g, &mut hits, area, state.style_all, Setting::StyleAll);
-                let area = row(t("Samma tema på alla fönster"), t("Ram och namnlist i dagens ljus"));
-                self.switch(g, &mut hits, area, !state.plain_windows, Setting::Theme);
+                let area = row(t("När dockan göms"), if state.keep_dock { t("Du har valt att dockan alltid syns, så det märks bara när den kommer tillbaka") } else { t("Och när den kommer fram. Klicka för att prova dem.") });
+                self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), t(TUCK_NAMES[state.tuck]), self.list_open == MENU_TUCK, Setting::Menu(MENU_TUCK));
+                if self.list_open == MENU_TUCK {
+                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                    g.fill(plate, 11.0, white(0.05));
+                    self.tuck_picture(g, rect(plate.left + 12.0, plate.top + 12.0, SMALL_DOCK.0, PICKER - 24.0), self.preview.0.at);
+                    let (names, wide) = (plate.left + SMALL_DOCK.0 + 24.0, (r.right - left - SMALL_DOCK.0 - 32.0) / 3.0);
+                    for (n, name) in TUCK_NAMES.into_iter().enumerate() {
+                        let place = rect(names + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
+                        self.button(g, Kind::Settings, &mut hits, place, t(name), state.tuck == n, Some(Action::Set(Setting::Tuck(n))));
+                    }
+                }
             }
-            page::SOUND_MORE => {
-                let area = row(t("Ljud när du rör bakgrunden"), t("Klicka på skrivbordet så svarar den"));
-                self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
-                let area = row(t("Reklam i Spotify"), if state.ads == 2 { t("Spotify startas om. Mot deras regler, på egen risk") } else { t("Hoppa över startar om Spotify") });
-                self.choice(g, &mut hits, area, &[t("Av"), t("Tyst"), t("Hoppa över")], state.ads, Setting::Ads);
-                let area = row(t("Spotify på webben"), t("Eget fönster med samma val. Logga in en gång"));
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Öppna"), false, Some(Action::Set(Setting::SpotifyWeb)));
+            page::SCREEN => {
+                head(t("Skärm"));
+                let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
+                self.slider(g, &mut hits, area, Slider::Panels, [t("Mindre"), t("Större")]);
+                let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
+                self.choice(g, &mut hits, area, &[t("Av"), t("Kväll"), t("Alltid")], state.night, Setting::Night);
+                if state.night != 0 {
+                    let area = row(t("Styrka"), t("Kvällen är 19.30 till 06.30"));
+                    self.choice(g, &mut hits, area, &[t("Svag"), t("Mellan"), t("Stark")], state.night_strength, Setting::NightStrength);
+                }
+                let area = row(t("Upplösning och ljusstyrka"), t("Ställs in i Windows"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Öppna"), false, Some(Action::Screen));
+                head(t("Muspekare"));
+                let area = row(t("Muspekare som i macOS"), t("Dina egna kommer tillbaka när du stänger av det eller Glimt"));
+                self.switch(g, &mut hits, area, state.mac_pointer(), Setting::Pointer);
             }
-            page::ISLAND_MORE => {
-                let area = row(t("Ön i helskärm"), t("Även över spel och film"));
-                self.switch(g, &mut hits, area, !state.no_game_island, Setting::GameIsland);
+            page::LOCK => {
+                let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 152.0, area.top + 10.0, 96.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
+                self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
+                let area = row(t("Widgetar på låsskärmen"), t("Under Glimts klocka"));
+                for (i, kind) in Kind::ON_LOCK.into_iter().enumerate() {
+                    self.button(g, Kind::Settings, &mut hits, rect(area.right - (Kind::ON_LOCK.len() - i) as f32 * 92.0 + 4.0, area.top + 10.0, 88.0, 32.0), t(kind.name()), state.lock_parts.contains(kind.name()), Some(Action::Set(Setting::LockPart(kind))));
+                }
+                let area = row(t("Win+L och när datorn startar"), if self.lock_note.is_empty() { t("Windows visar samma bild bakom sin egen klocka") } else { self.lock_note });
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 230.0, area.top + 10.0, 110.0, 32.0), t("Glimts bild…"), false, Some(Action::Set(Setting::LockPicture(true))));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Förra bilden"), false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
+            }
+            page::NOTICES => {
+                let area = row(t("Dina aviseringar"), t("Allt som har kommit från dina appar"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Visa"), false, Some(Action::Notices));
+                // The menu bar of the macOS layout shows none of them by itself.
+                if state.mac() {
+                    if !state.no_news {
+                        let area = row(t("Göm Windows egna rutor"), t("Nya aviseringar syns då bara i listan ovanför"));
+                        self.switch(g, &mut hits, area, state.no_boxes, Setting::Boxes);
+                    }
+                    return hits;
+                }
+                let area = row(t("Notiser i ön"), t("Meddelanden från appar visas en stund där uppe"));
+                self.switch(g, &mut hits, area, !state.no_news, Setting::News);
                 if !state.no_news {
+                    let area = row(t("Tyst i helskärm"), t("Notiser och nya låtar väntar medan du spelar eller ser på film"));
+                    self.switch(g, &mut hits, area, !state.no_quiet, Setting::Quiet);
                     let area = row(t("Bara Glimts notiser"), t("Göm Windows egna rutor, så kommer notiserna tydligt ur ön i stället"));
                     self.switch(g, &mut hits, area, state.no_boxes, Setting::Boxes);
                 }
-                let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
-                self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
-                let area = row(t("Visa när AI tänker"), t("Claude Code och Codex. Glimt ser bara om de arbetar."));
-                self.switch(g, &mut hits, area, !state.no_work, Setting::Work);
-                let area = row(t("Fönster ur ön"), t("När du öppnar något från den"));
-                self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), t(UNFOLD_NAMES[state.unfold]), self.list_open == MENU_UNFOLD, Setting::Menu(MENU_UNFOLD));
-                if self.list_open == MENU_UNFOLD {
-                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
-                    g.fill(plate, 11.0, white(0.05));
-                    let wide = (PICKER - 24.0) * 16.0 / 9.0;
-                    self.unfold_picture(g, rect(plate.left + 12.0, plate.top + 12.0, wide, PICKER - 24.0), self.preview.2);
-                    let (names, wide) = (plate.left + wide + 24.0, (r.right - left - wide - 32.0) / 2.0);
-                    for (n, name) in UNFOLD_NAMES.into_iter().enumerate() {
-                        let place = rect(names + (n % 2) as f32 * wide, plate.top + 14.0 + (n / 2) as f32 * 38.0, wide - 8.0, 32.0);
-                        self.button(g, Kind::Settings, &mut hits, place, t(name), state.unfold == n, Some(Action::Set(Setting::Unfold(n))));
-                    }
-                }
-            }
-            page::SYSTEM => {
-                let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
-                self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
-                let area = row(t("Animationernas fart"), t("Dockan, panelerna och allt annat som rör sig"));
-                self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
-                let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
-                self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
-                let area = row(t("Se fönstren bakom glaset"), t("Tar cirka 80 MB minne till. Vilar i spel"));
-                self.switch(g, &mut hits, area, state.through, Setting::Through);
-                let area = row(t("Muspekare som i macOS"), t("Dina egna kommer tillbaka när du stänger av det eller Glimt"));
-                self.switch(g, &mut hits, area, state.mac_pointer(), Setting::Pointer);
-                let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
-                self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
-                let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
-                self.switch(g, &mut hits, area, state.clips, Setting::Clips);
-                let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
-                self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
-                let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
-                let area = row(t("Onödiga appar"), t("Se vad som följde med Windows, eller alla i Windows egen lista"));
-                self.button(g, Kind::Settings, &mut hits, end(&area), t("Visa…"), false, Some(Action::Clean));
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 270.0, area.top + 10.0, 150.0, 32.0), t("Alla program"), false, Some(Action::Installed));
             }
             page::READY => {
                 let (now, worn) = (state.outfit(), self.worn());
@@ -3824,18 +3936,33 @@ impl App {
                 }
             }
             page::COLOUR => {
+                head(t("Glas"));
+                noted(t("Glas"), t("Hur mycket du ser igenom panelerna"), rect(left, top.get() - 3.0, r.right - left, GLASS_CARD + 6.0));
+                self.glass_cards(g, &mut hits, rect(left + 4.0, top.get(), r.right - left, GLASS_CARD));
+                top.set(top.get() + GLASS_CARD + 14.0);
+                head(t("Färg"));
                 let area = row(t("Färg"), t("Vit eller stilens egen först, dagens ljus sist"));
                 self.colours(g, &mut hits, area);
-                let area = row(t("Glas"), t("Hur mycket du ser igenom panelerna"));
-                self.choice(g, &mut hits, area, &[t("Klart"), t("Normalt"), t("Mörkt")], state.glass, Setting::Glass);
-                let area = row(t("Nattljus"), t("Varmare färger på skärmen, snällare mot ögonen"));
-                self.choice(g, &mut hits, area, &[t("Av"), t("Kväll"), t("Alltid")], state.night, Setting::Night);
-                if state.night != 0 {
-                    let area = row(t("Styrka"), t("Kvällen är 19.30 till 06.30"));
-                    self.choice(g, &mut hits, area, &[t("Svag"), t("Mellan"), t("Stark")], state.night_strength, Setting::NightStrength);
+                let area = row(t("Fler färger"), t("Används på knappar, markeringar och ljus"));
+                for (n, color) in MORE.into_iter().enumerate() {
+                    let dot = rect(area.right - 30.0 * (MORE.len() - n) as f32, area.top + 12.0, 28.0, 28.0);
+                    g.fill(rect(dot.left + 4.0, dot.top + 4.0, 20.0, 20.0), 10.0, tone(color, 1.0));
+                    let chosen = state.colour == COLOURS.len() + 1 + n;
+                    if chosen || self.pointed(Kind::Settings, &dot) {
+                        g.outline(dot, 14.0, white(if chosen { 1.0 } else { 0.4 }), 2.0);
+                    }
+                    hits.push((dot, Action::Set(Setting::Colour(COLOURS.len() + 1 + n))));
                 }
+                let area = row(t("Samma stil överallt"), t("Start, inställningarna, menyer och widgetar ser ut som dockan"));
+                self.switch(g, &mut hits, area, state.style_all, Setting::StyleAll);
+                head(t("Appar och fönster"));
                 let area = row(t(TWEAKS[0].name), t(TWEAKS[0].detail));
                 self.switch(g, &mut hits, area, self.tweaks[0], Setting::Tweak(0));
+                let area = row(t("Samma tema på alla fönster"), t("Ram och namnlist i dagens ljus"));
+                self.switch(g, &mut hits, area, !state.plain_windows, Setting::Theme);
+                let area = row(t("Hörn"), t("Gäller paneler, menyer, widgetar och andra appars fönster"));
+                self.choice(g, &mut hits, area, &[t("Raka"), t("Stilens"), t("Rundare")], state.corners, Setting::Corners);
+                self.hint(g, &mut hits, rect(left, r.bottom - 42.0, r.right - left, 42.0));
             }
             page::WALLPAPER if self.gallery == 2 => {
                 let area = row(t("Matcha Windows-stilen"), t("Byt även bakgrund när du väljer en Windows-docka"));
@@ -3852,7 +3979,7 @@ impl App {
                         g.picture(bitmap, rect(tile.left + 5.0, tile.top + 5.0, wide - 10.0, 115.0), 9.0, 1.0);
                         hits.push((tile, Action::Classic(i)));
                     }
-                    if selected { g.outline(tile, 12.0, tone(g.light, 1.0), 2.0); }
+                    if selected { g.outline(tile, 12.0, tone(accent, 1.0), 2.0); }
                     g.text(name, rect(tile.left, tile.bottom - 34.0, wide, 34.0), 13.0, 600, Align::Center, white(0.96));
                 }
                 g.text(&self.picture_note, rect(left, top.get() + 350.0, r.right - left, 24.0), 12.0, 400, Align::Left, white(0.7));
@@ -4024,16 +4151,20 @@ impl App {
                     g.text(t("Dina bilder och videor hamnar här"), rect(left, top.get() + 60.0, r.right - left, 24.0), 13.0, 500, Align::Center, white(0.55));
                 }
             }
-            page::DESKTOP => {
+            page::CHANGE => {
+                let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
+                self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
+                let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
+                self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
                 _ = row(t("Byta bakgrund på skrivbordet"), t("Mittenklicka på skrivbordet, eller Byt bakgrund i högerklicksmenyn"));
                 const HIGH: f32 = 78.0;
                 let wide = (r.right - left - 4.0 * GAP) / PICKERS.len() as f32;
                 for (i, name) in PICKERS.into_iter().enumerate() {
                     let plate = rect(left + i as f32 * (wide + GAP), top.get(), wide, HIGH);
                     let (on, pointed) = (state.picker == i, self.pointed(Kind::Settings, &plate));
-                    g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
+                    g.fill(plate, 11.0, if on { tone(accent, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
                     if on {
-                        g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(g.light, 0.9), 1.5);
+                        g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(accent, 0.9), 1.5);
                     }
                     let light = g.light;
                     Self::picker_sketch(g, i, plate.left + wide / 2.0, plate.top + 30.0, |a| if on { tone(light, a) } else { white(0.8 * a) });
@@ -4043,61 +4174,69 @@ impl App {
                 top.set(top.get() + HIGH + GAP);
                 let how = if state.picker == 0 { t("Håll mittenknappen och peka, rulla för fler") } else { t("Bläddra med mushjulet eller pilarna, skrivbordet byts direkt") };
                 g.text(how, rect(left + 2.0, top.get(), r.right - left, 18.0), 11.5, 400, Align::Left, white(0.6));
-                top.set(top.get() + 24.0);
-                let area = row(t("Stilen följer bakgrunden"), t("Färgen och dockan byts så att de passar till bakgrunden"));
-                self.switch(g, &mut hits, area, state.match_style, Setting::MatchStyle);
-                let area = row(t("Byt av sig själv"), t("Till en annan av samma slag som den du har"));
-                self.choice(g, &mut hits, area, &[t("Av"), "10 min", "30 min", "1 h"], state.change, Setting::Change);
+            }
+            page::DESKTOP => {
+                let area = row(t("Ikoner på skrivbordet"), t("Papperskorgen och allt annat som ligger där"));
+                self.switch(g, &mut hits, area, !state.no_desktop_icons, Setting::DesktopIcons);
+                let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
+                self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
+                let area = row(t("Lås alla delars plats"), t("Så att ingen flyttas av misstag"));
+                self.switch(g, &mut hits, area, Kind::WIDGETS.iter().all(|k| state.locked.contains(k.name())), Setting::LockAll);
             }
             page::SOUND => {
-                if state.mac() {
-                    let area=row(t("Ljudutgång"),t("Volym och ljudutgång"));
-                    self.button(g,Kind::Settings,&mut hits,rect(area.right-145.,area.top+10.,145.,32.),t("Ljudinställningar"),false,Some(Action::Mixer));
-                }
+                let area = row(t("Ljudutgång"), t("Volym och ljudutgång"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 145.0, area.top + 10.0, 145.0, 32.0), t("Ljudinställningar"), false, Some(Action::Mixer));
+                let area = row(t("Volym med mushjulet"), if state.mac() { t("Rulla över dockan") } else { t("Rulla över dockan eller ön") });
+                self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);
+                head(t("Skrivbordsbild"));
                 let area = row(t("Ljud till bakgrunden"), t("Hörs när skrivbordet är i fokus, tar inget minne annars"));
                 self.switch(g, &mut hits, area, state.sound, Setting::Sound);
                 let area = row(t("Volym"), t("Bara för bakgrundens ljud"));
-                let (track, step) = (rect(area.right - 272.0, area.top + 10.0, 220.0, 32.0), 20.0);
-                let level = track.left + state.volume as f32 * step + 10.0;
-                g.fill(rect(track.left + 10.0, area.top + 23.0, 200.0, 6.0), 3.0, white(0.14));
-                g.fill(rect(track.left + 10.0, area.top + 23.0, level - track.left - 10.0, 6.0), 3.0, tone(g.light, 1.0));
-                g.fill(rect(level - 9.0, area.top + 17.0, 18.0, 18.0), 9.0, white(1.0));
-                g.text(&format!("{}%", state.volume * 10), rect(area.right - 46.0, area.top, 46.0, SETTING), 12.5, 600, Align::Center, white(0.92));
-                hits.extend((0..=10).map(|i| (rect(track.left + i as f32 * step, track.top, step, 32.0), Action::Set(Setting::Volume(i)))));
-                let area = row(t("Volym med mushjulet"), t("Rulla över dockan eller ön"));
-                self.switch(g, &mut hits, area, !state.no_wheel, Setting::Wheel);
+                self.slider(g, &mut hits, area, Slider::Volume, ["\u{E992}", "\u{E995}"]);
+                let area = row(t("Ljud när du rör bakgrunden"), t("Klicka på skrivbordet så svarar den"));
+                self.switch(g, &mut hits, area, !state.no_effects, Setting::Effects);
+                head("Spotify");
+                let area = row(t("Reklam i Spotify"), if state.ads == 2 { t("Spotify startas om. Mot deras regler, på egen risk") } else { t("Hoppa över startar om Spotify") });
+                self.choice(g, &mut hits, area, &[t("Av"), t("Tyst"), t("Hoppa över")], state.ads, Setting::Ads);
+                let area = row(t("Spotify på webben"), t("Eget fönster med samma val. Logga in en gång"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Öppna"), false, Some(Action::Set(Setting::SpotifyWeb)));
             }
             page::DOCK => {
                 // Pictures of the screen, because they say more than the names do.
                 let cards = |hits: &mut Hits, title: &str, names: [(&str, &str); 3], chosen: usize, setting: fn(usize) -> Setting, paint: &dyn Fn(usize, Rect)| {
                     const HIGH: f32 = 126.0;
-                    let mut seen = self.seen_rows.borrow_mut();
                     g.text(title, rect(left + 2.0, top.get(), 400.0, 20.0), 13.0, 600, Align::Left, white(0.85));
                     let wide = (r.right - left - 2.0 * 8.0) / 3.0;
                     for (i, (name, detail)) in names.into_iter().enumerate() {
-                        if !seen.iter().any(|s| s.0 == self.tab && s.1 == name) {
-                            seen.push((self.tab, name.into(), detail.into()));
-                        }
                         let card = rect(left + i as f32 * (wide + 8.0), top.get() + 24.0, wide, HIGH);
+                        noted(name, detail, card);
                         g.fill(card, 12.0, white(if i == chosen { 0.13 } else if self.pointed(Kind::Settings, &card) { 0.09 } else { 0.05 }));
                         paint(i, rect(card.left + 10.0, card.top + 10.0, wide - 20.0, 68.0));
                         g.text(name, rect(card.left + 12.0, card.top + 81.0, wide - 24.0, 19.0), 13.5, 600, Align::Left, white(0.97));
                         g.text(detail, rect(card.left + 12.0, card.top + 100.0, wide - 22.0, 17.0), 11.0, 400, Align::Left, white(0.65));
                         if i == chosen {
-                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - 2.0, HIGH - 2.0), 11.0, tone(g.light, 1.0), 2.0);
+                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - 2.0, HIGH - 2.0), 11.0, tone(accent, 1.0), 2.0);
                         }
                         hits.push((card, Action::Set(setting(i))));
                     }
                     top.set(top.get() + 24.0 + HIGH + 12.0);
                 };
+                let area = row(t("Dockans storlek"), t("Dockan och dess ikoner"));
+                self.slider(g, &mut hits, area, Slider::Dock, [t("Liten"), t("Stor")]);
+                top.set(top.get() + 8.0);
                 let shape = if self.stands() { 0 } else { state.wide };
                 cards(&mut hits, t("Form"), [(t("Svävande"), t("Bara så bred som den behöver")), (t("Aktivitetsfält"), t("Hela kanten, apparna till vänster")), (t("Aktivitetsfält, mitten"), t("Hela kanten, apparna i mitten"))], shape, Setting::Wide, &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, i, 0)));
                 let shows = if state.hide_dock { 2 } else if state.keep_dock { 0 } else { 1 };
                 cards(&mut hits, t("När en app är öppen"), [(t("Syns alltid"), t("Som aktivitetsfältet i Windows")), (t("Viker undan"), t("Göms när en app behöver platsen")), (t("Gömd"), t("Peka vid kanten så kommer den"))], shows, |i| Setting::Aside(2 - i), &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, shape, i + 1)));
+                head(t("Plats"));
                 let area = row(t("Sida av skärmen"), t("Du kan också dra dockan i en tom plats i den"));
                 self.choice(g, &mut hits, area, &[t("Nere"), t("Uppe"), t("Vänster"), t("Höger")], state.edge(), Setting::Edge);
-                let area = row(t("Storlek"), t("Hur stor dockan och dess ikoner är"));
-                self.choice(g, &mut hits, area, &[t("Liten"), t("Normal"), t("Stor")], state.dock, Setting::Dock);
+                if !self.stands() && !self.wide() {
+                    let area = row(t("Läge längs kanten"), t("Var den svävande dockan ligger"));
+                    self.choice(g, &mut hits, area, &[t("Vänster"), t("Mitten"), t("Höger")], state.along(), Setting::Along);
+                }
+                let area = row(t("Syns också i helskärm"), t("Även över spel och film"));
+                self.switch(g, &mut hits, area, state.full_dock, Setting::FullDock);
             }
             page::LOOK => {
                 let (gap, high) = (8.0, 56.0);
@@ -4127,7 +4266,7 @@ impl App {
                         let chosen = state.look == i;
                         g.text(look.name, rect(card.left + 3.0, card.bottom - 22.0, wide - gap - 6.0, 19.0), 12.0, if chosen { 600 } else { 500 }, Align::Center, white(0.95));
                         if chosen {
-                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - gap - 2.0, high - 2.0), 9.0, tone(g.light, 1.0), 2.0);
+                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - gap - 2.0, high - 2.0), 9.0, tone(accent, 1.0), 2.0);
                         }
                         hits.push((card, Action::Set(Setting::Look(i))));
                     }
@@ -4161,13 +4300,17 @@ impl App {
                         hits.push((place, Action::Set(Setting::App(i))));
                     }
                 }
-                let area = row(t("Ljusslinga"), t("Små lampor längs dockans kant"));
-                self.switch(g, &mut hits, area, state.lights, Setting::Lights);
                 list(&mut hits, MENU_ICONS, t("Ikonernas utseende"), t("Hur apparna ser ut i dockan"), t(ICON_LOOKS[state.icon_look]));
                 if self.list_open == MENU_ICONS {
                     let names: Vec<_> = ICON_LOOKS.iter().enumerate().map(|(i, name)| (i, t(name))).collect();
                     picker(&mut hits, &names, state.icon_look, Setting::IconLook, &|stage| self.icons_picture(g, stage));
                 }
+                let area = row(t("Bakom ikonerna"), [t("Det som hör till dockstilen"), t("En cirkel där du pekar"), t("En fyrkant där du pekar"), t("Ingenting alls")][state.behind()]);
+                self.choice(g, &mut hits, area, &[t("Stilens"), t("Cirkel"), t("Fyrkant"), t("Inget")], state.behind(), Setting::Behind);
+                let area = row(t("Ljusslinga"), t("Små lampor längs dockans kant"));
+                self.switch(g, &mut hits, area, state.lights, Setting::Lights);
+                let area = row(t("Se fönstren i dockan"), t("Peka på en öppen app en stund, så visas dess fönster levande"));
+                self.switch(g, &mut hits, area, !state.no_glance, Setting::Glance);
             }
             page::ISLAND if state.mac() => {
                 let area=row(t("Visa menyraden"),t("Alltid högst upp när du använder macOS"));
@@ -4176,7 +4319,7 @@ impl App {
                     ("Wi-Fi",t("Nätverk och internet")),
                     (t("Ljud"),t("Volym och ljudutgång")),
                     (t("Batteri"),t("Visas på datorer med batteri")),
-                    ("Spotlight",t("Sök program, filer och webben")),
+                    ("Spotlight",t("Sök appar och inställningar")),
                     (t("Program i bakgrunden"),t("Öppna ikonerna i meddelandefältet")),
                     (t("Visa datum"),t("Veckodag och datum bredvid klockan")),
                 ].into_iter().enumerate() {
@@ -4189,11 +4332,22 @@ impl App {
             page::ISLAND => {
                 let area = row(t("Ön"), t("Klocka, musik och programmet du använder"));
                 self.switch(g, &mut hits, area, on(Kind::Island), Setting::Part(Kind::Island));
-                let area = row(t("Notiser i ön"), t("Meddelanden från appar visas en stund där uppe"));
-                self.switch(g, &mut hits, area, !state.no_news, Setting::News);
-                if !state.no_news {
-                    let area = row(t("Tyst i helskärm"), t("Notiser och nya låtar väntar medan du spelar eller ser på film"));
-                    self.switch(g, &mut hits, area, !state.no_quiet, Setting::Quiet);
+                let area = row(t("Ön i helskärm"), t("Även över spel och film"));
+                self.switch(g, &mut hits, area, !state.no_game_island, Setting::GameIsland);
+                let area = row(t("Datorns belastning i ön"), t("Processor, grafik och minne medan något täcker skärmen"));
+                self.switch(g, &mut hits, area, state.game_load, Setting::GameLoad);
+                let area = row(t("Fönster ur ön"), t("När du öppnar något från den"));
+                self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), t(UNFOLD_NAMES[state.unfold]), self.list_open == MENU_UNFOLD, Setting::Menu(MENU_UNFOLD));
+                if self.list_open == MENU_UNFOLD {
+                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                    g.fill(plate, 11.0, white(0.05));
+                    let wide = (PICKER - 24.0) * 16.0 / 9.0;
+                    self.unfold_picture(g, rect(plate.left + 12.0, plate.top + 12.0, wide, PICKER - 24.0), self.preview.2);
+                    let (names, wide) = (plate.left + wide + 24.0, (r.right - left - wide - 32.0) / 2.0);
+                    for (n, name) in UNFOLD_NAMES.into_iter().enumerate() {
+                        let place = rect(names + (n % 2) as f32 * wide, plate.top + 14.0 + (n / 2) as f32 * 38.0, wide - 8.0, 32.0);
+                        self.button(g, Kind::Settings, &mut hits, place, t(name), state.unfold == n, Some(Action::Set(Setting::Unfold(n))));
+                    }
                 }
             }
             page::CLOCK => {
@@ -4208,7 +4362,7 @@ impl App {
                     }
                     g.text(t(name), rect(card.left, card.bottom - 23.0, wide, 20.0), 11.5, 600, Align::Center, bright(0.9));
                     if state.clock == i || self.pointed(Kind::Settings, &card) {
-                        g.outline(card, 12.0, if state.clock == i { tone(g.light, 1.0) } else { white(0.5) }, if state.clock == i { 3.0 } else { 1.5 });
+                        g.outline(card, 12.0, if state.clock == i { tone(accent, 1.0) } else { white(0.5) }, if state.clock == i { 3.0 } else { 1.5 });
                     }
                     hits.push((card, Action::Set(Setting::Clock(i))));
                 }
@@ -4222,19 +4376,16 @@ impl App {
                     for (i, (kind, symbol)) in kinds.iter().enumerate() {
                         let plate = rect(left + i as f32 * (wide + GAP), top.get() + 23.0, wide, HIGH);
                         let (on, pointed) = (on(*kind), self.pointed(Kind::Settings, &plate));
-                        g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
+                        g.fill(plate, 11.0, if on { tone(accent, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
                         if on {
-                            g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(g.light, 0.9), 1.5);
+                            g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(accent, 0.9), 1.5);
                         }
                         g.symbol(symbol, rect(plate.left, plate.top + 9.0, wide, 22.0), 17.0, if on { tone(g.light, 1.0) } else { white(0.75) });
                         let name = t(kind.name());
                         let name = name.split_once(": ").map_or(name, |box_| box_.1);
                         g.text(name, rect(plate.left + 4.0, plate.top + 35.0, wide - 8.0, 18.0), 12.0, if on { 600 } else { 500 }, Align::Center, white(if on { 1.0 } else { 0.8 }));
                         hits.push((plate, Action::Set(Setting::Part(*kind))));
-                        let mut seen = self.seen_rows.borrow_mut();
-                        if !seen.iter().any(|s| s.0 == self.tab && s.1 == t(kind.name())) {
-                            seen.push((self.tab, t(kind.name()).into(), String::new()));
-                        }
+                        noted(t(kind.name()), "", plate);
                     }
                     top.set(top.get() + 23.0 + HIGH + 7.0);
                 }
@@ -4265,8 +4416,7 @@ impl App {
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - 168.0, area.top + 10.0, 100.0, 32.0), t("Rensa…"), false, Some(Action::Set(Setting::ClearTrail)));
                     self.switch(g, &mut hits, area, state.paused, Setting::PauseTrail);
                 }
-                let area = row(t("Lås alla delars plats"), t("Högerklicka på en widget för storlek, utseende och lås"));
-                self.switch(g, &mut hits, area, Kind::WIDGETS.iter().all(|k| state.locked.contains(k.name())), Setting::LockAll);
+                g.text(t("Högerklicka på en widget för storlek, utseende och lås"), rect(left + 2.0, top.get() + 2.0, r.right - left, 18.0), 12.0, 400, Align::Left, white(0.6));
             }
             page::GENERAL => {
                 // A new version comes first.
@@ -4280,10 +4430,9 @@ impl App {
                 self.switch(g, &mut hits, area, self.starts, Setting::Start);
                 let area = row(t("Uppdatera automatiskt"), t("Nya Glimt hämtas från GitHub och startar när du tar en paus"));
                 self.switch(g, &mut hits, area, state.auto_update, Setting::AutoUpdate);
-                let area = row(if state.mac() { t("Windows-knappen öppnar Appar") } else { t("Windows-knappen öppnar Glimts Start") }, t("Även i spel och helskärm"));
+                let area = row(if state.mac() { t("Windows-knappen öppnar Spotlight") } else { t("Windows-knappen öppnar Glimts Start") }, t("Även i spel och helskärm"));
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
-                let area = row(t("Ikoner på skrivbordet"), t("Papperskorgen och allt annat som ligger där"));
-                self.switch(g, &mut hits, area, !state.no_desktop_icons, Setting::DesktopIcons);
+                head(t("Hjälp och avsluta"));
                 let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
                 let area = row(t("Välkomstguiden"), t("Språk, docka och bakgrund steg för steg"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Visa"), false, Some(Action::Set(Setting::Guide(0))));
@@ -4314,43 +4463,20 @@ impl App {
                 self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
                 let area = row(t("Ordna fönster automatiskt"), t("Fönster delar på skärmen när ett öppnas eller stängs"));
                 self.switch(g, &mut hits, area, state.tiles, Setting::Tiles);
+                head(t("Reklam och spel"));
                 for (i, tweak) in TWEAKS.iter().enumerate().skip(1) {
                     let area = row(t(tweak.name), t(tweak.detail));
                     self.switch(g, &mut hits, area, self.tweaks[i], Setting::Tweak(i));
                 }
-                let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 152.0, area.top + 10.0, 96.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
-                self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
-                let area = row(t("Widgetar på låsskärmen"), t("Under Glimts klocka"));
-                for (i, kind) in Kind::ON_LOCK.into_iter().enumerate() {
-                    self.button(g, Kind::Settings, &mut hits, rect(area.right - (Kind::ON_LOCK.len() - i) as f32 * 92.0 + 4.0, area.top + 10.0, 88.0, 32.0), t(kind.name()), state.lock_parts.contains(kind.name()), Some(Action::Set(Setting::LockPart(kind))));
-                }
-                let area = row(t("Win+L och när datorn startar"), if self.lock_note.is_empty() { t("Windows visar samma bild bakom sin egen klocka") } else { self.lock_note });
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 230.0, area.top + 10.0, 110.0, 32.0), t("Glimts bild…"), false, Some(Action::Set(Setting::LockPicture(true))));
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Förra bilden"), false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
+                head(t("Appar och filer"));
+                let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
+                let area = row(t("Onödiga appar"), t("Se vad som följde med Windows, eller alla i Windows egen lista"));
+                self.button(g, Kind::Settings, &mut hits, end(&area), t("Visa…"), false, Some(Action::Clean));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 270.0, area.top + 10.0, 150.0, 32.0), t("Alla program"), false, Some(Action::Installed));
+                let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
+                self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
             }
-            _ => {
-                let area = row(t("Hörn"), t("Gäller paneler, menyer, widgetar och andra appars fönster"));
-                self.choice(g, &mut hits, area, &[t("Raka"), t("Stilens"), t("Rundare")], state.corners, Setting::Corners);
-                let area = row(t("Animationer"), t("Mjuka rörelser när appar och paneler öppnas"));
-                self.switch(g, &mut hits, area, !state.still, Setting::Still);
-                let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
-                self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
-                let area = row(t("När dockan göms"), if state.keep_dock { t("Du har valt att dockan alltid syns, så det märks bara när den kommer tillbaka") } else { t("Och när den kommer fram. Klicka för att prova dem.") });
-                self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), t(TUCK_NAMES[state.tuck]), self.list_open == MENU_TUCK, Setting::Menu(MENU_TUCK));
-                if self.list_open == MENU_TUCK {
-                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
-                    g.fill(plate, 11.0, white(0.05));
-                    self.tuck_picture(g, rect(plate.left + 12.0, plate.top + 12.0, SMALL_DOCK.0, PICKER - 24.0), self.preview.0.at);
-                    let (names, wide) = (plate.left + SMALL_DOCK.0 + 24.0, (r.right - left - SMALL_DOCK.0 - 32.0) / 3.0);
-                    for (n, name) in TUCK_NAMES.into_iter().enumerate() {
-                        let place = rect(names + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
-                        self.button(g, Kind::Settings, &mut hits, place, t(name), state.tuck == n, Some(Action::Set(Setting::Tuck(n))));
-                    }
-                }
-                let area = row(t("Se fönstren i dockan"), t("Peka på en öppen app en stund, så visas dess fönster levande"));
-                self.switch(g, &mut hits, area, !state.no_glance, Setting::Glance);
-            }
+            _ => {}
         }
         hits
     }
@@ -4556,25 +4682,28 @@ impl App {
     /// What on the open page is not as it is for someone new.
     pub fn changed_on_page(&self) -> Vec<Setting> {
         use Setting::*;
-        let (s, plain) = (&self.state, State::new());
+        let (s, mut plain) = (&self.state, State::new());
+        if s.mac() {
+            plain.switch_mac();
+        }
         let switches = |all: &[(bool, Setting)]| all.iter().filter(|(changed, _)| *changed).map(|(_, setting)| *setting).collect::<Vec<_>>();
         let hidden = |kind: Kind| s.hidden.contains(kind.name()) != plain.hidden.contains(kind.name());
         match self.tab {
-            page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock))]),
-            page::DOCK_MORE => switches(&[(s.full_dock, FullDock), (s.behind() != 0, Behind(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
+            page::DOCK => switches(&[(s.dock != plain.dock, Dock(plain.dock)), (s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.full_dock, FullDock)]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
-            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.icon_look != 0, IconLook(0))]),
-            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength))]),
-            page::LOOK_MORE => switches(&[(!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SYSTEM => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.through != (plain.through || s.liquid()), Through), (s.mac_pointer() != s.mac(), Pointer), (s.plain_desktop, Mouse)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
-            page::DESKTOP => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
-            page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_wheel, Wheel)]),
-            page::SOUND_MORE => switches(&[(s.no_effects, Effects), (s.ads != plain.ads, Ads(plain.ads))]),
+            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.icon_look != 0, IconLook(0)), (s.behind() != 0, Behind(0)), (s.no_glance, Glance)]),
+            page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (!s.style_all, StyleAll), (s.plain_windows, Theme), (s.corners != plain.corners, Corners(plain.corners))]),
+            page::SCREEN => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.mac_pointer() != s.mac(), Pointer)]),
+            page::MOTION => switches(&[(s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != plain.flight, Flight(plain.flight)), (s.play != plain.play, Play(plain.play)), (s.tap != 0, Tap(0)), (s.tuck != 0, Tuck(0))]),
+            page::ADVANCED => switches(&[(s.through != (plain.through || s.liquid()), Through), (s.clips, Clips), (s.no_work, Work)]),
+            page::CHANGE => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
+            page::DESKTOP => switches(&[(s.no_desktop_icons, DesktopIcons), (s.plain_desktop, Mouse)]),
+            page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_wheel, Wheel), (s.no_effects, Effects), (s.ads != plain.ads, Ads(plain.ads))]),
             page::ISLAND if s.mac() => switches(&[(hidden(Kind::Island), Part(Kind::Island))]).into_iter()
                 .chain((0..6).filter(|n| s.mac_status & (1 << n) == 0).map(MacStatus)).collect(),
-            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_news, News), (s.no_quiet, Quiet)]),
-            page::ISLAND_MORE => switches(&[(s.no_game_island, GameIsland), (s.no_boxes, Boxes), (s.game_load, GameLoad), (s.no_work, Work), (s.unfold != 0, Unfold(0))]),
+            page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.game_load, GameLoad), (s.unfold != 0, Unfold(0))]),
+            page::NOTICES if s.mac() => switches(&[(s.no_boxes, Boxes)]),
+            page::NOTICES => switches(&[(s.no_news, News), (s.no_quiet, Quiet), (s.no_boxes, Boxes)]),
             page::CLOCK => switches(&[(s.clock != plain.clock, Clock(plain.clock))]),
             page::PARTS => Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock && hidden(*kind)).map(Part).collect(),
             _ => vec![],
@@ -4595,8 +4724,13 @@ impl App {
         }
     }
 
-    /// Pages and rows whose name or words have what is written in the search field: page, name, and where it is.
-    pub fn found_settings(&self) -> Vec<(usize, String, String)> {
+    /// The part that is open, or the page where that has a name of its own.
+    pub fn part_title(&self) -> &'static str {
+        if self.tab == page::DISCORD { t("Discord-vakt") } else { page_title(PARTS[self.section()].name, self.state.mac()) }
+    }
+
+    /// Pages and rows whose name, text or everyday words have what is written in the search field: page, name, and where it is.
+    pub fn found_settings(&self) -> Vec<(Setting, String, String)> {
         let query = self.finding.trim().to_lowercase();
         if query.is_empty() {
             return vec![];
@@ -4605,18 +4739,101 @@ impl App {
         if found.is_empty() { self.settings_with(&|text| slips(text, &query).is_some()) } else { found } // misspelt
     }
 
-    fn settings_with(&self, has: &dyn Fn(&str) -> bool) -> Vec<(usize, String, String)> {
-        let pages = PARTS.iter().flat_map(|part| part.3.iter().map(move |p| (p.0, p.2, part.1)));
-        let page_name = |page: usize| pages.clone().find(|p| p.0 == page).map_or(String::new(), |p| format!("{} · {}", t(p.2), t(p.1)));
-        let mut found: Vec<(usize, String, String)> = pages.clone().filter(|p| has(t(p.1)) || has(t(p.2))).map(|p| (p.0, t(p.1).to_string(), t(p.2).to_string())).collect();
-        found.dedup_by_key(|f| f.0); // some are two in one
-        for (page, name, detail) in self.seen_rows.borrow().iter().filter(|s| has(&s.1) || has(&s.2)) {
-            if !found.iter().any(|f| f.0 == *page && f.1 == *name) {
-                found.push((*page, name.clone(), if detail.is_empty() { page_name(*page) } else { format!("{} · {detail}", page_name(*page)) }));
+    fn settings_with(&self, has: &dyn Fn(&str) -> bool) -> Vec<(Setting, String, String)> {
+        let mac = self.state.mac();
+        let place = |page: Setting| PARTS.iter().find_map(|part| {
+            let (part, own) = (page_title(part.name, mac), page_title(part.pages.iter().find(|p| opens(**p) == page)?.2, mac));
+            Some(if part == own { part.to_string() } else { format!("{part} · {own}") })
+        }).unwrap_or_default();
+        // The best come first: those with the word in their name, then those that people call by it, then those that only tell of it.
+        let mut found = vec![];
+        for part in &PARTS {
+            for (i, page) in part.pages.iter().enumerate() {
+                let name = page_title(page.2, mac);
+                if has(name) || i == 0 && has(page_title(part.name, mac)) {
+                    found.push((0, opens(*page), name.to_string(), place(opens(*page))));
+                }
             }
         }
+        for (page, name, detail) in self.seen_rows.borrow().iter() {
+            let also = || ALSO.iter().any(|(row, words)| t(row) == name && words.split('|').any(has));
+            let rank = if has(name) { 1 } else if also() { 2 } else if has(detail) { 3 } else { continue };
+            if !found.iter().any(|f| f.1 == *page && f.2 == *name) {
+                found.push((rank, *page, name.clone(), if detail.is_empty() { place(*page) } else { format!("{} · {detail}", place(*page)) }));
+            }
+        }
+        found.sort_by_key(|f| f.0);
         found.truncate(10);
-        found
+        found.into_iter().map(|(_, page, name, detail)| (page, name, detail)).collect()
+    }
+
+    /// The two kinds of glass, each as a piece of a dock over the same bright picture.
+    fn glass_cards(&self, g: &Gfx, hits: &mut Hits, area: Rect) {
+        const PICTURE: f32 = GLASS_CARD - 25.0;
+        let wide = 206.0;
+        for (i, (glass, name)) in [(1, t("Normalt")), (0, t("Klart"))].into_iter().enumerate() {
+            let card = rect(area.left + 3.0 + i as f32 * (wide + 18.0), area.top + 3.0, wide, PICTURE - 3.0);
+            let place = Rect { bottom: area.bottom, ..card };
+            let (chosen, pointed) = (self.state.glass == glass, self.pointed(Kind::Settings, &place));
+            g.plain(None, g.corners.get(), || g.clipped_round(card, 11.0, || {
+                let (x, y) = (card.left, card.top);
+                // Soft behind frosted glass, and sharp everywhere else.
+                let scenery = |soft: bool| {
+                    g.sheen(card, 0.0, hex(0x3d6df2), hex(0xb05be0), false);
+                    for (cx, cy, radius, colour) in [(30.0, 74.0, 34.0, 0xff8a3c), (92.0, 26.0, 24.0, 0xffd84d), (128.0, 84.0, 30.0, 0x35d6b4), (182.0, 40.0, 32.0, 0xff5f8f)] {
+                        if soft {
+                            g.glow(x + cx, y + cy, radius * 1.75, hex(colour));
+                        } else {
+                            g.fill(rect(x + cx - radius, y + cy - radius, 2.0 * radius, 2.0 * radius), radius, hex(colour));
+                        }
+                    }
+                };
+                scenery(false);
+                let plate = rect(x + 22.0, y + 27.0, wide - 44.0, 46.0);
+                if glass == 1 {
+                    g.clipped_round(plate, 15.0, || scenery(true));
+                    g.fill(plate, 15.0, Color { r: 0.10, g: 0.11, b: 0.16, a: 0.42 });
+                } else {
+                    g.fill(plate, 15.0, bright(0.10));
+                }
+                g.outline(plate, 15.0, bright(if glass == 1 { 0.35 } else { 0.75 }), 1.0);
+                for n in 0..4 {
+                    let icon = rect(plate.left + 13.0 + n as f32 * 36.0, plate.top + 9.0, 28.0, 28.0);
+                    g.fill(icon, 8.0, bright(0.95));
+                    g.fill(rect(icon.left + 8.0, icon.top + 8.0, 12.0, 12.0), 6.0, hex([0x3478f6, 0x34c759, 0xff9f0a, 0xff375f][n]));
+                }
+            }));
+            if chosen || pointed {
+                let around = rect(card.left - 3.0, card.top - 3.0, wide + 6.0, card.bottom - card.top + 6.0);
+                g.outline(around, 14.0, if chosen { tone(if self.state.mac() { mac_settings::BLUE } else { g.light }, 1.0) } else { white(0.35) }, if chosen { 3.0 } else { 1.5 });
+            }
+            g.text(name, rect(card.left, card.bottom + 5.0, wide, 20.0), 12.5, if chosen { 600 } else { 400 }, Align::Center, white(if chosen { 1.0 } else { 0.85 }));
+            hits.push((place, Action::Set(Setting::Glass(glass))));
+        }
+    }
+
+    /// A line to drag along, with words or symbols for small and large at its ends.
+    fn slider(&self, g: &Gfx, hits: &mut Hits, area: Rect, which: Slider, ends: [&str; 2]) {
+        const LONG: f32 = 190.0;
+        let ((low, high), value) = (which.range(), self.pulling.filter(|p| p.0 == which).map_or(which.value(&self.state), |p| p.1));
+        let end = |text: &str| if text.starts_with(|c| c >= '\u{E000}') { 20.0 } else { g.width(text, 12.0, 400) + 2.0 };
+        let track = rect(area.right - end(ends[1]) - 12.0 - LONG, area.top + 10.0, LONG, 32.0);
+        let middle = (track.top + track.bottom) / 2.0;
+        let mark = |text: &str, place: Rect, align: Align| if text.starts_with(|c| c >= '\u{E000}') { g.symbol(text, place, 13.0, white(0.75)) } else { g.text(text, place, 12.0, 400, align, white(0.75)) };
+        mark(ends[0], rect(track.left - 12.0 - end(ends[0]), track.top, end(ends[0]), 32.0), Align::Right);
+        mark(ends[1], rect(track.right + 12.0, track.top, end(ends[1]), 32.0), Align::Left);
+        let at = |value: usize| track.left + 9.0 + (LONG - 18.0) * (value.clamp(low, high) - low) as f32 / (high - low) as f32;
+        let accent = if self.state.mac() { tone(mac_settings::BLUE, 1.0) } else { tone(g.light, 1.0) };
+        if which != Slider::Volume {
+            g.fill(rect(at(100) - 0.75, middle + 5.0, 1.5, 6.0), 0.0, white(0.35)); // the usual size
+        }
+        g.fill(rect(track.left + 2.0, middle - 2.0, LONG - 4.0, 4.0), 2.0, white(0.18));
+        g.fill(rect(track.left + 2.0, middle - 2.0, at(value) - track.left - 2.0, 4.0), 2.0, accent);
+        let grip = if self.pointed(Kind::Settings, &track) || self.pulling.is_some_and(|p| p.0 == which) { 9.0 } else { 8.0 };
+        g.fill(rect(at(value) - grip, middle - grip + 1.0, 2.0 * grip, 2.0 * grip), grip, Color { a: 0.25, ..Default::default() });
+        g.fill(rect(at(value) - grip, middle - grip, 2.0 * grip, 2.0 * grip), grip, bright(1.0));
+        // Its ends are where the middle of the knob can be.
+        hits.push((Rect { left: track.left + 9.0, right: track.right - 9.0, ..track }, Action::Slide(which)));
     }
 
     /// The light of the day, and the colours beside it.
@@ -6566,11 +6783,11 @@ mod tests {
             app.state.trail.record(20261216, m, programs[m / 55 % 4]);
         }
         app.look_up_programs();
-        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok() };
+        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok(), tool: false };
         let programs = [program("Paint", r"C:\Windows\System32\mspaint.exe"), program("Registereditorn", r"C:\Windows\regedit.exe"), program("Kontrollpanelen", r"C:\Windows\System32\control.exe")];
         app.search.query = "p".into();
         app.find(&g, &programs);
-        assert_eq!(app.search.results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Paint", "Kontrollpanelen", "Search files: p", "Search the web: p"]);
+        assert_eq!(app.search.results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Paint", "Kontrollpanelen"]);
         let mut first = |words: &str| {
             app.search.query = words.into();
             app.find(&g, &programs);
@@ -6741,7 +6958,7 @@ mod tests {
         let mut app = App::new(State::new(), sys::now());
         let mut found = shell::all_programs().unwrap();
         found.sort_by_cached_key(|p| p.0.to_lowercase());
-        let programs: Vec<Program> = found.into_iter().map(|(name, target)| Program { icon: sys::icon(&target, BIG as i32).ok(), name, target }).collect();
+        let programs: Vec<Program> = found.into_iter().map(|(name, target, tool)| Program { icon: sys::icon(&target, BIG as i32).ok(), name, target, tool }).collect();
         app.find(&g, &programs);
         for (scroll, file) in [(0, "glimt-start-riktig.png"), (30, "glimt-start-riktig-mitten.png"), (999, "glimt-start-riktig-sist.png")] {
             app.scroll(scroll);
@@ -6848,7 +7065,7 @@ mod tests {
         (app.open, app.pill) = (1.0, app.closed_pill());
         app.menu = vec![("\u{E718}", "Fäst i dockan".into(), Action::Pin(true)), ("\u{E713}", "Inställningar".into(), Action::Settings), ("\u{E711}", "Stäng Paint".into(), Action::CloseProgram)];
         let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
-        let programs: Vec<Program> = ["Blender", "Brave", "Calculator", "Discord", "Excel", "Figma", "Roblox", "Spotify", "Steam", "Word"].iter().enumerate().map(|(i, n)| Program { name: n.to_string(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok() }).collect();
+        let programs: Vec<Program> = ["Blender", "Brave", "Calculator", "Discord", "Excel", "Figma", "Roblox", "Spotify", "Steam", "Word"].iter().enumerate().map(|(i, n)| Program { name: n.to_string(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), tool: false }).collect();
         app.find(&g, &programs);
         app.tab = page::COLOUR;
         for wide in [0, 1] {
@@ -7040,12 +7257,25 @@ mod tests {
             r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\taskmgr.exe"];
         app.state.pins = Some(pins.iter().filter(|s|std::path::Path::new(**s).exists()).map(|s|s.to_string()).collect());
         app.load_pins(&g, 2.22);
-        let programs: Vec<_> = ["About Java", "Click to Do", "Console RAR manual", "Feedback Hub", "AntiGravity.exe", "Brave", "Blender", "Claude", "ChatGPT", "Cursor", "Discord", "Google Chrome", "FigCraft", "Liner"].into_iter().map(|name| Program { name: name.into(), target: name.into(), icon: None }).collect();
+        let programs: Vec<_> = ["About Java", "Brave", "Blender", "Claude", "ChatGPT", "Cursor", "Discord", "Google Chrome", "FigCraft", "Liner", "Registry Editor"].into_iter().map(|name| Program { name: name.into(), target: name.into(), icon: None, tool: name.contains("Java") || name.contains("Editor") }).collect();
         app.find(&g, &programs);
         assert_eq!(app.search.results.len() - app.search.pins, 9, "all of them, also those in the dock");
-        app.search.query = "Feedback Hub".into();
-        app.find(&g, &programs);
-        assert!(app.search.results.iter().any(|r| r.name == "Feedback Hub"));
+        // Every letter begins on a row of its own.
+        let letters: String = app.search.lines.iter().filter_map(|l| l.letter).collect();
+        assert_eq!((letters.as_str(), app.search.lines.len()), ("BCDFGL", 6));
+        // What only is a tool is found by the beginning of its name, and never among the apps.
+        let mut names = |query: &str| {
+            app.search.query = query.into();
+            app.find(&g, &programs);
+            app.search.results.iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+        };
+        assert!(names("regi")[0] == "Registry Editor" && names("editor")[0] == "Registry Editor" && !names("ed").contains(&"Registry Editor".to_string()));
+        assert!(!names("java").iter().any(|n| n.contains("web") || n.contains("files")));
+        // Neither files nor the web are searched, so there can be nothing at all.
+        assert!(names("qwzx").is_empty());
+        let (w, h) = app.size(Kind::Search);
+        let hits = g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Search), |_, p| save_png(&g.images, "glimt-mac-inget.png", w as u32, h as u32, p)).map(|_| app.search.results.len()).unwrap();
+        assert_eq!(hits, 0);
         app.search.query.clear();
         app.find(&g, &programs);
         let draw = |app: &App, kind: Kind, name: &str| {
@@ -7104,7 +7334,7 @@ mod tests {
             app.tab = tab;
             let hits = draw(&app,Kind::Settings,&format!("sida-{tab}"));
             assert_eq!(hits.iter().filter(|h|h.1==Action::Set(Setting::Mac)).count(),1,"{tab}");
-            let deeper = PARTS[5].3.iter().any(|p|p.0==tab) && tab != page::ADVANCED;
+            let deeper = tab == page::DISCORD;
             assert_eq!(hits.iter().filter(|h|h.1==Action::Set(Setting::Tab(page::ADVANCED))).count(),1+deeper as usize,"{tab}");
             assert!(hits.iter().all(|(r,_)|r.bottom<=app.size(Kind::Settings).1 && r.right<=app.size(Kind::Settings).0),"{tab}");
         }
@@ -7248,7 +7478,7 @@ mod tests {
         if let Some(n) = std::env::var("GLIMT_GLAS").ok().and_then(|n| n.parse().ok()) { state.glass = n; }
         let mut g = Gfx::new().unwrap();
         (g.light, g.bends, g.tint) = ([1.0; 3], true, TINTS[state.glass]);
-        let (screen, zoom) = ((2560, 1440), 1.25 * 1.24 * DOCK_SIZES[state.dock]);
+        let (screen, zoom) = ((2560, 1440), 1.25 * 1.24 * state.dock as f32 / 100.0);
         g.screen = (screen.0 as f32 / zoom, screen.1 as f32 / zoom);
         g.load_wallpaper(&sys::wallpaper_path());
         let mut app = App::new(state, sys::now());
@@ -7518,6 +7748,29 @@ mod tests {
         }
     }
 
+    /// The shortcuts in the menus are written with the signs on the keys of a Mac.
+    #[test]
+    fn shortcuts_are_written_as_on_a_mac() {
+        for (windows, mac) in [("Ctrl++", "⌘+"), ("Ctrl+-", "⌘−"), ("Ctrl+0", "⌘0"), ("Ctrl+Shift+N", "⇧⌘N"), ("Ctrl+Alt+T", "⌥⌘T"), ("Alt+F4", "⌥F4"), ("Alt+Space", "⌥Space"), ("F11", "F11"), ("", "")] {
+            assert_eq!(mac::keys(windows), mac);
+        }
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = [1.0; 3];
+        let mut state = State::new();
+        state.switch_mac();
+        let mut app = App::new(state, sys::now());
+        g.load_wallpaper("bilder/rymden.jpg");
+        for (index, name) in [(1, "app"), (3, "redigera"), (4, "visa")] {
+            app.menu = mac_menu(index, Some("Brave"));
+            let (w, h) = app.size(Kind::Menu);
+            g.canvas((w * 2.) as i32, (h * 2.) as i32, 2., |g| {
+                g.fill(rect(0., 0., w, h), 0., tone([0.22, 0.12, 0.30], 1.));
+                app.paint(g, Kind::Menu);
+            }, |_, p| save_png(&g.images, &format!("glimt-mac-tangenter-{name}.png"), (w * 2.) as u32, (h * 2.) as u32, p)).unwrap();
+        }
+    }
+
     /// The windows of a program over the dock, in the macOS layout and over a page with words.
     #[test]
     fn windows_over_the_dock_are_on_glass() {
@@ -7574,23 +7827,23 @@ mod tests {
         assert!(state.liquid() && state.through && !state.mac() && !state.mac_pointer());
         let again = State::parse(&state.to_text());
         assert!(again.liquid() && again.liquid_before == state.liquid_before && again.to_text() == state.to_text());
-        assert!((again.dock, again.wide, again.play, again.flight, again.icon_look) == (2, 0, 3, 1, 0));
+        assert!((again.dock, again.wide, again.play, again.flight, again.icon_look) == (120, 0, 3, 1, 0));
         // The style that comes after it gets back what was there before, unless the user had chosen to see the windows.
         state.wear_look(look::BARE);
         assert!(!state.through && state.liquid_before.is_none());
-        (state.through, state.dock, state.wide, state.play, state.icon_look, state.lights) = (true, 0, 2, 6, 3, true);
+        (state.through, state.dock, state.wide, state.play, state.icon_look, state.lights) = (true, 85, 2, 6, 3, true);
         let before = state.to_text();
         state.wear_look(glass);
-        assert!((state.dock, state.wide, state.play, state.lights) == (2, 0, 3, false));
+        assert!((state.dock, state.wide, state.play, state.lights) == (120, 0, 3, false));
         state.wear_look(look::BARE);
         assert_eq!(state.to_text(), before);
         // Those who had the style before it could do this get it once, and the windows behind it stay off when they turn them off.
         assert!(State::parse("look Liquid Glass\n").through);
         assert!(!State::parse("look Liquid Glass\nliquid_live\n").through);
         let mut old = State::parse("look Liquid Glass\nliquid_live\nliquid_on\nthrough\ndock 1\nbar 1\n");
-        assert!(old.through && (old.dock, old.wide) == (2, 0));
+        assert!(old.through && (old.dock, old.wide) == (120, 0));
         old.wear_look(look::BARE);
-        assert!(!old.through && (old.dock, old.wide) == (1, 1));
+        assert!(!old.through && (old.dock, old.wide) == (100, 1));
         // There and back through macOS nothing is lost.
         let mut state = State::parse("look Liquid Glass\n");
         let before = state.to_text();
@@ -7641,6 +7894,62 @@ mod tests {
         }
     }
 
+    /// Pictures of the user's own are shown instead of the drawn icons, come and go with their files, and fit whatever size the dock has.
+    #[test]
+    fn own_pictures_replace_the_drawn_icons() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let folder = std::env::temp_dir().join(format!("glimt-ikoner-{}", std::process::id()));
+        let mut own = mac_icons::Own::default();
+        assert!(!own.read(&g, &folder, 1.) && !own.read(&g, &folder, 1.), "no folder");
+        let shown = |own: &mac_icons::Own, icon: usize, scale: f32| {
+            let size = (STEP * scale) as i32;
+            g.canvas(size, size, scale, |g| own.draw(g, rect(0., 0., STEP, STEP), icon), |_, p| Ok(p.to_vec())).unwrap()
+        };
+        let middle = |p: &[u8], scale: f32| { let size = (STEP * scale) as usize; let i = (size / 2 * size + size / 2) * 4; [p[i], p[i + 1], p[i + 2], p[i + 3]] };
+        let drawn: Vec<_> = (0..5).map(|icon| shown(&own, icon, 2.)).collect();
+        assert_ne!(drawn[mac_icons::TRASH], drawn[mac_icons::FULL_TRASH]);
+        std::fs::create_dir_all(&folder).unwrap();
+        // Wider than it is high, which must not make it narrower or cut it.
+        let red: Vec<u8> = [0, 0, 255, 255].repeat(300 * 200);
+        save_png(&g.images, folder.join("trash.png").to_str().unwrap(), 300, 200, &red).unwrap();
+        for scale in [1., 1.5, 2.] {
+            assert!(own.read(&g, &folder, scale) && !own.read(&g, &folder, scale), "only once for every size");
+            for icon in [mac_icons::TRASH, mac_icons::FULL_TRASH] {
+                let p = shown(&own, icon, scale);
+                assert_eq!(middle(&p, scale), [0, 0, 255, 255], "one picture is enough for both");
+                let rows = p.chunks_exact((STEP * scale) as usize * 4).filter(|row| row.chunks_exact(4).any(|c| c[3] > 128)).count() as f32;
+                assert!((rows - 20. * scale).abs() <= 2., "{rows} at {scale}");
+            }
+        }
+        assert_eq!(shown(&own, mac_icons::SETTINGS, 2.), drawn[mac_icons::SETTINGS]);
+        std::fs::write(folder.join("settings.png"), "no picture").unwrap();
+        own.read(&g, &folder, 2.);
+        assert_eq!(shown(&own, mac_icons::SETTINGS, 2.), drawn[mac_icons::SETTINGS], "a broken file leaves the drawn one");
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(own.read(&g, &folder, 2.));
+        assert_eq!(shown(&own, mac_icons::TRASH, 2.), drawn[mac_icons::TRASH]);
+    }
+
+    /// The icons at the end of the dock on a light, a dark and two coloured grounds, once as large as in the dock and once large.
+    #[test]
+    fn the_icons_of_the_dock() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        for (name, scale) in [("liten", 1.5), ("stor", 8.)] {
+            let (w, h) = (5. * STEP, 4. * STEP);
+            g.canvas((w * scale) as i32, (h * scale) as i32, scale, |g| {
+                for (n, ground) in [[0.93, 0.94, 0.96], [0.09, 0.09, 0.11], [0.45, 0.26, 0.62], [0.72, 0.55, 0.16]].into_iter().enumerate() {
+                    let y = n as f32 * STEP;
+                    g.fill(rect(0., y, w, STEP), 0., tone(ground, 1.));
+                    for icon in 0..5 {
+                        mac_icons::Own::default().draw(g, rect(icon as f32 * STEP, y, STEP, STEP), icon);
+                    }
+                }
+            }, |_, p| save_png(&g.images, &format!("glimt-ikoner-{name}.png"), (w * scale) as u32, (h * scale) as u32, p)).unwrap();
+        }
+    }
+
     /// Beside Finder, which only one of them has, not a pixel is different between the dock of the macOS layout and that of the style in Windows.
     #[test]
     fn the_windows_dock_is_that_of_macos_without_finder() {
@@ -7657,6 +7966,7 @@ mod tests {
             app.state.pins = Some([r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\taskmgr.exe", r"C:\Windows\regedit.exe"].map(String::from).to_vec());
             app.load_pins(&g, zoom);
             app.items[1].windows.push(HWND(1 as _));
+            app.bin_full = true;
             let (w, h) = app.size(Kind::Dock);
             g.screen = (1280., 720.);
             g.set_wallpaper(Some(Picture { width: 960, height: 540, pixels: [120, 70, 40, 255].repeat(960 * 540) }));
@@ -7793,12 +8103,103 @@ mod tests {
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
             }
             app.guide = None;
-            for tab in [page::CLOCK, page::READY, page::SOUND, page::ADVANCED, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
+            for tab in [page::CLOCK, page::READY, page::SOUND, page::ADVANCED, page::DOCK, page::LOOK, page::ICONS, page::MOTION, page::GENERAL, page::CHANGE, page::DESKTOP, page::PARTS, page::COLOUR, page::SCREEN, page::LOCK, page::NOTICES, page::WINDOWS] {
                 (app.tab, app.state.night) = (tab, 1);
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
         }
+        app.state.switch_mac();
+        for (language, name) in [(1, "sv"), (2, "de"), (3, "es")] {
+            lang::choose(language);
+            for tab in [page::DOCK, page::COLOUR, page::MOTION, page::SCREEN, page::WALLPAPER, page::PARTS] {
+                app.tab = tab;
+                draw(&app, &g, Kind::Settings, &format!("glimt-settings-{name}-{tab:02}.png"));
+            }
+        }
         lang::choose(1);
+    }
+
+    /// Every setting has one place in each layout, however the pages are arranged, and can be found by the words that people use.
+    #[test]
+    fn every_setting_has_one_place() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        for mac in [true, false] {
+            let mut state = State::new();
+            if mac {
+                state.switch_mac();
+                g.light = WHITE;
+            }
+            (state.night, state.wallpaper, state.paused) = (1, SCENES[3].into(), true);
+            [Kind::World, Kind::Countdown, Kind::Trail].iter().for_each(|kind| _ = state.hidden.remove(kind.name()));
+            state.pins = Some(vec![r"C:\Windows\explorer.exe".into()]);
+            let mut app = App::new(state, sys::now());
+            app.load_pins(&g, 1.0);
+            (app.lock_back, app.mac_boot) = (true, None);
+            app.scenes = wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
+            app.pictures = vec![("Semester".into(), app.scenes.first().cloned())];
+            app.classics = vec![app.scenes.first().cloned()];
+            app.state.presets = vec![("Nu".into(), app.worn())];
+            let (w, h) = app.size(Kind::Settings);
+            let mut places: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+            // Each list is open once, so that what is in it is seen too.
+            for (page, menu, dark) in all_pages().flat_map(|page| (0..=5).map(move |menu| (page, menu, menu == 0))) {
+                match page {
+                    Setting::Gallery(gallery) => (app.tab, app.gallery) = (page::WALLPAPER, gallery),
+                    Setting::OwnReady(own) => (app.tab, app.own_ready) = (page::READY, own == 1),
+                    Setting::Tab(tab) => app.tab = tab,
+                    _ => unreachable!(),
+                }
+                app.list_open = menu;
+                let mut hits = vec![];
+                let file = format!("glimt-settings-{}{:02}-{}.png", if mac { "" } else { "windows-" }, app.tab, app.gallery * (app.tab == page::WALLPAPER) as usize + app.own_ready as usize * (app.tab == page::READY) as usize);
+                g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| if dark { save_png(&g.images, &file, w as u32, h as u32, pixels) } else { Ok(()) }).unwrap();
+                for (r, action) in hits {
+                    assert!(r.left >= 0.0 && r.right <= w && r.bottom <= h - SIDE, "{action:?} is outside of {page:?} with list {menu}");
+                    let name = format!("{action:?}").replace("Set(", "");
+                    let name = name.split(['(', ')']).next().unwrap().to_string();
+                    let seen = places.entry(name).or_default();
+                    let page = format!("{page:?}");
+                    if !seen.contains(&page) { seen.push(page) }
+                }
+            }
+            const EVERYWHERE: &str = "Colour Glass Tweak StyleAll Theme Corners Night NightStrength Panels Pointer Screen PairWallpaper Harmony Classic Wallpaper Kinds Adjust AddPictures Picture DropPicture Picker MatchStyle Change Sound Volume Wheel Effects Ads SpotifyWeb Mixer Wide Aside Edge Along Dock FullDock Look DockSong Bin Apps App Lights IconLook Behind Glance Part Clock City Countdown ClearTrail PauseTrail LockAll DesktopIcons Mouse Notices Boxes Still Pace Opening Flight Play Tap Tuck Language Start AutoUpdate WindowsKey Guide Quit RemoveGlimt Taskbar Tiles Clean Installed OpenText OwnLock LockPart TryLock LockPicture Through Clips Work Watch Ready Surprise Preset SavePreset OpenPreset NamePreset DropPreset SharePreset";
+            for name in EVERYWHERE.split(' ').chain(if mac { "MacStatus MacEditControls" } else { "Field News Quiet GameIsland GameLoad Unfold" }.split(' ')) {
+                // The three that are dragged go by another name.
+                let pages = if ["Dock", "Panels", "Volume"].contains(&name) { places.get("Slide") } else { places.get(name) };
+                let pages = pages.unwrap_or_else(|| panic!("{name} is nowhere, macOS: {mac}"));
+                let several = match name {
+                    "Dock" | "Panels" | "Volume" => 3,
+                    "Tweak" | "Part" => 2, // different ones: Windows itself is dark, and the menu bar is a part too
+                    _ => 1,
+                };
+                assert!(pages.len() == several, "{name} is at {pages:?}");
+            }
+            // The tests draw in English.
+            let pages = |app: &mut App, word: &str| { app.finding = word.into(); app.found_settings().into_iter().map(|f| f.0).collect::<Vec<_>>() };
+            for (word, page) in [("dock size", page::DOCK), ("transparent", page::COLOUR), ("dark mode", page::COLOUR), ("startup", page::GENERAL), ("uninstall", page::GENERAL), ("cursor", page::SCREEN), ("blue light", page::SCREEN), ("zoom", page::SCREEN),
+                ("magnification", page::MOTION), ("auto hide", page::MOTION), ("speaker", page::SOUND), ("slideshow", page::CHANGE), ("snap", page::WINDOWS), ("clipboard", page::ADVANCED), ("lock screen", page::LOCK), ("taskbar", page::DOCK), ("christmas", page::ICONS)] {
+                assert!(pages(&mut app, word).contains(&Setting::Tab(page)), "{word}: {:?}", app.found_settings());
+            }
+            assert_eq!(pages(&mut app, "windows xp").first(), Some(&Setting::Gallery(2)), "also what is on the second page of a part");
+            app.finding = "size".into();
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, if mac { "glimt-settings-search.png" } else { "glimt-settings-windows-search.png" }, w as u32, h as u32, pixels)).unwrap();
+            app.finding.clear();
+            (app.tab, app.list_open, app.state.glass, app.state.dock, app.sought) = (page::DOCK, 0, 0, 133, t("Dockans storlek").into());
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, if mac { "glimt-settings-found.png" } else { "glimt-settings-windows-found.png" }, w as u32, h as u32, pixels)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_line_gives_every_size_in_between() {
+        for which in [Slider::Dock, Slider::Panels] {
+            let (low, high) = which.range();
+            let all: std::collections::BTreeSet<usize> = (0..=1000).map(|i| which.at(i as f32 / 1000.0)).collect();
+            assert_eq!((all.first(), all.last(), which.at(-1.0), which.at(2.0)), (Some(&low), Some(&high), low, high));
+            assert_eq!(all.len(), high - low + 1 - 4, "all but those that become the usual size");
+        }
+        assert_eq!([0.0, 0.52, 1.0].map(|part| Slider::Volume.at(part)), [0, 5, 10]);
     }
 
     #[test]
@@ -7825,7 +8226,7 @@ mod tests {
         app.load_pins(&g, 1.0);
         const NAMES: [&str; 20] = ["Steam", "Discord", "Word", "Spotify", "Google Chrome", "Visual Studio Code", "Roblox", "Excel", "Blender", "WinRAR", "Riot Client", "Opera GX Browser", "PowerPoint", "Python 3.12", "iTunes", "Settings", "Epic Games Launcher", "Proton VPN", "OBS Studio", "Calculator"];
         // Each its own address, as on a real computer: the icons are kept by it.
-        let programs: Vec<Program> = (0..20).map(|i| Program { name: NAMES[i].into(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok() }).collect();
+        let programs: Vec<Program> = (0..20).map(|i| Program { name: NAMES[i].into(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), tool: false }).collect();
         app.find(&g, &programs);
         assert_eq!((app.search.pins, app.search.results.len()), (8, 28));
         // From A to Z, with a line for every letter that there is, and up to three programs beside each other.
@@ -7855,7 +8256,7 @@ mod tests {
         let query = std::mem::take(&mut app.search.query);
         app.search.query = "Urklipp".into();
         app.find(&g, &programs);
-        assert!(app.search.results.len() == 3 && app.search.results[2].target == CLIPS, "it can be switched on from there, but not with Enter alone");
+        assert!(app.search.results.last().is_some_and(|r| r.target == CLIPS), "it can be switched on from there");
         app.state.clips = true;
         app.find(&g, &programs);
         assert!(app.search.results.len() == 1 && app.search.results[0].target == CLIPS, "nothing yet");
@@ -7868,12 +8269,12 @@ mod tests {
         assert!(app.search.results.len() == 2 && app.search.results[0].name.starts_with("https"));
         app.search.query = "clip".into();
         app.find(&g, &programs);
-        assert!(app.search.results.len() > 2 && app.search.results.iter().any(|r| r.target == CLIPS), "a beginning can be a program too");
+        assert!(app.search.results.iter().any(|r| r.target == CLIPS), "a beginning can be a program too");
         (app.state.clips, app.clips, app.search.query) = (false, vec![], query);
         app.find(&g, &programs);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
-        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "klocka", "horn", "avancerat", "beteende", "discord", "paneler", "mer-docka", "mer-farg", "mer-on", "mer-ljud"].into_iter().enumerate() {
+        for (tab, name) in ["fardiga", "farg", "bakgrund", "ljud", "docka", "stil", "ikoner", "on", "delar", "allmant", "windows", "klocka", "rorelse", "avancerat", "byta", "discord", "skrivbord", "notiser", "skarm", "las"].into_iter().enumerate() {
             app.tab = tab;
             app.tweaks[0] = true;
             app.state.away.extend(app.items.get(1).map(|i| i.program.clone()));
@@ -7883,10 +8284,10 @@ mod tests {
             draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-raka.png"));
             app.state.corners = 1;
         }
-        assert!((0..page::COUNT).all(|page| PARTS.iter().filter(|part| part.3.iter().any(|p| p.0 == page)).count() == 1), "every page has its place in the list");
+        assert!((0..page::COUNT).all(|page| PARTS.iter().filter(|part| part.pages.iter().any(|p| p.0 == page)).count() == 1), "every page has its place in the list");
         app.state.away.clear();
         // The rows that only show when something is chosen.
-        (app.tab, app.state.night, app.adjusting, app.state.wallpaper) = (page::COLOUR, 1, true, crate::wallpaper::SCENES[3].into());
+        (app.tab, app.state.night, app.adjusting, app.state.wallpaper) = (page::SCREEN, 1, true, crate::wallpaper::SCENES[3].into());
         draw(&app, &g, Kind::Settings, "glimt-installningar-nattljus.png");
         app.tab = page::WALLPAPER;
         app.state.scene_looks.insert(app.state.wallpaper.clone(), [2, 0, 4, 1, 1]);
@@ -7897,29 +8298,29 @@ mod tests {
         // Every page has been drawn, so every row can be found.
         app.finding = "recycle bin".into(); // the pictures are drawn in English
         let found = app.found_settings();
-        assert!(found.iter().any(|f| f.0 == page::ICONS), "{found:?}");
+        assert!(found.iter().any(|f| f.0 == Setting::Tab(page::ICONS)), "{found:?}");
         app.finding = "taskbar".into();
-        assert!(app.found_settings().iter().any(|f| f.0 == page::DOCK), "the pictures can be found too");
+        assert!(app.found_settings().iter().any(|f| f.0 == Setting::Tab(page::DOCK)), "the pictures can be found too");
         app.finding = "dock".into();
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-sok.png");
-        assert!(hits.contains(&Action::Set(Setting::Tab(page::LOOK))) && hits.contains(&Action::Set(Setting::Find)));
+        assert!(hits.contains(&Action::Set(Setting::Found(0))) && hits.contains(&Action::Set(Setting::Find)));
         app.finding = "xyzzy".into();
         assert!(app.found_settings().is_empty());
         app.finding.clear();
         // The list of the ways to move, and the advanced settings, open, in the style of the dock.
-        (app.tab, app.list_open, app.state.play, app.preview.0) = (page::DOCK_MORE, MENU_PLAY, 7, Spring::resting(1.0));
+        (app.tab, app.list_open, app.state.play, app.preview.0) = (page::MOTION, MENU_PLAY, 7, Spring::resting(1.0));
         app.preview.1 = Spring::resting(0.12);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-rorelser.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Play(_)))).count(), PLAYS);
         for (menu, name) in [(MENU_ICONS, "ikonlook"), (MENU_TAP, "klick")] {
-            (app.tab, app.list_open) = (if menu == MENU_TAP { page::DOCK_MORE } else { page::ICONS }, menu);
+            (app.tab, app.list_open) = (if menu == MENU_TAP { page::MOTION } else { page::ICONS }, menu);
             app.preview.2 = 0.5;
             let hits = draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}.png"));
             assert!(hits.contains(&Action::Set(if menu == MENU_TAP { Setting::Tap(4) } else { Setting::IconLook(5) })));
         }
         (app.list_open, app.state.play) = (0, 0);
         // The ways out of the island, and nine moments of each.
-        (app.tab, app.list_open, app.state.play, app.state.unfold, app.preview.2) = (page::ISLAND_MORE, MENU_UNFOLD, 0, 1, 0.5);
+        (app.tab, app.list_open, app.state.play, app.state.unfold, app.preview.2) = (page::ISLAND, MENU_UNFOLD, 0, 1, 0.5);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-ur-on.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Unfold(_)))).count(), crate::shell::UNFOLDS.len());
         let moments = [0.08, 0.16, 0.25, 0.35, 0.48, 0.62, 0.8, 1.0, 1.5];
@@ -7933,10 +8334,9 @@ mod tests {
         }, |_, pixels| save_png(&g.images, "glimt-ut-ur-on.png", 200 * moments.len() as u32, 113 * count as u32, pixels)).unwrap();
         // The ways the dock hides: in the settings, and moments of the real one in each.
         app.small_dock = g.canvas(460, 160, 2.0, |g| app.paint_small_dock(g), |_, pixels| g.bitmap(&Picture { width: 460, height: 160, pixels: pixels.to_vec() })).ok().map(|dock| (dock, 2.0));
-        (app.tab, app.list_open, app.state.unfold, app.preview.0) = (page::SHAPE, MENU_TUCK, 0, Spring::resting(0.6));
+        (app.tab, app.list_open, app.state.unfold, app.preview.0) = (page::MOTION, MENU_TUCK, 0, Spring::resting(0.6));
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-gomma.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Tuck(_)))).count(), TUCKS);
-        assert!(hits.contains(&Action::Set(Setting::Glance)), "there is room for the last row below the open list");
         let (w, h) = app.size(Kind::Dock);
         let dock = g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Dock), |_, pixels| g.bitmap(&Picture { width: w as u32, height: h as u32, pixels: pixels.to_vec() })).unwrap();
         let moments = [0.95, 0.85, 0.7, 0.55, 0.4, 0.25, 0.1];
@@ -7950,7 +8350,7 @@ mod tests {
         (app.list_open, app.small_dock) = (0, None);
         // Start and the settings in the style of the dock, for every style that has one for them.
         for (i, look) in LOOKS.iter().enumerate() {
-            (app.state.look, app.tab) = (i, page::LOOK_MORE);
+            (app.state.look, app.tab) = (i, page::COLOUR);
             let hits = draw(&app, &g, Kind::Settings, &format!("glimt-installningar-som-{}.png", look.name));
             assert!(hits.contains(&Action::Set(Setting::Colour(COLOURS.len() + MORE.len()))) && hits.contains(&Action::Set(Setting::StyleAll)));
             draw(&app, &g, Kind::Search, &format!("glimt-start-som-{}.png", look.name));

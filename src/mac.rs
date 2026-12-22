@@ -42,40 +42,6 @@ pub(super) fn bubble(g: &Gfx, r: Rect, middle: f32, down: bool, name: &str) {
     g.text(name, rect(r.left+8.,r.top,r.right-r.left-16.,r.bottom-r.top), 12., 500, Align::Center, tone([0.08,0.09,0.11],1.));
 }
 
-pub(super) fn finder(g: &Gfx, area: Rect) {
-    let r = tile(area, 30.0);
-    let (x,y) = (r.left,r.top);
-    g.sheen(r, 7.0, tone([0.27,0.87,1.0],1.0), tone([0.0,0.46,0.97],1.0), false);
-    g.outline(rect(x+0.45,y+0.45,29.1,29.1),6.6,white(0.39),0.7);
-    let side = [(16.2,2.),(22.,2.),(25.,2.5),(27.,4.),(28.,7.),(28.,23.),(27.,26.),(24.,28.),(18.,28.),(16.5,27.),(15.,22.),(15.,16.8),(11.5,16.8),(12.,13.),(13.5,7.)];
-    g.shape(&side.map(|(u,v)| (x+u,y+v)),white(1.),tone([0.69,0.85,1.],1.),false);
-    let ink = tone([0.03,0.08,0.16],1.);
-    for a in [7.6,20.7] { g.fill(rect(x+a,y+8.8,1.25,3.3),0.62,ink); }
-    let smile: Vec<_> = (0..=24).chain((0..=24).rev().map(|n|n+25)).map(|n| {
-        let t = (n%25) as f32/24.;
-        (x+5.8+17.6*t,y+19.+12.8*t*(1.-t)+if n>=25 {1.25} else {0.})
-    }).collect();
-    g.shape(&smile,ink,ink,false);
-}
-
-pub(super) fn utility(g: &Gfx, area: Rect, symbol: &str, i: usize) {
-    let r = tile(area, 29.);
-    if i == 2 {
-        let (x,y) = (r.left+1.,r.top);
-        g.shape(&[(x+1.,y+3.),(x+26.,y+3.),(x+22.5,y+27.),(x+20.,y+29.),(x+7.,y+29.),(x+4.5,y+27.)],
-            white(0.97),tone([0.77,0.79,0.83],0.94),false);
-        g.fill(rect(x+1.,y,25.,6.),3.,white(0.93));
-        g.fill(rect(x+2.,y+1.,23.,4.),2.,tone([0.48,0.55,0.62],0.78));
-        for n in 0..5 { g.fill(rect(x+6.5+n as f32*3.4,y+7.,1.1,19.),0.5,white(0.41)); }
-        return;
-    }
-    let c = [[0.53,0.58,0.65],[0.17,0.65,0.96],[0.77,0.81,0.87]][i];
-    if i == 1 { g.fill(rect(r.left, r.top+1., 14., 7.), 3., tone(c,1.)); }
-    let face = if i == 1 { Rect { top: r.top+4., ..r } } else { r };
-    g.sheen(face, if i == 1 { 4. } else { 7. }, if i == 1 { tone([0.54,0.85,1.],1.) } else { white(0.95) }, tone(c,1.),false);
-    g.symbol(symbol, face, if i == 0 { 22. } else { 16. }, if i == 1 { white(0.95) } else { tone([0.19,0.24,0.31],0.94) });
-}
-
 pub(super) fn transport(g:&Gfx,r:Rect,command:Command,playing:bool,compact:bool,alpha:f32) {
     let (x,y) = ((r.left+r.right)*0.5,(r.top+r.bottom)*0.5);
     let c = white(alpha);
@@ -258,7 +224,10 @@ impl App {
     /// The Apps view of macOS: the apps in the dock first, and then all of them from A to Z, as large icons.
     pub(super) fn mac_apps(&self, g: &Gfx, hits: &mut Hits, r: Rect) {
         let search = &self.search;
-        let (left, wide) = (r.left - 4., (r.right - r.left + 8.) / COLUMNS as f32);
+        // The letters stand on the left of their apps, and at the right side to go to one of them.
+        const LETTER: f32 = 24.;
+        const INDEX: f32 = 20.;
+        let (left, wide) = (r.left - 6. + LETTER, (r.right - r.left + 14. - LETTER - INDEX) / COLUMNS as f32);
         let mut y = r.top + 50.;
         let title = |text: &str, y: f32| g.text(text, rect(r.left + 2., y, 400., 20.), 12.5, 600, Align::Left, white(0.72));
         let line = |y: f32| g.fill(rect(r.left - 2., y, r.right - r.left + 4., 0.8), 0., white(0.16));
@@ -285,15 +254,38 @@ impl App {
         }
         title(t("Alla program"), y);
         for (n, row) in search.lines.iter().skip(search.scroll).take(APP_LINES).enumerate() {
-            (0..row.count).for_each(|column| tile(row.first + column, column, y + 22. + n as f32 * APP_HIGH));
+            let top = y + 22. + n as f32 * APP_HIGH;
+            (0..row.count).for_each(|column| tile(row.first + column, column, top));
+            if let Some(letter) = row.letter {
+                g.text(&letter.to_string(), rect(r.left - 4., top + 22., LETTER, 24.), 17., 700, Align::Center, white(0.92));
+            }
         }
-        // How far down one has come.
-        if search.lines.len() > APP_LINES {
-            let track = rect(r.right + 6., y + 26., 4., APP_LINES as f32 * APP_HIGH - 8.);
-            let part = (track.bottom - track.top) / search.lines.len() as f32;
-            g.fill(Rect { top: track.top + part * search.scroll as f32, bottom: track.top + part * (search.scroll + APP_LINES) as f32, ..track }, 2., white(0.32));
+        // Every letter there is. The one that is at the top now is the brightest, and a click goes to one of them.
+        let letters: Vec<(usize, char)> = search.lines.iter().enumerate().filter_map(|(i, line)| Some((i, line.letter?))).collect();
+        let all = APP_LINES as f32 * APP_HIGH - 8.;
+        let high = (all / letters.len().max(1) as f32).min(18.);
+        let here = letters.iter().rposition(|l| l.0 <= search.scroll).unwrap_or(0);
+        for (n, (line, letter)) in letters.iter().enumerate() {
+            let place = rect(r.right - INDEX + 10., y + 24. + (all - high * letters.len() as f32) / 2. + n as f32 * high, INDEX, high);
+            let on = self.pointed(Kind::Search, &place);
+            if on { g.fill(place, 6., white(0.16)); }
+            g.text(&letter.to_string(), place, 10.5, if n == here { 700 } else { 500 }, Align::Center, white(if on || n == here { 1. } else { 0.55 }));
+            hits.push((place, Action::Letter(*line)));
         }
     }
+}
+
+/// How a shortcut is written on a Mac: with the signs that are on its keys, in the order that Apple has them, and nothing between them.
+/// The key that does on a Mac what Ctrl does in Windows is ⌘.
+pub(super) fn keys(text: &str) -> String {
+    let (mut rest, mut signs) = (text, vec![]);
+    while let Some((at, sign, more)) = [("Alt+", 1, '⌥'), ("Shift+", 2, '⇧'), ("Ctrl+", 3, '⌘')].iter().find_map(|(name, at, sign)| Some((*at, *sign, rest.strip_prefix(name)?))) {
+        signs.push((at, sign));
+        rest = more;
+    }
+    signs.sort();
+    let key = if rest == "-" { "−" } else { rest };
+    signs.into_iter().map(|s| s.1).chain(key.chars()).collect()
 }
 
 type Entry = (&'static str, String, Action);
@@ -358,7 +350,7 @@ pub fn mac_menu(index: usize, app: Option<&str>) -> Vec<Entry> {
             key("\u{E740}", t("Helskärm"), "F11", 0x7A, 0),
         ],
         (4, None) => vec![
-            item("\u{E790}", t("Visningsläge"), Action::SettingsAt(Some(page::COLOUR))),
+            item("\u{E790}", t("Utseende"), Action::SettingsAt(Some(page::COLOUR))),
             item("\u{E91B}", t("Skrivbordsbild"), Action::SettingsAt(Some(page::WALLPAPER))),
             item("\u{ECA5}", t("Redigera widgetar"), Action::SettingsAt(Some(page::PARTS))), line(),
             item("\u{E7F4}", t("Bildskärmens inställningar"), Action::Screen),

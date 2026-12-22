@@ -237,6 +237,9 @@ impl Drop for Gfx {
     }
 }
 
+/// The four panes of Windows, among the symbols although the icon font has none like it.
+pub const PANES: &str = "\u{F8FE}";
+
 impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
@@ -593,6 +596,31 @@ impl Gfx {
         self.cover(&source, width, height)
     }
 
+    /// A picture of the user's own as an icon of this size, whatever shape it has. A file with several sizes gives its largest.
+    pub fn own_icon(&self, path: &str, size: u32) -> Result<Picture> {
+        unsafe {
+            let file = self.images.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+            let measure = |frame: &IWICBitmapFrameDecode| {
+                let (mut wide, mut high) = (0, 0);
+                _ = frame.GetSize(&mut wide, &mut high);
+                (wide, high)
+            };
+            let frame = (0..file.GetFrameCount()?).filter_map(|i| file.GetFrame(i).ok()).max_by_key(|frame| measure(frame).0).ok_or(windows::core::Error::empty())?;
+            let (wide, high) = measure(&frame);
+            let less = (512.0 / wide.max(high).max(1) as f32).min(1.0);
+            let (wide, high) = (((wide as f32 * less) as u32).max(1), ((high as f32 * less) as u32).max(1));
+            let picture = self.cover(&frame, wide, high)?;
+            // In the middle of a square, because icons are square.
+            let side = wide.max(high);
+            let mut square = Picture { width: side, height: side, pixels: vec![0; (side * side * 4) as usize] };
+            for y in 0..high {
+                let (from, to) = ((y * wide * 4) as usize, (((y + (side - high) / 2) * side + (side - wide) / 2) * 4) as usize);
+                square.pixels[to..to + (wide * 4) as usize].copy_from_slice(&picture.pixels[from..from + (wide * 4) as usize]);
+            }
+            self.resized(&self.fitted(square), size, size)
+        }
+    }
+
     /// An icon as macOS shows them: as large as its place however much room its maker left around it, and with round corners if it is a plain square.
     pub fn fitted(&self, icon: Picture) -> Picture {
         let (w, h) = (icon.width as usize, icon.height as usize);
@@ -805,16 +833,43 @@ impl Gfx {
 
     /// A shape with straight sides between these points.
     fn path(&self, points: &[(f32, f32)]) -> Result<ID2D1PathGeometry> {
-        let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
+        self.paths(&[points])
+    }
+
+    fn paths(&self, all: &[&[(f32, f32)]]) -> Result<ID2D1PathGeometry> {
         unsafe {
             let path = self.factory.CreatePathGeometry()?;
             let sink = path.Open()?;
-            sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLines(&points[1..]);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            for points in all {
+                let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
+                sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLines(&points[1..]);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
             sink.Close()?;
             Ok(path)
         }
+    }
+
+    /// A colour inside such a shape that fades out from one point to another, in any direction.
+    pub fn shade(&self, points: &[(f32, f32)], from: (f32, f32), to: (f32, f32), color: Color) {
+        _ = (|| unsafe {
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: from.0, y: from.1 }, endPoint: Vector2 { x: to.0, y: to.1 } };
+            let brush = self.target.CreateLinearGradientBrush(&ends, None, &self.stops(color, Color { a: 0.0, ..color })?)?;
+            self.target.FillGeometry(&self.path(points)?, &brush, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    /// Several such shapes filled as one. What lies inside another is a hole in it.
+    pub fn shapes(&self, all: &[Vec<(f32, f32)>], top: Color, bottom: Color) {
+        let (first, last) = all.iter().flatten().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+        _ = (|| unsafe {
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: 0.0, y: first }, endPoint: Vector2 { x: 0.0, y: last } };
+            let path = self.paths(&all.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+            self.target.FillGeometry(&path, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?, None);
+            Ok::<(), windows::core::Error>(())
+        })();
     }
 
     /// Fills such a shape with a colour that changes from its top to its bottom. With `frost` the blurred wallpaper lies under it.
@@ -1419,6 +1474,10 @@ impl Gfx {
 
     /// Symbols from the icon font that ships with Windows 10 and 11.
     pub fn symbol(&self, symbol: &str, r: Rect, size: f32, color: Color) {
+        if symbol == PANES {
+            let side = size * 0.92;
+            return self.flag(rect((r.left + r.right - side) / 2.0, (r.top + r.bottom - side) / 2.0, side, side), [color; 4]);
+        }
         self.write_text(symbol, r, size, 400, Align::Center, color, true);
     }
 
@@ -1617,6 +1676,35 @@ pub fn save_png(images: &IWICImagingFactory, path: &str, width: u32, height: u32
 
 #[cfg(test)]
 mod tests {
+    /// One that the font lacks is only an empty box.
+    #[test]
+    fn the_icon_font_has_every_symbol() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        if !g.symbols {
+            return; // Windows 10, whose font has fewer
+        }
+        let font = unsafe {
+            let (mut fonts, mut index, mut found) = (None, 0, BOOL(0));
+            g.write.GetSystemFontCollection(&mut fonts, false).unwrap();
+            let fonts = fonts.unwrap();
+            fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut index, &mut found).unwrap();
+            fonts.GetFontFamily(index).unwrap().GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).unwrap()
+        };
+        let mut seen = 0;
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
+            let text = std::fs::read_to_string(file.path()).unwrap();
+            for code in text.split("\\u{").skip(1).filter_map(|rest| u32::from_str_radix(rest.split('}').next()?, 16).ok()) {
+                // The first and the last are the ends of the range, and not symbols.
+                if (0xE001..0xF8FE).contains(&code) {
+                    assert!(unsafe { font.HasCharacter(code) }.unwrap().as_bool(), "{code:X} in {:?}", file.file_name());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100);
+    }
+
     #[test]
     fn a_faint_shadow_does_not_catch_the_pointer() {
         // Two pixels a line, two lines: a faint one and a clear one, then the same inside a place that catches clicks.
