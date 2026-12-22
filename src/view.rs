@@ -236,6 +236,8 @@ pub enum Action {
     PeekAway,
     /// Text from a piece of the screen, with Windows' snipping tool and its reader.
     ReadScreen,
+    /// Glimt's own snip, with this tool lit.
+    Snip(crate::snip::Tool),
     /// The menu that Windows itself has for the desktop.
     WindowsMenu,
     Clean,

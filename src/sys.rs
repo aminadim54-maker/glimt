@@ -490,7 +490,7 @@ pub fn fills_screen(window: HWND) -> bool {
     unsafe {
         let mut name = [0u16; 32];
         let length = GetClassNameW(window, &mut name) as usize;
-        let desktop = matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW" | "Glimt");
+        let desktop = matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW" | "Glimt" | "GlimtSnip");
         let style = GetWindowLongW(window, GWL_STYLE) as u32;
         // Some programs draw their own title bar. Maximised, they fill the screen as well, but they can still be resized.
         let framed = style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0 && IsZoomed(window).as_bool();

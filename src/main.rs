@@ -36,6 +36,7 @@ mod watch;
 mod web;
 mod ads;
 mod pin;
+mod snip;
 mod hills;
 
 use std::cell::RefCell;
@@ -132,6 +133,8 @@ const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const CAPTURED: u32 = WM_APP + 15;
 const TEXT_READ: u32 = WM_APP + 18;
+/// A piece of the screen has been taken, see `snip::DONE`.
+const SNIP_DONE: u32 = WM_APP + 32;
 const NEARBY_DONE: u32 = WM_APP + 10;
 const TRAY_CHANGED: u32 = WM_APP + 11;
 const ARRIVED: u32 = WM_APP + 9;
@@ -517,6 +520,8 @@ enum After {
     LaunchAll(Vec<String>),
     /// A small picture of the window on top, and the window to give the keyboard back to.
     Pin(HWND, Option<HWND>),
+    /// The still screen, with the tool that is lit. True when a panel has just been hidden from it.
+    Snip(snip::Tool, bool),
     JumpTo(String),
     ShowParts,
     Focus(HWND),
@@ -1418,6 +1423,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         UPDATE_DONE => with(|g| g.renewed(wparam.0 == 1)),
         OUTSIDE_DONE => with(|g| g.outside_done()),
         TEXT_READ => with(|g| g.text_read()),
+        SNIP_DONE => with(|g| g.snip_done()),
         ARRIVED => with(|g| g.device_arrived()),
         shell::VOLUME_KEY => with(|g| g.volume_key(wparam.0 as u16)),
         volume::HEARD => with(|g| g.volume_heard(wparam.0 as u8)),
@@ -1480,6 +1486,11 @@ fn run(after: Option<After>) {
         Some(After::Launch(path)) => sys::launch(&path),
         Some(After::LaunchAll(paths)) => paths.iter().for_each(|path| sys::launch(path)),
         Some(After::Pin(window, back)) => commands::pin(window, back),
+        Some(After::Snip(tool, waited)) => {
+            if let Some((home, back)) = with(|g| (g.surfaces[0].window, g.last_front)) {
+                snip::open(tool, waited, home, back);
+            }
+        }
         Some(After::EmptyBin(owner)) => {
             // A large bin takes minutes, and Glimt would look as if it hung.
             let owner = owner.0 as isize;
@@ -3106,7 +3117,7 @@ impl Glimt {
         // A game is still there while Start is open on top of it, Glimt's or that of Windows, and the dock comes as the taskbar would.
         let panel = sys::is_shell_panel(front);
         self.own_front = self.kind_of(front).is_some() || panel;
-        self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) { self.last_front } else { front });
+        self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) || snip::is(front) { self.last_front } else { front });
         self.take_volume_keys();
         mark();
         if !self.own_front || panel {
@@ -3116,7 +3127,7 @@ impl Glimt {
             }
         }
         if !self.own_front {
-            if !pin::is(front) {
+            if !pin::is(front) && !snip::is(front) {
                 self.last_front = front; // a clicked pin is not the window that a command means
             }
             // Games are left alone completely. A look at their size now and then tells when they leave the full screen.
@@ -3188,7 +3199,7 @@ impl Glimt {
                 mark();
             }
         }
-        if self.full_screen && self.app.state.full_dock {
+        if self.full_screen && self.app.state.full_dock && !snip::is_open() {
             let dock = self.surface(Kind::Dock).window; // the program in full screen may have put itself on top
             _ = unsafe { SetWindowPos(dock, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
@@ -3810,6 +3821,20 @@ impl Glimt {
             Some(Page::Networks) if self.app.nearby.networks.is_none() => self.look_around(false),
             _ => {}
         }
+        After::Nothing
+    }
+
+    fn snip_done(&mut self) -> After {
+        let Some(done) = snip::DONE.lock().unwrap().take() else { return After::Nothing };
+        let notice = match done {
+            snip::Done::Copied(true, wide, high) => {
+                let mut notice = settings::Notice::own("Glimt", t("Bilden är kopierad").into());
+                notice.text = format!("{wide} × {high}");
+                notice
+            }
+            snip::Done::Copied(..) => settings::Notice::own("Glimt", t("Det gick inte att kopiera").into()),
+        };
+        self.peek(Some(notice));
         After::Nothing
     }
 
@@ -5776,7 +5801,7 @@ impl Glimt {
         let island_top = if edge == 1 && !(dock_up && meets) { whole.top } else { area.top };
         let layer = if replaces { HWND_TOPMOST } else { HWND_NOTOPMOST };
         // The stage of Alt+Tab lies over the dock, also when a window closes under it.
-        if !search_only && !self.switching.as_ref().is_some_and(|s| s.look > 0 && s.shown) {
+        if !search_only && !snip::is_open() && !self.switching.as_ref().is_some_and(|s| s.look > 0 && s.shown) {
             _ = unsafe { SetWindowPos(self.surfaces[0].window, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
         let (mut right, mut top) = (area.right, area.top);
@@ -6387,6 +6412,22 @@ impl Glimt {
                 }
                 ocr::start(self.surfaces[0].window, TEXT_READ);
                 return After::Launch("ms-screenclip:".into());
+            }
+            Action::Snip(tool) => {
+                // A panel would be in the picture, so it goes at once and without its movement.
+                let mut waited = false;
+                for i in 0..self.surfaces.len() {
+                    let kind = self.surfaces[i].kind;
+                    if kind.is_popup() && (self.surfaces[i].visible || self.surfaces[i].shown) {
+                        self.close(kind);
+                        let surface = &mut self.surfaces[i];
+                        waited |= surface.shown;
+                        (surface.shown, surface.wanted, surface.progress, surface.snapshot) = (false, false, Spring::default(), None);
+                        _ = unsafe { ShowWindow(surface.window, SW_HIDE) };
+                        self.forget(kind);
+                    }
+                }
+                return if cfg!(test) { After::Nothing } else { After::Snip(tool, waited) };
             }
             Action::WindowsMenu => desktop::windows_menu(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::Clean => return self.toggle(Kind::Clean),
