@@ -3354,6 +3354,127 @@ float3 autumnShore(float2 p, float wide) {
     return color;
 }
 
+// Stones in the lake. A press drops one; after a drag one is skipped on the way the hand went.
+static const float SKIP_AT[5] = { 0.20, 0.52, 0.78, 0.99, 1.15 }, SKIP_FAR[5] = { 0, 0.40, 0.68, 0.85, 0.94 };
+static const float SKIP_HIGH[5] = { 0, 0.085, 0.052, 0.030, 0.015 }, SKIP_SIZE[5] = { 1.0, 0.85, 0.68, 0.52, 0.90 };
+
+/// The stone skipped after drag `k`: where it first meets the water (xy), and the way it goes from there (zw), as long as it gets.
+/// `age` is the seconds since the hand let it go, -1 if it has not.
+float4 thrown(int k, out float age, out float high) {
+    float4 m = marks[k];
+    float2 end = m.xy;
+    age = 99;
+    high = 0;
+    float newer = k > 0 ? marks[k - 1].z : -1;
+    [loop] for (int i = 16; i < 64; i++) {
+        float4 d = marks[i];
+        if (d.z < age && d.z > newer && d.z <= m.z) {
+            age = d.z;
+            end = d.xy;
+        }
+    }
+    if (k == 0 && freed <= m.z) {
+        age = freed;
+        end = freed_at;
+    }
+    float2 way = (end - m.xy) * float2(1, 0.35);
+    if (m.w < 1.5 || (k == 0 && held > 0.5) || age > 10 || length(end - m.xy) < 0.03) age = -1;
+    float2 first = float2(end.x, min(end.y, 0.29));
+    high = end.y - first.y + 0.05;
+    return float4(first, normalize(way + float2(1e-4, 0)) * clamp(length(end - m.xy) * 2.2, 0.35, 0.85));
+}
+
+/// Where the stone of press `m` comes down (xy), and how long it falls (z).
+float3 dropped(float4 m) {
+    float y = m.y < 0.32 ? m.y : 0.29 - 0.17 * saturate(m.y - 0.36);
+    return float3(m.x, y, sqrt(max(m.y - y, 0.045) / 1.5));
+}
+
+/// The rings that one touch of the water leaves close by: how far the surface is tipped at `p`.
+float ripple(float2 p, float2 at, float age, float size_) {
+    if (age < 0 || age > 4.5) return 0;
+    float r = length((p - at) * float2(1, 2.5)), front = (0.035 + 0.145 * sqrt(age)) * (0.35 + 0.65 * size_), in_ = front - r;
+    if (in_ < -0.010 || in_ > 0.16) return 0;
+    return sin(in_ * 175) * exp(-in_ * 17) * smoothstep(-0.010, 0.009, in_) * 1.35 * size_ * exp(-age * 0.62) * smoothstep(4.5, 2.8, age) * smoothstep(0.0, 0.06, age);
+}
+
+float ripples(float2 p) {
+    float sum = 0;
+    [loop] for (int k = 0; k < 16; k++) {
+        float4 m = marks[k];
+        if (m.z >= 12) continue;
+        float3 fall = dropped(m);
+        sum += ripple(p, fall.xy, m.z - fall.z, 1);
+        if (m.w < 1.5) continue;
+        float age, high;
+        float4 stone = thrown(k, age, high);
+        [loop] for (int h = 0; h < 5; h++) sum += ripple(p, stone.xy + stone.zw * SKIP_FAR[h], age - SKIP_AT[h], SKIP_SIZE[h]);
+    }
+    return sum;
+}
+
+/// A dark flat stone in the air at `at`, over water at `water`, and its picture in the lake.
+float3 pebble(float3 color, float2 p, float2 at, float water, float spin, float size_) {
+    float2 o = turned(p - at, spin) / size_;
+    float body = smoothstep(1.15, 0.85, length(o * float2(0.8, 1.45)));
+    color = lerp(color, lerp(hex(0x2a2630), hex(0xb8a79c), saturate(o.y * 0.7 + 0.2)), body);
+    float2 below = turned(float2(p.x, 2 * water - p.y) - at, spin) / size_;
+    return lerp(color, hex(0x1d2430), smoothstep(1.2, 0.8, length(below * float2(0.8, 1.45))) * step(p.y, water) * 0.55);
+}
+
+/// What flies up where it goes in: drops, and a spout in the middle.
+float3 plunge(float3 color, float2 p, float2 at, float age, float size_, float seed) {
+    if (age < 0 || age > 0.95) return color;
+    size_ *= 1.75;
+    float2 d = p - at;
+    if (abs(d.x) > 0.11 * size_ || d.y > 0.14 * size_ || d.y < -0.06 * size_) return color;
+    float3 white = hex(0xfff6e8) * 1.25;
+    float spout = size_ * 0.062 * sin(PI * saturate(age / 0.48));
+    float thin = size_ * 0.0045 * (1 - 0.6 * saturate(d.y / max(spout, 1e-4)));
+    color = lerp(color, white, smoothstep(thin, thin * 0.4, abs(d.x)) * step(0, d.y) * smoothstep(spout, spout * 0.7, d.y) * step(0.001, spout));
+    color = lerp(color, white, smoothstep(1.0, 0.3, length(d / (size_ * float2(0.030, 0.008)))) * smoothstep(0.7, 0.0, age) * 0.85);
+    for (int j = 0; j < 14; j++) {
+        float h = hash(float2(j, seed)), g = hash(float2(j, seed + 7));
+        float2 v = float2((h - 0.5) * 0.24, 0.20 + 0.24 * g) * size_;
+        float2 drop = v * age - float2(0, 0.75 * age * age);
+        float r = size_ * (0.0028 + 0.0030 * frac(h * 9.1));
+        if (drop.y < 0) continue;
+        color = lerp(color, white, smoothstep(r, r * 0.45, length((d - drop) * float2(1, 0.75))));
+        color = lerp(color, white, smoothstep(r, r * 0.3, length(float2(d.x, -d.y) - drop)) * 0.45);
+    }
+    return color;
+}
+
+/// Everything above the water that the stones do.
+float3 stones(float3 color, float2 p) {
+    [loop] for (int k = 15; k >= 0; k--) {
+        float4 m = marks[k];
+        if (m.z >= 12) continue;
+        float3 fall = dropped(m);
+        if (m.z < fall.z) {
+            float2 at = float2(fall.x, max(m.y, fall.y + 0.045) - 1.5 * m.z * m.z);
+            color = pebble(color, p, at, fall.y, m.z * 9 + k, 0.019);
+        }
+        color = plunge(color, p, fall.xy, m.z - fall.z, 1, floor(m.x * 91) + 3);
+        if (m.w < 1.5) continue;
+        float age, high;
+        float4 stone = thrown(k, age, high);
+        if (age < 0) continue;
+        [loop] for (int h = 0; h < 5; h++) {
+            float2 to = stone.xy + stone.zw * SKIP_FAR[h];
+            color = plunge(color, p, to, age - SKIP_AT[h], SKIP_SIZE[h], floor(m.x * 91) + h * 13);
+            float before = h ? SKIP_AT[max(h, 1) - 1] : 0, u = (age - before) / (SKIP_AT[h] - before);
+            if (u < 0 || u >= 1) continue;
+            float2 from = stone.xy + stone.zw * SKIP_FAR[max(h, 1) - 1];
+            float2 at = lerp(from, to, u);
+            float water = at.y;
+            at.y += h ? SKIP_HIGH[h] * 4 * u * (1 - u) : high * (1 - u * u);
+            color = pebble(color, p, at, water, age * 14, 0.021);
+        }
+    }
+    return color;
+}
+
 /// An autumn morning by a lake that is as still as a mirror. Leaves fall, and blow away from the pointer.
 float3 autumn(float2 p, float wide) {
     const float SHORE = 0.36;
@@ -3364,9 +3485,12 @@ float3 autumn(float2 p, float wide) {
     } else {
         float deep = SHORE - p.y;
         float wave = (noise(float2(p.x * 9 + time * 0.05, p.y * 90 - time * 0.22)) - 0.5) * (0.004 + 0.030 * deep) + stirs;
-        color = autumnShore(float2(p.x + wave * 0.6, SHORE + deep * 1.02 + wave), wide);
+        float tipped = 0;
+        [branch] if (marks[0].z < 12) tipped = clamp(ripples(p), -1.2, 1.2);
+        color = autumnShore(float2(p.x + wave * 0.6 + tipped * 0.004, SHORE + deep * 1.02 + wave + tipped * 0.036), wide);
         color = lerp(color * float3(0.80, 0.86, 0.92), hex(0x1c3f54), 0.18 + 0.55 * smoothstep(0.05, 0.40, deep));
         color += hex(0xfff0d8) * pow(noise(float2(p.x * 24, p.y * 260 - time * 0.4)), 12) * 0.5;
+        [branch] if (tipped != 0) color = lerp(color * (1 + 0.45 * min(tipped, 0)), hex(0xfff0dc), saturate(tipped) * 0.6);
     }
     // Mist that drifts over the water.
     float mist = exp(-pow((p.y - SHORE - 0.02) / 0.055, 2)) * smoothstep(0.32, 0.68, clouds(float2(p.x * 2.2 - time * 0.018, p.y * 7 + time * 0.01), 5));
@@ -3381,6 +3505,7 @@ float3 autumn(float2 p, float wide) {
         float d = 1 - length(q * float2(1.9, 1)) - 0.25 * abs(q.x);
         color = lerp(color, lerp(hex(0xe0531c), hex(0xf8c03a), g) * (0.85 + 0.3 * q.y), saturate(d * 6));
     }
+    [branch] if (marks[0].z < 12) color = stones(color, p);
     return color;
 }
 
