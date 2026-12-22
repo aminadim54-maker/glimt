@@ -2311,20 +2311,42 @@ float3 dreamland(float2 p, float wide) {
 // ---------- Band ----------
 
 /// Broad ribbons that twist: each lies between two waves, and shows its back where they have changed places.
-float3 ribbons(float2 p, float wide, float3 low, float3 mid_, float3 high, float3 back, float seed, float moves) {
-    float2 c = p - float2(wide / 2, 0.5);
-    c = turned(c, 0.35 * sin(seed * 2.3) + 0.12);
-    float3 color = back * (0.5 + 0.9 * exp(-dot(c, c) * 1.6));
-    float pull = alive * 0.05 * exp(-dot(p - pointer, p - pointer) * 14);
+/// Where the middle line of ribbon `i` runs, `across` the slanted picture (as in `ribbons`, for places other than the pixel).
+float ribbonMid(int i, float across, float seed, float moves) {
+    float t = moves * (0.045 + 0.008 * i), x = across * (1.15 + 0.12 * sin(i * 1.7 + seed)) + i * 0.37 + seed * 3.1;
+    return (i - 4) * 0.115 + 0.11 * sin(x * 1.4 + i * 0.8 + t * 2) + 0.05 * sin(x * 2.7 - t * 3);
+}
+
+/// The ribbons over the ground colour. `plucked` is a constant, so the picture that nobody has pressed on is worked out as it always was.
+float3 ribbonStack(float3 color, float2 p, float2 c, float wide, float pull, float3 low, float3 mid_, float3 high, float seed, float moves, bool plucked) {
     for (int i = 0; i < 9; i++) {
         float t = moves * (0.045 + 0.008 * i), x = c.x * (1.15 + 0.12 * sin(i * 1.7 + seed)) + i * 0.37 + seed * 3.1;
         float mid = (i - 4) * 0.115 + 0.11 * sin(x * 1.4 + i * 0.8 + t * 2) + 0.05 * sin(x * 2.7 - t * 3);
         float turn = x * 2.1 + i * 1.05 + t * 4 + seed;
+        float shift = 0, hum = 0;
+        [branch] if (plucked) {
+        // A press plucks the ribbons under it like strings. The shaking runs out both ways from the finger and dies.
+        // (Only where ribbon `i` can be and where the shaking has come, which saves most of the work.)
+        [branch] if (abs(c.y - (i - 4) * 0.115) < 0.45) [loop] for (int k = 0; k < 16 && marks[k].z < 3.5; k++) {
+            float2 at = turned(marks[k].xy - float2(wide / 2, 0.5), 0.35 * sin(seed * 2.3) + 0.12);
+            float age = marks[k].z, along = abs(c.x - at.x);
+            [branch] if (abs(at.y - (i - 4) * 0.115) < 0.35 && along < age * 2.2 + 0.12) {
+                float miss = at.y - ribbonMid(i, at.x, seed, moves);
+                float strength = exp(-miss * miss / 0.016) * smoothstep(0.0, 0.05, age) * exp(-age * 0.9) * smoothstep(3.5, 2.0, age)
+                    * exp(-along * 1.3) * smoothstep(0.12, -0.05, along - age * 2.2);
+                shift += 0.080 * strength * cos(20 * age - along * 5);
+                hum += strength;
+            }
+        }
+        turn += shift * 3;
+        mid += shift;
+        }
         float half_ = 0.155 * cos(turn), face = sign(half_), slope = sin(turn);
         float off = c.y - mid - pull, d = abs(off) - abs(half_);
         color *= 1 - 0.55 * exp(-max(d, 0) * 22) * step(0, d);
         float v = off / max(abs(half_), 0.004); // -1 to 1 over the ribbon
         float light_ = 0.5 + 0.5 * slope * face * (0.75 + 0.25 * v);
+        [branch] if (hum > 0) light_ += 0.40 * saturate(hum); // what shakes catches the light
         float3 tint = lerp(low, mid_, smoothstep(0.05, 0.6, light_));
         tint = lerp(tint, high, smoothstep(0.62, 1.0, light_));
         tint *= face > 0 ? 1.0 : 0.50;
@@ -2332,8 +2354,24 @@ float3 ribbons(float2 p, float wide, float3 low, float3 mid_, float3 high, float
         tint *= 0.80 + 0.28 * lines * smoothstep(0.02, 0.10, abs(half_));
         tint += high * exp(-abs(abs(v) - 0.97) * 40) * 0.45 * light_ + high * pow(saturate(light_), 18) * 0.5;
         color = lerp(color, tint, smoothstep(0.0012, -0.0012, d));
+        // Too quick for the eye: its edges also show faintly where it has just been.
+        [branch] if (hum > 0.001) {
+            float ghost = abs(abs(off + 2 * shift) - abs(half_));
+            color += high * (exp(-ghost * 300) * 0.28 + exp(-abs(d) * 200) * 0.40) * saturate(hum);
+        }
     }
     return color;
+}
+
+float3 ribbons(float2 p, float wide, float3 low, float3 mid_, float3 high, float3 back, float seed, float moves) {
+    float2 c = p - float2(wide / 2, 0.5);
+    c = turned(c, 0.35 * sin(seed * 2.3) + 0.12);
+    float3 color = back * (0.5 + 0.9 * exp(-dot(c, c) * 1.6));
+    float pull = alive * 0.05 * exp(-dot(p - pointer, p - pointer) * 14);
+#if SCENE == 28
+    [branch] if (marks[0].z < 3.5) return ribbonStack(color, p, c, wide, pull, low, mid_, high, seed, moves, true);
+#endif
+    return ribbonStack(color, p, c, wide, pull, low, mid_, high, seed, moves, false);
 }
 
 // ---------- Flytande guld ----------
