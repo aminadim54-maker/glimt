@@ -73,13 +73,13 @@ impl Tool {
             Self::Mirror => {
                 // Leave the overlap clear, as if two screens sit behind one another.
                 g.outline(rect(x-11.,y-9.,16.8,13.4),2.6,c,1.6);
-                g.fill(rect(x-5.8,y-4.,16.8,13.4),2.6,tone([0.19,0.19,0.20],0.94));
+                g.fill(rect(x-5.8,y-4.,16.8,13.4),2.6,white(0.12));
                 g.outline(rect(x-5.8,y-4.,16.8,13.4),2.6,c,1.6);
             }
             Self::Display => {
                 for (dx,dy,w,h) in [(-11.5,-7.,15.,11.),(-1.,-4.,12.5,8.)] {
                     let screen = rect(x+dx,y+dy,w,h);
-                    g.fill(screen,1.5,tone([0.46,0.47,0.48],1.));
+                    g.fill(screen,1.5,white(0.22));
                     g.outline(screen,1.5,c,1.3);
                     g.fill(rect(x+dx+w*0.5-1.,screen.bottom,2.,2.),0.4,c);
                     g.fill(rect(x+dx+w*0.5-3.,screen.bottom+1.4,6.,1.),0.5,c);
@@ -135,7 +135,7 @@ impl App {
         let press = self.mac_press.filter(|(x,y,_)| contains(&r,*x,*y)).map_or(0.,|p| p.2.at);
         let reduction = if r.right-r.left > 200. { 0.014 } else if r.right-r.left > 80. { 0.037 } else { 0.078 };
         g.elastic(r, 1. - reduction*press, || {
-            g.control_glass(r, radius, pointer);
+            g.control_glass(r, radius, pointer, true);
             body();
         });
     }
@@ -149,29 +149,35 @@ impl App {
     }
 
     fn radios(&self, g: &Gfx, hits: &mut Hits) {
-        let bt = self.outside.as_ref().and_then(|report|report.bluetooth);
-        for (i, title, detail) in [
-            (0., "Bluetooth", match bt { Some(true) => t("På"), Some(false) => t("Av"), None => t("Enheter") }),
-            (1., t("Delning"), t("I närheten")),
+        let radio = |of: fn(&Report) -> Option<bool>| self.outside.as_ref().and_then(of);
+        let (wifi, bt) = (radio(|r| r.wifi), radio(|r| r.bluetooth));
+        let said = |on: Option<bool>, none: &'static str| match on { Some(true) => t("På"), Some(false) => t("Av"), None => none };
+        for (i, title, detail, on, switch, more) in [
+            (0, "Wi-Fi", said(wifi, t("Nätverk")), wifi, wifi.map(|_| Action::Wifi), Action::Page(Some(Page::Networks))),
+            (1, "Bluetooth", said(bt, t("Enheter")), bt, bt.map(|_| Action::Bluetooth), Action::Page(Some(Page::Devices))),
+            (2, t("Delning"), t("I närheten"), Some(true), None, Action::MacOpen("ms-settings:crossdevice")),
         ] {
-            let y = i * STEP;
+            let y = i as f32 * STEP;
             let r = cell(0.,y,PAIR,DISC);
             self.control(g, r, DISC*0.5, || {
                 let badge = cell(11.,y+11.,32.5,32.5);
-                let active = i != 0. || bt == Some(true);
+                let active = on == Some(true);
                 let ink = if active { tone([0.02,0.45,0.94],1.) } else { white(1.) };
                 g.fill(badge,16.25,white(if active { 0.99 } else { 0.2 }));
-                if i == 0. { g.symbol("\u{E702}",badge,14.4,ink); }
-                else { share_mark(g,badge,7.1,ink); }
+                match i {
+                    0 => g.symbol("\u{E701}",badge,14.4,ink),
+                    1 => g.symbol("\u{E702}",badge,14.4,ink),
+                    _ => share_mark(g,badge,7.1,ink),
+                }
                 let font = if g.width(title,11.6,600) > 66. { 10.4 } else { 11.6 };
                 g.text(title,cell(49.,y+11.,67.,17.),font,600,Align::Left,white(1.));
                 g.text(detail,cell(49.,y+26.,66.,15.),10.3,400,Align::Left,white(0.84));
             });
-            if i == 0. && bt.is_some() {
-                hits.push((cell(0.,y,46.,DISC),Action::Bluetooth));
-                hits.push((cell(46.,y,PAIR-46.,DISC),Action::Page(Some(Page::Devices))));
+            if let Some(switch) = switch {
+                hits.push((cell(0.,y,46.,DISC),switch));
+                hits.push((cell(46.,y,PAIR-46.,DISC),more));
             } else {
-                hits.push((r, if i == 0. {Action::Page(Some(Page::Devices))} else { Action::MacOpen("ms-settings:crossdevice") }));
+                hits.push((r,more));
             }
         }
     }
@@ -206,7 +212,7 @@ impl App {
         let master = self.mixer.first().filter(|c|c.sound.program==MASTER);
         for (y,display) in [(STEP*4.,true),(STEP*5.,false)] {
             let r = cell(0.,y,WIDTH,DISC);
-            self.control(g,r,17.5,|| {
+            self.control(g,r,22.,|| {
                 g.text(if display {t("Bildskärm")} else {t("Ljud")},cell(14.,y+5.,190.,19.),11.5,600,Align::Left,white(1.));
                 let (value,action,symbol) = if display {
                     (self.bright, Action::Bright,"\u{E706}")
@@ -219,9 +225,9 @@ impl App {
                     hits.push((r,if display {Action::Screen} else {Action::Mixer}));
                     return;
                 };
-                let (left,w) = if display { (31.,186.) } else { (34.,172.) };
+                let (left,w) = if display { (32.,184.) } else { (32.,154.) };
                 let track = cell(left,y+21.,w,31.);
-                let h = if self.pointed(Kind::Mixer,&track) { 4.4 } else { 3.2 };
+                let h = if self.pointed(Kind::Mixer,&track) { 6.6 } else { 5.4 };
                 let bar = cell(left,y+36.5-h/2.,w,h);
                 g.fill(bar,h/2.,white(0.25));
                 if level>0. {g.fill(Rect{right:bar.left+w*level.clamp(0.,1.),..bar},h/2.,white(1.));}
@@ -231,11 +237,12 @@ impl App {
                     g.symbol(symbol,cell(216.,y+22.,25.,29.),13.,white(1.));
                     hits.push((cell(0.,y,WIDTH,21.),Action::Screen));
                 } else {
-                    g.symbol(if master.is_some_and(|c|c.sound.muted) {"\u{E74F}"} else {"\u{E995}"},cell(5.,y+22.,28.,29.),11.,white(1.));
+                    g.symbol(if master.is_some_and(|c|c.sound.muted) {"\u{E74F}"} else {"\u{E992}"},cell(5.,y+22.,28.,29.),11.,white(1.));
+                    g.symbol("\u{E995}",cell(187.,y+22.,24.,29.),11.5,white(1.));
                     hits.push((cell(1.,y+20.,32.,34.),Action::Mute(0)));
                     let out = cell(214.,y+25.,23.,23.);
-                    g.fill(out,11.5,white(0.98));
-                    share_mark(g,out,5.3,tone([0.,0.46,0.96],1.));
+                    g.fill(out,11.5,white(0.24));
+                    share_mark(g,out,5.3,white(1.));
                     hits.push((cell(207.,y+19.,40.,35.),Action::Mixer));
                 }
             });
@@ -243,22 +250,23 @@ impl App {
     }
 
     fn control_extras(&self, g: &Gfx, hits: &mut Hits) {
+        let night = self.state.night != 0;
         let tools = [
-            ("\u{E701}", "Wi-Fi", Action::Page(Some(Page::Networks))),
-            ("\u{E8EF}", t("Miniräknare"), Action::MacOpen("calc.exe")),
-            ("\u{E916}", t("Timer"), Action::MacOpen("ms-clock:")),
-            ("\u{E8A5}", t("Läs text"), Action::ReadScreen),
+            (Tool::Sun, t("Nattljus"), Action::Set(Setting::Night(if night {0} else {2})), night),
+            (Tool::Extra("\u{E8EF}"), t("Miniräknare"), Action::MacOpen("calc.exe"), false),
+            (Tool::Extra("\u{E916}"), t("Timer"), Action::MacOpen("ms-clock:"), false),
+            (Tool::Record, t("Spela in skärmen"), Action::MacRecord, false),
         ];
         let count = if self.mac_edit { 4 } else { self.state.mac_tools.count_ones() };
         let mut x = (4-count) as f32 * STEP*0.5;
         let mut label = if self.mac_edit { t("Klar") } else { t("Redigera reglage") };
-        for (i,(symbol,name,action)) in tools.into_iter().enumerate() {
+        for (i,(tool,name,action,on)) in tools.into_iter().enumerate() {
             let visible = self.state.mac_tools & (1<<i) != 0;
             if !visible && !self.mac_edit { continue; }
             let r = cell(x,STEP*6.,DISC,DISC);
             x += STEP;
             let act = if self.mac_edit {Action::MacEdit(Some(i as u8))} else {action};
-            self.circle(g,hits,r,Tool::Extra(symbol),act,false);
+            self.circle(g,hits,r,tool,act,on && !self.mac_edit);
             if self.mac_edit {
                 let badge = rect(r.left,r.top,18.,18.);
                 g.fill(badge,9.,white(1.));
@@ -277,16 +285,13 @@ impl App {
         g.floating.set(true);
         self.radios(g,&mut hits);
         self.control_media(g,&mut hits);
-        let night = self.state.night != 0;
-        for (i,(tool, action, on)) in [
-            (Tool::Appearance, Action::Set(Setting::Tweak(0)), self.tweaks[0]),
-            (Tool::Sun, Action::Set(Setting::Night(if night {0} else {2})), night),
-            (Tool::Mirror, Action::MacOpen("DisplaySwitch.exe"), false),
-            (Tool::Display, Action::Screen, false),
-            (Tool::Capture, Action::MacOpen("ms-screenclip:"), false),
-            (Tool::Record, Action::MacRecord, false),
-        ].into_iter().enumerate() {
-            let r = cell((i%4) as f32*STEP,(2+i/4) as f32*STEP,DISC,DISC);
+        for (column, row, tool, action, on) in [
+            (2., 2., Tool::Display, Action::Screen, false),
+            (3., 2., Tool::Mirror, Action::MacOpen("DisplaySwitch.exe"), false),
+            (0., 3., Tool::Appearance, Action::Set(Setting::Tweak(0)), self.tweaks[0]),
+            (1., 3., Tool::Capture, Action::MacOpen("ms-screenclip:"), false),
+        ] {
+            let r = cell(column*STEP,row*STEP,DISC,DISC);
             self.circle(g,&mut hits,r,tool,action,on);
         }
         let focus = cell(STEP*2.,STEP*3.,PAIR,DISC);

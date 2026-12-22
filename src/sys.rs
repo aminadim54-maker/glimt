@@ -360,6 +360,25 @@ pub fn seconds() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() + 11_644_473_600)
 }
 
+/// The program that an address in Start stands for. An app from the Store has none, because Windows starts it in a way of its own.
+pub fn start_target(address: &str) -> Option<String> {
+    if !address.starts_with(r"shell:AppsFolder\") || address.contains('!') {
+        return None;
+    }
+    let path = unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(address), None::<&IBindCtx>).ok()?;
+        let text = item.GetString(&windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath).ok()?;
+        let path = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const c_void));
+        path?
+    };
+    // Some lie in a folder that is only given by its number.
+    match path.strip_prefix('{').and_then(|rest| rest.split_once('}')) {
+        Some((folder, rest)) => Some(crate::trust::known_folder(folder)? + rest),
+        None => Some(path),
+    }.filter(|path| path.get(1..3) == Some(r":\"))
+}
+
 /// "Google Chrome" rather than "chrome.exe" when the file says so.
 pub fn display_name(path: &str) -> String {
     let described = unsafe {

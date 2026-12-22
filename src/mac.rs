@@ -15,24 +15,31 @@ fn tile(r: Rect, d: f32) -> Rect {
 }
 
 pub(super) fn explorer(item: &Item) -> bool {
-    [&item.program,&item.launch].iter().any(|path| path.rsplit(['/', '\\']).next().is_some_and(|p| p.eq_ignore_ascii_case("explorer.exe")))
+    [&item.program,&item.launch].iter().any(|path| path.rsplit(['/', '\\']).next().is_some_and(|p| p.eq_ignore_ascii_case("explorer.exe") || p.eq_ignore_ascii_case("Microsoft.Windows.Explorer") || p.eq_ignore_ascii_case("File Explorer.lnk")))
 }
 
 pub(super) fn app_tile(g: &Gfx, r: Rect, icon: &ID2D1Bitmap) {
-    // Opaque porcelain base. Never wash the app artwork with the glass tint.
-    let d = (r.right-r.left)*1.15;
-    let face = tile(r,d);
-    g.fill(Rect {top:face.top+1.3, bottom:face.bottom+1.3, ..face},d*0.23,tone([0.02,0.04,0.08],0.26));
-    g.sheen(face,d*0.23,white(1.),tone([0.9,0.93,0.98],1.),false);
-    g.icon(icon,tile(r,d*0.88));
+    // The icon itself is the tile, see `Gfx::fitted`. Nothing lies behind it.
+    g.icon(icon,tile(r,(r.right-r.left)*1.15));
 }
 
-pub(super) fn running(g:&Gfx,area:Rect,edge:usize) {
+pub(super) fn running(g:&Gfx,area:Rect,edge:usize,dark:bool) {
     let (cx,cy) = ((area.left+area.right)*0.5,(area.top+area.bottom)*0.5);
     let (x,y) = match edge {
         1=>(cx,area.top-0.3),2=>(area.left-0.3,cy),3=>(area.right+0.3,cy),_=>(cx,area.bottom+0.3)
     };
-    g.fill(rect(x-1.25,y-1.25,2.5,2.5),1.25,tone([0.025,0.045,0.075],0.92));
+    g.fill(rect(x-1.25,y-1.25,2.5,2.5),1.25,if dark { tone([0.025,0.045,0.075],0.92) } else { bright(0.92) });
+}
+
+/// The name of what the pointer is at, in a light bubble that points at it from `r`.
+pub(super) fn bubble(g: &Gfx, r: Rect, middle: f32, down: bool, name: &str) {
+    let face = Color { r: 0.90, g: 0.925, b: 0.94, a: 0.90 };
+    g.floating.set(false);
+    g.fill(r, 9., face);
+    let y = if down { r.bottom - 0.3 } else { r.top + 0.3 };
+    let tip = if down { y + 5. } else { y - 5. };
+    g.shape(&[(middle-6.,y),(middle+6.,y),(middle,tip)], face, face, false);
+    g.text(name, rect(r.left+8.,r.top,r.right-r.left-16.,r.bottom-r.top), 12., 500, Align::Center, tone([0.08,0.09,0.11],1.));
 }
 
 pub(super) fn finder(g: &Gfx, area: Rect) {
@@ -97,12 +104,12 @@ impl App {
         let mut hits = vec![];
         let r = |x,y,w,h|rect(SIDE+x,TOP+y,w,h);
         let full = r(0.,0.,276.,194.);
-        g.control_glass(full,38.,self.pointer.filter(|p| p.0 == Kind::Music).map(|p| (p.1,p.2)));
+        g.control_glass(full,38.,self.pointer.filter(|p| p.0 == Kind::Music).map(|p| (p.1,p.2)), false);
         g.floating.set(true);
         let cover = r(22.,21.,64.,64.);
-        if let Some(bitmap) = &self.cover {g.picture(bitmap,cover,16.,1.);}
+        if let Some(bitmap) = &self.cover {g.picture(bitmap,cover,21.,1.);}
         else {
-            g.fill(cover,16.,white(0.19));
+            g.fill(cover,21.,white(0.19));
             g.symbol("\u{E8D6}",cover,25.,white(1.));
         }
         let song = self.song.as_ref();
@@ -210,7 +217,7 @@ impl App {
             right-=30.;
             g.symbol("\u{E767}",add(right,30.,Action::Mixer),13.,white(1.));
         }
-        let active = if self.prefs.active {t("Systeminställningar")} else { self.items.iter().find(|i| !explorer(i) && i.windows.contains(&self.front)).map_or("Finder",|i|i.name.as_str()) };
+        let active = if self.prefs.active {t("Systeminställningar")} else { self.mac_app().map_or("Finder",|i|i.name.as_str()) };
         let mut x = 40.;
         for (i,name) in [active,t("Arkiv"),t("Redigera"),t("Visning"),t("Gå"),t("Fönstermeny"),t("Hjälp")].into_iter().enumerate() {
             let weight = if i == 0 { 700 } else { 500 };
@@ -231,33 +238,184 @@ impl App {
     }
 }
 
-pub fn mac_menu(index: usize) -> Vec<(&'static str, String, Action)> {
-    let settings = ("\u{E713}", t("Inställningar").into(), Action::SettingsAt(None));
-    let finder = ("\u{E8B7}", "Finder".into(), Action::MacOpen("explorer.exe"));
-    let search = ("\u{E721}", "Spotlight".into(), Action::Spotlight);
-    let look = ("\u{E790}", t("Utseende").into(), Action::SettingsAt(Some(page::COLOUR)));
-    let files = || vec![
-        finder, ("\u{E8A5}",t("Skrivbord").into(),Action::DesktopFolder),
-        ("\u{E896}",t("Hämtade filer").into(),Action::MacOpen("shell:Downloads")),
-        ("\u{E8A5}",t("Dokument").into(),Action::MacOpen("shell:Personal")),
-        ("\u{EB9F}",t("Bilder").into(),Action::MacOpen("shell:My Pictures")),
-        ("\u{E74D}",t("Papperskorg").into(),Action::Bin),
-    ];
-    match index {
-        0 => vec![
-            ("\u{E946}", t("Om den här datorn").into(), Action::MacOpen("ms-settings:about")),
-            settings,look,("\u{E9E9}", t("Kontrollcenter").into(),Action::Quick),
-            ("\u{E72E}",t("Lås").into(),Action::Power(Power::Lock)),
-            ("\u{E708}",t("Vila").into(),Action::Power(Power::Sleep)),
-            ("\u{E72C}",t("Starta om").into(),Action::Power(Power::Restart)),
-            ("\u{E7E8}",t("Stäng av").into(),Action::Power(Power::Off)),
-            ("\u{E712}",t("Avsluta Glimt").into(),Action::Quit),
+/// Rows of programs in the Apps view that show at once, how high they are, and the icons in them.
+pub(super) const APP_LINES: usize = 4;
+const APP_HIGH: f32 = 96.;
+const APP_ICON: f32 = 48.;
+
+impl App {
+    /// The program in front, when the menus are about it and not about Finder.
+    pub fn mac_app(&self) -> Option<&Item> {
+        if self.prefs.active { return None; }
+        self.items.iter().find(|i| !explorer(i) && i.windows.contains(&self.last))
+    }
+
+    /// How high the Apps view is, from the top of the card.
+    pub(super) fn mac_apps_high(&self) -> f32 {
+        64. + if self.search.pins > 0 { 26. + APP_HIGH + 10. } else { 0. } + 26. + APP_LINES as f32 * APP_HIGH + 12.
+    }
+
+    /// The Apps view of macOS: the apps in the dock first, and then all of them from A to Z, as large icons.
+    pub(super) fn mac_apps(&self, g: &Gfx, hits: &mut Hits, r: Rect) {
+        let search = &self.search;
+        let (left, wide) = (r.left - 4., (r.right - r.left + 8.) / COLUMNS as f32);
+        let mut y = r.top + 50.;
+        let title = |text: &str, y: f32| g.text(text, rect(r.left + 2., y, 400., 20.), 12.5, 600, Align::Left, white(0.72));
+        let line = |y: f32| g.fill(rect(r.left - 2., y, r.right - r.left + 4., 0.8), 0., white(0.16));
+        let mut tile = |i: usize, column: usize, y: f32| {
+            let Some(found) = search.results.get(i) else { return };
+            let place = rect(left + column as f32 * wide + 3., y + 2., wide - 6., APP_HIGH - 4.);
+            if i == search.chosen || self.pointed(Kind::Search, &place) {
+                g.fill(place, 16., white(if i == search.chosen { 0.15 } else { 0.09 }));
+            }
+            let icon = rect((place.left + place.right - APP_ICON) / 2., place.top + 9., APP_ICON, APP_ICON);
+            match &found.icon {
+                Some(picture) => g.icon(picture, icon),
+                None => g.symbol(found.symbol, icon, 28., white(0.6)),
+            }
+            g.text(&found.name, rect(place.left + 3., place.top + 64., place.right - place.left - 6., 20.), 11.8, 500, Align::Center, white(0.97));
+            hits.push((place, Action::Result(i)));
+        };
+        line(y - 8.);
+        if search.pins > 0 {
+            title(t("I dockan"), y);
+            (0..search.pins).for_each(|i| tile(i, i, y + 22.));
+            y += 26. + APP_HIGH + 10.;
+            line(y - 8.);
+        }
+        title(t("Alla program"), y);
+        for (n, row) in search.lines.iter().skip(search.scroll).take(APP_LINES).enumerate() {
+            (0..row.count).for_each(|column| tile(row.first + column, column, y + 22. + n as f32 * APP_HIGH));
+        }
+        // How far down one has come.
+        if search.lines.len() > APP_LINES {
+            let track = rect(r.right + 6., y + 26., 4., APP_LINES as f32 * APP_HIGH - 8.);
+            let part = (track.bottom - track.top) / search.lines.len() as f32;
+            g.fill(Rect { top: track.top + part * search.scroll as f32, bottom: track.top + part * (search.scroll + APP_LINES) as f32, ..track }, 2., white(0.32));
+        }
+    }
+}
+
+type Entry = (&'static str, String, Action);
+
+fn line() -> Entry { ("", String::new(), Action::Line) }
+
+/// The menus along the top, from the apple to Help. They are those that macOS has, about the program in front when there is one
+/// and about Finder otherwise. What a program has in menus of its own cannot be known, so its keys are pressed instead.
+pub fn mac_menu(index: usize, app: Option<&str>) -> Vec<Entry> {
+    const CTRL: u8 = 1;
+    let item = |symbol: &'static str, name: &str, action: Action| -> Entry { (symbol, name.into(), action) };
+    let key = |symbol: &'static str, name: &str, keys: &str, key: u8, with: u8| -> Entry { (symbol, format!("{name}\t{keys}"), Action::MacKeys(key as u16, with)) };
+    match (index, app) {
+        (0, _) => vec![
+            item("\u{E946}", t("Om den här datorn"), Action::MacOpen("ms-settings:about")), line(),
+            item("\u{E713}", t("Systeminställningar"), Action::SettingsAt(None)), line(),
+            item("\u{E711}", t("Tvinga avsluta…"), Action::MacOpen("taskmgr.exe")), line(),
+            item("\u{E708}", t("Vila"), Action::Power(Power::Sleep)),
+            item("\u{E72C}", t("Starta om"), Action::Power(Power::Restart)),
+            item("\u{E7E8}", t("Stäng av"), Action::Power(Power::Off)), line(),
+            item("\u{E72E}", t("Lås skärmen"), Action::Power(Power::Lock)),
         ],
-        1 => vec![files().remove(0),search,settings],
-        2 | 5 => files(),
-        3 => vec![search,("\u{E77F}",t("Urklipp").into(),Action::Clips),("\u{E713}",t("Språk").into(),Action::Keyboard(false))],
-        4 => vec![look,("\u{E91B}",t("Bakgrund").into(),Action::SettingsAt(Some(page::WALLPAPER))),("\u{E7F4}",t("Bildskärmens inställningar").into(),Action::Screen)],
-        6 => vec![("\u{E7F4}",t("Aktivitetshanteraren").into(),Action::MacOpen("taskmgr.exe")),("\u{E75B}",t("Docka").into(),Action::SettingsAt(Some(page::DOCK))),("\u{E713}",t("Fönster").into(),Action::SettingsAt(Some(page::SHAPE)))],
-        _ => vec![settings,("\u{E8A7}","Glimt • GitHub".into(),Action::MacOpen("https://github.com/aminadim54-maker/glimt"))],
+        (1, Some(app)) => vec![
+            item("\u{E8B7}", t("Visa i Finder"), Action::Reveal), line(),
+            item("\u{ED1A}", &fill("Göm {}", app), Action::MacWindow(1)), line(),
+            (("\u{E711}"), format!("{}\tAlt+F4", fill("Avsluta {}", app)), Action::CloseProgram),
+        ],
+        (1, None) => vec![
+            item("\u{E713}", t("Inställningar"), Action::SettingsAt(None)), line(),
+            item("\u{E74D}", t("Töm papperskorgen"), Action::EmptyBin), line(),
+            item("\u{E7E8}", t("Avsluta Glimt"), Action::Quit),
+        ],
+        (2, Some(_)) => vec![
+            key("\u{E78B}", t("Nytt fönster"), "Ctrl+N", b'N', CTRL),
+            key("\u{E8E5}", t("Öppna…"), "Ctrl+O", b'O', CTRL), line(),
+            key("\u{E74E}", t("Spara"), "Ctrl+S", b'S', CTRL),
+            key("\u{E749}", t("Skriv ut…"), "Ctrl+P", b'P', CTRL), line(),
+            item("\u{E711}", t("Stäng fönstret"), Action::MacWindow(0)),
+        ],
+        (2, None) => vec![
+            item("\u{E78B}", t("Nytt Finder-fönster"), Action::MacOpen("explorer.exe")), line(),
+            (("\u{E721}"), format!("{}\tAlt+Space", t("Sök")), Action::Spotlight),
+        ],
+        (3, Some(_)) => vec![
+            key("\u{E7A7}", t("Ångra"), "Ctrl+Z", b'Z', CTRL),
+            key("\u{E7A6}", t("Gör om"), "Ctrl+Y", b'Y', CTRL), line(),
+            key("\u{E8C6}", t("Klipp ut"), "Ctrl+X", b'X', CTRL),
+            key("\u{E8C8}", t("Kopiera"), "Ctrl+C", b'C', CTRL),
+            key("\u{E77F}", t("Klistra in"), "Ctrl+V", b'V', CTRL),
+            key("\u{E8B3}", t("Markera allt"), "Ctrl+A", b'A', CTRL), line(),
+            key("\u{E721}", t("Sök"), "Ctrl+F", b'F', CTRL),
+        ],
+        (3, None) => vec![
+            item("\u{E77F}", t("Visa urklipp"), Action::Clips),
+            item("\u{F2B7}", t("Språk och tangentbord"), Action::Keyboard(false)),
+        ],
+        // The keys for plus, minus, 0 and F11.
+        (4, Some(_)) => vec![
+            key("\u{E8A3}", t("Zooma in"), "Ctrl++", 0xBB, CTRL),
+            key("\u{E71F}", t("Zooma ut"), "Ctrl+-", 0xBD, CTRL),
+            key("\u{E9A6}", t("Verklig storlek"), "Ctrl+0", b'0', CTRL), line(),
+            key("\u{E740}", t("Helskärm"), "F11", 0x7A, 0),
+        ],
+        (4, None) => vec![
+            item("\u{E790}", t("Visningsläge"), Action::SettingsAt(Some(page::COLOUR))),
+            item("\u{E91B}", t("Skrivbordsbild"), Action::SettingsAt(Some(page::WALLPAPER))),
+            item("\u{ECA5}", t("Redigera widgetar"), Action::SettingsAt(Some(page::PARTS))), line(),
+            item("\u{E7F4}", t("Bildskärmens inställningar"), Action::Screen),
+        ],
+        (5, _) => vec![
+            item("\u{E71D}", t("Appar"), Action::Search),
+            item("\u{E8A5}", t("Dokument"), Action::MacOpen("shell:Personal")),
+            item("\u{E7F4}", t("Skrivbord"), Action::DesktopFolder),
+            item("\u{E896}", t("Hämtade filer"), Action::MacOpen("shell:Downloads")),
+            item("\u{EB9F}", t("Bilder"), Action::MacOpen("shell:My Pictures")), line(),
+            item("\u{E977}", t("Den här datorn"), Action::MacOpen("shell:MyComputerFolder")),
+            item("\u{E74D}", t("Papperskorg"), Action::Bin),
+        ],
+        (6, Some(_)) => vec![
+            item("\u{E738}", t("Minimera"), Action::MacWindow(1)),
+            item("\u{E922}", t("Zooma"), Action::MacWindow(2)), line(),
+            item("\u{E90C}", t("Till vänster halva"), Action::Half(true)),
+            item("\u{E90D}", t("Till höger halva"), Action::Half(false)),
+        ],
+        (6, None) => vec![
+            item("\u{E9E9}", t("Kontrollcenter"), Action::Quick),
+            item("\u{EA8F}", t("Aviseringar"), Action::Notices), line(),
+            item("\u{E75B}", t("Dockans inställningar"), Action::SettingsAt(Some(page::DOCK))),
+        ],
+        _ => vec![
+            item("\u{E897}", t("Hjälp för Glimt"), Action::MacOpen("https://github.com/aminadim54-maker/glimt")),
+            item("\u{E9CE}", t("Hjälp för Windows"), Action::MacOpen("https://support.microsoft.com/windows")),
+        ],
+    }
+}
+
+/// What a right click on an app in the dock gives.
+pub fn dock_menu(item: &Item, own_icon: bool) -> Vec<Entry> {
+    let mut menu: Vec<Entry> = vec![
+        if item.pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", t("Behåll i dockan").into(), Action::Pin(true)) },
+        ("\u{E8B7}", t("Visa i Finder").into(), Action::Reveal),
+        ("\u{E70F}", t("Byt ikon…").into(), Action::Icon(true)),
+    ];
+    if own_icon { menu.push(("\u{E7A7}", t("Ta tillbaka ikonen").into(), Action::Icon(false))); }
+    if !item.windows.is_empty() {
+        menu.extend([
+            line(), ("\u{E90C}", t("Till vänster halva").into(), Action::Half(true)), ("\u{E90D}", t("Till höger halva").into(), Action::Half(false)),
+            line(), ("\u{E738}", t("Minimera").into(), Action::MacWindow(1)), ("\u{E711}", fill("Avsluta {}", &item.name), Action::CloseProgram),
+        ]);
+    }
+    menu
+}
+
+/// The same for the dock beside its apps, for Finder, the trash and the menu bar.
+pub fn part_menu(kind: Kind, action: Option<Action>, hides: bool) -> Vec<Entry> {
+    match action {
+        Some(Action::Bin) => vec![("\u{E8B7}", t("Öppna").into(), Action::Bin), line(), ("\u{E74D}", t("Töm papperskorgen").into(), Action::EmptyBin)],
+        Some(Action::MacOpen("explorer.exe")) => mac_menu(5, None),
+        _ if kind == Kind::Dock => vec![
+            if hides { ("\u{E7B3}", t("Visa dockan alltid").into(), Action::Set(Setting::Aside(2))) } else { ("\u{ED1A}", t("Göm dockan automatiskt").into(), Action::Set(Setting::Aside(0))) },
+            line(), ("\u{E713}", t("Dockans inställningar").into(), Action::SettingsAt(Some(page::DOCK))), ("\u{E7E8}", t("Avsluta Glimt").into(), Action::Quit),
+        ],
+        _ => vec![("\u{E713}", t("Menyradens inställningar").into(), Action::SettingsAt(Some(page::ISLAND)))],
     }
 }

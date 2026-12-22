@@ -7,9 +7,10 @@ pub const GROUP: Color = Color { r:0.193, g:0.192, b:0.226, a:1. };
 
 pub(super) fn grouped_row(g:&Gfx, plate:Rect, tab:usize, index:usize, last:f32) {
     let start = match tab {
-        page::COLOUR => matches!(index, 1 | 3 | 5),
+        page::COLOUR => matches!(index, 1 | 2),
+        page::ADVANCED => matches!(index, 3 | 6),
         page::ISLAND => matches!(index, 1 | 7),
-        page::SHAPE | page::DOCK => matches!(index, 2 | 5 | 8),
+        page::SHAPE | page::DOCK | page::DOCK_MORE | page::GENERAL => matches!(index, 2 | 5 | 8),
         _ => index % 3 == 0,
     };
     g.fill(plate, 10., GROUP);
@@ -58,7 +59,7 @@ struct Entry {
 const fn tab(label:&'static str,symbol:&'static str,colour:u32,tab:usize,gap:bool) -> Entry {
     Entry {label,symbol,colour,action:Action::Set(Setting::Tab(tab)),gap}
 }
-const LINKS: [Entry;14] = [
+const LINKS: [Entry;13] = [
     Entry { label:"Wi-Fi",symbol:"\u{E701}",colour:0x168afa,action:Action::MacWifi,gap:false },
     Entry { label:"Bluetooth",symbol:"\u{E702}",colour:0x147efb,action:Action::MacBluetooth,gap:false },
     tab("Allmänt","\u{E713}",0x85878d,page::GENERAL,true),
@@ -71,16 +72,13 @@ const LINKS: [Entry;14] = [
     tab("Klocka","\u{E823}",0x4c505c,page::CLOCK,false),
     Entry {label:"Aviseringar",symbol:"\u{EA8F}",colour:0xfb404b,action:Action::Notices,gap:true},
     tab("Ljud","\u{E767}",0xf45767,page::SOUND,false),
-    tab("Windows","\u{E782}",0x2386e7,page::WINDOWS,true),
-    tab("Avancerat","\u{E9E9}",0x797b83,page::ADVANCED,false),
+    tab("Avancerade inställningar","\u{E9E9}",0x797b83,page::ADVANCED,true),
 ];
 
 fn parent(tab:usize) -> usize {
     match tab {
-        page::SHAPE => page::COLOUR,
         page::ICONS | page::LOOK => page::DOCK,
-        page::DESKTOP => page::WALLPAPER,
-        page::DISCORD => page::WINDOWS,
+        tab if PARTS[PARTS.len() - 1].3.iter().any(|p| p.0 == tab) => page::ADVANCED,
         _ => tab
     }
 }
@@ -90,16 +88,15 @@ fn nav_y(index:usize) -> f32 {
 }
 
 pub fn title(tab:usize) -> &'static str {
+    if parent(tab) == page::ADVANCED { return t(page_name(tab)); }
     LINKS.iter().find(|s|s.action==Action::Set(Setting::Tab(parent(tab)))).map_or(t("Inställningar"),|s|t(s.label))
 }
 
 pub fn tabs(tab:usize) -> &'static [Tab] {
     match parent(tab) {
-        page::COLOUR => &[(page::COLOUR,0,"Visningsläge"),(page::SHAPE,0,"Hörn och rörelse")],
         page::DOCK => PARTS[0].3,
-        page::WALLPAPER => &[(page::WALLPAPER,0,"Bläddra"),(page::WALLPAPER,2,"Windows"),(page::WALLPAPER,1,"Egna bilder"),(page::DESKTOP,0,"Beteende")],
+        page::WALLPAPER => &[(page::WALLPAPER,0,"Bläddra"),(page::WALLPAPER,2,"Windows"),(page::WALLPAPER,1,"Egna bilder")],
         page::READY => &[(page::READY,0,"Färdiga teman"),(page::READY,1,"Mina skrivbord")],
-        page::WINDOWS => &[(page::WINDOWS,0,"Windows"),(page::DISCORD,0,"Discord-vakt")],
         _ => &[],
     }
 }
@@ -152,7 +149,7 @@ impl App {
             hits.push((row,entry.action));
         }
         // Undo is independent of page history. Both keep their original keyboard actions.
-        let lower=r.bottom-62.;
+        let lower=r.bottom-106.;
         g.fill(rect(r.left+2.,lower-6.,165.,0.75),0.,white(0.16));
         for (i,(symbol,name,action,enabled)) in [
             ("\u{E7A7}",t("Ångra"),Setting::Undo,!self.undo.is_empty()),
@@ -165,6 +162,12 @@ impl App {
             g.text(name,rect(row.left+36.,row.top,142.,29.),12.,500,Align::Left,ink);
             if enabled {hits.push((row,Action::Set(action)));}
         }
+        // Back to the other layout, in the same place as the switch that led here.
+        let row=rect(r.left-4.,r.bottom-38.,179.,38.);
+        g.fill(row,10.,white(if pointing(&row) {0.13} else {0.08}));
+        mac::apple(g,row.left+18.,row.top+18.,16.);
+        g.text("macOS",rect(row.left+36.,row.top,80.,38.),13.,600,Align::Left,white(0.98));
+        self.mac_switch(g,hits,Rect{right:row.right-9.,..row},true,Setting::Mac);
         let x=r.left+196.;
         let nav=rect(x,r.top-2.,66.,31.);
         g.sheen(nav,15.5,white(0.09),white(0.05),false);
