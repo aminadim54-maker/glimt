@@ -282,6 +282,29 @@ float3 neon(float seed) {
     return seed < 0.34 ? float3(1.0, 0.16, 0.58) : seed < 0.68 ? float3(0.10, 0.85, 1.0) : seed < 0.86 ? float3(0.66, 0.30, 1.0) : float3(1.0, 0.62, 0.18);
 }
 
+/// What a press has done to the neon of the tower from `left` to `left + broad`: its colour (rgb) as it stutters like a bad tube
+/// and takes another for some seconds, and in w how long ago the press was (99 when none). `colour` is its own.
+float4 struckNeon(float left, float broad, float wide, int i, float3 colour, out float on) {
+    float4 found = float4(colour, 99);
+    on = 1;
+    [loop] for (int k = 0; k < 8; k++) {
+        float age = marks[k].z;
+        // Where the tower stood when it was pressed: the nearer ones shift as the pointer moves.
+        float off = marks[k].x + 0.018 * i * (marks[k].x - wide / 2) - left;
+        if (age > 6 || off < 0 || off >= broad) continue;
+        float tick = floor(age * 18), chance = hash(float2(tick, left * 90));
+        // It catches little by little, holds, and stutters its way back.
+        float turn = age < 3 ? age / 0.7 : abs(age - 5.4) / 0.5;
+        on = turn < 1 && age > 0.15 ? step(chance, 0.15 + 0.7 * turn) : 0.93 + 0.07 * sin(age * 47);
+        float pick = hash(marks[k].xy * 71);
+        float3 other = pick < 0.34 ? float3(0.10, 0.85, 1.0) : pick < 0.67 ? float3(0.30, 1.0, 0.35) : float3(1.0, 0.16, 0.58);
+        if (distance(other, colour) < 0.4) other = float3(1.0, 0.62, 0.18);
+        found = float4(age > 0.15 && age < 5.4 ? other : colour, age);
+        break;
+    }
+    return found;
+}
+
 float3 skyline(float2 p, float wide, float shore) {
     float high = (p.y - shore) / (1 - shore);
     float3 color = lerp(float3(1.00, 0.36, 0.34), float3(0.46, 0.07, 0.46), smoothstep(0.0, 0.34, high));
@@ -320,24 +343,35 @@ float3 skyline(float2 p, float wide, float shore) {
         float glass = smoothstep(0.12, 0.24, at.x) * smoothstep(0.88, 0.76, at.x) * smoothstep(0.22, 0.34, at.y) * smoothstep(0.90, 0.78, at.y) * step(1, pane.y);
         float3 lamp = other < 0.55 ? float3(1.0, 0.72, 0.38) : other < 0.8 ? float3(0.45, 0.80, 1.0) : float3(1.0, 0.42, 0.75);
         wall += glass * step(0.60 - 0.06 * i, lit) * lamp * (0.25 + 0.75 * lit) * (0.42 + 0.20 * i);
-        // Strips of neon along some of the edges and roofs.
-        if (seed > 0.45 && i > 0) {
+        // Strips of neon along some of the edges and roofs. A press on a tower lights all of its own, or ones it never had.
+        bool own = seed > 0.45 && i > 0;
+        float3 colour = neon(hash(float2(id, i + 19)));
+        float4 struck = float4(colour, 99);
+        float on = 1;
+        [branch] if (i > 0 && marks[0].z < 6) struck = struckNeon((id - i * 41.3) * broad, broad, wide, i, colour, on);
+        float borrowed = smoothstep(6.0, 5.0, struck.w); // what it was not born with goes out again
+        if (own || borrowed > 0) {
             float edge = min(abs(in_ - gap - 0.03), abs(1 - gap - 0.03 - in_)) * broad;
-            float3 tube = neon(hash(float2(id, i + 19)));
-            float flicker = 0.85 + 0.15 * step(0.1, frac(time * 0.23 + other * 7));
-            wall += tube * flicker * (exp(-edge * edge * 1.1e6) * 1.1 + exp(-edge * 260) * 0.22) * step(0.6, other);
-            wall += tube * flicker * (exp(-pow((roof - p.y - 0.004) * 900, 2)) + exp(-abs(roof - p.y) * 170) * 0.30);
+            float3 tube = struck.rgb;
+            float flicker = struck.w < 6 ? on : 0.85 + 0.15 * step(0.1, frac(time * 0.23 + other * 7));
+            wall += tube * flicker * (exp(-edge * edge * 1.1e6) * 1.1 + exp(-edge * 260) * 0.22) * (own && other > 0.6 ? 1 : borrowed);
+            wall += tube * flicker * (exp(-pow((roof - p.y - 0.004) * 900, 2)) + exp(-abs(roof - p.y) * 170) * 0.30) * (own ? 1 : borrowed);
+            // Its light washes down the front.
+            wall += tube * on * borrowed * (0.07 + 0.30 * exp(-max(roof - p.y, 0) * 14));
         }
         // A sign on the tallest ones in front.
         if (i == 2 && seed > 0.62) {
             float2 sign_ = float2((in_ - 0.5) / 0.20, (roof - p.y - 0.085) / 0.048);
             float frame_ = max(abs(sign_.x), abs(sign_.y));
-            float3 tube = neon(hash(float2(id, 5)));
-            float marks = step(0.5, hash(floor(float2(sign_.x * 2.5, sign_.y * 5) + id * 3))) * step(frame_, 0.78);
-            wall = lerp(wall, tube * (0.12 + 0.85 * marks), step(frame_, 1.0) * 0.92);
-            wall += tube * exp(-abs(frame_ - 1) * 16) * 0.75;
+            float3 tube = struck.w > 0.15 && struck.w < 5.4 ? struck.rgb : neon(hash(float2(id, 5)));
+            float glyphs = step(0.5, hash(floor(float2(sign_.x * 2.5, sign_.y * 5) + id * 3))) * step(frame_, 0.78);
+            wall = lerp(wall, tube * (0.12 + 0.85 * glyphs * on), step(frame_, 1.0) * 0.92);
+            wall += tube * exp(-abs(frame_ - 1) * 16) * 0.75 * on;
         }
         color = lerp(color, wall, inside);
+        // And into the night around it.
+        float2 beside = float2(max(abs(in_ - 0.5) - (0.5 - gap), 0) * broad, max(p.y - roof, 0));
+        color += struck.rgb * on * borrowed * exp(-length(beside) * 38) * 0.30 * (1 - inside);
         // A mast with a red light.
         if (other > 0.72 && i > 1) {
             float2 m = float2((in_ - 0.5) * broad, p.y - roof);
