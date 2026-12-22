@@ -94,6 +94,8 @@ fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
     std::fs::write(format!("{out}/icon.res"), icon(&std::fs::read("bilder/glimt.ico").unwrap())).unwrap();
     println!("cargo:rustc-link-arg-bins={out}/icon.res");
+    // The parts of Windows are only taken from System32, never from beside Glimt, which often lies among the downloads.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let scenes = (0..).take_while(|n| source.lines().any(|line| line.trim_end().ends_with(&format!("if SCENE == {n}")))).count();
     // Six at a time, for all at once took 3 GB of memory. The last ones first: the stills stand there and take the longest.
     let taken = AtomicUsize::new(0);

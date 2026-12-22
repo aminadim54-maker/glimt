@@ -714,7 +714,7 @@ fn weigh(path: &Path, limit: SystemTime, aged: bool) -> Option<u64> {
 // ---------- hibernation ----------
 
 /// None when Windows does not say, so that nothing is ever looked for or started by a name alone.
-fn system_directory() -> Option<PathBuf> {
+pub fn system_directory() -> Option<PathBuf> {
     let mut path = [0u16; 260];
     let long = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
     (long > 0 && long < path.len()).then(|| PathBuf::from(String::from_utf16_lossy(&path[..long])))

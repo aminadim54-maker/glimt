@@ -27,8 +27,9 @@ const FILE_SYSTEM: GUID = GUID::from_u128(0x0CCE921D_69AE_11D9_BED3_505054503030
 const KINDS: [&str; 3] = ["discord", "discordptb", "discordcanary"];
 
 /// Where the notes and what the watch changed are kept, which only an administrator can change.
+/// Asked of Windows, for any program can change the environment that Glimt gets as an administrator.
 fn folder() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).unwrap_or_else(|| r"C:\Program Files".into())).join("Glimt")
+    PathBuf::from(crate::trust::known_folder("{6D809377-6AF0-444B-8957-A3773F02200E}").unwrap_or_else(|| r"C:\Program Files".into())).join("Glimt")
 }
 
 /// The notes of the last day, copied by the task.
@@ -181,8 +182,10 @@ fn task_xml(user: &str) -> String {
     )
 }
 
+/// One of Windows' own programs. By its name alone it would be looked for beside Glimt first, where any program can put another one.
 fn quiet(program: &str, arguments: &[&str]) -> bool {
-    std::process::Command::new(program).args(arguments).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success())
+    let Some(folder) = crate::clean::system_directory() else { return false };
+    std::process::Command::new(folder.join(program)).args(arguments).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success())
 }
 
 /// Reading and changing the audit needs this right, which an administrator has but must take up.
@@ -410,6 +413,7 @@ mod tests {
         assert!(sid_ok("S-1-5-21-1-2-3-1001") && !sid_ok("S-1-5-18") && !sid_ok("S-1-5-21-1 /f"));
         assert!(user().is_some_and(|u| sid_ok(&u)));
         assert_eq!(run(&["on".into(), "S-1-5-18".into(), r"C:\Windows".into()]), 2, "nothing is done for what is not allowed");
+        assert_eq!(folder(), Path::new(&std::env::var("ProgramFiles").unwrap()).join("Glimt"), "Windows says the same folder as an environment that nobody has changed");
 
         let watched = vec![r"c:\users\a\appdata\roaming\discord\local storage\leveldb".to_string(), r"c:\users\a\appdata\roaming\discord\local state".to_string()];
         let note = |object: &str| format!("<Event><System><EventID>4663</EventID><TimeCreated SystemTime='2026-12-17T18:30:00.1234567Z'/></System><EventData><Data Name='SubjectUserSid'>S-1-5-21-1</Data><Data Name='ObjectName'>{object}</Data><Data Name='ProcessId'>0x1a2c</Data><Data Name='ProcessName'>C:\\Users\\a\\Downloads\\Free Nitro &amp; more.exe</Data></EventData></Event>");
