@@ -7683,7 +7683,7 @@ mod tests {
             ("black-hole", "Svart hål", 1, "Squircle", 4, false), ("planet", "Planeten", 2, "", 5, true), ("sakura", "Sakura", 3, "", 4, false), ("glade", "Eldflugor", 1, "Squircle", 2, false),
             ("aurora", "Norrsken", 4, "", 1, true), ("neon", "Neonstad", 2, "Squircle", 4, true), ("forest", "Dimskog", 3, "", 1, false), ("meadow", "Sommaräng", 4, "", 5, false),
             ("eye", "Ögat", 1, "Squircle", 2, false), ("flower", "Blomman", 5, "", 4, true),
-            ("dream-tree", "Drömträdet", 10, "Liquid Glass", 4, true), ("glass-keys", "Glastangenter", 9, "Keyboard", 5, false), ("city", "Stad från ovan", 11, "Glass Islands", 1, false), ("sword", "Svärdet", 6, "Shelf", 3, false),
+            ("dream-tree", "Drömträdet", 10, "Liquid Glass", 4, true), ("glass-keys", "Glastangenter", 9, "Keyboard", 5, false), ("earth", "Rymdfönster", 4, "", 1, true), ("city", "Stad från ovan", 11, "Glass Islands", 1, false), ("sword", "Svärdet", 6, "Shelf", 3, false),
         ] {
             let number = SCENES.iter().position(|s| *s == scene).unwrap();
             let wall = crate::wallpaper::Painter::new(number).unwrap().still((SIZE.0 as u32, SIZE.1 as u32), 60.0, 18.0).unwrap();
