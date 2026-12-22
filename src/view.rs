@@ -14,7 +14,7 @@ use crate::look::{self, LOOKS, Look, Parts, Places, Shape, Tile};
 use crate::media::{Command, Song};
 use crate::net::{Battery, Lock, Nearby, Network};
 use crate::settings::{Notice, Power, Report};
-use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Speaker, Status};
+use crate::shell::{self, MASTER, Route, SYSTEM_SOUNDS, Sound, Speaker, Status};
 use crate::sys;
 use crate::wallpaper::{self, Motif, SCENES, STILLS};
 
@@ -802,6 +802,8 @@ pub struct App {
     pub mixer: Vec<Channel>,
     /// Where the sound can come out.
     pub speakers: Vec<Speaker>,
+    /// The programs with a loudspeaker of their own. None where Windows has no such choice.
+    pub routes: Option<Vec<Route>>,
     /// Radios and notifications. None until Windows has answered.
     pub outside: Option<Report>,
     /// The keyboard languages of Windows, see `sys::keyboard_layouts`, and the one in use.
@@ -1377,6 +1379,7 @@ impl App {
             clean: Clean::default(),
             mixer: vec![],
             speakers: vec![],
+            routes: None,
             outside: None,
             layouts: vec![],
             layout: 0,
@@ -4972,6 +4975,10 @@ impl App {
         }
     }
 
+    fn route_of(&self, program: &str) -> Option<&Route> {
+        self.routes.as_ref()?.iter().find(|r| r.program.eq_ignore_ascii_case(program))
+    }
+
     /// With a single one there is nothing to choose.
     fn speakers_high(&self) -> f32 {
         if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speakers.len().min(SPEAKERS) as f32 * SPEAKER }
@@ -5012,7 +5019,13 @@ impl App {
                 Some(icon) => g.picture(icon, place, 0.0, 1.0),
                 None => g.symbol(if i == 0 { "\u{E995}" } else { "\u{E7F4}" }, place, 16.0, white(0.9)),
             }
-            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - 92.0, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
+            // One with a loudspeaker of its own has the sign of one before its number, grey while that is away.
+            let own = self.route_of(&channel.sound.program);
+            if let Some(route) = own {
+                let here = self.speakers.iter().any(|s| s.id.eq_ignore_ascii_case(&route.id));
+                g.symbol("\u{E7F5}", rect(r.right - 64.0, top + 4.0, 14.0, 18.0), 12.0, if here { tone(g.light, alpha) } else { white(0.45 * alpha) });
+            }
+            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - if own.is_some() { 114.0 } else { 92.0 }, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
             g.text(&format!("{:.0}", level * 100.0), rect(r.right - 44.0, top + 4.0, 44.0, 18.0), 12.0, 500, Align::Right, white(0.75 * alpha));
             let slider = rect(r.left + 42.0, top + 22.0, r.right - r.left - 42.0, 22.0);
             let (middle, wide) = (slider.top + 11.0, slider.right - slider.left);
@@ -8438,6 +8451,9 @@ mod tests {
         let mut hits = vec![];
         g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud.png", w as u32, h as u32, pixels)).unwrap();
         assert!(hits.iter().any(|h| h.1 == Action::Speaker(0)) && hits.iter().any(|h| h.1 == Action::Speaker(1)));
+        // One with a loudspeaker of its own, and one whose own is away.
+        app.routes = Some(vec![Route { program: r"C:\Windows\regedit.exe".into(), id: "LG Monitor (HDMI)".into() }, Route { program: r"C:\Windows\explorer.exe".into(), id: "gone".into() }]);
+        g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud-egen.png", w as u32, h as u32, pixels)).unwrap();
         let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
         assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
     }

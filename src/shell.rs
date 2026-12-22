@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, DEVICE_STATE_ACTIVE, ERole, IMMDevice, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eMultimedia, eRender};
+use windows::Win32::Media::Audio::{AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, DEVICE_STATE_ACTIVE, ERole, IMMDevice, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eMultimedia, eRender};
 use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::*;
@@ -18,6 +18,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::WinRT::RoGetActivationFactory;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -1234,21 +1235,123 @@ pub fn use_speaker(id: &str) -> Result<()> {
     }
 }
 
-/// The volume of every program that has opened the sound device. A program may have several.
-fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
+/// Where Windows keeps which device each program has chosen, as its own volume mixer does. Undocumented, and only Windows 11 answers for this id:
+/// elsewhere nothing about devices for programs is shown. Only the places of the last two matter, so the others have no arguments.
+/// The one after them clears the choice of every program that the user has made: it is never declared and never called.
+#[windows::core::interface("ab3d4648-e242-459f-b02f-541c70306324")]
+unsafe trait IAudioPolicyConfig: windows::core::IUnknown {
+    // the three of IInspectable
+    fn iids(&self) -> HRESULT;
+    fn class_name(&self) -> HRESULT;
+    fn trust_level(&self) -> HRESULT;
+    fn unused_1(&self) -> HRESULT;
+    fn unused_2(&self) -> HRESULT;
+    fn unused_3(&self) -> HRESULT;
+    fn unused_4(&self) -> HRESULT;
+    fn unused_5(&self) -> HRESULT;
+    fn unused_6(&self) -> HRESULT;
+    fn unused_7(&self) -> HRESULT;
+    fn unused_8(&self) -> HRESULT;
+    fn unused_9(&self) -> HRESULT;
+    fn unused_10(&self) -> HRESULT;
+    fn unused_11(&self) -> HRESULT;
+    fn unused_12(&self) -> HRESULT;
+    fn unused_13(&self) -> HRESULT;
+    fn unused_14(&self) -> HRESULT;
+    fn unused_15(&self) -> HRESULT;
+    fn unused_16(&self) -> HRESULT;
+    fn unused_17(&self) -> HRESULT;
+    fn unused_18(&self) -> HRESULT;
+    fn unused_19(&self) -> HRESULT;
+    fn set_persisted(&self, process: u32, flow: EDataFlow, role: ERole, device: *mut c_void) -> HRESULT;
+    fn get_persisted(&self, process: u32, flow: EDataFlow, role: ERole, device: *mut *mut c_void) -> HRESULT;
+}
+
+fn policy() -> Result<IAudioPolicyConfig> {
+    unsafe { RoGetActivationFactory(&HSTRING::from("Windows.Media.Internal.AudioPolicyConfig")) }
+}
+
+// What that interface wants around the name that the rest of Windows knows a loudspeaker by.
+const BEFORE_ID: &str = r"\\?\SWD#MMDEVAPI#";
+const AFTER_ID: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+fn long_id(id: &str) -> String {
+    format!("{BEFORE_ID}{id}{AFTER_ID}")
+}
+
+fn short_id(long: &str) -> Option<&str> {
+    let (before, rest) = long.split_at_checked(BEFORE_ID.len())?;
+    let (id, after) = rest.split_at_checked(rest.len().checked_sub(AFTER_ID.len())?)?;
+    (before.eq_ignore_ascii_case(BEFORE_ID) && after.eq_ignore_ascii_case(AFTER_ID) && !id.is_empty()).then_some(id)
+}
+
+/// The loudspeaker that was chosen for this program. Every error means that it follows the computer: that is what Windows answers for one that never had a choice.
+fn chosen(policy: &IAudioPolicyConfig, process: u32) -> Option<String> {
+    let mut raw = std::ptr::null_mut();
     unsafe {
-        let all = sound_part::<IAudioSessionManager2>()?.GetSessionEnumerator()?;
-        let mut found = vec![];
-        for i in 0..all.GetCount()? {
-            let Ok(session) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
-            if session.GetState() == Ok(AudioSessionStateExpired) || session.GetGroupingParam() == Ok(crate::hills::LISTENS) {
-                continue;
-            }
-            let program = if session.IsSystemSoundsSession() == S_OK { Some(SYSTEM_SOUNDS.into()) } else { session.GetProcessId().ok().and_then(sys::path_of_process) };
-            if let (Some(program), Ok(volume)) = (program, session.cast()) {
-                found.push((program, volume));
-            }
+        policy.get_persisted(process, eRender, eMultimedia, &mut raw).ok().ok()?;
+        // An HSTRING is this one pointer. As one it is freed when it goes.
+        let long = std::mem::transmute::<*mut c_void, HSTRING>(raw).to_string_lossy();
+        short_id(&long).map(str::to_string)
+    }
+}
+
+/// A program that does not follow the loudspeaker of the computer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Route {
+    pub program: String,
+    /// As `Speaker::id`.
+    pub id: String,
+}
+
+/// The choice of every program that has sound, or None where Windows has no such choice.
+pub fn routes() -> Option<Vec<Route>> {
+    let policy = policy().ok()?;
+    let mut asked: Vec<String> = vec![];
+    Some(sessions().unwrap_or_default().into_iter().filter_map(|session| {
+        if session.program == SYSTEM_SOUNDS || asked.iter().any(|a| a.eq_ignore_ascii_case(&session.program)) {
+            return None;
         }
+        asked.push(session.program.clone());
+        Some(Route { id: chosen(&policy, session.process)?, program: session.program })
+    }).collect())
+}
+
+/// What a program has opened on a sound device.
+struct Session {
+    program: String,
+    process: u32,
+    playing: bool,
+    volume: ISimpleAudioVolume,
+}
+
+/// The sessions of every program on every loudspeaker, those that play now first. A program may have several.
+fn sessions() -> Result<Vec<Session>> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let all = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let mut found = vec![];
+        for d in 0..all.GetCount()? {
+            // One that was just pulled out must not hide the others.
+            _ = || -> Result<()> {
+                let all = all.Item(d)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                for i in 0..all.GetCount()? {
+                    let Ok(session) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                    let state = session.GetState();
+                    if state == Ok(AudioSessionStateExpired) || session.GetGroupingParam() == Ok(crate::hills::LISTENS) {
+                        continue;
+                    }
+                    let process = session.GetProcessId().unwrap_or(0);
+                    let program = if session.IsSystemSoundsSession() == S_OK { Some(SYSTEM_SOUNDS.into()) } else { sys::path_of_process(process) };
+                    if let (Some(program), Ok(volume)) = (program, session.cast()) {
+                        found.push(Session { program, process, playing: state == Ok(AudioSessionStateActive), volume });
+                    }
+                }
+                Ok(())
+            }();
+        }
+        // A program that was moved can have left a silent session behind, whose level is old.
+        found.sort_by_key(|s| !s.playing);
         Ok(found)
     }
 }
@@ -1259,7 +1362,7 @@ pub fn sounds() -> Vec<Sound> {
         unsafe {
             let master: IAudioEndpointVolume = sound_part()?;
             let mut sounds = vec![Sound { program: MASTER.into(), level: master.GetMasterVolumeLevelScalar()?, muted: master.GetMute()?.as_bool() }];
-            for (program, volume) in sessions()? {
+            for Session { program, volume, .. } in sessions()? {
                 if !sounds.iter().any(|s| s.program.eq_ignore_ascii_case(&program)) {
                     sounds.push(Sound { program, level: volume.GetMasterVolume()?, muted: volume.GetMute()?.as_bool() });
                 }
@@ -1320,7 +1423,7 @@ pub fn set_sound(sound: &Sound) -> Result<()> {
             master.SetMasterVolumeLevelScalar(sound.level, std::ptr::null())?;
             return master.SetMute(sound.muted, std::ptr::null());
         }
-        for (_, volume) in sessions()?.into_iter().filter(|(program, _)| program.eq_ignore_ascii_case(&sound.program)) {
+        for Session { volume, .. } in sessions()?.into_iter().filter(|s| s.program.eq_ignore_ascii_case(&sound.program)) {
             volume.SetMasterVolume(sound.level, std::ptr::null())?;
             volume.SetMute(sound.muted, std::ptr::null())?;
         }
@@ -1754,6 +1857,16 @@ fn takes_volume(key: u32, down: bool, window: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loudspeaker_has_a_long_name_too() {
+        let id = "{0.0.0.00000000}.{a1b2}";
+        assert_eq!(short_id(&long_id(id)), Some(id));
+        assert_eq!(short_id(&long_id(id).to_uppercase()), Some(id.to_uppercase().as_str()));
+        assert!(["", id, BEFORE_ID, "\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}\u{e5}"].iter().all(|other| short_id(other).is_none()));
+        // IUnknown, IInspectable, nineteen that are not used and then the two: a place more or less would call something else.
+        assert_eq!(size_of::<IAudioPolicyConfig_Vtbl>(), 27 * size_of::<usize>());
+    }
 
     #[test]
     fn a_list_of_icons_that_was_found_is_still_there_only_in_its_view() {

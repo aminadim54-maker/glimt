@@ -283,7 +283,7 @@ struct Glimt {
     volume_set: Option<(Instant, Option<u8>)>,
     sound_orders: Arc<Mutex<SoundOrders>>,
     /// The sounds and loudspeakers, from a thread.
-    heard_sounds: Arc<Mutex<Option<(Vec<shell::Sound>, Vec<shell::Speaker>)>>>,
+    heard_sounds: Arc<Mutex<Option<Sounds>>>,
     /// Since when that is asked for, and whether the sound has been changed since.
     asking_sounds: Option<(Instant, bool)>,
     /// How high those panels were when they got their places.
@@ -448,6 +448,9 @@ struct Glimt {
     glass: glass::Glass,
     copy_at: Instant,
 }
+
+/// What is read for the sound panel: every program's sound, the loudspeakers and which programs have one of their own.
+type Sounds = (Vec<shell::Sound>, Vec<shell::Speaker>, Option<Vec<shell::Route>>);
 
 /// Something for Windows to do with the sound.
 #[derive(Clone, PartialEq, Debug)]
@@ -3912,13 +3915,13 @@ impl Glimt {
             if let Some(speaker) = speaker {
                 _ = shell::use_speaker(&speaker);
             }
-            *heard.lock().unwrap() = Some((shell::sounds(), shell::speakers()));
+            *heard.lock().unwrap() = Some((shell::sounds(), shell::speakers(), shell::routes()));
             _ = unsafe { PostMessageW(Some(HWND(window as _)), SOUNDS_DONE, WPARAM(0), LPARAM(0)) };
         });
     }
 
     fn take_sounds(&mut self) {
-        let Some((sounds, speakers)) = self.heard_sounds.lock().unwrap().take() else { return };
+        let Some((sounds, speakers, routes)) = self.heard_sounds.lock().unwrap().take() else { return };
         let changed_since = self.asking_sounds.take().is_some_and(|asked| asked.1);
         // A line that is held, or still on its way to Windows, is newer than the answer. The next second asks again.
         if changed_since || self.sliding.is_some() || self.telling_sounds() {
@@ -3926,6 +3929,9 @@ impl Glimt {
         }
         let rows = self.app.mixer.len();
         if self.app.set_sounds(&self.g, self.scale, sounds) {
+            self.stale(Kind::Mixer);
+        }
+        if std::mem::replace(&mut self.app.routes, routes.clone()) != routes {
             self.stale(Kind::Mixer);
         }
         if std::mem::replace(&mut self.app.speakers, speakers.clone()) != speakers {
@@ -8481,7 +8487,7 @@ mod tests {
         assert!(g.telling_sounds(), "so nothing is asked now");
         // An answer that was asked for before that is thrown away, as is one while an order waits or a line is held.
         let answer = |g: &mut Glimt, level| {
-            *g.heard_sounds.lock().unwrap() = Some((vec![sound(shell::MASTER, level)], vec![]));
+            *g.heard_sounds.lock().unwrap() = Some((vec![sound(shell::MASTER, level)], vec![], None));
             g.take_sounds();
             g.app.mixer[0].sound.level
         };
