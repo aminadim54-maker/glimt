@@ -274,28 +274,43 @@ pub struct Hush {
     pub noted: Vec<String>,
     /// Turned off by hand, not with the button of a call: it stays when the call ends.
     pub stays: bool,
+    /// Glimt has let go of these, but they were away: Windows keeps them off, so each is turned on when it is back.
+    pub wake: Vec<String>,
 }
 
 /// The line in the file for one that stays. A file with an id alone is for a call.
 const STAYS: &str = "kvar";
+/// Before the id of one that waits to be turned on.
+const WAKE: &str = "på:";
 
 impl Hush {
     pub fn read(text: &str) -> Hush {
         let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
-        Hush { noted: lines().filter(|l| *l != STAYS).map(str::to_string).collect(), stays: lines().any(|l| l == STAYS) }
+        let noted = lines().filter(|l| *l != STAYS && !l.starts_with(WAKE)).map(str::to_string).collect();
+        let wake = lines().filter_map(|l| l.strip_prefix(WAKE)).map(str::to_string).collect();
+        Hush { noted, stays: lines().any(|l| l == STAYS), wake }
+    }
+
+    /// Glimt keeps nothing off any more. Gives the noted ones that are there, to turn on now; those that are away wait.
+    pub fn let_go(&mut self, mics: &[(String, bool)]) -> Vec<String> {
+        let (there, away): (Vec<String>, Vec<String>) = std::mem::take(&mut self.noted).into_iter().partition(|id| mics.iter().any(|m| m.0 == *id));
+        self.wake.extend(away);
+        self.stays = false;
+        there
     }
 
     /// No file when none is off.
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
         let file = note_file(folder);
-        if self.noted.is_empty() {
+        if self.noted.is_empty() && self.wake.is_empty() {
             return match std::fs::remove_file(file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
             };
         }
         let stays = self.stays.then_some(STAYS);
-        std::fs::write(file, self.noted.iter().map(String::as_str).chain(stays).collect::<Vec<_>>().join("\n"))
+        let wake = self.wake.iter().map(|id| format!("{WAKE}{id}"));
+        std::fs::write(file, self.noted.iter().cloned().chain(stays.map(str::to_string)).chain(wake).collect::<Vec<_>>().join("\n"))
     }
 }
 
@@ -314,12 +329,10 @@ pub fn to_hush(mics: &[(String, bool)]) -> Vec<String> {
     mics.iter().filter(|m| !m.1).map(|m| m.0.clone()).collect()
 }
 
-/// Which to turn on: those that Glimt turned off. When it has turned off none of those there are, only the usual ones, so that
-/// what the user has turned off on purpose stays off.
-pub fn to_wake(mics: &[(String, bool)], noted: &[String], usual: &[String]) -> Vec<String> {
-    let there = |ids: &[String]| mics.iter().filter(|m| ids.contains(&m.0)).map(|m| m.0.clone()).collect::<Vec<_>>();
-    let ours = there(noted);
-    if ours.is_empty() { there(usual).into_iter().filter(|id| mics.iter().any(|m| m.0 == *id && m.1)).collect() } else { ours }
+/// Which to turn on when Glimt has none of its own to turn on: only the usual ones, so that what the user has turned off
+/// on purpose stays off.
+pub fn usual_off(mics: &[(String, bool)], usual: &[String]) -> Vec<String> {
+    mics.iter().filter(|m| m.1 && usual.contains(&m.0)).map(|m| m.0.clone()).collect()
 }
 
 /// What a look asks for while Glimt keeps them off, after the look `before` it: the ones to turn off, such as a headset that was just
@@ -360,10 +373,12 @@ mod tests {
         // All off: none at all is not, and one that refuses does not count.
         assert!(all_off(&off, &[]) && !all_off(&on, &[]) && !all_off(&[], &[]) && all_off(&on, &ids(&["desk"])) && !all_off(&on[..1], &ids(&["desk"])));
         assert_eq!(to_hush(&on), ids(&["desk"]), "the one the user has turned off is not Glimt's to turn on again");
-        assert_eq!(to_wake(&off, &ids(&["desk"]), &ids(&["cam"])), ids(&["desk"]));
-        assert_eq!(to_wake(&off, &[], &ids(&["cam", "cam2"])), ids(&["cam"]), "nothing noted");
-        assert_eq!(to_wake(&off, &ids(&["gone"]), &ids(&["desk"])), ids(&["desk"]), "the noted one is unplugged");
-        assert!(to_wake(&[], &[], &[]).is_empty() && to_hush(&[]).is_empty());
+        assert_eq!(usual_off(&off, &ids(&["cam", "cam2"])), ids(&["cam"]));
+        assert!(usual_off(&on, &ids(&["desk"])).is_empty() && to_hush(&[]).is_empty());
+        // Letting go: those there are turned on now, those away when they are back.
+        let mut hush = Hush { noted: ids(&["desk", "gone"]), stays: true, wake: ids(&["older"]) };
+        assert_eq!(hush.let_go(&off), ids(&["desk"]));
+        assert_eq!(hush, Hush { wake: ids(&["older", "gone"]), ..Default::default() });
         // A new one while off is turned off, also the first look after a start and one that comes back.
         let headset = mics(&[("desk", true), ("head", false)]);
         assert_eq!(keep_off(&off, &headset, &[]), Some(ids(&["head"])));
@@ -372,15 +387,19 @@ mod tests {
         assert_eq!(keep_off(&off, &on, &[]), None, "turned on somewhere else");
         assert_eq!(keep_off(&off, &[], &[]), Some(vec![]));
         // The note there and back. A file from before has one id and was for a call.
-        let hush = Hush { noted: ids(&["{0.0.1.00000000}.{a}", "b"]), stays: true };
+        let hush = Hush { noted: ids(&["{0.0.1.00000000}.{a}", "b"]), stays: true, wake: ids(&["{0.0.1.00000000}.{c}"]) };
         let folder = std::env::temp_dir().join(format!("glimt-mik-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         hush.write(&folder).unwrap();
         assert_eq!(Hush::read(&std::fs::read_to_string(note_file(&folder)).unwrap()), hush);
+        // One that only waits is noted too.
+        let waits = Hush { wake: ids(&["c"]), ..Default::default() };
+        waits.write(&folder).unwrap();
+        assert_eq!(Hush::read(&std::fs::read_to_string(note_file(&folder)).unwrap()), waits);
         Hush::default().write(&folder).unwrap();
         Hush::default().write(&folder).unwrap();
         assert!(!note_file(&folder).exists());
-        assert_eq!(Hush::read("old"), Hush { noted: ids(&["old"]), stays: false });
+        assert_eq!(Hush::read("old"), Hush { noted: ids(&["old"]), ..Default::default() });
         _ = std::fs::remove_dir(&folder);
     }
 
