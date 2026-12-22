@@ -2492,11 +2492,40 @@ float2 melt(float2 p) {
 }
 
 float3 gold(float2 p, float wide) {
+    // Where the hand holds, gold wells up from below, and it slumps again by itself: the thin trail that
+    // remembers where the button was down is its height (in z), with a little swell of its own for every press.
+    float2 place = p + flow.xy, rise = 0;
+    float up = 0;
+    [branch] if (alive > 0) {
+        const float r = 0.045;
+        // Nothing liquid wells up round: the edge is drawn about by the currents.
+        place += (float2(clouds(place * 9 + time * 0.04, 3), clouds(place * 9 + 7 - time * 0.03, 3)) - 0.44) * 0.11;
+        float2 uv = float2(place.x / wide, 1 - place.y), across = float2(r / wide, 0), along = float2(0, r);
+        float left = stirred.SampleLevel(smooth_, uv - across, 0).z, right = stirred.SampleLevel(smooth_, uv + across, 0).z;
+        float below = stirred.SampleLevel(smooth_, uv + along, 0).z, above_ = stirred.SampleLevel(smooth_, uv - along, 0).z;
+        up = max((left + right + below + above_ + 2 * flow.z) / 6 - 0.02, 0);
+        rise = float2(right - left, above_ - below) / (2 * r) * step(0.005, up);
+        [loop] for (int k = 0; k < 16 && marks[k].z < 8; k++) {
+            float age = marks[k].z;
+            float2 v = place - marks[k].xy;
+            float swell = 0.95 * smoothstep(0, 0.16, age) * exp(-age / 1.7) * smoothstep(8, 5, age);
+            float wide_ = 0.0028 + 0.006 * smoothstep(0, 2.5, age); // it spreads as it sinks
+            float here = swell * exp(-dot(v, v) / wide_);
+            up += here;
+            rise += -2 * v / wide_ * here;
+        }
+    }
     const float e = 0.0022;
-    float2 m = melt(p);
-    float2 slope = float2(melt(p + float2(e, 0)).x - m.x, melt(p + float2(0, e)).x - m.x) / e;
-    float3 n = normalize(float3(-slope * 0.85, 1));
+    float2 shoved = p + rise * 0.0014; // what lay there is pushed outwards
+    float2 m = melt(shoved);
+    float2 slope = float2(melt(shoved + float2(e, 0)).x - m.x, melt(shoved + float2(0, e)).x - m.x) / e;
+    // Its edge runs out in tongues along the currents, and draws in as it sinks.
+    float brim = up > 0.004 ? up * (1 + 2.6 * (clouds(shoved * 19 + m.y * 9, 4) - 0.47) + 2.4 * (m.x - 0.5)) : 0;
+    float welled = smoothstep(0.135, 0.175, brim);
+    float3 n = normalize(float3(-slope * 0.85 * (1 - 0.4 * welled) - rise * 0.10 * saturate(up * 4), 1));
     float vein = smoothstep(0.45, 0.50, m.x) * smoothstep(0.585, 0.535, m.x), milk = smoothstep(0.585, 0.64, m.x);
+    vein = max(vein, welled);
+    milk *= 1 - welled;
     float3 v = reflect(float3(0, 0, -1), n);
     float lamp = smoothstep(0.16, 0.0, abs(v.y - 0.50 - 0.2 * v.x)) + 0.7 * smoothstep(0.10, 0.0, abs(v.x + 0.55 + 0.2 * v.y)) + 0.35 * smoothstep(0.2, 0.0, abs(v.x - 0.6));
     float sky = saturate(0.5 + 0.5 * v.y);
@@ -2505,9 +2534,12 @@ float3 gold(float2 p, float wide) {
     float3 cream = float3(0.62, 0.57, 0.50) * (0.25 + 0.95 * sky) + 0.55 * lamp;
     float3 color = lerp(black, metal_, vein);
     color = lerp(color, cream, milk);
+    color *= 1 - 0.85 * exp(-pow((brim - 0.115) * 22, 2)) * saturate(up * 9); // the shadow where it breaks the surface
+    color += float3(2.2, 1.5, 0.55) * exp(-pow((brim - 0.19) * 38, 2)) * saturate(0.35 - n.x * 0.9 + n.y * 1.4) * saturate(up * 6); // and the light on its lip
+    color += welled * float3(0.9, 0.55, 0.16) * pow(saturate(1 - n.z), 1.5) * 0.7;
     // Fine flakes of gold where the black begins.
     float2 grid = (p + 0.02 * float2(m.y, m.x)) * 170, cell = floor(grid);
-    float flake = step(0.90, hash(cell)) * smoothstep(0.36, 0.45, m.x) * (1 - vein) * (1 - milk);
+    float flake = step(0.90, hash(cell)) * max(smoothstep(0.36, 0.45, m.x), saturate(up * 6)) * (1 - vein) * (1 - milk);
     color += float3(1.7, 1.05, 0.35) * flake * smoothstep(0.42, 0.1, length(frac(grid) - 0.5)) * (0.25 + 0.75 * pow(0.5 + 0.5 * sin(time * (0.8 + hash(cell + 3)) + hash(cell + 7) * 60), 6));
     return color;
 }
