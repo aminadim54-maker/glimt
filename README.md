@@ -69,7 +69,8 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Quick settings** in one panel: Wi-Fi and Bluetooth, the song, the volume, the brightness of the screen, a timer, night light, text from the screen, the keyboard language, and lock, sleep, restart and shut down. The brightness only shows on screens that let the computer change it. There is also a panel for the sound of each program, and the icons of programs in the background.
 - **If you want:** music in the dock in the colour of the cover, the load of the computer in the island when something covers the screen, and windows that share the screen by themselves.
 - **Four languages:** English, Swedish, German and Spanish. Change it in Settings → General.
-- **Your own window theme, app icons and lock screen**, and a list where you can remove apps that you do not want.
+- **Your own window theme, app icons and lock screen.**
+- **Clean up Windows** (write rensa, clean or debloat in Start): preinstalled apps, adverts, tracking, AI, programs that start with Windows and old files in one panel. Nothing is ticked and nothing happens before you have said yes to a list of it. Settings and start-up programs can be put back under Cleaned; many apps cannot be fetched again, and deleted files are gone, which is said first. It never touches Defender, the firewall or Windows Update, and nothing runs as administrator; only turning off hibernation makes Windows ask. If you throw away Glimt.exe without "Remove Glimt", what was changed stays in Windows.
 
 ## Pictures
 

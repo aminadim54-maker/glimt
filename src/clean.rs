@@ -1,103 +1,866 @@
-//! Finds and removes preinstalled apps, for the current user only. What may be removed is decided by the list in `logic`.
+//! What the cleaner finds, and what it does in the background: preinstalled apps of the current user, programs that start with Windows,
+//! old files and the hibernation file. What may be touched is decided by the tables in `logic`.
+//! Under `cargo test` the worker only looks, nothing is removed and nobody is asked for an administrator.
 
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use windows::ApplicationModel::PackageSignatureKind;
+use std::time::{Duration, SystemTime};
+use windows::ApplicationModel::{Package, PackageSignatureKind};
 use windows::Management::Deployment::PackageManager;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{HSTRING, Result};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, IsOS, KF_FLAG_DEFAULT, OS_DOMAINMEMBER, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_HIDE};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::lang::{fill, t};
-use crate::logic::{UNWANTED, unwanted};
+use crate::lang::{comma, fill, t};
+use crate::logic::{BY_HAND, COPILOT_LINK, JUNK, LINKS, TWEAKS, UNWANTED, app_group, tab, unwanted};
+use crate::{settings, sys};
+
+/// The level of a row that only opens a page of Windows, which puts it last.
+pub const LINK: u8 = 3;
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Package {
-    /// Place in the list, the most unnecessary first.
+pub enum What {
+    /// An installed app, with the name that identifies exactly this version of it.
+    App(String),
+    /// An app that the cleaner has removed.
+    Gone,
+    /// A switch in `TWEAKS`.
+    Fix,
+    /// A program that starts with Windows, with the name of its value.
+    Start(String),
+    /// Files in `JUNK`.
+    Junk,
+    /// The hibernation file.
+    Sleep,
+    Link,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Row {
+    pub group: u8,
+    pub level: u8,
+    /// Place in its table: the app, the switch, the files or the link.
     pub order: usize,
-    pub name: &'static str,
-    pub loss: &'static str,
-    /// Identifies exactly one version of one app.
+    pub what: What,
+    /// What it is remembered by: "app <package>", "start <value>", "sleep" or "fix <id>". Empty for files and links.
+    pub key: String,
+    /// In the language that was chosen when Windows was asked.
+    pub name: String,
+    pub detail: String,
+    /// Already clean.
+    pub done: bool,
+    /// Cleaned by Glimt, which can then offer to put it back.
+    pub ours: bool,
+    pub bytes: u64,
+}
+
+impl Row {
+    /// The id that fetches a removed app again from Microsoft Store, empty if there is none.
+    pub fn store(&self) -> &'static str {
+        if matches!(self.what, What::App(_) | What::Gone) { UNWANTED[self.order].4 } else { "" }
+    }
+
+    /// An app that cannot be had back once it is removed.
+    pub fn unfetchable(&self) -> bool {
+        matches!(self.what, What::App(_) | What::Gone) && self.store().is_empty()
+    }
+
+    pub fn admin(&self) -> bool {
+        self.what == What::Sleep
+    }
+}
+
+// ---------- what is true of this computer ----------
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Facts {
+    /// The build of Windows, 22000 or later is Windows 11.
+    pub build: u32,
+    /// An organisation decides over the computer.
+    pub managed: bool,
+    /// A test version of Windows.
+    pub flighting: bool,
+    /// Xbox Game Bar is recording what was just played.
+    pub records: bool,
+    pub battery: bool,
+}
+
+/// Apps that somebody at work needs.
+const WORK: [&str; 5] = ["MSTeams", "Microsoft.PowerAutomateDesktop", "Microsoft.MicrosoftPowerBIForWindows", "Microsoft.Todos", "MicrosoftCorporationII.QuickAssist"];
+
+/// How freely an app is ticked on this computer.
+fn level(order: usize, facts: Facts) -> u8 {
+    let (package, _, _, level, _) = UNWANTED[order];
+    if facts.managed && WORK.contains(&package) || facts.flighting && package == "Microsoft.WindowsFeedbackHub" { BY_HAND } else { level }
+}
+
+// ---------- what was found ----------
+
+#[derive(Clone, Debug)]
+pub struct App {
+    pub order: usize,
+    pub package: String,
     pub full_name: String,
+    /// What the package calls itself, maybe nothing.
+    pub display: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    /// The name of the value.
+    pub value: String,
+    pub name: String,
+    /// "OneDrive.exe"
+    pub file: String,
+    pub on: bool,
+}
+
+#[derive(Default)]
+pub struct Seen {
+    pub apps: Vec<App>,
+    pub programs: Vec<Program>,
+    /// Bytes for each of `JUNK`.
+    pub junk: [u64; 3],
+    /// The size of the hibernation file, if there is one.
+    pub hiber: Option<u64>,
+    pub copilot: bool,
+    pub facts: Facts,
+}
+
+/// Programs that keep files in a cloud.
+const CLOUD: [&str; 8] = ["OneDrive.exe", "GoogleDriveFS.exe", "Dropbox.exe", "iCloudServices.exe", "iCloudDrive.exe", "MEGAsync.exe", "nextcloud.exe", "pCloud.exe"];
+
+/// The rows of the cleaner, in the order they are shown. `root` is where the switches are read, `before` the ids of the switches that Glimt has turned on.
+pub fn rows(root: &str, seen: &Seen, before: &BTreeSet<String>, cleaned: &BTreeSet<String>) -> Vec<Row> {
+    let row = |group, level, order, what, key: String, name: String, detail: &str| Row { group, level, order, what, key, name, detail: detail.into(), done: false, ours: false, bytes: 0 };
+    let mut found = vec![];
+    for app in &seen.apps {
+        let (_, name, loss, ..) = UNWANTED[app.order];
+        let own = app.display.trim();
+        let name = if own.is_empty() || own.starts_with("ms-resource:") { t(name) } else { own };
+        found.push(row(app_group(app.order), level(app.order, seen.facts), app.order, What::App(app.full_name.clone()), format!("app {}", app.package), name.into(), t(loss)));
+    }
+    for key in cleaned {
+        let Some(package) = key.strip_prefix("app ") else { continue };
+        let Some(order) = unwanted(package) else { continue };
+        if !seen.apps.iter().any(|app| app.package.eq_ignore_ascii_case(package)) {
+            let gone = row(app_group(order), level(order, seen.facts), order, What::Gone, key.clone(), t(UNWANTED[order].1).into(), t("Borttagen"));
+            found.push(Row { done: true, ours: true, ..gone });
+        }
+    }
+    for (order, tweak) in TWEAKS.iter().enumerate() {
+        if tweak.group == tab::ELSEWHERE || tweak.id == "account" && seen.facts.build < 22000 || settings::values(root, tweak).is_err() {
+            continue;
+        }
+        let level = if tweak.id == "capture" && !seen.facts.records { BY_HAND } else { tweak.level };
+        let fix = row(tweak.group, level, order, What::Fix, format!("fix {}", tweak.id), t(tweak.name).into(), t(tweak.detail));
+        found.push(Row { done: settings::is_on(root, tweak), ours: before.contains(tweak.id), ..fix });
+    }
+    for (order, program) in seen.programs.iter().enumerate() {
+        let cloud = CLOUD.iter().any(|c| c.eq_ignore_ascii_case(&program.file));
+        let detail = if cloud { t("Filer sparas inte till molnet förrän du startar det") } else { t("Gör inget förrän du själv startar det") };
+        let key = format!("start {}", program.value);
+        let ours = cleaned.contains(&key);
+        let start = row(tab::BACK, BY_HAND, order, What::Start(program.value.clone()), key, program.name.clone(), detail);
+        found.push(Row { done: !program.on, ours, ..start });
+    }
+    for (order, &(_, name, detail, level, ..)) in JUNK.iter().enumerate() {
+        if seen.junk[order] > 0 {
+            let junk = row(tab::JUNK, level, order, What::Junk, String::new(), t(name).into(), t(detail));
+            found.push(Row { bytes: seen.junk[order], ..junk });
+        }
+    }
+    let detail = if seen.facts.battery { t("Tar batteriet slut kan datorn inte spara det du höll på med. Snabbstart försvinner också") } else { t("Viloläge och snabbstart försvinner: datorn startar lite långsammare") };
+    let sleep = row(tab::JUNK, BY_HAND, JUNK.len(), What::Sleep, "sleep".into(), t("Vilolägesfilen").into(), detail);
+    found.push(match seen.hiber {
+        Some(bytes) => Row { bytes, ..sleep },
+        None => Row { done: true, ours: cleaned.contains("sleep"), ..sleep },
+    });
+    for (order, &(group, name, detail, _)) in LINKS.iter().enumerate() {
+        if order != COPILOT_LINK || seen.copilot {
+            found.push(row(group, LINK, order, What::Link, String::new(), t(name).into(), t(detail)));
+        }
+    }
+    found.sort_by_key(|r| (r.group, r.level, r.order));
+    found
+}
+
+/// What Glimt cleaned and is back, that nobody has been told about: the keys and the names.
+pub fn returned(rows: &[Row], before: &BTreeSet<String>, cleaned: &BTreeSet<String>, told: &BTreeSet<String>) -> Vec<(String, String)> {
+    let ours = |key: &str| cleaned.contains(key) || key.strip_prefix("fix ").is_some_and(|id| before.contains(id));
+    rows.iter().filter(|r| !r.done && !r.key.is_empty() && ours(&r.key) && !told.contains(&r.key)).map(|r| (r.key.clone(), r.name.clone())).collect()
+}
+
+/// After a look: what is clean again may be told about another time, and an app that has been installed again is no longer a removed one.
+pub fn settle(rows: &[Row], cleaned: &mut BTreeSet<String>, told: &mut BTreeSet<String>) {
+    for row in rows {
+        if row.done {
+            told.remove(&row.key);
+        } else if matches!(row.what, What::App(_)) {
+            cleaned.remove(&row.key);
+        }
+    }
+}
+
+// ---------- the work ----------
+
+/// What to do besides looking. The switches and the start-up programs are already done when this is given.
+#[derive(Default, Clone)]
+pub struct Work {
+    pub apps: Vec<Row>,
+    /// Places in `JUNK`.
+    pub junk: Vec<usize>,
+    /// Some(true) turns hibernation on again, Some(false) turns it off.
+    pub sleep: Option<bool>,
+    /// How many switches and start-up programs were turned off, and the names of those that Windows kept.
+    pub done: usize,
+    pub refused: Vec<String>,
+    /// A switch was among them.
+    pub switched: bool,
+    /// Keys that were noted before the work and go away again if it does not happen.
+    pub noted: Vec<String>,
+}
+
+impl Work {
+    fn is_empty(&self) -> bool {
+        self.apps.is_empty() && self.junk.is_empty() && self.sleep.is_none() && self.done == 0 && self.refused.is_empty()
+    }
+}
+
+#[derive(Default)]
+pub struct Job {
+    pub work: Work,
+    pub root: String,
+    pub before: BTreeSet<String>,
+    pub cleaned: BTreeSet<String>,
+    /// A look that nobody asked for, which measures no files.
+    pub quiet: bool,
+    pub game: bool,
 }
 
 #[derive(Default)]
 pub struct Report {
-    pub found: Vec<Package>,
+    pub rows: Vec<Row>,
     /// What happened, for the user. Empty after a plain look.
     pub message: String,
+    /// Keys that are not true after all.
+    pub strike: Vec<String>,
+    pub quiet: bool,
+    /// Windows is asking for an administrator, and the work goes on after the answer.
+    pub asking: bool,
 }
 
-pub type Shared = Arc<Mutex<Report>>;
+pub type Shared = Arc<Mutex<Vec<Report>>>;
 
-/// Removes the given apps, looks at what is left and then posts `message` to `window`.
-pub fn start(window: HWND, message: u32, shared: Shared, remove: Vec<Package>) {
+/// Does the work, looks at what there is and then posts `message` to `window`.
+pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
     let window = window.0 as isize;
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let results: Vec<_> = remove.into_iter().map(|app| (self::remove(&app.full_name), app)).collect();
-        *shared.lock().unwrap() = match find() {
-            Ok(found) => Report { message: summary(&results, &found), found },
-            Err(error) => Report { found: vec![], message: fill("Kunde inte läsa listan över appar: {}", error.message()) },
+        let tell = |report| {
+            shared.lock().unwrap().push(report);
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
         };
-        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+        tell(carry_out(job, HWND(window as _), &tell));
     });
 }
 
-fn find() -> Result<Vec<Package>> {
-    let mut found = vec![];
-    for package in PackageManager::new()?.FindPackagesByUserSecurityId(&HSTRING::new())? {
-        let id = package.Id()?;
-        if package.IsFramework()? || package.SignatureKind()? == PackageSignatureKind::System {
-            continue;
-        }
-        if let Some(order) = unwanted(&id.Name()?.to_string_lossy()) {
-            let (_, name, loss) = UNWANTED[order];
-            found.push(Package { order, name, loss, full_name: id.FullName()?.to_string_lossy() });
+fn carry_out(job: Job, window: HWND, tell: &dyn Fn(Report)) -> Report {
+    let Job { work, root, before, mut cleaned, quiet, game } = job;
+    let work = if cfg!(test) { Work::default() } else { work };
+    let removed: Vec<(Result<()>, &Row)> = work.apps.iter().filter_map(|row| match &row.what {
+        What::App(full_name) => Some((remove(full_name), row)),
+        _ => None,
+    }).collect();
+    let mut freed: u64 = work.junk.iter().map(|&i| clear(i, true)).sum();
+    let mut done = work.done + work.junk.len();
+    let mut refused = work.refused.clone();
+    let mut strike = vec![];
+    let mut denied = None;
+    // Last, so that everything else is done whatever the answer is.
+    if let Some(on) = work.sleep {
+        tell(Report { asking: true, ..Default::default() });
+        let was = hiber_size();
+        let answer = hibernate(on, window);
+        // What counts is the file, not the answer.
+        if hiber_size().is_some() == on {
+            done += 1;
+            if on {
+                strike.push("sleep".to_string());
+            } else {
+                freed += was.unwrap_or(0);
+            }
+        } else {
+            if !on && work.noted.iter().any(|k| k == "sleep") {
+                strike.push("sleep".to_string());
+            }
+            match answer {
+                Err(1223) => denied = Some(on),
+                _ => refused.push(t("Vilolägesfilen").into()),
+            }
         }
     }
-    found.sort_by_key(|p| p.order);
+    let seen = look(&root, !quiet, game);
+    let mut failed = vec![];
+    for (result, row) in removed {
+        // Only what is really gone counts as removed, whatever Windows answered.
+        let left = matches!(&seen, Ok(seen) if seen.apps.iter().any(|a| What::App(a.full_name.clone()) == row.what));
+        match result {
+            Ok(()) if !left => done += 1,
+            result => {
+                if work.noted.contains(&row.key) {
+                    strike.push(row.key.clone());
+                }
+                let reason = result.err().map(|e| e.message()).unwrap_or_default();
+                failed.push((row.name.clone(), reason.lines().next().unwrap_or_default().to_string()));
+            }
+        }
+    }
+    cleaned.retain(|key| !strike.contains(key));
+    let mut message = if work.is_empty() { String::new() } else { summary(done, freed, work.switched, denied, &failed, &refused) };
+    let rows = match seen {
+        Ok(seen) => rows(&root, &seen, &before, &cleaned),
+        Err(error) => {
+            message = fill("Kunde inte läsa listan över appar: {}", error.message());
+            vec![]
+        }
+    };
+    Report { rows, message, strike, quiet, asking: false }
+}
+
+/// What is asked before the ticked rows are cleaned: everything that will happen and that cannot be taken back.
+pub fn question(rows: &[Row]) -> (String, String) {
+    let count = |wanted: fn(&What) -> bool| rows.iter().filter(|r| wanted(&r.what)).count();
+    let apps = count(|w| matches!(w, What::App(_)));
+    let fixes = count(|w| *w == What::Fix);
+    let starts = count(|w| matches!(w, What::Start(_)));
+    let mut what = vec![];
+    for (number, one, many) in [(apps, "1 app", "{} appar"), (fixes, "1 inställning", "{} inställningar"), (starts, "1 program som startar med Windows", "{} program som startar med Windows")] {
+        match number {
+            0 => {}
+            1 => what.push(t(one).to_string()),
+            more => what.push(fill(many, more)),
+        }
+    }
+    let mut parts = vec![];
+    if !what.is_empty() {
+        parts.push(what.join(", "));
+    }
+    let lost: Vec<String> = rows.iter().filter(|r| r.unfetchable()).map(|r| r.name.clone()).collect();
+    if !lost.is_empty() {
+        parts.push(fill("Kan inte hämtas igen: {}", first_of(&lost, 24)));
+    }
+    let files: Vec<String> = rows.iter().filter(|r| r.what == What::Junk).map(|r| format!("{} ({})", r.name, size(r.bytes))).collect();
+    if !files.is_empty() {
+        parts.push(fill("Raderas för gott: {}", files.join(", ")));
+    }
+    if apps > 0 {
+        parts.push(t("Appar tar med sig det som bara finns i dem.").into());
+    }
+    if rows.iter().any(Row::admin) {
+        parts.push(t("Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå.").into());
+        parts.extend(rows.iter().find(|r| r.admin()).map(|r| format!("{}.", r.detail)));
+    }
+    if fixes + starts > 0 || rows.iter().any(|r| !r.store().is_empty()) {
+        parts.push(t("Inställningar ångrar du under Rensat. Appar med Hämta kan du installera igen, men tomma.").into());
+    }
+    let title = if rows.len() == 1 { t("Rensa en sak?").into() } else { fill("Rensa {} saker?", rows.len()) };
+    (title, parts.join("\n\n"))
+}
+
+/// The first of the names, and how many more there are.
+pub fn first_of(names: &[String], most: usize) -> String {
+    let more = names.len().saturating_sub(most);
+    let listed = names[..names.len() - more].join(", ");
+    if more > 0 { format!("{listed}{}", fill(" och {} till", more)) } else { listed }
+}
+
+fn summary(done: usize, freed: u64, switched: bool, denied: Option<bool>, failed: &[(String, String)], refused: &[String]) -> String {
+    let mut parts = vec![];
+    if done > 0 {
+        parts.push(if done == 1 { t("1 rensad.").into() } else { fill("{} rensade.", done) });
+    }
+    if freed > 0 {
+        parts.push(fill("{} frigjort.", size(freed)));
+    }
+    if switched && done > 0 {
+        parts.push(t("En del syns först när du loggat ut och in.").into());
+    }
+    match denied {
+        Some(false) => parts.push(t("Administratören sa nej: vilolägesfilen är kvar.").into()),
+        Some(true) => parts.push(t("Administratören sa nej: viloläget är fortfarande avstängt.").into()),
+        None => {}
+    }
+    if let Some((_, reason)) = failed.first() {
+        let names: Vec<_> = failed.iter().map(|f| f.0.clone()).collect();
+        parts.push(format!("{}. {reason}", fill("Kunde inte ta bort {}", first_of(&names, 1))).trim_end().into());
+    }
+    if !refused.is_empty() {
+        parts.push(fill("Windows vägrade: {}", first_of(refused, 1)));
+    }
+    parts.join(" ")
+}
+
+/// "1,3 GB", "340 MB".
+pub fn size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    match bytes {
+        0 => "0 MB".into(),
+        b if b < KB * KB => format!("{} KB", b.div_ceil(KB)),
+        b if b < KB * KB * KB => format!("{} MB", b / (KB * KB)),
+        b => {
+            let text = format!("{:.1} GB", b as f64 / (KB * KB * KB) as f64);
+            if comma() { text.replace('.', ",") } else { text }
+        }
+    }
+}
+
+// ---------- looking ----------
+
+fn look(root: &str, measure: bool, game: bool) -> Result<Seen> {
+    let apps = installed()?;
+    let programs = settings::autostarts(root).into_iter().filter_map(|start| {
+        let path = program_of(&start.command)?;
+        let file = path.file_name()?.to_string_lossy().into_owned();
+        let own = sys::display_name(&path.to_string_lossy());
+        // Without a name of its own the program goes by the name of its value.
+        let name = if path.file_stem().is_some_and(|stem| stem.to_string_lossy() == own) { start.name.clone() } else { own };
+        Some(Program { value: start.name, name, file, on: start.on })
+    });
+    let mut junk = [0; 3];
+    if measure && !cfg!(test) {
+        for (i, (id, ..)) in JUNK.iter().enumerate() {
+            // A running game keeps its graphics where they are.
+            if !(game && *id == "shaders") {
+                junk[i] = clear(i, false);
+            }
+        }
+    }
+    let copilot = key_exists(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot");
+    Ok(Seen { apps, programs: programs.collect(), junk, hiber: hiber_size(), copilot, facts: facts() })
+}
+
+/// The apps of the current user that are in the list. One that does not answer is left out, and never ends the search.
+fn installed() -> Result<Vec<App>> {
+    let mut found: Vec<App> = PackageManager::new()?.FindPackagesByUserSecurityId(&HSTRING::new())?.into_iter().filter_map(|p| ask(&p).ok().flatten()).collect();
+    found.sort_by_key(|app| app.order);
     Ok(found)
 }
 
+/// The name first, and the rest only for those in the list.
+fn ask(package: &Package) -> Result<Option<App>> {
+    let id = package.Id()?;
+    let name = id.Name()?.to_string_lossy();
+    let Some(order) = unwanted(&name) else { return Ok(None) };
+    // A package with its files somewhere else is only the nameplate of an ordinary program.
+    if package.IsFramework()? || package.SignatureKind()? == PackageSignatureKind::System || !package.EffectiveExternalPath()?.is_empty() {
+        return Ok(None);
+    }
+    let display = package.DisplayName().map(|n| n.to_string_lossy()).unwrap_or_default();
+    Ok(Some(App { order, package: name, full_name: id.FullName()?.to_string_lossy(), display }))
+}
+
 fn remove(full_name: &str) -> Result<()> {
+    if cfg!(test) {
+        return Err(windows::Win32::Foundation::E_ACCESSDENIED.into()); // a test never removes an app
+    }
     PackageManager::new()?.RemovePackageAsync(&HSTRING::from(full_name))?.join()?.ExtendedErrorCode()?.ok()
 }
 
-/// Only what is really gone counts as removed, whatever Windows answered.
-fn summary(results: &[(Result<()>, Package)], left: &[Package]) -> String {
-    let (failed, removed): (Vec<_>, Vec<_>) = results.iter().partition(|(result, app)| result.is_err() || left.iter().any(|l| l.full_name == app.full_name));
-    let mut parts = vec![];
-    if !removed.is_empty() {
-        parts.push(fill("{} borttagna.", removed.len()));
+/// The program that a line of the Run key starts, if it is on the disk. Glimt itself is not one of them.
+fn program_of(command: &str) -> Option<PathBuf> {
+    // %SystemRoot% and the like.
+    let mut text = String::new();
+    for (i, part) in command.split('%').enumerate() {
+        match std::env::var(part) {
+            Ok(value) if i % 2 == 1 => text += &value,
+            _ if i % 2 == 1 => text += &format!("%{part}%"),
+            _ => text += part,
+        }
     }
-    if let Some((result, app)) = failed.first() {
-        let reason = result.as_ref().err().map(|e| e.message()).unwrap_or_default();
-        let reason = reason.lines().next().unwrap_or_default();
-        let others = if failed.len() > 1 { fill(" och {} till", failed.len() - 1) } else { String::new() };
-        parts.push(format!("{}{others}. {reason}", fill("Kunde inte ta bort {}", t(app.name))));
+    let text = text.trim();
+    let full = |name: &str| {
+        let path = PathBuf::from(name);
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default());
+        let places = if path.is_absolute() { vec![path] } else { vec![windows.join("System32").join(&path), windows.join(&path)] };
+        places.into_iter().flat_map(|p| [p.clone(), PathBuf::from(format!("{}.exe", p.display()))]).find(|p| p.is_file())
+    };
+    let program = match text.strip_prefix('"') {
+        Some(rest) => full(rest.split('"').next()?),
+        // Without quotes the name can have spaces in it: the shortest beginning that is a file.
+        None => text.match_indices(' ').map(|m| m.0).chain([text.len()]).find_map(|end| full(&text[..end])),
+    }?;
+    let own = std::env::current_exe().unwrap_or_default();
+    (!program.as_os_str().eq_ignore_ascii_case(own.as_os_str())).then_some(program)
+}
+
+// ---------- facts ----------
+
+fn key_exists(hive: HKEY, key: &str) -> bool {
+    let mut found = HKEY::default();
+    let there = unsafe { RegOpenKeyExW(hive, &HSTRING::from(key), None, KEY_READ, &mut found) }.is_ok();
+    if there {
+        _ = unsafe { RegCloseKey(found) };
     }
-    parts.join(" ")
+    there
+}
+
+/// Raw bytes of a value, if it is of the asked kind.
+fn read(hive: HKEY, key: &str, name: &str, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let mut size = 0u32;
+    unsafe { RegGetValueW(hive, &key, &name, kind, None, None, Some(&mut size)) }.ok().ok()?;
+    let mut data = vec![0u8; size as usize];
+    unsafe { RegGetValueW(hive, &key, &name, kind, None, Some(data.as_mut_ptr() as *mut c_void), Some(&mut size)) }.ok().ok()?;
+    data.truncate(size as usize);
+    Some(data)
+}
+
+/// The texts of a value of one or more lines.
+fn texts(data: Option<Vec<u8>>) -> Vec<String> {
+    let wide: Vec<u16> = data.unwrap_or_default().chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    wide.split(|c| *c == 0).filter(|line| !line.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
+fn facts() -> Facts {
+    let number = |hive, key, name| read(hive, key, name, RRF_RT_REG_DWORD).and_then(|d| d.try_into().ok()).map(u32::from_le_bytes);
+    let build = texts(read(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", RRF_RT_REG_SZ)).first().and_then(|t| t.parse().ok()).unwrap_or(0);
+    let mut joined = 0u32;
+    let mut key = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, w!(r"SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo"), None, KEY_READ, &mut key) }.is_ok() {
+        _ = unsafe { RegQueryInfoKeyW(key, None, None, None, Some(&mut joined), None, None, None, None, None, None, None) };
+        _ = unsafe { RegCloseKey(key) };
+    }
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // 128 is no battery at all, 255 that Windows does not know.
+    let battery = unsafe { GetSystemPowerStatus(&mut power) }.is_ok() && power.BatteryFlag < 128;
+    Facts {
+        build,
+        managed: unsafe { IsOS(OS_DOMAINMEMBER) }.as_bool() || joined > 0,
+        flighting: number(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\WindowsSelfHost\Applicability", "IsBuildFlightingEnabled") == Some(1),
+        records: number(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled") == Some(1),
+        battery,
+    }
+}
+
+// ---------- old files ----------
+
+/// The user's own AppData, asked of Windows and not of the environment.
+fn app_data() -> Option<PathBuf> {
+    let found = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }.ok()?;
+    let local = unsafe { found.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(found.0 as *const c_void)) };
+    Some(Path::new(&local?).parent()?.to_path_buf())
+}
+
+/// What an installation waits to move or remove at the next restart.
+fn pending() -> Vec<String> {
+    let lines = texts(read(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager", "PendingFileRenameOperations", RRF_RT_REG_MULTI_SZ));
+    lines.iter().filter_map(|line| line.find(r"\??\").map(|at| line[at + 4..].to_string())).collect()
+}
+
+/// The bytes that lie in the folders of one of `JUNK`, or the bytes that were removed from them.
+fn clear(junk: usize, delete: bool) -> u64 {
+    let (id, _, _, _, days, folders) = JUNK[junk];
+    let Some(data) = app_data() else { return 0 };
+    // Only the user's own folder for temporary files: a TEMP that points elsewhere may be anybody's.
+    if id == "temp" && std::fs::canonicalize(std::env::temp_dir()).ok() != std::fs::canonicalize(data.join(r"Local\Temp")).ok() {
+        return 0;
+    }
+    let keep = if id == "temp" { pending() } else { vec![] };
+    folders.iter().map(|folder| sweep(&data.join(folder), days, delete, &keep)).sum()
+}
+
+/// Whether one of the paths lies in the other, or they are the same.
+fn overlaps(a: &Path, b: &str) -> bool {
+    let whole = |p: &str| format!("{}\\", p.trim_end_matches('\\').to_lowercase());
+    let (a, b) = (whole(&a.to_string_lossy()), whole(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// Each thing that lies directly in `folder` and has not been touched for `days` days, whole or not at all.
+/// Gives their bytes, or with `delete` the bytes of those that could be removed.
+// shortcut: the length of the files, not their size on the disk; and a file can be opened between the check and the removal.
+fn sweep(folder: &Path, days: u64, delete: bool, keep: &[String]) -> u64 {
+    let Some(limit) = SystemTime::now().checked_sub(Duration::from_secs(days * 24 * 60 * 60)) else { return 0 };
+    let own = std::env::current_exe().unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+    let mut bytes = 0;
+    for path in entries.filter_map(|e| Some(e.ok()?.path())) {
+        if keep.iter().any(|k| overlaps(&path, k)) || own.starts_with(&path) {
+            continue;
+        }
+        let Some(weight) = weigh(&path, limit, days > 0) else { continue };
+        if delete {
+            let Ok(found) = std::fs::symlink_metadata(&path) else { continue };
+            let removed = if found.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            if removed.is_err() {
+                continue;
+            }
+        }
+        bytes += weight;
+    }
+    bytes
+}
+
+/// The bytes of a file or a folder, or None if anything in it is young or in use. Links are never followed.
+fn weigh(path: &Path, limit: SystemTime, aged: bool) -> Option<u64> {
+    const DELETE: u32 = 0x0001_0000;
+    let found = std::fs::symlink_metadata(path).ok()?;
+    if found.file_type().is_symlink() {
+        return None;
+    }
+    // Looking into a folder touches when it was last read.
+    let read = if found.is_dir() { None } else { found.accessed().ok() };
+    if aged && [found.created().ok(), found.modified().ok(), read].into_iter().flatten().any(|at| at > limit) {
+        return None;
+    }
+    if found.is_dir() {
+        let mut bytes = 0;
+        for entry in std::fs::read_dir(path).ok()? {
+            let inside = entry.ok()?.path();
+            // A link inside goes away with its folder, and what it points at stays.
+            if !std::fs::symlink_metadata(&inside).ok()?.file_type().is_symlink() {
+                bytes += weigh(&inside, limit, aged)?;
+            }
+        }
+        return Some(bytes);
+    }
+    // Only when nobody else has it open.
+    std::fs::OpenOptions::new().access_mode(DELETE).share_mode(0).open(path).ok()?;
+    Some(found.len())
+}
+
+// ---------- hibernation ----------
+
+fn system_directory() -> PathBuf {
+    let mut path = [0u16; 260];
+    let long = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+    PathBuf::from(String::from_utf16_lossy(&path[..long.min(path.len())]))
+}
+
+/// The size of the hibernation file. Asking the folder about it needs no rights.
+fn hiber_size() -> Option<u64> {
+    let drive = system_directory().components().take(2).collect::<PathBuf>();
+    let path: Vec<u16> = drive.join("hiberfil.sys").as_os_str().encode_wide().chain([0]).collect();
+    let mut found = WIN32_FIND_DATAW::default();
+    let search = unsafe { FindFirstFileW(PCWSTR(path.as_ptr()), &mut found) }.ok()?;
+    _ = unsafe { FindClose(search) };
+    Some((found.nFileSizeHigh as u64) << 32 | found.nFileSizeLow as u64)
+}
+
+/// Lets Windows' own program turn hibernation on or off, with Windows' own question about an administrator. Err(1223) when the user said no.
+fn hibernate(on: bool, window: HWND) -> std::result::Result<(), u32> {
+    if cfg!(test) {
+        return Err(1223); // a test never starts it and never asks
+    }
+    let program = HSTRING::from(system_directory().join("powercfg.exe").as_os_str());
+    let arguments = if on { w!("/hibernate on") } else { w!("/hibernate off") };
+    let mut run = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS, hwnd: window, lpVerb: w!("runas"), lpFile: PCWSTR(program.as_ptr()), lpParameters: arguments, nShow: SW_HIDE.0, ..Default::default() };
+    unsafe {
+        ShellExecuteExW(&mut run).map_err(|e| (e.code().0 & 0xFFFF) as u32)?;
+        WaitForSingleObject(run.hProcess, INFINITE);
+        _ = CloseHandle(run.hProcess);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::E_FAIL;
+    use std::fs::{File, FileTimes};
+    use std::os::windows::fs::FileTimesExt;
+
+    fn set(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|k| k.to_string()).collect()
+    }
+
+    /// A made-up computer with these apps.
+    pub(crate) fn seen(packages: &[&str]) -> Seen {
+        let apps = packages.iter().map(|p| App { order: unwanted(p).unwrap(), package: p.to_string(), full_name: format!("{p}_1"), display: String::new() }).collect();
+        Seen { apps, facts: Facts { build: 26100, records: true, ..Default::default() }, ..Default::default() }
+    }
+
+    /// A corner of the registry where nothing is, so that every switch is offered and none is on.
+    const NOWHERE: &str = r"Software\GlimtTestNothing\";
 
     #[test]
-    fn finding_works_and_a_failed_removal_is_reported() {
-        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        find().unwrap();
-        assert!(remove("Glimt.FinnsInte_1.0.0.0_x64__8wekyb3d8bbwe").is_err());
+    fn the_rows_say_what_is_true_of_this_computer() {
+        let mut here = seen(&["Microsoft.SkypeApp", "MSTeams", "Microsoft.WindowsFeedbackHub", "Microsoft.Copilot"]);
+        here.apps[0].display = "ms-resource:AppName".into();
+        here.apps[1].display = "Teams på svenska".into();
+        here.programs = vec![Program { value: "OneDrive".into(), name: "OneDrive".into(), file: "onedrive.exe".into(), on: true }, Program { value: "x".into(), name: "X".into(), file: "x.exe".into(), on: false }];
+        here.junk = [0, 5, 0];
+        let find = |rows: &[Row], key: &str| rows.iter().find(|r| r.key == key).unwrap().clone();
+        let found = rows(NOWHERE, &here, &set(&["ads"]), &set(&["app Microsoft.BingNews", "sleep"]));
+        assert_eq!(find(&found, "app Microsoft.SkypeApp").name, t("Skype"));
+        assert_eq!(find(&found, "app MSTeams").name, "Teams på svenska");
+        assert_eq!((find(&found, "app Microsoft.Copilot").group, find(&found, "app MSTeams").level, find(&found, "app Microsoft.WindowsFeedbackHub").level), (tab::AI, 1, 0));
+        let gone = find(&found, "app Microsoft.BingNews");
+        assert!(gone.done && gone.ours && gone.what == What::Gone && gone.store() == "9WZDNCRFHVFW");
+        assert!(find(&found, "fix ads").ours && !find(&found, "fix ads").done && !find(&found, "fix adid").ours);
+        assert_eq!((find(&found, "fix capture").level, find(&found, "fix lock").level, find(&found, "fix account").level), (1, BY_HAND, 1));
+        let cloud = find(&found, "start OneDrive");
+        assert!(cloud.level == BY_HAND && !cloud.done && cloud.detail == t("Filer sparas inte till molnet förrän du startar det"));
+        assert!(find(&found, "start x").done && !find(&found, "start x").ours);
+        assert!(find(&found, "sleep").done && find(&found, "sleep").ours);
+        assert_eq!(found.iter().filter(|r| r.what == What::Junk).map(|r| r.order).collect::<Vec<_>>(), [1], "what weighs nothing is not shown");
+        assert_eq!(found.iter().filter(|r| r.what == What::Link).count(), LINKS.len() - 1, "no Copilot program");
+        assert!(found.is_sorted_by_key(|r| (r.group, r.level)) && found.iter().all(|r| r.group != tab::ELSEWHERE));
+
+        here.facts = Facts { build: 19045, managed: true, flighting: true, records: false, battery: true };
+        (here.hiber, here.copilot) = (Some(7), true);
+        let found = rows(NOWHERE, &here, &set(&[]), &set(&[]));
+        assert_eq!((find(&found, "app MSTeams").level, find(&found, "app Microsoft.WindowsFeedbackHub").level, find(&found, "fix capture").level), (BY_HAND, BY_HAND, BY_HAND));
+        assert!(found.iter().all(|r| r.key != "fix account"), "only on Windows 11");
+        let sleep = find(&found, "sleep");
+        assert!(!sleep.done && sleep.level == BY_HAND && sleep.bytes == 7 && sleep.admin() && sleep.detail.contains(t("Tar batteriet slut kan datorn inte spara det du höll på med. Snabbstart försvinner också")));
+        assert_eq!(found.iter().filter(|r| r.what == What::Link).count(), LINKS.len());
     }
 
     #[test]
-    fn only_what_is_gone_counts_as_removed() {
-        let app = |name: &'static str| Package { order: 0, name, loss: "", full_name: name.into() };
-        assert_eq!(summary(&[], &[app("A")]), "");
-        assert_eq!(summary(&[(Ok(()), app("A")), (Ok(()), app("B"))], &[app("C")]), "2 removed.");
-        assert!(summary(&[(Ok(()), app("A"))], &[app("A")]).starts_with("Could not remove A."), "Windows said yes but it is still there");
-        assert!(summary(&[(Ok(()), app("A")), (Err(E_FAIL.into()), app("B")), (Err(E_FAIL.into()), app("C"))], &[]).starts_with("1 removed. Could not remove B and 1 more."));
+    fn what_comes_back_is_told_once() {
+        let mut here = seen(&["Microsoft.BingNews"]);
+        here.hiber = Some(1);
+        here.programs = vec![Program { value: "a".into(), name: "A".into(), file: "a.exe".into(), on: true }];
+        let before = set(&["adid"]);
+        let (mut cleaned, mut told) = (set(&["app Microsoft.BingNews", "start a", "sleep"]), set(&[]));
+        let found = rows(NOWHERE, &here, &before, &cleaned);
+        let back = returned(&found, &before, &cleaned, &told);
+        assert_eq!(back.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["app Microsoft.BingNews", "fix adid", "start a", "sleep"]);
+        told.extend(back.into_iter().map(|b| b.0));
+        settle(&found, &mut cleaned, &mut told);
+        assert_eq!(cleaned, set(&["start a", "sleep"]), "an installed app is no removed one");
+        assert!(returned(&found, &before, &cleaned, &told).is_empty(), "only once");
+        // Clean again, and back again: that is news.
+        here.programs[0].on = false;
+        settle(&rows(NOWHERE, &here, &before, &cleaned), &mut cleaned, &mut told);
+        assert!(!told.contains("start a") && told.contains("sleep"));
+        here.programs[0].on = true;
+        assert_eq!(returned(&rows(NOWHERE, &here, &before, &cleaned), &before, &cleaned, &told).len(), 1);
+    }
+
+    #[test]
+    fn only_what_happened_is_said() {
+        assert_eq!(summary(0, 0, false, None, &[], &[]), "");
+        assert_eq!(summary(2, 0, false, None, &[], &[]), fill("{} rensade.", 2));
+        let freed = summary(1, 3 << 29, true, None, &[], &[]);
+        assert_eq!(freed, [t("1 rensad.").into(), fill("{} frigjort.", size(3 << 29)), t("En del syns först när du loggat ut och in.").into()].join(" "));
+        assert_eq!(summary(0, 0, false, Some(false), &[], &[]), t("Administratören sa nej: vilolägesfilen är kvar."));
+        let failed = [("A".to_string(), "Why.".to_string()), ("B".to_string(), String::new())];
+        let said = summary(0, 0, true, None, &failed, &["C".to_string()]);
+        assert_eq!(said, format!("{}{}. Why. {}", fill("Kunde inte ta bort {}", "A"), fill(" och {} till", 1), fill("Windows vägrade: {}", "C")));
+        assert_eq!((size(1), size(5 << 20), size(3 << 30).replace(',', ".")), ("1 KB".into(), "5 MB".into(), "3.0 GB".into()));
+    }
+
+    #[test]
+    fn the_question_names_what_cannot_be_taken_back() {
+        let mut here = seen(&["Microsoft.SkypeApp", "Microsoft.BingNews"]);
+        (here.hiber, here.junk) = (Some(1 << 30), [0, 12 << 20, 0]);
+        let all = rows(NOWHERE, &here, &set(&[]), &set(&[]));
+        let chosen: Vec<Row> = all.iter().filter(|r| r.what != What::Link).cloned().collect();
+        let (title, text) = question(&chosen);
+        assert_eq!(title, fill("Rensa {} saker?", chosen.len()));
+        for row in &chosen {
+            assert_eq!(text.contains(&row.name), row.unfetchable() || row.what == What::Junk, "{}", row.name);
+        }
+        let admin = t("Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå.");
+        assert!(text.contains(admin) && text.contains("12 MB") && text.ends_with(t("Inställningar ångrar du under Rensat. Appar med Hämta kan du installera igen, men tomma.")));
+        let (title, text) = question(&chosen.iter().filter(|r| r.what == What::Junk).cloned().collect::<Vec<_>>());
+        assert_eq!(title, t("Rensa en sak?"));
+        assert_eq!(text, fill("Raderas för gott: {}", format!("{} (12 MB)", t("Kraschfiler äldre än en vecka"))));
+    }
+
+    #[test]
+    fn looking_works_and_a_test_never_changes_anything() {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        installed().unwrap();
+        assert!(remove("Glimt.FinnsInte_1.0.0.0_x64__8wekyb3d8bbwe").is_err());
+        assert_eq!((hibernate(false, HWND::default()), hibernate(true, HWND::default())), (Err(1223), Err(1223)));
+        let asked = Mutex::new(0);
+        let row = Row { group: 0, level: 0, order: 0, what: What::App("x".into()), key: "app x".into(), name: "x".into(), detail: String::new(), done: false, ours: false, bytes: 0 };
+        let work = Work { apps: vec![row], junk: vec![0, 1], sleep: Some(false), ..Default::default() };
+        let report = carry_out(Job { work, root: NOWHERE.into(), ..Default::default() }, HWND::default(), &|_| *asked.lock().unwrap() += 1);
+        assert!(report.message.is_empty() && report.strike.is_empty() && *asked.lock().unwrap() == 0);
+        assert!(!report.rows.is_empty());
+    }
+
+    #[test]
+    fn a_line_of_the_run_key_names_its_program() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        let expected = |line: &str| program_of(line).map(|p| p.to_string_lossy().to_lowercase());
+        let notepad = Some(format!(r"{windows}\notepad.exe").to_lowercase());
+        assert_eq!(expected(&format!(r#""{windows}\notepad.exe" /x"#)), notepad);
+        assert_eq!(expected(r"%SystemRoot%\notepad.exe -y"), notepad);
+        assert!(expected("notepad").is_some_and(|p| p.ends_with("notepad.exe")));
+        assert_eq!(expected(r"C:\finns\inte.exe /a"), None);
+        assert_eq!(expected(&format!("\"{}\"", std::env::current_exe().unwrap().display())), None, "Glimt itself");
+        let folder = std::env::temp_dir().join(format!("glimt med mellanslag {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        File::create(folder.join("ett program.exe")).unwrap();
+        assert!(expected(&format!(r"{}\ett program.exe --tyst", folder.display())).is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Ten days old in every way.
+    fn age(path: &Path) {
+        let then = SystemTime::now() - Duration::from_secs(10 * 24 * 60 * 60);
+        let times = FileTimes::new().set_created(then).set_modified(then).set_accessed(then);
+        // A folder can only be opened with this flag, and only for its attributes.
+        const WRITE_ATTRIBUTES: u32 = 0x100;
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new().access_mode(WRITE_ATTRIBUTES).custom_flags(BACKUP_SEMANTICS).open(path).unwrap().set_times(times).unwrap();
+    }
+
+    #[test]
+    fn only_old_and_unused_files_go() {
+        let base = std::env::temp_dir().join(format!("glimt-rensa-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&base);
+        let (folder, outside) = (base.join("in"), base.join("ute"));
+        for d in [&folder, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let put = |path: PathBuf, old: bool| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, [0; 100]).unwrap();
+            if old {
+                age(&path);
+            }
+            path
+        };
+        let old = put(folder.join("gammal"), true);
+        let young = put(folder.join("ny"), false);
+        let mixed = put(folder.join(r"blandad\gammal"), true);
+        put(folder.join(r"blandad\ny"), false);
+        let held = put(folder.join("öppen"), true);
+        let waits = put(folder.join(r"väntar\fil"), true);
+        let kept = put(outside.join("kvar"), true);
+        let linked = std::os::windows::fs::symlink_dir(&outside, folder.join("länk")).is_ok();
+        for d in ["blandad", "väntar"] {
+            age(&folder.join(d));
+        }
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+        let keep = [format!("{}", waits.display()).to_uppercase()];
+        assert_eq!(sweep(&folder, 7, false, &keep), 100);
+        assert!(old.exists(), "measuring removes nothing");
+        assert_eq!(sweep(&folder, 7, true, &keep), 100);
+        assert!(!old.exists() && young.exists() && mixed.exists() && held.exists() && waits.exists() && kept.exists());
+        assert!(!linked || folder.join("länk").exists());
+        drop(open);
+        assert_eq!(sweep(&folder, 7, true, &[]), 200);
+        assert!(!held.exists() && !waits.exists() && kept.exists());
+        assert_eq!(sweep(&base.join("finns inte"), 7, true, &[]), 0);
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

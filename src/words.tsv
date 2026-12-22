@@ -6,7 +6,6 @@ Fokus	Focus	Fokus	Enfoque
 Anteckning	Note	Notiz	Nota
 Ljusspåret	Light trail	Lichtspur	Rastro de luz
 Sök	Search	Suchen	Buscar
-Rensa appar	Clean up apps	Apps aufräumen	Limpiar apps
 Ljud	Sound	Ton	Sonido
 Aviseringar	Notifications	Mitteilungen	Notificaciones
 Program i bakgrunden	Background apps	Apps im Hintergrund	Apps en segundo plano
@@ -122,7 +121,6 @@ Inga appförslag, tips eller appar som installeras av sig själva	No app suggest
 Stäng av reklam-ID	Turn off the advertising ID	Werbe-ID ausschalten	Desactivar el ID de publicidad
 Appar kan inte följa dig med Windows reklamnummer	Apps cannot follow you with the number Windows gives you	Apps können dir nicht über die Windows-Nummer folgen	Las apps no pueden seguirte con el número de Windows
 Stoppa spelinspelning i bakgrunden	Stop recording games in the background	Spielaufnahme im Hintergrund stoppen	No grabar juegos en segundo plano
-Mer kraft till spelet, men Xbox Game Bar kan inte spela in	More power for the game, but Xbox Game Bar cannot record	Mehr Leistung, aber die Xbox Game Bar nimmt nicht auf	Más potencia, pero Xbox Game Bar no puede grabar
 Starta Glimt med datorn	Start Glimt with the computer	Glimt mit dem Computer starten	Iniciar Glimt con el equipo
 Glimt öppnas när du har loggat in	Glimt opens when you have signed in	Glimt öffnet sich nach der Anmeldung	Glimt se abre al iniciar sesión
 Onödiga appar	Unwanted apps	Unnötige Apps	Apps innecesarias
@@ -157,13 +155,9 @@ Wi-Fi är av	Wi-Fi is off	WLAN ist aus	El Wi-Fi está apagado
 Inga enheter har kopplats till datorn	No devices have been connected to this computer	Noch keine Geräte verbunden	No hay dispositivos conectados
 Hittar inga nätverk	No networks found	Keine Netzwerke gefunden	No se encuentran redes
 Ingen ljudenhet hittades	No sound device found	Kein Audiogerät gefunden	No hay dispositivo de sonido
-Rensa onödiga appar	Clean up unwanted apps	Unnötige Apps aufräumen	Limpiar apps innecesarias
 Arbetar…	Working…	Arbeitet…	Trabajando…
-Inga kända onödiga appar hittades.	No known unwanted apps were found.	Keine bekannten unnötigen Apps gefunden.	No se han encontrado apps innecesarias.
-Kryssa i det du inte använder. Inget tas bort förrän du har bekräftat.	Tick what you do not use. Nothing is removed until you confirm.	Hake an, was du nicht brauchst. Erst nach deiner Bestätigung wird entfernt.	Marca lo que no uses. No se quita nada hasta que confirmes.
 Andra program i Windows	Other apps in Windows	Andere Programme	Otras apps de Windows
 Ta bort	Remove	Entfernen	Quitar
-Ta bort {}…	Remove {}…	{} entfernen…	Quitar {}…
 {} tänker	{} is thinking	{} denkt nach	{} está pensando
 {} jobb	{} jobs	{} Aufgaben	{} tareas
 {} är klar	{} is done	{} ist fertig	{} ha terminado
@@ -205,9 +199,6 @@ Windows tillät inte bytet av bild	Windows did not allow the change	Windows hat 
 Stänga av datorn?	Shut down the computer?	Computer herunterfahren?	¿Apagar el equipo?
 Starta om datorn?	Restart the computer?	Computer neu starten?	¿Reiniciar el equipo?
 Spara det du håller på med först. Program med osparat arbete får fråga innan datorn stängs.	Save what you are doing first. Apps with unsaved work may ask before the computer closes.	Speichere zuerst deine Arbeit. Programme mit Ungespeichertem dürfen vorher fragen.	Guarda antes lo que estés haciendo. Las apps con trabajo sin guardar podrán preguntar.
-Ta bort en app?	Remove one app?	Eine App entfernen?	¿Quitar una app?
-Ta bort {} appar?	Remove {} apps?	{} Apps entfernen?	¿Quitar {} apps?
-Data som bara finns i apparna försvinner också och kan inte återställas. Själva apparna kan oftast installeras igen från Microsoft Store.	Data that only exists in the apps is lost as well and cannot be restored. The apps themselves can usually be installed again from the Microsoft Store.	Daten, die nur in den Apps liegen, gehen ebenfalls verloren. Die Apps selbst lassen sich meist wieder aus dem Microsoft Store installieren.	Los datos que solo están en las apps también se pierden y no se pueden recuperar. Las apps suelen poder instalarse de nuevo desde Microsoft Store.
 {} är för stor för att öppnas här.	{} is too large to open here.	{} ist zu groß, um hier geöffnet zu werden.	{} es demasiado grande para abrirlo aquí.
 {} är ingen textfil.	{} is not a text file.	{} ist keine Textdatei.	{} no es un archivo de texto.
 Kunde inte öppna {}.	Could not open {}.	{} ließ sich nicht öffnen.	No se pudo abrir {}.
@@ -255,7 +246,6 @@ Webbträffar i Windows sökning	Web results in Windows search	Webtreffer in der 
 Feedbackhubben	Feedback Hub	Feedback-Hub	Centro de opiniones
 Skicka synpunkter till Microsoft	Send feedback to Microsoft	Rückmeldung an Microsoft	Enviar opiniones a Microsoft
 Få hjälp	Get Help	Hilfe anfordern	Obtener ayuda
-Microsofts support och felsökare	Microsoft support and troubleshooters	Support und Problembehandlung	Soporte de Microsoft
 Tips om Windows	Tips about Windows	Tipps zu Windows	Consejos sobre Windows
 Mixed Reality-portalen	Mixed Reality Portal	Mixed Reality-Portal	Portal de realidad mixta
 Behövs för äldre VR-headset	Needed for older VR headsets	Für ältere VR-Headsets nötig	Necesaria para cascos VR antiguos
@@ -264,28 +254,20 @@ Visa 3D-modeller	View 3D models	3D-Modelle ansehen	Ver modelos 3D
 3D-utskrift	3D printing	3D-Druck	Impresión 3D
 Bygga 3D-modeller	Build 3D models	3D-Modelle bauen	Crear modelos 3D
 Kontakter	People	Kontakte	Contactos
-Gammal kontaktbok	Old address book	Altes Adressbuch	Agenda antigua
 Nedlagd samtalstjänst	Discontinued calling service	Eingestellter Anrufdienst	Servicio de llamadas cerrado
 Mobilabonnemang	Mobile Plans	Mobilfunktarife	Planes móviles
 Köpa mobildata	Buy mobile data	Mobile Daten kaufen	Comprar datos móviles
 Kartor	Maps	Karten	Mapas
-Microsofts kartor	Microsoft's maps	Karten von Microsoft	Mapas de Microsoft
 Filmer och TV	Movies & TV	Filme & TV	Películas y TV
-Spela upp videofiler	Play video files	Videodateien abspielen	Reproducir vídeos
 E-post och Kalender	Mail and Calendar	Mail und Kalender	Correo y Calendario
-Gammal e-postapp, ersatt av Outlook	Old mail app, replaced by Outlook	Alte Mail-App, ersetzt durch Outlook	App antigua, sustituida por Outlook
 Teams (gamla)	Teams (old)	Teams (alt)	Teams (antiguo)
 Den äldre privata versionen	The older personal version	Die ältere private Version	La versión personal antigua
 Möten och chatt	Meetings and chat	Besprechungen und Chat	Reuniones y chat
 Outlook (nya)	Outlook (new)	Outlook (neu)	Outlook (nuevo)
-E-post och kalender	Mail and calendar	E-Mail und Kalender	Correo y calendario
 Startsida för Office, inte Word och Excel	Start page for Office, not Word and Excel	Startseite für Office, nicht Word und Excel	Inicio de Office, no Word ni Excel
 Microsofts AI-assistent	Microsoft's AI assistant	KI-Assistent von Microsoft	Asistente de IA de Microsoft
 Patiens	Solitaire	Solitär	Solitario
-Kortspel med reklam	Card games with ads	Kartenspiele mit Werbung	Juegos de cartas con anuncios
-Videoredigering	Video editing	Videobearbeitung	Edición de vídeo
 Automatiska arbetsflöden	Automated workflows	Automatische Abläufe	Flujos automáticos
-Nedlagd app för utvecklare	Discontinued app for developers	Eingestellte App für Entwickler	App para desarrolladores, cerrada
 Mobillänk	Phone Link	Smartphone-Link	Enlace Móvil
 Mobilens sms, samtal och bilder på datorn	Texts, calls and photos from your phone	SMS, Anrufe und Fotos vom Handy	SMS, llamadas y fotos del móvil
 Snabbhjälp	Quick Assist	Remotehilfe	Asistencia rápida
@@ -294,7 +276,6 @@ Widgetpanelen	Widgets board	Widgets-Panel	Panel de widgets
 Windows egna widgetar (Win+W)	The widgets of Windows (Win+W)	Widgets von Windows (Win+W)	Widgets de Windows (Win+W)
 Genväg till LinkedIn	Shortcut to LinkedIn	Verknüpfung zu LinkedIn	Acceso directo a LinkedIn
 Ingen aktivitet	No activity	Keine Aktivität	Sin actividad
-{} borttagna.	{} removed.	{} entfernt.	{} quitadas.
  och {} till	 and {} more	 und {} weitere	 y {} más
 Kunde inte ta bort {}	Could not remove {}	{} ließ sich nicht entfernen	No se pudo quitar {}
 nu	now	jetzt	ahora
@@ -898,3 +879,134 @@ Glimts Alt+Tab	Glimt's Alt+Tab	Glimts Alt+Tab	Alt+Tab de Glimt
 Stora levande bilder av fönstren. Spel i helskärm behåller Windows egen	Large live pictures of the windows. Full-screen games keep the one of Windows	Große Live-Bilder der Fenster. Vollbildspiele behalten das von Windows	Imágenes grandes en directo de las ventanas. Los juegos a pantalla completa conservan el de Windows
 Glimts Alt+Tab är på	Glimt's Alt+Tab is on	Glimts Alt+Tab ist an	Alt+Tab de Glimt está activado
 Glimts Alt+Tab är av	Glimt's Alt+Tab is off	Glimts Alt+Tab ist aus	Alt+Tab de Glimt está desactivado
+{} saker som du rensade är tillbaka	{} things you cleaned up are back	{} aufgeräumte Dinge sind wieder da	{} cosas que limpiaste han vuelto
+Rensa valda	Clean up chosen	Gewählte aufräumen	Limpiar lo elegido
+Sätta tillbaka allt?	Put everything back?	Alles zurücksetzen?	¿Volver a ponerlo todo?
+Sätt tillbaka	Put back	Zurücksetzen	Volver a poner
+Rensa Windows	Clean up Windows	Windows aufräumen	Limpiar Windows
+Appar, reklam, spårning, AI och skräp på ett ställe	Apps, ads, tracking, AI and junk in one place	Apps, Werbung, Tracking, KI und Datenmüll an einem Ort	Apps, anuncios, rastreo, IA y basura en un solo sitio
+Tittar efter vad som går att rensa…	Looking for what can be cleaned up…	Sucht, was sich aufräumen lässt…	Buscando qué se puede limpiar…
+{} valda	{} chosen	{} gewählt	{} elegidas
+{} saker att rensa	{} things to clean up	{} Dinge aufzuräumen	{} cosas por limpiar
+{} redan rensade	{} already clean	{} schon aufgeräumt	{} ya limpias
+Hämta	Get	Holen	Obtener
+Raderas för gott	Deleted for good	Wird endgültig gelöscht	Se borra para siempre
+Kräver administratör	Needs an administrator	Braucht einen Administrator	Necesita un administrador
+Var redan så	Was already so	War schon so	Ya estaba así
+Ångra allt…	Undo everything…	Alles rückgängig…	Deshacer todo…
+Rensa {} valda…	Clean up {} chosen…	{} gewählte aufräumen…	Limpiar {} elegidas…
+Inget är rensat än.	Nothing has been cleaned up yet.	Noch ist nichts aufgeräumt.	Aún no se ha limpiado nada.
+Inget kvar här.	Nothing left here.	Hier ist nichts mehr.	Aquí no queda nada.
+Borttagen	Removed	Entfernt	Quitada
+Kan inte hämtas igen: {}	Cannot be fetched again: {}	Nicht wieder zu holen: {}	No se pueden volver a obtener: {}
+Rensa {} saker?	Clean up {} things?	{} Dinge aufräumen?	¿Limpiar {} cosas?
+{} rensade.	{} cleaned up.	{} aufgeräumt.	{} limpiadas.
+{} frigjort.	{} freed.	{} frei geworden.	{} liberados.
+Windows vägrade: {}	Windows refused: {}	Windows hat abgelehnt: {}	Windows se negó: {}
+Spårning	Tracking	Tracking	Rastreo
+I bakgrunden	In the background	Im Hintergrund	En segundo plano
+Skräp	Junk	Datenmüll	Basura
+Nedlagd röstassistent	Voice assistant that was shut down	Eingestellter Sprachassistent	Asistente de voz ya cerrado
+Nedlagd betalapp	Payment app that was shut down	Eingestellte Bezahl-App	App de pagos ya cerrada
+Nedlagd, fungerar inte längre	Shut down, no longer works	Eingestellt, funktioniert nicht mehr	Cerrada, ya no funciona
+Microsoft 365-hjälpredor	Microsoft 365 companions	Microsoft 365-Begleiter	Complementos de Microsoft 365
+Reklam, registrering eller nedlagd tjänst	Ad, registration or closed service	Werbung, Registrierung oder eingestellt	Anuncio, registro o servicio cerrado
+Påminnelser om att ta paus	Reminders to take a break	Erinnert an Pausen	Recordatorios para descansar
+Skickar hur du använder datorn till Acer	Sends how you use the computer to Acer	Meldet Acer, wie du den PC nutzt	Envía a Acer cómo usas el equipo
+Mat och dryck	Food & Drink	Essen & Trinken	Comida y bebida
+Det du har sparat i appen	What you have saved in the app	Was du in der App gespeichert hast	Lo que has guardado en la app
+Hälsa och träning	Health & Fitness	Gesundheit & Fitness	Salud y bienestar
+Översättaren	Translator	Übersetzer	Traductor
+Nyhetsflödet i widgetar	News feed in Widgets	Nachrichten in den Widgets	Noticias en los widgets
+Microsofts nyheter och väder i widgetpanelen	Microsoft's news and weather in Widgets	Microsofts News und Wetter in den Widgets	Noticias y tiempo de Microsoft en widgets
+Påminnelser; listorna finns kvar i kontot	Reminders; the lists stay in the account	Erinnerungen; die Listen bleiben im Konto	Avisos; las listas siguen en la cuenta
+Filmer köpta från Microsoft visas här	Films bought from Microsoft play here	Bei Microsoft gekaufte Filme laufen hier	Aquí se ven las pelis de Microsoft
+Operatörsmeddelanden	Operator messages	Nachrichten vom Anbieter	Mensajes del operador
+Sms från operatören på datorer med SIM-kort	Operator texts on computers with a SIM	SMS vom Anbieter auf PCs mit SIM	SMS del operador en equipos con SIM
+Den gamla Xbox-appen, inte den nya	The old Xbox app, not the new one	Die alte Xbox-App, nicht die neue	La app antigua de Xbox, no la nueva
+Gammal app, tjänsten finns kvar på webben	Old app, the service is on the web	Alte App, den Dienst gibt es im Web	App antigua, el servicio sigue en la web
+Rapporter från jobbet, finns på webben	Reports from work, also on the web	Berichte der Arbeit, auch im Web	Informes del trabajo, también en la web
+Microsofts egen städapp	Microsoft's own cleaning app	Microsofts eigene Aufräum-App	La app de limpieza de Microsoft
+Mäter internetfarten	Measures the internet speed	Misst das Internettempo	Mide la velocidad de internet
+Felsökarna i Windows 11 slutar fungera	Troubleshooters in Windows 11 stop working	Problembehandlung in Windows 11 fällt aus	Fallan los solucionadores de Windows 11
+E-post; kontona måste läggas in igen	Mail; the accounts must be added again	Mail; Konten neu einrichten	Correo; hay que volver a poner las cuentas
+Vägen till en jobbdator på distans	The way to a work computer from afar	Der Weg zum Arbeits-PC aus der Ferne	El acceso remoto al equipo del trabajo
+Videoprojekt utan säkerhetskopia försvinner	Video projects without a backup are lost	Videoprojekte ohne Sicherung sind weg	Se pierden los vídeos sin copia
+E-post som bara finns här: exportera först	Mail kept only here: export it first	Mails nur von hier: erst exportieren	Correo solo de aquí: expórtalo antes
+Kontakter bara här: spara dem först	Contacts only here: save them first	Kontakte nur hier: erst sichern	Contactos solo aquí: guárdalos antes
+Tillfälliga filer äldre än en vecka	Temporary files older than a week	Temporäre Dateien, älter als eine Woche	Archivos temporales de más de una semana
+En halvfärdig installation eller en bilaga du aldrig sparade kan ligga här	A half-finished installation or an attachment you never saved may lie here	Hier kann eine halbfertige Installation oder ein nie gespeicherter Anhang liegen	Aquí puede haber una instalación a medias o un adjunto que no guardaste
+Den som vill felsöka en gammal krasch har inget att gå på	Whoever wants to look into an old crash has nothing to go by	Wer einen alten Absturz untersuchen will, hat nichts mehr in der Hand	Quien quiera investigar un fallo antiguo no tendrá nada
+Grafikkortets färdigbyggda grafik	The graphics card's ready-built graphics	Fertig gebaute Grafik der Grafikkarte	Gráficos ya preparados de la tarjeta gráfica
+Varje spel bygger om sin: lång första start och hack tills det är klart	Every game builds its own again: a long first start and stutter until done	Jedes Spiel baut seine neu: langer erster Start und Ruckeln, bis es fertig ist	Cada juego rehace los suyos: primer inicio largo y tirones hasta acabar
+Allt som inte står här avinstallerar du i Windows egen lista	What is not listed here you uninstall in Windows' own list	Was hier nicht steht, deinstallierst du in Windows' eigener Liste	Lo que no está aquí se desinstala en la lista de Windows
+Ett vanligt program: avinstallera det i Windows egen lista	An ordinary program: uninstall it in Windows' own list	Ein normales Programm: deinstalliere es in Windows' eigener Liste	Un programa normal: desinstálalo en la lista de Windows
+Appar från Store och program för alla användare	Store apps and programs for all users	Store-Apps und Programme für alle Benutzer	Apps de Store y programas para todos los usuarios
+Slås av i Windows egen lista	Turned off in Windows' own list	Schaltest du in Windows' eigener Liste aus	Se desactivan en la lista de Windows
+Windows egna filer	Windows' own files	Windows' eigene Dateien	Archivos propios de Windows
+Förslag i Start, Inställningar och delning	Suggestions in Start, Settings and sharing	Vorschläge in Start, Einstellungen und beim Teilen	Sugerencias en Inicio, Configuración y al compartir
+Appar som Microsoft eller tillverkaren vill sprida kommer inte av sig själva	Apps that Microsoft or the maker wants to spread no longer arrive by themselves	Apps, die Microsoft oder der Hersteller verbreiten will, kommen nicht mehr von selbst	Las apps que Microsoft o el fabricante quieren difundir ya no llegan solas
+Tjat efter uppdateringar	Nagging after updates	Drängeln nach Updates	Insistencia tras las actualizaciones
+Windows berättar inte vad som är nytt efter en stor uppdatering	Windows does not tell you what is new after a large update	Windows sagt nach einem großen Update nicht mehr, was neu ist	Windows no cuenta las novedades tras una actualización grande
+Reklam i Utforskaren	Ads in File Explorer	Werbung im Explorer	Anuncios en el Explorador
+Även andra meddelanden från OneDrive inne i Utforskaren försvinner	Other messages from OneDrive inside File Explorer go too	Auch andere Meldungen von OneDrive im Explorer verschwinden	También desaparecen otros mensajes de OneDrive en el Explorador
+Tjat om Microsoft-kontot	Nagging about the Microsoft account	Drängeln wegen des Microsoft-Kontos	Insistencia con la cuenta de Microsoft
+Även varningar om säkerhetskopia och fullt lagringsutrymme försvinner	Warnings about backup and full storage go too	Auch Warnungen zu Sicherung und vollem Speicher verschwinden	También desaparecen los avisos de copia de seguridad y espacio lleno
+Tips och rutor på Windows låsskärm	Tips and boxes on the Windows lock screen	Tipps und Kästchen auf dem Windows-Sperrbildschirm	Consejos y recuadros en el bloqueo de Windows
+Fakta, väder och börs försvinner. Med Windows Spotlight kan dagens bild påverkas	Facts, weather and shares go. With Windows Spotlight the picture of the day may be affected	Fakten, Wetter und Börse verschwinden. Mit Windows-Blickpunkt kann sich das Tagesbild ändern	Desaparecen datos, tiempo y bolsa. Con Contenido destacado puede cambiar la imagen del día
+Erbjudanden efter hur du använder datorn	Offers picked from how you use the computer	Angebote nach deiner Nutzung des PCs	Ofertas según cómo usas el equipo
+Tips och reklam passar dig sämre. Det blir inte mindre av dem	Tips and ads fit you less well. There will not be fewer of them	Tipps und Werbung passen schlechter zu dir. Weniger werden es nicht	Los consejos y anuncios te encajan peor. No habrá menos
+Skrivprover till Microsoft	Typing samples to Microsoft	Schreibproben an Microsoft	Muestras de escritura a Microsoft
+Inget du märker	Nothing you notice	Nichts, was du merkst	Nada que notes
+Frågor om vad du tycker om Windows	Questions about what you think of Windows	Fragen, wie du Windows findest	Preguntas sobre qué opinas de Windows
+Windows frågar inte längre	Windows no longer asks	Windows fragt nicht mehr	Windows ya no pregunta
+Räkning av vilka program du startar	Counting which programs you start	Zählen, welche Programme du startest	Recuento de los programas que abres
+Språklistan till webbplatser	The language list for websites	Die Sprachliste für Websites	La lista de idiomas para los sitios web
+Vissa webbplatser kan öppnas på ett annat språk än ditt	Some websites may open in another language than yours	Manche Websites öffnen sich vielleicht in einer anderen Sprache	Algunos sitios pueden abrirse en otro idioma
+Resor	Travel	Reisen	Viajes
+Rekommenderat	Recommended	Empfohlen	Recomendado
+Max	Max	Max	Máx
+Rensat	Cleaned	Aufgeräumt	Limpiado
+Reklam	Ads	Werbung	Anuncios
+1 sak som du rensade är tillbaka	1 thing you cleaned up is back	1 aufgeräumte Sache ist wieder da	1 cosa que limpiaste ha vuelto
+{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.	{} settings and start-up programs become as they were. Apps are fetched one at a time, those that can be. Deleted files do not come back.	{} Einstellungen und Autostart-Programme werden wie vorher. Apps holst du einzeln, soweit das geht. Gelöschte Dateien kommen nicht zurück.	{} ajustes y programas de inicio quedan como estaban. Las apps se obtienen una a una, las que se puedan. Los archivos borrados no vuelven.
+Appar du har rensat kommer inte tillbaka av sig själva: hämta dem först under Rensat, de som går att hämta.	Apps you cleaned up do not come back by themselves: get them first under Cleaned, those that can be.	Aufgeräumte Apps kommen nicht von selbst zurück: Hole sie vorher unter Aufgeräumt, soweit das geht.	Las apps que limpiaste no vuelven solas: obtenlas antes en Limpiado, las que se puedan.
+Viloläget förblir avstängt.	Hibernation stays off.	Der Ruhezustand bleibt aus.	La hibernación sigue desactivada.
+Svara på Windows fråga om administratör	Answer Windows' question about an administrator	Beantworte die Administratorfrage von Windows	Responde a la pregunta de Windows sobre el administrador
+1 vald	1 chosen	1 gewählt	1 elegida
+Tillbaka: {}	Back again: {}	Wieder da: {}	Han vuelto: {}
+1 sak att rensa	1 thing to clean up	1 Ding aufzuräumen	1 cosa por limpiar
+{} att välja själv	{} to choose yourself	{} zum Selbstwählen	{} para elegir tú
+1 redan rensad	1 already clean	1 schon aufgeräumt	1 ya limpia
+Kan inte hämtas igen	Cannot be fetched again	Nicht wieder zu holen	No se puede recuperar
+Välj själv	Your call	Deine Wahl	Tú decides
+Filer sparas inte till molnet förrän du startar det	Files are not saved to the cloud until you start it	Dateien landen erst in der Cloud, wenn du es startest	Los archivos no van a la nube hasta que lo abras
+Gör inget förrän du själv startar det	Does nothing until you start it yourself	Tut nichts, bis du es selbst startest	No hace nada hasta que lo abras
+Tar batteriet slut kan datorn inte spara det du höll på med. Snabbstart försvinner också	If the battery runs out, what you were doing cannot be saved. Fast startup goes too	Ist der Akku leer, wird deine Arbeit nicht gesichert. Auch der Schnellstart entfällt	Si se agota la batería, no se guarda lo que hacías. También se pierde el inicio rápido
+Viloläge och snabbstart försvinner: datorn startar lite långsammare	Hibernation and fast startup go: the computer starts a little slower	Ruhezustand und Schnellstart entfallen: der PC startet etwas langsamer	Sin hibernación ni inicio rápido: el equipo arranca algo más lento
+Vilolägesfilen	The hibernation file	Die Ruhezustandsdatei	El archivo de hibernación
+Raderas för gott: {}	Deleted for good: {}	Wird endgültig gelöscht: {}	Se borra para siempre: {}
+Appar tar med sig det som bara finns i dem.	Apps take with them what exists only inside them.	Apps nehmen mit, was nur in ihnen liegt.	Las apps se llevan lo que solo está en ellas.
+Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå.	Windows asks for an administrator for the hibernation file. If you say no, everything else is still done.	Windows fragt für die Ruhezustandsdatei nach einem Administrator. Sagst du nein, wird alles andere trotzdem erledigt.	Windows pide un administrador para el archivo de hibernación. Si dices que no, lo demás se hace igualmente.
+Inställningar ångrar du under Rensat. Appar med Hämta kan du installera igen, men tomma.	Settings are undone under Cleaned. Apps with Get can be installed again, but empty.	Einstellungen machst du unter Aufgeräumt rückgängig. Apps mit Holen lassen sich neu installieren, aber leer.	Los ajustes se deshacen en Limpiado. Las apps con Obtener se pueden reinstalar, pero vacías.
+Rensa en sak?	Clean up one thing?	Eine Sache aufräumen?	¿Limpiar una cosa?
+1 rensad.	1 cleaned up.	1 aufgeräumt.	1 limpiada.
+En del syns först när du loggat ut och in.	Some of it shows only after you sign out and in.	Manches zeigt sich erst nach Ab- und Anmelden.	Parte se nota solo al cerrar sesión y volver a entrar.
+Administratören sa nej: vilolägesfilen är kvar.	The administrator said no: the hibernation file is still there.	Der Administrator hat abgelehnt: Die Ruhezustandsdatei ist noch da.	El administrador dijo que no: el archivo de hibernación sigue ahí.
+Administratören sa nej: viloläget är fortfarande avstängt.	The administrator said no: hibernation is still off.	Der Administrator hat abgelehnt: Der Ruhezustand ist weiter aus.	El administrador dijo que no: la hibernación sigue desactivada.
+1 inställning	1 setting	1 Einstellung	1 ajuste
+{} inställningar	{} settings	{} Einstellungen	{} ajustes
+Spel; framsteg utan konto försvinner	Game; progress without an account is lost	Spiel; Fortschritt ohne Konto geht verloren	Juego; sin cuenta se pierde el progreso
+Kan ta bort webbträffar i sökningen	May remove web results from search	Kann Webtreffer aus der Suche entfernen	Puede quitar los resultados web de la búsqueda
+Extra val för utvecklare i Inställningar, Git i Utforskaren	Extra developer options in Settings, Git in File Explorer	Extras für Entwickler in den Einstellungen, Git im Explorer	Opciones para desarrolladores en Configuración, Git en el Explorador
+Projekt i appen försvinner	Projects inside the app are lost	Projekte in der App gehen verloren	Se pierden los proyectos de la app
+Kraschfiler äldre än en vecka	Crash files older than a week	Absturzdateien, älter als eine Woche	Archivos de fallos de más de una semana
+Slås av på Windows egen sida, om din Windows har reglaget	Turned off on Windows' own page, if your Windows has the switch	Auf der Windows-Seite abschaltbar, falls dein Windows den Schalter hat	Se apaga en la página de Windows, si tu Windows tiene el interruptor
+Bara du kan välja hur mycket Windows skickar	Only you can choose how much Windows sends	Nur du kannst wählen, wie viel Windows sendet	Solo tú puedes elegir cuánto envía Windows
+Gamla uppdateringar, miniatyrer och Windows.old tar du bort på Windows egen sida	Old updates, thumbnails and Windows.old are removed on Windows' own page	Alte Updates, Miniaturen und Windows.old entfernst du auf der Windows-Seite	Las actualizaciones antiguas, miniaturas y Windows.old se quitan en la página de Windows
+Win+R minns inte vad du skrivit, och Start gissar sämre	Win+R forgets what you typed, and Start guesses less well	Win+R merkt sich nichts Getipptes, und Start rät schlechter	Win+R no recuerda lo escrito, e Inicio adivina peor
+Xbox Game Bar kan inte spela in	Xbox Game Bar cannot record	Die Xbox Game Bar kann nicht aufnehmen	La barra de juego de Xbox no puede grabar
+Diagnostikdata	Diagnostic data	Diagnosedaten	Datos de diagnóstico
+Copilot-programmet	The Copilot program	Das Copilot-Programm	El programa Copilot
+1 program som startar med Windows	1 program that starts with Windows	1 Programm, das mit Windows startet	1 programa que se inicia con Windows
+{} program som startar med Windows	{} programs that start with Windows	{} Programme, die mit Windows starten	{} programas que se inician con Windows

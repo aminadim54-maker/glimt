@@ -159,7 +159,9 @@ struct Surface {
 
 /// What a yes in the question panel does.
 enum Question {
-    Remove(Vec<clean::Package>),
+    /// The rows themselves and not their places, which a new look would change.
+    Clean(Vec<clean::Row>),
+    CleanBack,
     ClearTrail,
     DropPreset(usize),
     Unpair(net::Device),
@@ -368,6 +370,11 @@ struct Glimt {
     /// Whether the wheel moved between windows (or else changed the volume) a moment ago, and when.
     wheel_for: Option<(bool, Instant)>,
     cleaned: clean::Shared,
+    /// Where in the registry the cleaner works: "" is Windows itself, and a test has a corner of its own.
+    clean_root: String,
+    /// When to look next for what has come back.
+    look_again: Instant,
+    came_back: Vec<String>,
     /// Without the guard the taskbar is never hidden, because nobody could bring it back after a crash.
     guarded: bool,
     /// A game or film covers the screen.
@@ -725,11 +732,19 @@ fn main() -> Result<()> {
         shell::restore_windows();
         if message.wParam.0 == 1 {
             _ = with(|g| DestroyWindow(g.surfaces[0].window)); // the guard would take a long wait for the administrator for a hang
-            let (folder, changed) = with(|g| { g.stop_wallpaper(); (g.folder.clone(), g.app.state.before.clone()) }).unwrap_or_default();
+            let (folder, mut changed, mut cleaned) = with(|g| { g.stop_wallpaper(); (g.folder.clone(), g.app.state.before.clone(), g.app.state.cleaned.clone()) }).unwrap_or_default();
             if watch::on() {
                 _ = watch::elevate(false); // asks for an administrator once more, to take the audit away
             }
-            match settings::remove(&folder, &changed) {
+            let removed = settings::remove(&folder, &mut changed, &mut cleaned);
+            if removed.is_err() {
+                // What was put back is struck from the lists, so that the next start does not call it back.
+                with(|g| {
+                    (g.app.state.before, g.app.state.cleaned, g.unsaved) = (changed, cleaned, true);
+                    g.save();
+                });
+            }
+            match removed {
                 Ok(()) => {
                     let exe = std::env::current_exe().unwrap_or_default();
                     _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", exe.display())).spawn();
@@ -930,6 +945,9 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             wheel: 0,
             wheel_for: None,
             cleaned: Default::default(),
+            clean_root: if cfg!(test) { format!(r"Software\GlimtTestClean\{:?}\", std::thread::current().id()) } else { settings::REAL.into() },
+            look_again: Instant::now() + Duration::from_secs(10 * 60),
+            came_back: vec![],
             guarded: shell::start_guard("--guard", std::process::id()).is_ok(),
             full_screen: false,
             in_use: String::new(),
@@ -1938,7 +1956,7 @@ impl Glimt {
             Kind::Settings => self.read_tweaks(),
             Kind::Clean if !self.app.clean.busy => {
                 self.app.clean = Default::default();
-                self.clean(vec![]);
+                self.clean(Default::default(), false);
             }
             _ => {}
         }
@@ -1965,7 +1983,8 @@ impl Glimt {
         }
         match question.filter(|_| yes) {
             Some(Question::Note(..)) => {} // answered above
-            Some(Question::Remove(apps)) => self.clean(apps),
+            Some(Question::Clean(rows)) => self.clean_rows(rows),
+            Some(Question::CleanBack) => self.clean_back(),
             Some(Question::Unpair(device)) => self.connect(device.name.clone(), net::Job::Unpair(device)),
             Some(Question::Forget(network)) => self.connect(network.name.clone(), net::Job::Forget(network)),
             Some(Question::ClearTrail) => {
@@ -2323,6 +2342,7 @@ impl Glimt {
                 self.stale(Kind::Settings);
             }
         }
+        self.look_for_returns();
         let before = std::mem::replace(&mut self.app.now, sys::now());
         let now = self.app.now;
         // A guard that was ended on its own is started again, else nothing would put the taskbar back after Glimt.
@@ -3245,6 +3265,10 @@ impl Glimt {
             self.stale(Kind::Search);
             self.draw();
         }
+        if rows != 0 && self.surface(Kind::Clean).visible && self.app.scroll_clean(-2 * rows as isize) {
+            self.stale(Kind::Clean);
+            self.draw();
+        }
         if rows != 0 && self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize) {
             self.stale(Kind::Settings);
             self.draw();
@@ -3619,22 +3643,233 @@ impl Glimt {
         }
     }
 
-    // ---------- removing apps ----------
+    // ---------- the cleaner ----------
 
-    /// Removes the apps, if any, and lists what is left.
-    fn clean(&mut self, remove: Vec<clean::Package>) {
-        self.app.clean.busy = true;
-        clean::start(self.surfaces[0].window, CLEAN_DONE, self.cleaned.clone(), remove);
-        self.arrange();
+    /// Looks at what there is, after the work if there is any. A quiet look is one that nobody has asked for.
+    fn clean(&mut self, work: clean::Work, quiet: bool) {
+        let state = &self.app.state;
+        let job = clean::Job { work, root: self.clean_root.clone(), before: state.before.keys().cloned().collect(), cleaned: state.cleaned.clone(), quiet, game: self.app.game };
+        if !quiet {
+            self.app.clean.busy = true;
+        }
+        clean::start(self.surfaces[0].window, CLEAN_DONE, self.cleaned.clone(), job);
+        if !quiet {
+            self.stale(Kind::Clean);
+            self.arrange();
+            self.draw();
+        }
+    }
+
+    pub(crate) fn show_cleaner(&mut self) -> After {
+        let after = if self.surface(Kind::Clean).visible { After::Focus(self.surface(Kind::Clean).window) } else { self.toggle(Kind::Clean) };
+        self.app.clean.back = self.came_back.clone();
+        self.stale(Kind::Clean);
         self.draw();
+        after
     }
 
     fn clean_done(&mut self) -> After {
-        let report = std::mem::take(&mut *self.cleaned.lock().unwrap());
-        self.app.clean = view::Clean { found: report.found, message: report.message, ..Default::default() };
-        self.arrange();
+        let reports = std::mem::take(&mut *self.cleaned.lock().unwrap());
+        reports.into_iter().for_each(|report| self.take_report(report));
+        After::Nothing
+    }
+
+    fn take_report(&mut self, report: clean::Report) {
+        if report.asking {
+            self.app.clean.asking = true;
+            self.stale(Kind::Clean);
+            return self.draw();
+        }
+        // Not over somebody who is reading the list or the question.
+        if report.quiet && (self.surface(Kind::Clean).visible || self.question.is_some() || self.app.clean.busy) {
+            return;
+        }
+        let state = &mut self.app.state;
+        report.strike.iter().for_each(|key| _ = state.cleaned.remove(key));
+        let mut back = vec![];
+        if report.quiet {
+            let before = state.before.keys().cloned().collect();
+            back = clean::returned(&report.rows, &before, &state.cleaned, &state.told);
+            state.told.extend(back.iter().map(|b| b.0.clone()));
+        }
+        clean::settle(&report.rows, &mut state.cleaned, &mut state.told);
+        self.save_now();
+        if !report.quiet {
+            let (tab, back) = (self.app.clean.tab, if report.message.is_empty() { std::mem::take(&mut self.app.clean.back) } else { vec![] });
+            self.app.clean = view::Clean { rows: report.rows, message: report.message, tab, back, ..Default::default() };
+            self.stale(Kind::Clean);
+            self.arrange();
+            self.draw();
+        } else if !back.is_empty() {
+            let mut notice = settings::Notice::own("Rensa Windows", if back.len() == 1 { t("1 sak som du rensade är tillbaka").into() } else { fill("{} saker som du rensade är tillbaka", back.len()) });
+            notice.target = view::CLEAN_BACK.into();
+            self.came_back = back.into_iter().map(|b| b.1).collect();
+            self.peek(Some(notice));
+        }
+    }
+
+    /// The first look comes a while after the start, and then a few times a day, but only when there is something to look for.
+    fn look_for_returns(&mut self) {
+        if Instant::now() < self.look_again || self.full_screen || self.app.game || self.app.clean.busy {
+            return;
+        }
+        self.look_again = Instant::now() + Duration::from_secs(6 * 60 * 60);
+        let state = &self.app.state;
+        if !state.cleaned.is_empty() || state.before.keys().any(|id| id != "dark") {
+            self.clean(Default::default(), true);
+        }
+    }
+
+    /// The last run's words and what came back have been read.
+    fn clean_touched(&mut self) {
+        self.app.clean.message.clear();
+        self.app.clean.back.clear();
+    }
+
+    /// Saves at once. False if the file could not be written.
+    fn save_now(&mut self) -> bool {
+        self.unsaved = true;
+        self.save();
+        !self.unsaved
+    }
+
+    /// Nothing is removed without a yes, and the keyboard stands on the no.
+    fn confirm_clean(&mut self) -> After {
+        let clean = &self.app.clean;
+        let rows: Vec<clean::Row> = clean.ticked.iter().filter_map(|&i| clean.rows.get(i).cloned()).collect();
+        if rows.is_empty() || clean.busy {
+            return After::Nothing;
+        }
+        let (title, text) = clean::question(&rows);
+        self.ask(title, text, t("Rensa valda"), Some(Question::Clean(rows)))
+    }
+
+    /// What was there before is written down and saved, and only then changed.
+    fn clean_rows(&mut self, rows: Vec<clean::Row>) {
+        let root = self.clean_root.clone();
+        let (mut work, mut noted) = (clean::Work::default(), vec![]);
+        for row in &rows {
+            let state = &mut self.app.state;
+            state.told.remove(&row.key);
+            match row.what {
+                clean::What::App(_) | clean::What::Start(_) | clean::What::Sleep => {
+                    if state.cleaned.insert(row.key.clone()) {
+                        work.noted.push(row.key.clone());
+                    }
+                }
+                clean::What::Fix => {
+                    let tweak = &logic::TWEAKS[row.order];
+                    // The first values are never written over.
+                    if !settings::is_on(&root, tweak) && !state.before.contains_key(tweak.id) && let Ok(values) = settings::values(&root, tweak) {
+                        state.before.insert(tweak.id.into(), values);
+                        noted.push(tweak.id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !self.save_now() {
+            work.noted.iter().for_each(|key| _ = self.app.state.cleaned.remove(key));
+            noted.iter().for_each(|id| _ = self.app.state.before.remove(*id));
+            self.app.clean.message = fill("Glimt kan inte spara i {}.", self.folder.display());
+            return;
+        }
+        for row in rows {
+            match &row.what {
+                clean::What::App(_) => work.apps.push(row),
+                clean::What::Junk => work.junk.push(row.order),
+                clean::What::Sleep => work.sleep = Some(false),
+                clean::What::Fix => {
+                    let tweak = &logic::TWEAKS[row.order];
+                    if settings::is_on(&root, tweak) || settings::turn_on(&root, tweak).is_ok() {
+                        (work.done, work.switched) = (work.done + 1, true);
+                    } else {
+                        work.refused.push(row.name.clone());
+                        if noted.contains(&tweak.id) {
+                            self.app.state.before.remove(tweak.id);
+                        }
+                    }
+                }
+                clean::What::Start(name) => {
+                    if settings::set_autostart(&root, name, false).is_ok() {
+                        work.done += 1;
+                    } else {
+                        work.refused.push(row.name.clone());
+                        self.app.state.cleaned.remove(&row.key);
+                    }
+                }
+                clean::What::Gone | clean::What::Link => {}
+            }
+        }
+        self.save_now();
+        self.app.clean.ticked.clear();
+        self.clean_touched();
+        self.clean(work, false);
+    }
+
+    /// Ångra or Hämta on one row.
+    fn put_back(&mut self, i: usize) -> After {
+        let Some(row) = self.app.clean.rows.get(i).filter(|r| r.done && r.ours && !self.app.clean.busy).cloned() else { return After::Nothing };
+        let root = self.clean_root.clone();
+        let state = &mut self.app.state;
+        match &row.what {
+            // It stays in the list until a look has seen it installed again.
+            clean::What::Gone => return if row.store().is_empty() { After::Nothing } else { After::Launch(logic::store_page(row.store())) },
+            clean::What::Sleep => {
+                self.clean(clean::Work { sleep: Some(true), ..Default::default() }, false);
+                return After::Nothing;
+            }
+            clean::What::Fix => {
+                let tweak = &logic::TWEAKS[row.order];
+                let Some(values) = state.before.get(tweak.id) else { return After::Nothing };
+                if settings::turn_off(&root, tweak, Some(values)).is_err() {
+                    return After::Nothing;
+                }
+                state.before.remove(tweak.id);
+            }
+            clean::What::Start(name) => {
+                if settings::set_autostart(&root, name, true).is_err() {
+                    return After::Nothing;
+                }
+                state.cleaned.remove(&row.key);
+            }
+            _ => return After::Nothing,
+        }
+        state.told.remove(&row.key);
+        self.save_now();
+        // The places stay as they are, so only this row is told apart.
+        let changed = &mut self.app.clean.rows[i];
+        changed.ours = false;
+        changed.done = changed.what == clean::What::Fix && settings::is_on(&root, &logic::TWEAKS[row.order]);
+        self.app.scroll_clean(0);
+        self.clean_touched();
+        self.stale(Kind::Clean);
         self.draw();
         After::Nothing
+    }
+
+    fn confirm_clean_back(&mut self) -> After {
+        let state = &self.app.state;
+        let count = state.before.keys().filter(|id| *id != "dark").count() + state.cleaned.iter().filter(|key| !key.starts_with("app ")).count();
+        let text = fill("{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.", count);
+        self.ask(t("Sätta tillbaka allt?").into(), text, t("Sätt tillbaka"), Some(Question::CleanBack))
+    }
+
+    /// Everything that can be put back at once. The dark look has its own switch and is left as it is.
+    fn clean_back(&mut self) {
+        let root = self.clean_root.clone();
+        let state = &mut self.app.state;
+        let dark = state.before.remove("dark");
+        let result = settings::put_back(&root, &mut state.before, &mut state.cleaned);
+        if let Some(dark) = dark {
+            state.before.insert("dark".into(), dark);
+        }
+        state.told.clear();
+        let sleep = state.cleaned.contains("sleep");
+        self.save_now();
+        self.clean_touched();
+        let refused = result.err().map(|e| e.message()).into_iter().collect();
+        self.clean(clean::Work { sleep: sleep.then_some(true), refused, ..Default::default() }, false);
     }
 
     // ---------- AI at work ----------
@@ -4589,8 +4824,14 @@ impl Glimt {
             }
             Setting::TryLock => _ = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--try-lock").spawn()),
             Setting::RemoveGlimt => {
-                let text = t("Aktivitetsfältet, temat, låsskärmen och inställningarna du ändrat i Windows blir som förut.\n\nDina val och anteckningen på skrivbordet hamnar i papperskorgen. Till sist visas Glimt.exe i Utforskaren, så att du kan slänga den.");
-                return self.ask(t("Ta bort Glimt?").into(), text.into(), t("Ta bort"), Some(Question::RemoveGlimt));
+                let mut text = t("Aktivitetsfältet, temat, låsskärmen och inställningarna du ändrat i Windows blir som förut.\n\nDina val och anteckningen på skrivbordet hamnar i papperskorgen. Till sist visas Glimt.exe i Utforskaren, så att du kan slänga den.").to_string();
+                if !state.cleaned.is_empty() || state.before.keys().any(|id| id != "dark") {
+                    text = format!("{text}\n\n{}", t("Appar du har rensat kommer inte tillbaka av sig själva: hämta dem först under Rensat, de som går att hämta."));
+                }
+                if state.cleaned.contains("sleep") {
+                    text = format!("{text}\n\n{}", t("Viloläget förblir avstängt."));
+                }
+                return self.ask(t("Ta bort Glimt?").into(), text, t("Ta bort"), Some(Question::RemoveGlimt));
             }
             Setting::LockPicture(false) => {
                 self.lock_at = None;
@@ -5932,13 +6173,22 @@ impl Glimt {
                 if !ticked.remove(&i) {
                     ticked.insert(i);
                 }
+                self.clean_touched();
             }
-            Action::RemoveTicked => {
-                let clean = &self.app.clean;
-                let apps = clean.ticked.iter().filter_map(|&i| clean.found.get(i).cloned()).collect();
-                return self.confirm_removal(apps);
+            Action::CleanTab(chosen) => (self.app.clean.tab, self.app.clean.scroll) = (chosen, 0),
+            Action::Levels(level) => {
+                let set = self.app.level_set(level);
+                let ticked = &mut self.app.clean.ticked;
+                *ticked = if *ticked == set { Default::default() } else { set };
+                self.clean_touched();
             }
-            Action::OtherPrograms => return After::Launch("ms-settings:appsfeatures".into()),
+            Action::CleanNow => return self.confirm_clean(),
+            Action::Back(i) => return self.put_back(i),
+            Action::BackAll => return self.confirm_clean_back(),
+            Action::OpenLink(i) => {
+                let link = self.app.clean.rows.get(i).filter(|r| r.what == clean::What::Link);
+                return link.map_or(After::Nothing, |r| After::Launch(logic::LINKS[r.order].3.into()));
+            }
             // Over a game or a maximised window the other parts would take the keyboard from it.
             Action::PeekAway => {
                 self.app.peek = None;
@@ -5955,6 +6205,9 @@ impl Glimt {
                 }
                 if target == view::ALL_NOTICES {
                     return self.toggle(Kind::Notices);
+                }
+                if target == view::CLEAN_BACK {
+                    return self.show_cleaner();
                 }
                 return self.app.open_window(&target).map_or(After::Launch(target), After::Show);
             }
@@ -6045,14 +6298,6 @@ impl Glimt {
         self.stale(Kind::Clean);
         self.draw();
         After::Nothing
-    }
-
-    /// Nothing is removed without a yes, and the keyboard stands on the no.
-    fn confirm_removal(&mut self, apps: Vec<clean::Package>) -> After {
-        let names: Vec<_> = apps.iter().map(|a| t(a.name)).collect();
-        let title = if apps.len() == 1 { t("Ta bort en app?").into() } else { fill("Ta bort {} appar?", apps.len()) };
-        let text = format!("{}\n\n{}", names.join(", "), t("Data som bara finns i apparna försvinner också och kan inte återställas. Själva apparna kan oftast installeras igen från Microsoft Store."));
-        self.ask(title, text, t("Ta bort"), Some(Question::Remove(apps)))
     }
 
     // ---------- keyboard ----------
@@ -6164,6 +6409,11 @@ impl Glimt {
             VK_LEFT | VK_RIGHT if on_trail => {
                 let bar = self.app.trail_bar.unwrap_or(logic::BARS - 1);
                 self.app.trail_bar = Some(if key == VK_LEFT { bar.saturating_sub(1) } else { (bar + 1).min(logic::BARS - 1) });
+            }
+            VK_PRIOR | VK_NEXT if self.surface(Kind::Clean).visible => {
+                if self.app.scroll_clean(if key == VK_PRIOR { -10 } else { 10 }) {
+                    self.stale(Kind::Clean);
+                }
             }
             VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
                 let back = key == VK_LEFT || key == VK_UP || key == VK_TAB && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -6441,6 +6691,87 @@ mod tests {
             Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }
+    }
+
+    /// The cleaner's way through Glimt, in a corner of the registry and on a desktop that nobody sees.
+    #[test]
+    fn nothing_is_cleaned_without_a_yes_and_everything_can_be_put_back() {
+        std::thread::spawn(|| {
+            unsafe {
+                let hidden = CreateDesktopW(w!("GlimtClean"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+                SetThreadDesktop(hidden).unwrap();
+                OleInitialize(None).unwrap();
+            }
+            let folder = std::env::temp_dir().join(format!("glimt-rensning-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder.clone()).unwrap();
+            let root = g.clean_root.clone();
+            assert!(root.starts_with(r"Software\GlimtTestClean\"), "never Windows itself");
+            let order = |id: &str| logic::TWEAKS.iter().position(|t| t.id == id).unwrap();
+            let adid = &logic::TWEAKS[order("adid")];
+            let row = |what: clean::What, key: &str, order| clean::Row { group: 0, level: 0, order, what, key: key.into(), name: key.into(), detail: String::new(), done: false, ours: false, bytes: 0 };
+            let news = logic::unwanted("Microsoft.BingNews").unwrap();
+            let rows = vec![row(clean::What::Fix, "fix adid", order("adid")), row(clean::What::Start("Sak".into()), "start Sak", 0), row(clean::What::App("x".into()), "app Microsoft.BingNews", news)];
+
+            g.app.clean = view::Clean { rows: rows.clone(), ticked: [0, 1, 2].into(), ..Default::default() };
+            _ = g.act(Action::CleanNow);
+            assert!(matches!(g.question, Some(Question::Clean(_))) && !settings::is_on(&root, adid) && g.app.state.cleaned.is_empty());
+            _ = g.answer(false);
+            assert!(!settings::is_on(&root, adid) && g.app.state.before.is_empty() && g.app.state.cleaned.is_empty());
+
+            // A look that ends while the question stands changes nothing in what is done.
+            _ = g.act(Action::CleanNow);
+            g.take_report(clean::Report { rows: vec![row(clean::What::Fix, "fix ads", order("ads"))], quiet: true, ..Default::default() });
+            g.app.clean.rows.clear();
+            _ = g.answer(true);
+            assert!(settings::is_on(&root, adid) && !settings::is_on(&root, &logic::TWEAKS[order("ads")]));
+            assert_eq!(g.app.state.before["adid"], [None]);
+            assert!(g.app.state.cleaned.contains("start Sak") && g.app.state.cleaned.contains("app Microsoft.BingNews"));
+            let saved = State::parse(&std::fs::read_to_string(folder.join("state.txt")).unwrap());
+            assert_eq!((&saved.before, &saved.cleaned), (&g.app.state.before, &g.app.state.cleaned));
+
+            // Cleaned a second time, after Windows changed it: the first value is kept.
+            let (key, name, _) = adid.values[0];
+            let number = 1u32;
+            unsafe { windows::Win32::System::Registry::RegSetKeyValueW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{key}")), &HSTRING::from(name), windows::Win32::System::Registry::REG_DWORD.0, Some(&number as *const u32 as *const _), 4).ok().unwrap() };
+            g.app.clean.busy = false;
+            g.clean_rows(vec![rows[0].clone()]);
+            assert!(settings::is_on(&root, adid));
+            assert_eq!(g.app.state.before["adid"], [None]);
+
+            // Hämta opens the Store, and the app is remembered until it is seen installed.
+            let gone = clean::Row { done: true, ours: true, ..row(clean::What::Gone, "app Microsoft.BingNews", news) };
+            let fix = clean::Row { done: true, ours: true, ..rows[0].clone() };
+            g.app.clean = view::Clean { rows: vec![gone, fix], tab: logic::tab::DONE, ..Default::default() };
+            assert!(matches!(g.act(Action::Back(0)), After::Launch(page) if page.ends_with("9WZDNCRFHVFW")));
+            assert!(g.app.state.cleaned.contains("app Microsoft.BingNews"));
+            _ = g.act(Action::Back(1));
+            assert!(!settings::is_on(&root, adid) && !g.app.state.before.contains_key("adid") && !g.app.clean.rows[1].done);
+
+            // What comes back is told once.
+            g.app.clean.busy = false;
+            g.clean_rows(vec![rows[0].clone()]);
+            g.app.clean.busy = false;
+            g.app.peek = None;
+            let back = || clean::Report { rows: vec![rows[0].clone()], quiet: true, ..Default::default() };
+            g.take_report(back());
+            let told = |g: &Glimt| g.app.peek.as_ref().and_then(|p| p.notice.as_ref()).map(|n| n.target.clone());
+            assert_eq!(told(&g).as_deref(), Some(view::CLEAN_BACK));
+            g.app.peek = None;
+            g.take_report(back());
+            assert_eq!(told(&g), None);
+
+            // Ångra allt puts everything back but the dark look, which has its own switch.
+            g.app.state.before.insert("dark".into(), vec![None, None]);
+            _ = g.act(Action::BackAll);
+            _ = g.answer(true);
+            assert!(!settings::is_on(&root, adid));
+            assert_eq!(g.app.state.before.keys().collect::<Vec<_>>(), ["dark"]);
+            assert!(!g.app.state.cleaned.contains("start Sak") && g.app.state.cleaned.contains("app Microsoft.BingNews"));
+
+            _ = unsafe { windows::Win32::System::Registry::RegDeleteTreeW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(root.trim_end_matches('\\'))) };
+            _ = std::fs::remove_dir_all(folder);
+        }).join().unwrap();
     }
 
     #[test]
