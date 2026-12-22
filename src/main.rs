@@ -328,6 +328,8 @@ struct Glimt {
     followed: (u32, HWINEVENTHOOK),
     /// Surface being dragged, and the distance from its corner to the pointer.
     drag: Option<(Kind, i32, i32)>,
+    /// The button went down on a track in the settings, and there were so many steps to take back before that.
+    pulling: Option<usize>,
     /// Volume being dragged: the program and its slider.
     sliding: Option<(String, draw::Rect)>,
     /// When the song was moved to another place. See `song_changed`.
@@ -614,6 +616,16 @@ fn front_window() -> HWND {
     tests::FRONT.get()
 }
 
+fn button_held() -> bool {
+    #[cfg(test)]
+    if let Some(held) = tests::HELD.get() {
+        return held;
+    }
+    // Asked about the real buttons, also when they have changed places for a left hand.
+    let first = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(first.0 as i32) < 0 }
+}
+
 fn pointer_now() -> POINT {
     #[cfg(test)]
     if let Some(at) = tests::POINTER.get() {
@@ -814,6 +826,7 @@ fn main() -> Result<()> {
         SetTimer(Some(main_window), SECOND, 1000, None);
         shortcuts(main_window, !gaming); // it may have been started again after a crash in the middle of one
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_other_window), 0, 0, WINEVENT_OUTOFCONTEXT);
+        SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART, None, Some(on_pull), 0, 0, WINEVENT_OUTOFCONTEXT);
 
         if let Some(file) = file {
             run(Some(After::OpenNote(file, None)));
@@ -1045,6 +1058,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             patience: if cfg!(test) { Duration::MAX } else { Duration::from_millis(8) },
             followed: (0, HWINEVENTHOOK::default()),
             drag: None,
+            pulling: None,
             sliding: None,
             sought: None,
             glided: 0.0,
@@ -1122,6 +1136,13 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
 
 extern "system" fn on_other_window(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with(|g| g.windows_changed());
+}
+
+/// A window has begun to be pulled or sized.
+extern "system" fn on_pull(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 {
+        with(|g| g.pull_begun(window));
+    }
 }
 
 /// The window in use has moved or changed size.
@@ -1987,6 +2008,21 @@ impl Glimt {
     /// Windows may use the whole screen, also where the dock is.
     fn fills(&self) -> bool {
         self.replaces_taskbar() && !self.app.state.keep_dock
+    }
+
+    /// Another program's window that may be thrown is followed, see `shell::follow_pull`.
+    fn pull_begun(&mut self, window: HWND) {
+        if !self.app.state.throw || !self.animated() || self.full_screen {
+            return;
+        }
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        if process == std::process::id() || unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32 & WS_CHILD.0 != 0 {
+            return;
+        }
+        // A dock that waits out of sight for the pointer keeps no strip.
+        let dock = (!self.app.state.hide_dock && self.surface(Kind::Dock).visible).then(|| (self.dock_area(), self.app.state.edge()));
+        shell::follow_pull(window, dock);
     }
 
     /// The glass of the dock, in pixels on the screen.
@@ -4736,6 +4772,7 @@ impl Glimt {
             step(wanted.dock != now.dock, Setting::Dock(wanted.dock));
             if State::includes_layout(worn) {
                 step(now.wide != wanted.wide, Setting::Wide(wanted.wide));
+                step(now.long != wanted.long && State::has(worn, "long"), Setting::Long(wanted.long));
                 step(now.full_dock != wanted.full_dock, Setting::FullDock);
                 step((now.keep_dock, now.hide_dock) != (wanted.keep_dock, wanted.hide_dock),
                     Setting::Aside(if wanted.hide_dock { 0 } else if wanted.keep_dock { 2 } else { 1 }));
@@ -4958,6 +4995,12 @@ impl Glimt {
                 self.arrange();
                 self.draw();
             }
+            Setting::Long(long) => {
+                state.long = long.min(100);
+                self.arrange();
+                self.windows_changed(); // a longer dock lies in the way of more windows
+                self.draw();
+            }
             Setting::Night(night) => {
                 state.night = night;
                 self.stale(Kind::Mixer); // has a tile for it
@@ -5145,6 +5188,7 @@ impl Glimt {
                     self.stop_skipping_ads();
                 }
             }
+            Setting::Throw => state.throw ^= true,
             Setting::Tiles => {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
@@ -5639,7 +5683,10 @@ impl Glimt {
         self.screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         self.g.screen = (self.screen.0 as f32 / scale, self.screen.1 as f32 / scale);
         let area = sys::work_area();
-        let room = if !self.app.stands() { self.screen.0 } else if self.replaces_taskbar() { self.screen.1 } else { area.bottom - area.top };
+        // A floating dock lies in the work area, which the taskbar of Windows narrows when it stands at a side and stays.
+        let room = if self.app.stands() {
+            if self.replaces_taskbar() { self.screen.1 } else { area.bottom - area.top }
+        } else if self.app.wide() || self.replaces_taskbar() { self.screen.0 } else { area.right - area.left };
         self.app.room = room as f32 / self.zoom(Kind::Dock);
         if self.behind.is_none() {
             self.g.load_wallpaper(&sys::wallpaper_path());
@@ -5702,7 +5749,8 @@ impl Glimt {
         let above_dock = if stands { floor + shadow - (10.0 * self.scale) as i32 } else { dock_top + (view::DOCK_TOP * zoom + 10.0 * self.scale) as i32 };
         let deep = (self.app.look().depth() * zoom).ceil() as i32;
         match edge {
-            0 if replaces => area.bottom = area.bottom.min(dock_top + (view::DOCK_TOP * zoom) as i32),
+            // Widgets have room beside a short dock over the taskbar of Windows.
+            0 if replaces || self.app.long() => area.bottom = area.bottom.min(dock_top + (view::DOCK_TOP * zoom) as i32),
             0 => {}
             1 => area.top = area.top.max(dock_top + deep + (self.app.dock_top() * zoom) as i32),
             2 => area.left = area.left.max(dock_left + deep),
@@ -5903,11 +5951,16 @@ impl Glimt {
         let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
         self.point_at(Some((kind, at.0, at.1)));
         if kind == Kind::Settings
-            && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0
-            && let Some((_, Action::Set(Setting::Volume(volume)))) = self.hit(kind, at.0, at.1)
-            && volume != self.app.state.volume
+            && let Some(undo) = self.pulling
+            && button_held()
+            && let Some((_, Action::Set(setting @ (Setting::Volume(_) | Setting::Long(_))))) = self.hit(kind, at.0, at.1)
+            && setting != Setting::Volume(self.app.state.volume) && setting != Setting::Long(self.app.state.long)
         {
-            return self.set(Setting::Volume(volume)); // pulled along
+            // A knob that is taken where it stands changes nothing before it is pulled.
+            if self.app.undo.len() == undo && let Some(back) = self.app.back_from(setting) {
+                self.app.undo.push(back);
+            }
+            return self.set(setting); // pulled along
         }
         After::Nothing
     }
@@ -6109,9 +6162,10 @@ impl Glimt {
             return After::Nothing; // on its way out
         }
         let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
-        (self.holding, self.app.carried) = (None, None); // a new press, so an old hold is over
+        (self.holding, self.app.carried, self.pulling) = (None, None, None); // a new press, so an old hold is over
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
+            self.pulling = matches!(action, Action::Set(Setting::Volume(_) | Setting::Long(_))).then_some(self.app.undo.len());
             if matches!(action, Action::Level(_) | Action::Bright | Action::Seek) {
                 let program = match action {
                     Action::Level(i) => self.app.mixer.get(i).map(|m| m.sound.program.clone()),
@@ -6188,7 +6242,13 @@ impl Glimt {
                 self.arrange();
                 let home = self.surface(Kind::Dock).at;
                 let carried = (at.0 - home.0).abs().max((at.1 - home.1).abs()) > (30.0 * self.scale) as i32;
-                let place = if carried { logic::dropped_at((pointer.x, pointer.y), self.screen) } else { self.app.state.place };
+                let mut place = if carried { logic::dropped_at((pointer.x, pointer.y), self.screen) } else { self.app.state.place };
+                // A long dock is taken anywhere along its edge, so the place there says nothing, and dropped on itself it stays.
+                if self.app.long() {
+                    let own = self.dock_area();
+                    let stays = (own.left..own.right).contains(&pointer.x) && (own.top..own.bottom).contains(&pointer.y);
+                    place = if stays { self.app.state.place } else { logic::place_at(logic::PLACES[place].0, self.app.state.along()) };
+                }
                 return self.set(Setting::Place(place));
             }
             _ = (dx, dy);
@@ -6895,9 +6955,18 @@ impl Glimt {
                     self.stale(Kind::Clean);
                 }
             }
+            VK_LEFT | VK_RIGHT if let Some(Action::Set(Setting::Long(long))) = action => {
+                let to = Setting::Long(if key == VK_LEFT { long.saturating_sub(5) } else { (long + 5).min(100) });
+                let after = self.act(Action::Set(to));
+                self.app.keyboard = self.surface(Kind::Settings).hits.iter().position(|h| h.1 == Action::Set(to)).map(|i| (Kind::Settings, i));
+                self.keyboard_moved();
+                return after;
+            }
             VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
                 let back = key == VK_LEFT || key == VK_UP || key == VK_TAB && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                let stops: Vec<(Kind, usize)> = self.surfaces.iter().filter(|s| s.shown).flat_map(|s| (0..s.hits.len()).map(|i| (s.kind, i))).collect();
+                // The places of the dock's length are one stop, where the knob is.
+                let knob = self.app.state.long / 5 * 5;
+                let stops: Vec<(Kind, usize)> = self.surfaces.iter().filter(|s| s.shown).flat_map(|s| s.hits.iter().enumerate().filter(|(_, hit)| !matches!(hit.1, Action::Set(Setting::Long(long)) if long != knob)).map(|(i, _)| (s.kind, i))).collect();
                 let here = self.app.keyboard.and_then(|k| stops.iter().position(|s| *s == k));
                 let next = match here {
                     Some(i) => (i + if back { stops.len() - 1 } else { 1 }) % stops.len().max(1),
@@ -7184,6 +7253,8 @@ mod tests {
     thread_local! {
         pub static POINTER: Cell<Option<POINT>> = const { Cell::new(None) };
         pub static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+        /// Whether the mouse button counts as held, instead of what the user's own does.
+        pub static HELD: Cell<Option<bool>> = const { Cell::new(None) };
         /// What Alt+Tab is told: whether Alt is down and which windows there are.
         pub static ALT: Cell<bool> = const { Cell::new(false) };
         pub static LISTED: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -8596,6 +8667,88 @@ mod tests {
         g.released();
         assert!(g.surface(Kind::Dock).at == at && g.surface(Kind::Dock).wanted);
         g.set(Setting::Wide(0));
+        // A dock pulled out to the whole edge leaves two dots of air at each end of the screen, wherever it lies along it.
+        let place = g.app.state.place;
+        g.set(Setting::Long(100));
+        for along in 0..3 {
+            g.set(Setting::Along(along));
+            let (at, wide, zoom) = (g.surface(Kind::Dock).at.0 as f32, g.pixels(Kind::Dock).0 as f32, g.zoom(Kind::Dock));
+            let area = sys::work_area();
+            let (left, end) = if g.replaces_taskbar() { (0, g.screen.0) } else { (area.left, area.right) };
+            let (before, after) = (at + view::SIDE * zoom - left as f32, end as f32 - (at + wide - view::SIDE * zoom));
+            assert!((before - 2.0 * zoom).abs() <= 2.0 && (after - 2.0 * zoom).abs() <= 2.0, "{along}: {before} {after}");
+        }
+        // It is taken anywhere along the edge, so where it is let go says only which edge.
+        g.set(Setting::Along(1));
+        for (away, edge) in [(20, 0), (150, 0), (g.screen.1 - 5, 1)] {
+            let (window, at, zoom) = (g.surface(Kind::Dock).window, g.surface(Kind::Dock).at, g.zoom(Kind::Dock));
+            let (x, y) = (((view::SIDE + 40.0) * zoom) as i32, ((view::DOCK_TOP + 20.0) * zoom) as i32);
+            assert!(g.hit(Kind::Dock, x as f32 / zoom, y as f32 / zoom).is_none(), "there is only glass here");
+            POINTER.set(Some(POINT { x: at.0 + x, y: at.1 + y }));
+            _ = g.pressed(window, (x, y));
+            let to = POINT { x: 400, y: g.screen.1 - away };
+            POINTER.set(Some(to));
+            _ = g.pointer_moved(window, (to.x - at.0, to.y - at.1));
+            _ = g.released();
+            assert_eq!((g.app.state.edge(), g.app.state.along()), (edge, 1), "{away}");
+        }
+        POINTER.set(None);
+        g.set(Setting::Place(place));
+        // The knob of the length is pulled along while the button is held, and the dock follows.
+        let visible = g.surface(Kind::Settings).visible;
+        g.set(Setting::Long(0));
+        g.open(Kind::Settings);
+        g.set(Setting::Tab(view::page::DOCK));
+        g.stale(Kind::Settings);
+        g.draw();
+        let (window, zoom) = (g.surface(Kind::Settings).window, g.zoom(Kind::Settings));
+        let at = |g: &mut Glimt, long: usize| {
+            g.finish_painting();
+            let area = g.surface(Kind::Settings).hits.iter().find(|h| h.1 == Action::Set(Setting::Long(long))).unwrap().0;
+            (((area.left + area.right) / 2.0 * zoom) as i32, ((area.top + area.bottom) / 2.0 * zoom) as i32)
+        };
+        let press = at(g, 25);
+        _ = g.pressed(window, press);
+        assert_eq!(g.app.state.long, 25);
+        for (held, long, wanted) in [(true, 80, 80), (true, 100, 100), (false, 10, 100), (true, 40, 40)] {
+            HELD.set(Some(held));
+            let to = at(g, long);
+            _ = g.pointer_moved(window, to);
+            assert_eq!(g.app.state.long, wanted);
+        }
+        // Taken where it stands, the whole pull is one step to take back.
+        HELD.set(Some(true));
+        let steps = g.app.undo.len();
+        for long in [40, 60, 90] {
+            let to = at(g, long);
+            _ = if long == 40 { g.pressed(window, to) } else { g.pointer_moved(window, to) };
+        }
+        assert!(g.app.state.long == 90 && g.app.undo.len() == steps + 1);
+        _ = g.act(Action::Set(Setting::Undo));
+        assert_eq!(g.app.state.long, 40);
+        // A press that began somewhere else pulls nothing.
+        let size = g.app.state.dock;
+        let elsewhere = g.surface(Kind::Settings).hits.iter().find(|h| h.1 == Action::Set(Setting::Dock(size))).unwrap().0;
+        _ = g.pressed(window, (((elsewhere.left + 4.0) * zoom) as i32, ((elsewhere.top + 4.0) * zoom) as i32));
+        let to = at(g, 90);
+        _ = g.pointer_moved(window, to);
+        assert_eq!(g.app.state.long, 40);
+        HELD.set(None);
+        _ = g.released();
+        // With the keys the track is one stop, and the arrows pull the knob.
+        let stop = |g: &mut Glimt, long| g.surface(Kind::Settings).hits.iter().position(|h| h.1 == Action::Set(Setting::Long(long))).map(|i| (Kind::Settings, i));
+        g.app.keyboard = stop(g, 40);
+        _ = g.key(window, VK_RIGHT);
+        let there = stop(g, 45);
+        assert!(g.app.state.long == 45 && there.is_some() && g.app.keyboard == there);
+        _ = g.key(window, VK_DOWN);
+        let next = g.app.keyboard.and_then(|(kind, i)| g.surface(kind).hits.get(i).map(|h| h.1));
+        assert!(matches!(next, Some(Action::Set(Setting::Dock(_)))), "{next:?}");
+        g.app.keyboard = None;
+        if !visible {
+            g.close(Kind::Settings);
+        }
+        (g.set(Setting::Long(0)), g.set(Setting::Place(place)));
         g.set(Setting::Tab(view::page::COLOUR));
         for (night, strength) in [(1, 2), (2, 0), (0, 1)] {
             g.set(Setting::Night(night));

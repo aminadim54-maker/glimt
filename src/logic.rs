@@ -83,6 +83,52 @@ pub fn nearest_colour(accent: Rgb) -> usize {
     (1..=COLOURS.len() + MORE.len()).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(1)
 }
 
+// A window that is let go in motion glides on.
+/// How fast the hand must still move to throw it, in dots a second at 100 % zoom. Slower than this, a window stays where it is put.
+const THROW_FROM: f32 = 1200.0;
+/// The fastest a window goes: a harder flick feels the same, and never like the window is lost.
+const THROW_MOST: f32 = 6000.0;
+/// How fast it slows down, a second. It ends a fifth of a second's way further on, and lies still within a second.
+const HOLD: f32 = 5.0;
+
+/// How fast a window was thrown, in dots a second to the right and down, or None for one that was only put down.
+/// The path is where it was while it was pulled, oldest first: seconds before it was let go, and its left, top, right and bottom.
+pub fn thrown(path: &[(f32, [i32; 4])], scale: f32) -> Option<(f32, f32)> {
+    let &(newest, end) = path.last()?;
+    if newest > 0.03 {
+        return None; // nobody saw the last of the way, where the hand may have stopped
+    }
+    let size = |r: [i32; 4]| (r[2] - r[0], r[3] - r[1]);
+    if path.iter().any(|&(_, r)| size(r) != size(end)) {
+        return None; // it was sized, or Windows snapped it
+    }
+    let since = |&(ago, r): &(f32, [i32; 4])| ((end[0] - r[0]) as f32 / (ago - newest), (end[1] - r[1]) as f32 / (ago - newest));
+    let (x, y) = since(path.iter().find(|p| p.0 <= 0.1).filter(|p| p.0 >= 0.03 && p.0 - newest >= 0.025)?);
+    // A hand that stops before it lets go puts the window down.
+    let last = since(path.iter().rev().find(|p| p.0 - newest >= 0.025)?);
+    let speed = x.hypot(y);
+    if speed < THROW_FROM * scale || last.0 * x + last.1 * y < 0.5 * speed * speed {
+        return None;
+    }
+    let cut = (THROW_MOST * scale / speed).min(1.0);
+    Some((x * cut, y * cut))
+}
+
+/// Where a thrown window is along one axis, `time` seconds after it was let go, and whether it lies still there.
+/// It slows down evenly. Where that would end outside the room, it ends at the edge and slows down so much faster.
+pub fn glide(from: f32, speed: f32, room: (f32, f32), time: f32) -> (f32, bool) {
+    let to = (from + speed / HOLD).clamp(room.0, room.1);
+    // The room can lie behind it, if something else moved the window at the last moment.
+    if (to - from).abs() < 0.5 || (to - from) * speed <= 0.0 {
+        return (from, true);
+    }
+    let left = (-speed / (to - from) * time).exp();
+    if left < 0.01 {
+        return (to, true);
+    }
+    (from + (to - from) * (1.0 - left) / 0.99, false)
+}
+
 /// How warm the screens are at this hour, from 0 to 1: night light off, in the evening or always, and its strength.
 /// The evening comes in over an hour from half past seven, and leaves over an hour from half past six.
 pub fn night_warmth(night: usize, strength: usize, hour: f32) -> f32 {
@@ -743,6 +789,10 @@ pub struct State {
     pub tap: usize,
     /// 0 for a dock that floats, or a lying one from one end of the screen to the other like the taskbar of Windows: 1 with the apps at the left, 2 with them in the middle.
     pub wide: usize,
+    /// How far a floating lying dock is pulled out, from 0 for as short as its content to 100 for the whole edge.
+    pub long: usize,
+    /// A window that is let go while it is still moving glides on, see `thrown`. It is behaviour, so no part of a saved desktop.
+    pub throw: bool,
     /// Night light: off, in the evening or always, and how strong, see `night_warmth`.
     pub night: usize,
     pub night_strength: usize,
@@ -845,7 +895,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new() }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -904,6 +954,7 @@ impl State {
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
                 "wide" => wide = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "bar" => bar = rest.parse().ok().filter(|n| *n <= 2),
+                "long" => state.long = rest.parse().ok().filter(|n| *n <= 100).unwrap_or(0),
                 "night" => state.night = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "night_strength" => state.night_strength = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
@@ -921,6 +972,7 @@ impl State {
                 "skip_ads" => state.ads = 2, // from before there was a choice
                 "spotify_ads" => state.ads = rest.parse().unwrap_or(1).min(2),
                 "tiles" => state.tiles = true,
+                "throw" => state.throw = true,
                 "shelf" if state.shelf.len() < crate::shelf::MOST => state.shelf.push(rest.into()),
                 "deep" => state.icon_look = 1,
                 "icon_look" => state.icon_look = rest.parse().ok().filter(|n| *n < ICON_LOOKS).unwrap_or(0),
@@ -1032,7 +1084,7 @@ impl State {
         const KEYS: &[&str] = &[
             "wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "square", "deep", "icon_look",
             "no_hover", "dock_song", "lights", "bar", "full_dock", "keep_dock", "auto_dock", "hide_dock", "no_tiles", "no_apps",
-            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "flight", "unfold", "tuck", "tap",
+            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "flight", "unfold", "tuck", "tap", "long",
         ];
         let part = |name: &str| Kind::WIDGETS.iter().chain(&[Kind::Island]).any(|kind| kind.name() == name);
         let text = self.to_text();
@@ -1053,7 +1105,7 @@ impl State {
     }
 
     /// Settings that came after desktops could be saved. A desktop saved before one of them leaves it as it is.
-    pub const LATER: &[&str] = &["opening", "tap", "flight", "unfold", "tuck"];
+    pub const LATER: &[&str] = &["opening", "tap", "flight", "unfold", "tuck", "long"];
 
     /// Whether a saved desktop has this setting of `LATER` in it.
     pub fn has(worn: &str, key: &str) -> bool {
@@ -1122,7 +1174,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -1143,7 +1195,7 @@ impl State {
             let volume = mode.volume.map_or("-".into(), |v| v.to_string());
             text += &format!("mode {}\t{volume}{}\n", mode.name, mode.programs.iter().map(|p| format!("\t{p}")).collect::<String>());
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("alt_look", self.alt_look), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners), ("spotify_ads", self.ads)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("alt_look", self.alt_look), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("long", self.long), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners), ("spotify_ads", self.ads)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -1421,6 +1473,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_window_let_go_in_motion_is_thrown() {
+        // A look every 8 ms for the last 150 ms of a window moving by so many dots a second.
+        let path = |x: f32, y: f32| (0..19).rev().map(|i| {
+            let ago = i as f32 * 0.008;
+            let (left, top) = ((500.0 - x * ago).round() as i32, (300.0 - y * ago).round() as i32);
+            (ago, [left, top, left + 400, top + 300])
+        }).collect::<Vec<_>>();
+        let near = |speed: Option<(f32, f32)>, x: f32, y: f32| speed.is_some_and(|s| (s.0 - x).abs() < 30.0 && (s.1 - y).abs() < 30.0);
+        assert!(near(thrown(&path(2000.0, 0.0), 1.0), 2000.0, 0.0));
+        assert!(near(thrown(&path(-1500.0, 1500.0), 1.0), -1500.0, 1500.0));
+        assert!(near(thrown(&path(10000.0, 0.0), 1.0), 6000.0, 0.0));
+        assert_eq!((thrown(&path(600.0, 0.0), 1.0), thrown(&path(2000.0, 0.0), 2.0)), (None, None));
+        let mut stopped = path(2000.0, 0.0);
+        let held = stopped.iter().find(|p| p.0 <= 0.04).unwrap().1;
+        stopped.iter_mut().filter(|p| p.0 <= 0.04).for_each(|p| p.1 = held);
+        assert_eq!(thrown(&stopped, 1.0), None, "fast, and then still");
+        let mut sized = path(2000.0, 0.0);
+        sized[12].1[2] += 1;
+        assert_eq!(thrown(&sized, 1.0), None, "another width");
+        assert_eq!((thrown(&path(2000.0, 0.0)[18..], 1.0), thrown(&[], 1.0)), (None, None));
+        let unseen: Vec<_> = path(2000.0, 0.0).into_iter().filter(|p| p.0 > 0.06).collect();
+        assert_eq!(thrown(&unseen, 1.0), None, "nobody saw how it was let go");
+    }
+
+    #[test]
+    fn a_thrown_window_stops_softly_and_inside_the_room() {
+        let room = (0.0, 1000.0);
+        assert_eq!(glide(100.0, 1200.0, room, 1.0), (340.0, true));
+        for (from, speed) in [(100.0, 1200.0), (500.0, 3000.0), (500.0, -6000.0), (990.0, 6000.0), (10.0, -1200.0)] {
+            let mut last: f32 = from;
+            for ms in 0..1000 {
+                let (at, _) = glide(from, speed, room, ms as f32 / 1000.0);
+                assert!((room.0..=room.1).contains(&at) && (at - last) * speed >= 0.0, "never outside and never back: {at} after {last}");
+                last = at;
+            }
+            assert!(glide(from, speed, room, 1.0).1, "still within a second");
+            let start = glide(from, speed, room, 0.0001).0 - from;
+            assert!((start / 0.0001 / speed - 1.0).abs() < 0.05, "it starts as fast as the hand: {start}");
+        }
+        assert_eq!(glide(500.0, 3000.0, room, 1.0), (1000.0, true));
+        assert_eq!(glide(1000.0, 3000.0, room, 0.01), (1000.0, true), "it is at the edge already");
+        assert_eq!(glide(500.0, 3000.0, (500.0, 500.0), 0.01), (500.0, true));
+        assert_eq!((glide(50.0, -3000.0, (100.0, 800.0), 0.1), glide(900.0, 3000.0, (100.0, 800.0), 0.1)), ((50.0, true), (900.0, true)), "outside, and thrown further out");
+    }
+
+    #[test]
     fn the_dock_hides_in_every_way_at_every_edge() {
         for (way, edge) in (0..TUCKS).flat_map(|way| (0..4).map(move |edge| (way, edge))) {
             let size = if edge < 2 { (900.0, 110.0) } else { (110.0, 900.0) };
@@ -1471,10 +1569,13 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, unfold: 5, tuck: 6, picker: 4, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, unfold: 5, tuck: 6, picker: 4, tap: 4, wide: 2, long: 35, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
         assert_eq!((changed.night, changed.night_strength, changed.opening, changed.flight, changed.unfold, changed.tuck, changed.picker, changed.tap, changed.wide), (1, 2, 2, 3, 5, 6, 4, 4, 2));
         assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
+        assert!(!State::new().throw && State::parse(&State { throw: true, ..State::new() }.to_text()).throw);
+        assert!(!State { throw: true, ..State::new() }.worn(None).contains("throw"), "no part of a look");
+        assert_eq!((changed.long, State::parse("long 100").long, State::parse("long 101").long, State::parse("long x").long), (35, 100, 0, 0));
         // A pink picture with a little grey gets a pink colour, a blue one a blue colour.
         for (bgra, wanted) in [([180u8, 90, 235, 255], 0), ([235, 120, 40, 255], 2)] {
             let pixels: Vec<u8> = (0..100).flat_map(|i| if i % 4 == 0 { [90, 90, 90, 255] } else { bgra }).collect();
@@ -1681,6 +1782,11 @@ mod tests {
         assert!(State::matches_desktop(&old, &now.worn(None)) && !State::has(&old, "flight") && State::has(&now.worn(None), "flight"));
         now.corners = 0;
         assert!(!State::matches_desktop(&old, &now.worn(None)));
+        // The same for one saved before the dock could be pulled out.
+        let mut now = State::new();
+        let old = now.worn(None).split('\t').filter(|line| !line.starts_with("long ")).collect::<Vec<_>>().join("\t");
+        now.long = 40;
+        assert!(State::matches_desktop(&old, &now.worn(None)) && !State::has(&old, "long") && State::has(&now.worn(None), "long"));
     }
 
     #[test]

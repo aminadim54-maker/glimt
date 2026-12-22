@@ -349,6 +349,10 @@ pub enum Setting {
     Picker(usize),
     Tap(usize),
     Wide(usize),
+    /// How far the floating dock is pulled out, see `State::long`.
+    Long(usize),
+    /// Windows that are let go in motion glide on, see `State::throw`.
+    Throw,
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
     Watch,
     Night(usize),
@@ -2309,6 +2313,11 @@ impl App {
         self.state.wide > 0 && !self.stands()
     }
 
+    /// A floating lying dock that is pulled out longer than its content, see `State::long`.
+    pub fn long(&self) -> bool {
+        self.state.long > 0 && !self.wide() && !self.stands()
+    }
+
     /// The dock stands along the left or right side of the screen.
     pub fn stands(&self) -> bool {
         self.state.edge() >= 2
@@ -2347,8 +2356,13 @@ impl App {
         12.0 + self.start_width() + 4.0 + 2.0 * self.gap() + self.symbol_width()
     }
 
+    /// Pulled out, the room between the apps and the symbols grows until the glass ends 2 from both ends of the screen.
     fn dock_width(&self) -> f32 {
-        self.fixed_width() + self.row_width()
+        let short = self.fixed_width() + self.row_width();
+        if !self.long() {
+            return short;
+        }
+        short + (self.room - 4.0 - short).max(0.0) * self.state.long as f32 / 100.0
     }
 
     /// Everything at the far end of the dock.
@@ -2368,7 +2382,7 @@ impl App {
     fn dock(&self, g: &Gfx) -> Hits {
         let ((width, height), stands, edge) = (self.size(Kind::Dock), self.stands(), self.state.edge());
         let (dock_top, dock_left) = (self.dock_top(), self.dock_left());
-        let (wide, look, own) = (self.wide(), &self.look(), self.state.look == 0);
+        let (wide, long, look, own) = (self.wide(), self.long(), &self.look(), self.state.look == 0);
         let (depth, slim) = (look.depth(), look.shape == Shape::Slim);
         let inset = if slim { 2.0 } else { 4.0 };
         // Standing, it fills the side of the screen, so only its inner edge shows.
@@ -2384,12 +2398,15 @@ impl App {
         let (apps, system, gap) = (self.row_width(), self.system_width(), self.gap());
         let end = if stands { height } else { width - SIDE } - 6.0 - system;
         let lead = self.start_width() + 4.0 + self.field();
-        let first = if stands { 6.0 } else if self.state.wide == 2 && wide {
-            let middle = ((width - lead - gap - apps) / 2.0).min(end - lead - 2.0 * gap - apps).max(SIDE + 6.0);
-            if self.row_moves() { middle } else { middle.floor() }
+        // In a pulled out dock the position along the edge says where the apps stand in it: at the start, in the middle or next to the symbols.
+        let along = self.state.along();
+        let first = if stands { 6.0 } else if long && along > 0 || self.state.wide == 2 && wide {
+            let last = end - lead - 2.0 * gap - apps;
+            let at = if long && along == 2 { last } else { ((width - lead - gap - apps) / 2.0).min(last) }.max(SIDE + 6.0);
+            if self.row_moves() { at } else { at.floor() }
         } else { SIDE + 6.0 };
         let apps_at = first + lead + gap;
-        let system_at = if stands || wide { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
+        let system_at = if stands || wide || long { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
         if own {
             g.glass(whole, if wide { 0.0 } else { look.radius });
         } else if look.shape == Shape::Line {
@@ -2710,7 +2727,7 @@ impl App {
                 rect(if edge == 2 { depth + 10.0 } else { NAME - 10.0 - wide }, (middle - 13.0).clamp(4.0, height - 30.0), wide, 26.0)
             } else {
                 // At the ends of the screen the empty space beside the dock lies outside.
-                let room = |end: usize| if self.state.along() == end { SIDE } else { 4.0 };
+                let room = |end: usize| if long || self.state.along() == end { SIDE } else { 4.0 };
                 let wide = wide.min(width - 2.0 * SIDE);
                 rect((middle - wide / 2.0).clamp(room(0), width - wide - room(2)), if edge == 1 { dock_top + depth + 8.0 } else { 4.0 }, wide, 26.0)
             };
@@ -3895,7 +3912,7 @@ impl App {
             page::DOCK => {
                 // Pictures of the screen, because they say more than the names do.
                 let cards = |hits: &mut Hits, title: &str, names: [(&str, &str); 3], chosen: usize, setting: fn(usize) -> Setting, paint: &dyn Fn(usize, Rect)| {
-                    const HIGH: f32 = 126.0;
+                    const HIGH: f32 = 118.0;
                     let mut seen = self.seen_rows.borrow_mut();
                     g.text(title, rect(left + 2.0, top.get(), 400.0, 20.0), 13.0, 600, Align::Left, white(0.85));
                     let wide = (r.right - left - 2.0 * 8.0) / 3.0;
@@ -3905,9 +3922,9 @@ impl App {
                         }
                         let card = rect(left + i as f32 * (wide + 8.0), top.get() + 24.0, wide, HIGH);
                         g.fill(card, 12.0, white(if i == chosen { 0.13 } else if self.pointed(Kind::Settings, &card) { 0.09 } else { 0.05 }));
-                        paint(i, rect(card.left + 10.0, card.top + 10.0, wide - 20.0, 68.0));
-                        g.text(name, rect(card.left + 12.0, card.top + 81.0, wide - 24.0, 19.0), 13.5, 600, Align::Left, white(0.97));
-                        g.text(detail, rect(card.left + 12.0, card.top + 100.0, wide - 22.0, 17.0), 11.0, 400, Align::Left, white(0.65));
+                        paint(i, rect(card.left + 10.0, card.top + 10.0, wide - 20.0, 60.0));
+                        g.text(name, rect(card.left + 12.0, card.top + 73.0, wide - 24.0, 19.0), 13.5, 600, Align::Left, white(0.97));
+                        g.text(detail, rect(card.left + 12.0, card.top + 92.0, wide - 22.0, 17.0), 11.0, 400, Align::Left, white(0.65));
                         if i == chosen {
                             g.outline(rect(card.left + 1.0, card.top + 1.0, wide - 2.0, HIGH - 2.0), 11.0, tone(g.light, 1.0), 2.0);
                         }
@@ -3916,7 +3933,7 @@ impl App {
                     top.set(top.get() + 24.0 + HIGH + 12.0);
                 };
                 let shape = if self.stands() { 0 } else { state.wide };
-                cards(&mut hits, t("Form"), [(t("Svävande"), t("Bara så bred som den behöver")), (t("Aktivitetsfält"), t("Hela kanten, apparna till vänster")), (t("Aktivitetsfält, mitten"), t("Hela kanten, apparna i mitten"))], shape, Setting::Wide, &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, i, 0)));
+                cards(&mut hits, t("Form"), [(t("Svävande"), t("Rundad, med luft runt om")), (t("Aktivitetsfält"), t("Hela kanten, apparna till vänster")), (t("Aktivitetsfält, mitten"), t("Hela kanten, apparna i mitten"))], shape, Setting::Wide, &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, i, 0)));
                 let shows = if state.hide_dock { 2 } else if state.keep_dock { 0 } else { 1 };
                 cards(&mut hits, t("När en app är öppen"), [(t("Syns alltid"), t("Som aktivitetsfältet i Windows")), (t("Viker undan"), t("Göms när en app behöver platsen")), (t("Gömd"), t("Peka vid kanten så kommer den"))], shows, |i| Setting::Aside(2 - i), &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, shape, i + 1)));
                 let area = row(t("Sida av skärmen"), t("Du kan också dra dockan i en tom plats i den"));
@@ -3924,6 +3941,13 @@ impl App {
                 if !self.stands() && !self.wide() {
                     let area = row(t("Läge längs kanten"), t("Var den svävande dockan ligger"));
                     self.choice(g, &mut hits, area, &[t("Vänster"), t("Mitten"), t("Höger")], state.along(), Setting::Along);
+                    let area = row(t("Längd"), t("Från så kort som den kan vara till hela kanten"));
+                    // A track with a knob like the volume's, with a place for every twentieth of the way.
+                    let (left, level) = (area.right - 220.0, area.right - 210.0 + state.long as f32 * 2.0);
+                    g.fill(rect(left + 10.0, area.top + 23.0, 200.0, 6.0), 3.0, white(0.14));
+                    g.fill(rect(left + 10.0, area.top + 23.0, level - left - 10.0, 6.0), 3.0, tone(g.light, 1.0));
+                    g.fill(rect(level - 9.0, area.top + 17.0, 18.0, 18.0), 9.0, white(1.0));
+                    hits.extend((0..=20).map(|i| (rect(left + 5.0 + i as f32 * 10.0, area.top + 10.0, 10.0, 32.0), Action::Set(Setting::Long(i * 5)))));
                 }
                 let area = row(t("Storlek"), t("Hur stor dockan och dess ikoner är"));
                 self.choice(g, &mut hits, area, &[t("Liten"), t("Normal"), t("Stor")], state.dock, Setting::Dock);
@@ -4205,6 +4229,9 @@ impl App {
                 self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
                 let area = row(t("Ordna fönster automatiskt"), t("Fönster delar på skärmen när ett öppnas eller stängs"));
                 self.switch(g, &mut hits, area, state.tiles, Setting::Tiles);
+                let moves = !state.still && sys::animations_on();
+                let area = row(t("Kasta fönster"), if moves { t("Släpp det i farten, så glider det vidare och stannar mjukt") } else { t("Kräver att animationer är på") });
+                self.switch(g, &mut hits, area, state.throw, Setting::Throw);
                 let area = row(t("Rensa Windows"), t("Appar, reklam, spårning, AI och skräp på ett ställe"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Öppna"), false, Some(Action::Clean));
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
@@ -4447,6 +4474,7 @@ impl App {
         // Those that have a value go back to the one they have.
         let before = match setting {
             Wide(_) => Some(Wide(s.wide)),
+            Long(_) => Some(Long(s.long)),
             Aside(_) => Some(Aside(shows)),
             Edge(_) | Along(_) | Place(_) => Some(Place(s.place)),
             Dock(_) => Some(Dock(s.dock)),
@@ -4490,7 +4518,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Throw | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -4511,7 +4539,7 @@ impl App {
         let switches = |all: &[(bool, Setting)]| all.iter().filter(|(changed, _)| *changed).map(|(_, setting)| *setting).collect::<Vec<_>>();
         let hidden = |kind: Kind| s.hidden.contains(kind.name()) != plain.hidden.contains(kind.name());
         match self.tab {
-            page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
+            page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock), (s.long != 0, Long(0))]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.through != plain.through, Through), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
@@ -7102,6 +7130,162 @@ mod tests {
     }
 
     #[test]
+    fn a_dock_of_any_length() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
+        app.load_pins(&g, 1.0);
+        app.follow_row(false);
+        app.room = 900.0;
+        app.status.battery = Some((100, true));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let short = app.fixed_width() + app.row_width();
+        assert!(app.dock_width() == short && !app.long(), "nothing is pulled out from the start");
+        app.state.long = 100;
+        assert!(near(app.dock_width(), app.room - 4.0), "the whole edge");
+        app.state.long = 50;
+        assert!(near(app.dock_width(), short + (app.room - 4.0 - short) / 2.0), "halfway");
+        // Where Start begins, the apps end and the first and last symbol stand, for each position along the edge.
+        let paint = |app: &App, g: &Gfx| {
+            let (w, h) = app.size(Kind::Dock);
+            let mut hits = vec![];
+            g.canvas(w.ceil() as i32, h.ceil() as i32, 1.0, |g| hits = app.paint(g, Kind::Dock), |_, _| Ok(())).unwrap();
+            hits
+        };
+        for long in [50, 100] {
+            for along in 0..3 {
+                (app.state.long, app.state.place) = (long, crate::logic::place_at(0, along));
+                let hits = paint(&app, &g);
+                let apps: Vec<Rect> = hits.iter().filter(|h| matches!(h.1, Action::Item(_))).map(|h| h.0).collect();
+                assert!(apps.len() == 3 && apps.iter().all(|r| near(r.right - r.left, STEP)), "the icons are as they are");
+                assert!(apps.windows(2).all(|p| near(p[0].right, p[1].left)), "and never pulled apart");
+                let (w, start, end) = (app.size(Kind::Dock).0, hits[0].0.left, apps[2].right);
+                let symbols = hits.iter().find(|h| h.1 == Action::Quick).unwrap().0.left;
+                assert!(near(hits.last().unwrap().0.right, w - SIDE - 6.0), "the symbols are at the end of the glass");
+                match along {
+                    0 => assert!(near(start, SIDE + 6.0)),
+                    // In the middle of the dock, unless the symbols are in the way, as in the wide one.
+                    1 => {
+                        let (centred, next) = ((w - (end - start)) / 2.0, symbols - app.gap() - (end - start));
+                        assert!((start - centred.min(next)).abs() <= 1.0 && (long < 100 || centred < next), "{start} {centred} {next}");
+                    }
+                    _ => assert!((symbols - end - app.gap()).abs() <= 1.0, "{end} {symbols}"),
+                }
+            }
+        }
+        // Wide and standing docks have their own length.
+        for (edge, wide) in [(0, 1), (1, 2), (2, 0), (3, 0)] {
+            (app.state.place, app.state.wide, app.state.long) = (crate::logic::place_at(edge, 1), wide, 0);
+            let plain = app.size(Kind::Dock);
+            app.state.long = 100;
+            assert!(!app.long() && app.size(Kind::Dock) == plain, "{edge} {wide}");
+        }
+        // Three lengths under each other on a screen of 900, which is the lighter ground.
+        (app.state.place, app.state.wide) = (crate::logic::place_at(0, 1), 0);
+        let across = app.room + 2.0 * SIDE + 16.0;
+        let row = |app: &App, g: &mut Gfx, sheet: &mut Vec<u8>| {
+            let w = app.size(Kind::Dock).0;
+            let off = (across - w) / 2.0;
+            g.offset = (off.round(), 8.0 - DOCK_TOP);
+            let screen = rect((across - app.room) / 2.0 - off.round(), 0.0, app.room, 100.0);
+            g.canvas(across as i32, 64, 1.0, |g| {
+                g.fill(rect(-off.round(), 0.0, across, 100.0), 0.0, Color { r: 0.1, g: 0.1, b: 0.1, a: 1.0 });
+                g.fill(screen, 0.0, Color { r: 0.45, g: 0.62, b: 0.66, a: 1.0 });
+                _ = app.paint(g, Kind::Dock);
+            }, |_, pixels| { sheet.extend_from_slice(pixels); Ok(()) }).unwrap();
+            g.offset = (0.0, 0.0);
+        };
+        let mut sheet = vec![];
+        for long in [0, 50, 100] {
+            app.state.long = long;
+            row(&app, &mut g, &mut sheet);
+        }
+        save_png(&g.images, "glimt-docka-langd.png", across as u32, 64 * 3, &sheet).unwrap();
+        // Every style, under each other in two columns.
+        app.state.long = 60;
+        let rows = LOOKS.len().div_ceil(2);
+        let mut sheet = vec![];
+        for look in 0..LOOKS.len() {
+            app.state.look = look;
+            row(&app, &mut g, &mut sheet);
+            assert!(near(app.dock_width(), { let short = app.fixed_width() + app.row_width(); short + (app.room - 4.0 - short) * 0.6 }), "{}", LOOKS[look].name);
+        }
+        let (wide, half) = (across as usize * 4, across as usize * 4 * 64 * rows);
+        sheet.resize(2 * half, 0);
+        let both: Vec<u8> = (0..64 * rows).flat_map(|y| [&sheet[y * wide..(y + 1) * wide], &sheet[half + y * wide..half + (y + 1) * wide]].concat()).collect();
+        save_png(&g.images, "glimt-docka-langd-stilar.png", across as u32 * 2, 64 * rows as u32, &both).unwrap();
+        // A program that leaves a dock at the whole edge does not change its length, and without any it is as long.
+        (app.state.look, app.state.long) = (0, 100);
+        let whole = app.dock_width();
+        app.state.away.insert(app.items[1].program.clone());
+        assert!(app.follow_row(true) && app.row_moves());
+        while app.move_row(0.016) {
+            assert!(near(app.dock_width(), whole));
+        }
+        assert!(near(app.dock_width(), whole));
+        app.state.no_apps = true;
+        app.follow_row(false);
+        assert!(near(app.dock_width(), whole) && paint(&app, &g).iter().all(|h| !matches!(h.1, Action::Item(_))));
+        // A screen too small for the dock as it is leaves it alone.
+        app.room = 200.0;
+        assert!(app.dock_width() == app.fixed_width() + app.row_width());
+    }
+
+    #[test]
+    fn the_length_of_the_dock_has_its_row() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.room = 1600.0;
+        app.tab = page::DOCK;
+        // The lengths that the page offers. The page with them still fits in the panel.
+        let tracked = |app: &App| {
+            let (w, h) = app.size(Kind::Settings);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-langd.png", w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().all(|h| h.0.bottom <= TOP + SETTINGS.1 - 14.0), "everything lies in the panel");
+            let full = hits.iter().find(|h| h.1 == Action::Set(Setting::FullDock)).unwrap().0;
+            assert!((full.top + full.bottom + SETTING) / 2.0 <= TOP + SETTINGS.1 - 14.0, "the plate of the last row too");
+            hits.into_iter().filter_map(|h| if let Action::Set(Setting::Long(long)) = h.1 { Some(long) } else { None }).collect::<Vec<_>>()
+        };
+        for (edge, wide) in [(0, 1), (0, 2), (2, 0), (3, 0)] {
+            (app.state.place, app.state.wide) = (crate::logic::place_at(edge, 1), wide);
+            assert!(tracked(&app).is_empty(), "{edge} {wide}");
+        }
+        (app.state.place, app.state.wide) = (crate::logic::place_at(1, 1), 0);
+        assert_eq!(tracked(&app).len(), 21, "also at the top");
+        (app.state.place, app.state.long) = (0, 35);
+        assert_eq!(tracked(&app), (0..=20).map(|i| i * 5).collect::<Vec<_>>());
+        assert!(app.changed_on_page().contains(&Setting::Long(0)));
+        assert!(app.back_from(Setting::Long(80)).is_some_and(|back| back.settings == [Setting::Long(35)]) && app.back_from(Setting::Long(35)).is_none());
+    }
+
+    #[test]
+    fn throwing_windows_has_its_row() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.tab = page::WINDOWS;
+        // Inside the panel, and it says when it cannot work.
+        for (still, detail) in [(true, "Kräver att animationer är på"), (false, "Släpp det i farten, så glider det vidare och stannar mjukt")] {
+            app.state.still = still;
+            app.seen_rows.borrow_mut().clear();
+            let (w, h) = app.size(Kind::Settings);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-kasta.png", w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().any(|h| h.1 == Action::Set(Setting::Throw)) && hits.iter().all(|h| h.0.bottom <= TOP + SETTINGS.1 - 14.0));
+            if still || sys::animations_on() {
+                assert!(app.seen_rows.borrow().iter().any(|row| row.1 == t("Kasta fönster") && row.2 == t(detail)));
+            }
+        }
+        assert!(app.back_from(Setting::Throw).is_some_and(|back| back.settings == [Setting::Throw]));
+    }
+
+    #[test]
     fn shelf_and_hotbar_hover() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
@@ -7214,6 +7398,14 @@ mod tests {
                 (app.tab, app.state.night) = (tab, 1);
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
+        }
+        (app.state.place, app.state.wide, app.state.long) = (0, 0, 35);
+        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
+            lang::choose(language);
+            app.tab = page::DOCK;
+            draw(&app, &g, Kind::Settings, &format!("glimt-installningar-langd-{name}.png"));
+            app.tab = page::WINDOWS;
+            draw(&app, &g, Kind::Settings, &format!("glimt-installningar-kasta-{name}.png"));
         }
         lang::choose(1);
         // The cleaner in the longest words: its fullest tabs and its longest question.

@@ -18,6 +18,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -135,6 +136,158 @@ fn snap_one(window: HWND, left: bool) {
     let keys = [press(VK_LWIN, Default::default()), press(side, Default::default()), press(side, KEYEVENTF_KEYUP), press(VK_LWIN, KEYEVENTF_KEYUP)];
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
     _ = soon(&|| is_on_half(window, left));
+}
+
+/// The newest pull of a window. A thread that follows an older one ends at once, whatever it is doing.
+static PULL: AtomicU32 = AtomicU32::new(0);
+
+/// A window has begun to be pulled. If it is let go while it is still moving, it glides on. `dock` is where the dock lies and its edge, for a window to stop before it.
+pub fn follow_pull(window: HWND, dock: Option<(RECT, usize)>) {
+    if cfg!(test) {
+        return; // a test must never move the user's windows
+    }
+    let (pull, window) = (PULL.fetch_add(1, Ordering::SeqCst) + 1, window.0 as isize);
+    std::thread::spawn(move || _ = pulled(HWND(window as _), pull, dock));
+}
+
+/// Follows one pull from its start until the window lies still. None as soon as it is nothing to throw.
+fn pulled(window: HWND, pull: u32, dock: Option<(RECT, usize)>) -> Option<()> {
+    let thread = unsafe { GetWindowThreadProcessId(window, None) };
+    // Windows tells whether it is still being pulled. It refuses for a program that runs as administrator.
+    let dragged = || {
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        unsafe { GetGUIThreadInfo(thread, &mut info) }.ok()?;
+        (PULL.load(Ordering::SeqCst) == pull).then_some(info.flags.contains(GUI_INMOVESIZE))
+    };
+    let down = || [VK_LBUTTON, VK_RBUTTON].iter().any(|button| unsafe { GetAsyncKeyState(button.0 as i32) } < 0);
+    let whole = || {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(window, &mut r) }.ok().map(|_| r)
+    };
+    // Without a button it is moved with the keyboard.
+    if !down() || !dragged()? {
+        return None;
+    }
+    let mut path: Vec<(Instant, RECT)> = vec![];
+    let released = loop {
+        // In this order, so that a button let go between the two looks is not taken for Esc.
+        let moving = dragged()?;
+        let now = Instant::now();
+        if !down() {
+            break now;
+        }
+        if !moving {
+            return None; // taken back with Esc, or the news of it came late
+        }
+        path.push((now, whole()?));
+        path.retain(|p| now - p.0 <= Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(8));
+    };
+    let mut pointer = POINT::default();
+    unsafe { GetCursorPos(&mut pointer) }.ok()?;
+    while dragged()? {
+        if released.elapsed() > Duration::from_millis(30) {
+            return None; // a slow program: its window would stand still and then jump
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // At these edges Windows puts a window in half of the screen, or over all of it.
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST), &mut screen) }.as_bool().then_some(())?;
+    let edges = screen.rcMonitor;
+    let from = whole()?;
+    let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
+    if pointer.x <= edges.left + 1 || pointer.x >= edges.right - 2 || pointer.y <= edges.top + 1 || is_put(window) || size(&from) != size(&path.last()?.1) {
+        return None;
+    }
+    // The zoom of the screen: a program that knows nothing of zoom says 96 for its window.
+    let (mut dpi, mut down_dpi) = (96, 96);
+    _ = unsafe { GetDpiForMonitor(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut dpi, &mut down_dpi) };
+    let path: Vec<_> = path.iter().map(|(at, r)| (released.duration_since(*at).as_secs_f32(), [r.left, r.top, r.right, r.bottom])).collect();
+    let speed = crate::logic::thrown(&path, dpi as f32 / 96.0)?;
+    let (frame, mut area) = seen(window)?;
+    // The dock keeps its strip, if it is on this screen.
+    if let Some((dock, edge)) = dock
+        && unsafe { MonitorFromRect(&dock, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }
+    {
+        match edge {
+            0 => area.bottom = area.bottom.min(dock.top),
+            1 => area.top = area.top.max(dock.bottom),
+            2 => area.left = area.left.max(dock.right),
+            _ => area.right = area.right.min(dock.left),
+        }
+    }
+    coast(window, speed, room(from, frame, area), released, pull);
+    Some(())
+}
+
+/// Where the upper left corner of a window may be, across and down, so that what is seen of it stays in the area.
+/// Never so that it is pulled back from where it is, and not at all along an axis where it is too large.
+fn room(whole: RECT, frame: RECT, area: RECT) -> [(f32, f32); 2] {
+    let axis = |at: i32, seen: i32, long: i32, from: i32, to: i32| {
+        if long > to - from {
+            return (at as f32, at as f32);
+        }
+        let hidden = seen - at; // the frame that Windows hides
+        ((from - hidden).min(at) as f32, (to - long - hidden).max(at) as f32)
+    };
+    [axis(whole.left, frame.left, frame.right - frame.left, area.left, area.right), axis(whole.top, frame.top, frame.bottom - frame.top, area.top, area.bottom)]
+}
+
+/// Zoomed, minimised or in a half of the screen, where Windows has put it.
+fn is_put(window: HWND) -> bool {
+    unsafe { IsZoomed(window).as_bool() || IsIconic(window).as_bool() || IsWindowArranged(window).as_bool() }
+}
+
+/// Moves a thrown window picture by picture until it lies still, and says how many places it was sent to.
+/// It stops where it is, and never fights, as soon as anything else has a say about the window.
+fn coast(window: HWND, speed: (f32, f32), room: [(f32, f32); 2], released: Instant, pull: u32) -> u32 {
+    let place = || {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(window, &mut r) }.ok().map(|_| ((r.left, r.top), (r.right - r.left, r.bottom - r.top)))
+    };
+    let Some((from, size)) = place() else { return 0 };
+    let (mut before, mut sent, mut since, mut moves) = (from, from, Instant::now(), 0);
+    _ = pressed(); // forgets what was pressed before the flight
+    while PULL.load(Ordering::SeqCst) == pull {
+        let began = Instant::now();
+        if unsafe { DwmFlush() }.is_err() || began.elapsed() < Duration::from_millis(2) {
+            std::thread::sleep(Duration::from_millis(5)); // the screen is off or locked
+        }
+        let Some((at, now_size)) = place() else { break };
+        if now_size != size || is_put(window) || pressed() && is_under_pointer(window) {
+            break;
+        }
+        // No new place before the last one has arrived, and it may be nowhere else.
+        if at != sent {
+            if at != before || since.elapsed() > Duration::from_millis(100) {
+                break;
+            }
+            continue;
+        }
+        let time = released.elapsed().as_secs_f32();
+        let (x, y) = (crate::logic::glide(from.0 as f32, speed.0, room[0], time), crate::logic::glide(from.1 as f32, speed.1, room[1], time));
+        let to = (x.0.round() as i32, y.0.round() as i32);
+        if to != sent {
+            if unsafe { SetWindowPos(window, None, to.0, to.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) }.is_err() {
+                break; // a program that runs as administrator
+            }
+            (before, sent, since, moves) = (sent, to, Instant::now(), moves + 1);
+        } else if x.1 && y.1 {
+            break;
+        }
+    }
+    moves
+}
+
+/// A button is down, or has been since the last time this was asked: a tap on a touchpad is over between two pictures.
+fn pressed() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().fold(false, |any, button| any | (unsafe { GetAsyncKeyState(button.0 as i32) } != 0))
+}
+
+fn is_under_pointer(window: HWND) -> bool {
+    let mut pointer = POINT::default();
+    unsafe { GetCursorPos(&mut pointer).is_ok() && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == window }
 }
 
 /// What is seen of a window, without the frame around it that Windows hides, and the area windows have on the same screen.
@@ -1663,6 +1816,36 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed()); // 22 answers would take 330 ms
         unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
         other.join().unwrap();
+    }
+
+    #[test]
+    fn a_thrown_window_has_room_to_the_edges_that_are_seen() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let (area, whole, frame) = (r(0, 0, 1920, 1040), r(93, 100, 507, 407), r(100, 100, 500, 400));
+        assert_eq!(room(whole, frame, area), [(-7.0, 1513.0), (0.0, 740.0)]);
+        // One that hangs out is not pulled back, and one larger than the screen does not move along that way.
+        assert_eq!(room(r(-300, 900, 100, 1200), r(-300, 900, 100, 1200), area), [(-300.0, 1520.0), (0.0, 900.0)]);
+        assert_eq!(room(r(5, 5, 2005, 505), r(5, 5, 2005, 505), area), [(5.0, 5.0), (0.0, 540.0)]);
+    }
+
+    /// Makes a small window of its own, never activated, and lets it fly.
+    #[test]
+    #[ignore = "shows a window that flies across the screen for a second"]
+    fn a_window_flies_for_real() {
+        unsafe {
+            let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP, 100, 100, 300, 200, None, None, None, None).unwrap();
+            _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            let (mut r, began) = (RECT::default(), Instant::now());
+            GetWindowRect(window, &mut r).unwrap();
+            let (left, top) = (r.left as f32, r.top as f32);
+            let moves = coast(window, (2000.0, 500.0), [(left, left + 300.0), (top, top + 1000.0)], began, PULL.load(Ordering::SeqCst));
+            let took = began.elapsed();
+            GetWindowRect(window, &mut r).unwrap();
+            println!("{moves} places in {took:?}, landed at {} {}", r.left, r.top);
+            _ = DestroyWindow(window);
+            assert_eq!((r.left as f32, r.top as f32), (left + 300.0, top + 100.0), "at the edge across, a fifth of the speed down");
+            assert!(moves > 15 && took < Duration::from_millis(1200), "{moves} {took:?}");
+        }
     }
 
     #[test]
