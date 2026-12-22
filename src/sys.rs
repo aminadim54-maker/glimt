@@ -407,10 +407,14 @@ pub fn pinned_apps() -> Vec<String> {
     pins
 }
 
+/// Where Windows finds the icon of a program: in its file, or by the name of a Store app that has been seen.
+pub fn icon_source(path: &str) -> String {
+    STORE_APPS.lock().unwrap().get(path).cloned().unwrap_or_else(|| path.into())
+}
+
 /// Premultiplied BGRA pixels of an icon. Some icons come in another size than the one asked for.
 pub fn icon(path: &str, size: i32) -> Result<Picture> {
-    let name = STORE_APPS.lock().unwrap().get(path).cloned();
-    let mut picture = shell_picture(name.as_deref().unwrap_or(path), size, SIIGBF_ICONONLY)?;
+    let mut picture = shell_picture(&icon_source(path), size, SIIGBF_ICONONLY)?;
     if picture.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c < 48)) {
         picture.pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[3] - p[i])); // a black symbol would not show on dark glass
     }

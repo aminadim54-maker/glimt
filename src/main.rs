@@ -98,8 +98,8 @@ const UPDATE_DONE: u32 = WM_APP + 24;
 const SEEN: u32 = WM_APP + 25;
 /// The sound, network or battery is no longer as it was.
 const STATUS_DONE: u32 = WM_APP + 28;
-/// The volume has been turned, and WPARAM is what it became.
-const VOLUME_DONE: u32 = WM_APP + 27;
+/// The volume has been changed, and `SoundOrders` has what it became.
+const VOLUME_DONE: u32 = WM_APP + 30;
 /// The programs and loudspeakers that play sound have been listed.
 const SOUNDS_DONE: u32 = WM_APP + 29;
 /// A newer Glimt lies in the place of this one and is started when this one ends.
@@ -264,10 +264,9 @@ struct Glimt {
     bright_request: isize,
     /// What the sound, network and battery were last, from a thread.
     heard_status: shell::SharedStatus,
-    /// When the user set the volume, which is then newer than what that thread has heard.
-    volume_set: Option<Instant>,
-    /// What Windows has not yet been told about the sound, and whether a thread is busy telling it.
-    sound_orders: Arc<Mutex<(Vec<SoundOrder>, bool)>>,
+    /// When the user set the volume, and what that thread had heard then, which is older.
+    volume_set: Option<(Instant, Option<u8>)>,
+    sound_orders: Arc<Mutex<SoundOrders>>,
     /// The sounds and loudspeakers, from a thread.
     heard_sounds: Arc<Mutex<Option<(Vec<shell::Sound>, Vec<shell::Speaker>)>>>,
     /// Since when that is asked for, and whether the sound has been changed since.
@@ -432,7 +431,44 @@ enum SoundOrder {
     Set(shell::Sound),
     /// Louder or quieter by this part of the whole.
     Turn(f32),
-    Mute,
+    /// So many percent.
+    Volume(u8),
+    /// Silent or not, or the other way round.
+    Mute(Option<bool>),
+}
+
+/// What Windows has not yet been told about the sound.
+#[derive(Default)]
+struct SoundOrders {
+    waiting: Vec<SoundOrder>,
+    /// A thread is telling it.
+    busy: bool,
+    /// How loud the last order made it, None when a line has been pulled since.
+    volume: Option<u8>,
+}
+
+impl SoundOrders {
+    /// The next one to carry out.
+    fn next(&mut self) -> Option<SoundOrder> {
+        self.busy = !self.waiting.is_empty();
+        let next = self.busy.then(|| self.waiting.remove(0));
+        if next.as_ref().is_some_and(SoundOrder::pulls) {
+            self.volume = None;
+        }
+        next
+    }
+
+    /// How loud it is, unless a line that was pulled after the last answer says something newer.
+    fn answer(&self) -> Option<u8> {
+        self.volume.filter(|_| !self.waiting.iter().any(SoundOrder::pulls))
+    }
+}
+
+impl SoundOrder {
+    /// The line of the loudspeaker itself, which already shows what it will be.
+    fn pulls(&self) -> bool {
+        matches!(self, SoundOrder::Set(sound) if sound.program == shell::MASTER)
+    }
 }
 
 /// A pulled line and a turned wheel give orders faster than Windows takes them, so those that still wait are put together.
@@ -1187,7 +1223,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             After::Nothing
         }),
         VOLUME_DONE => with(|g| {
-            g.show_volume(Ok(wparam.0 as u8));
+            let volume = g.sound_orders.lock().unwrap().answer();
+            if let Some(volume) = volume {
+                g.show_volume(volume);
+            }
             After::Nothing
         }),
         SOUNDS_DONE => with(|g| {
@@ -2581,8 +2620,9 @@ impl Glimt {
     /// Shows what the thread has heard from Windows, if it is not what is shown.
     fn take_status(&mut self) {
         let Some(mut status) = *self.heard_status.lock().unwrap() else { return };
-        // The volume that the user has just set is newer than what was heard.
-        if self.sliding.is_some() || self.volume_set.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+        // The volume that the user has just set is newer than what was heard, also after a while if nothing else has been heard since: Windows can be slow.
+        let newer = |(at, heard): (Instant, Option<u8>)| at.elapsed() < Duration::from_secs(if status.volume == heard { 5 } else { 2 });
+        if self.sliding.is_some() || self.volume_set.is_some_and(newer) {
             status.volume = self.app.status.volume;
         }
         if status != self.app.status {
@@ -2609,7 +2649,7 @@ impl Glimt {
         // One that has not yet seen that it was not wanted goes on, so there are never two.
         if self.graphics.as_ref().is_none_or(|thread| thread.is_finished()) {
             let (wanted, read) = (self.load_wanted.clone(), self.load_read.clone());
-            self.graphics = Some(std::thread::spawn(move || {
+            self.graphics = std::thread::Builder::new().name("load".into()).spawn(move || {
                 let Some(graphics) = sys::Graphics::new() else { return };
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
@@ -2618,7 +2658,7 @@ impl Glimt {
                     }
                     read.store(graphics.read().round() as u32, Ordering::Relaxed);
                 }
-            }));
+            }).ok();
         }
     }
 
@@ -3407,10 +3447,12 @@ impl Glimt {
     /// The wheel over the dock or the island. The island tells how loud it became.
     fn turn_volume(&mut self, steps: i32) {
         let by = steps as f32 * 0.02;
-        if cfg!(test) {
-            return self.show_volume(Ok((50.0 + 100.0 * by).clamp(0.0, 100.0) as u8));
-        }
-        self.order_sound(SoundOrder::Turn(by));
+        self.order_volume(SoundOrder::Turn(by), (50.0 + 100.0 * by).clamp(0.0, 100.0) as u8);
+    }
+
+    /// Changes the volume of the computer, and the island tells how loud it became. A test must never touch the user's sound, so there it `became` this.
+    fn order_volume(&mut self, order: SoundOrder, became: u8) {
+        if cfg!(test) { self.show_volume(became) } else { self.order_sound(order) }
     }
 
     /// The keys for the volume, which Windows would answer with a box of its own.
@@ -3418,16 +3460,19 @@ impl Glimt {
         match VIRTUAL_KEY(key) {
             VK_VOLUME_UP => self.turn_volume(1),
             VK_VOLUME_DOWN => self.turn_volume(-1),
-            _ if cfg!(test) => self.show_volume(Ok(0)),
-            _ => self.order_sound(SoundOrder::Mute),
+            _ => self.order_volume(SoundOrder::Mute(None), 0),
         }
         After::Nothing
     }
 
-    fn show_volume(&mut self, volume: Result<u8>) {
-        let Ok(volume) = volume else { return };
+    /// The user has just set the volume, see `take_status`.
+    fn volume_was_set(&mut self) {
+        self.volume_set = Some((Instant::now(), self.heard_status.lock().unwrap().and_then(|s| s.volume)));
+    }
+
+    fn show_volume(&mut self, volume: u8) {
         self.app.status.volume = Some(volume);
-        self.volume_set = Some(Instant::now());
+        self.volume_was_set();
         self.stale(Kind::Dock);
         // It does not push away something that is being read.
         if self.app.peek.as_ref().is_none_or(|p| p.notice.as_ref().is_none_or(|n| n.app == t("Ljud")) || p.until < Instant::now()) {
@@ -3672,15 +3717,32 @@ impl Glimt {
 
     /// Asks on a thread, one question at a time, answered by `take_sounds`. The panel shows what it had meanwhile.
     fn read_sounds(&mut self) {
-        // One that takes too long is given up, and can only write to its own place.
-        if cfg!(test) || self.asking_sounds.is_some_and(|(since, _)| since.elapsed() < Duration::from_secs(5)) {
+        // One that takes too long is given up, and can only write to its own place. What Windows has not been told yet it cannot answer about.
+        if self.asking_sounds.is_some_and(|(since, _)| since.elapsed() < Duration::from_secs(5)) || self.telling_sounds() {
             return;
+        }
+        self.ask_sounds(None);
+    }
+
+    /// Whether Windows is being told something about the sound.
+    fn telling_sounds(&self) -> bool {
+        let orders = self.sound_orders.lock().unwrap();
+        orders.busy || !orders.waiting.is_empty()
+    }
+
+    /// Asks at once, after another loudspeaker has been chosen if there is one to choose.
+    fn ask_sounds(&mut self, speaker: Option<String>) {
+        if cfg!(test) {
+            return; // a test must never touch the user's sound
         }
         self.asking_sounds = Some((Instant::now(), false));
         self.heard_sounds = Default::default();
         let (heard, window) = (self.heard_sounds.clone(), self.surfaces[0].window.0 as isize);
         std::thread::spawn(move || {
             _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if let Some(speaker) = speaker {
+                _ = shell::use_speaker(&speaker);
+            }
             *heard.lock().unwrap() = Some((shell::sounds(), shell::speakers()));
             _ = unsafe { PostMessageW(Some(HWND(window as _)), SOUNDS_DONE, WPARAM(0), LPARAM(0)) };
         });
@@ -3690,8 +3752,7 @@ impl Glimt {
         let Some((sounds, speakers)) = self.heard_sounds.lock().unwrap().take() else { return };
         let changed_since = self.asking_sounds.take().is_some_and(|asked| asked.1);
         // A line that is held, or still on its way to Windows, is newer than the answer. The next second asks again.
-        let on_its_way = { let orders = self.sound_orders.lock().unwrap(); orders.1 || !orders.0.is_empty() };
-        if changed_since || self.sliding.is_some() || on_its_way {
+        if changed_since || self.sliding.is_some() || self.telling_sounds() {
             return;
         }
         let rows = self.app.mixer.len();
@@ -3715,32 +3776,29 @@ impl Glimt {
             asked.1 = true;
         }
         let mut orders = self.sound_orders.lock().unwrap();
-        add_order(&mut orders.0, order);
-        if cfg!(test) || std::mem::replace(&mut orders.1, true) {
+        add_order(&mut orders.waiting, order);
+        if cfg!(test) || std::mem::replace(&mut orders.busy, true) {
             return; // a test must never touch the user's sound
         }
         let (orders, window) = (self.sound_orders.clone(), self.surfaces[0].window.0 as isize);
         std::thread::Builder::new().name("sound".into()).spawn(move || {
             _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             loop {
-                let next = {
-                    let mut orders = orders.lock().unwrap();
-                    if orders.0.is_empty() {
-                        orders.1 = false;
-                        return;
-                    }
-                    orders.0.remove(0)
-                };
+                let next = orders.lock().unwrap().next();
                 let volume = match next {
-                    SoundOrder::Set(sound) => {
+                    None => return,
+                    Some(SoundOrder::Set(sound)) => {
                         _ = shell::set_sound(&sound); // a program that just ended disappears at the next second
                         continue;
                     }
-                    SoundOrder::Turn(by) => shell::turn_volume(by),
-                    SoundOrder::Mute => shell::turn_mute(),
+                    Some(SoundOrder::Turn(by)) => shell::turn_volume(by),
+                    Some(SoundOrder::Volume(percent)) => shell::set_volume(percent),
+                    Some(SoundOrder::Mute(Some(silent))) => shell::set_mute(silent),
+                    Some(SoundOrder::Mute(None)) => shell::turn_mute(),
                 };
                 if let Ok(volume) = volume {
-                    _ = unsafe { PostMessageW(Some(HWND(window as _)), VOLUME_DONE, WPARAM(volume as usize), LPARAM(0)) };
+                    orders.lock().unwrap().volume = Some(volume);
+                    _ = unsafe { PostMessageW(Some(HWND(window as _)), VOLUME_DONE, WPARAM(0), LPARAM(0)) };
                 }
             }
         }).unwrap();
@@ -3753,7 +3811,7 @@ impl Glimt {
             if sound.program == shell::MASTER {
                 let percent = if sound.muted { 0 } else { (sound.level * 100.0).round() as u8 };
                 let before = view::speaker_symbol(self.app.status.volume.replace(percent));
-                self.volume_set = Some(Instant::now());
+                self.volume_was_set();
                 if view::speaker_symbol(Some(percent)) != before {
                     self.stale(Kind::Dock);
                 }
@@ -6126,10 +6184,7 @@ impl Glimt {
             }
             Action::Speaker(i) => {
                 let Some(speaker) = self.app.speakers.get(i) else { return After::Nothing };
-                _ = shell::use_speaker(&speaker.id);
-                self.asking_sounds = None; // a question that is out was about the one before
-                self.read_sounds(); // the new one has a volume of its own
-                self.draw();
+                self.ask_sounds(Some(speaker.id.clone())); // the new one has a volume of its own
             }
             Action::Level(_) | Action::Bright => {} // dragged, or changed with the arrow keys
             Action::Tick(i) => {
@@ -7218,7 +7273,6 @@ mod tests {
         g.app.peek = None;
     }
 
-    /// Every page, clock, style and widget, the wheel everywhere, and wallpapers that change by themselves.
     /// What the threads for the status and the sound have heard is shown, but never over what the user has just done.
     fn answers_from_threads(g: &mut Glimt) {
         let kept = (g.app.status, g.volume_set.take(), std::mem::take(&mut g.app.mixer), g.app.peek.take());
@@ -7227,33 +7281,53 @@ mod tests {
         *g.heard_status.lock().unwrap() = heard(30);
         g.take_status();
         assert!(g.app.status.volume == Some(30) && g.app.status.online);
-        // What the user has set wins for two seconds, and while a line is held.
-        g.show_volume(Ok(70));
+        // What the user has set wins for two seconds, for five while nothing else has been heard, and while a line is held.
+        g.show_volume(70);
         g.take_status();
         assert_eq!(g.app.status.volume, Some(70));
-        g.volume_set = Instant::now().checked_sub(Duration::from_secs(3));
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+        g.volume_set = Some((ago(3), Some(30)));
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(70), "heard before it was set");
+        g.volume_set = Some((ago(3), Some(20)));
         g.sliding = Some((String::new(), rect(0.0, 0.0, 1.0, 1.0)));
         g.take_status();
         assert_eq!(g.app.status.volume, Some(70));
         g.sliding = None;
         g.take_status();
         assert_eq!(g.app.status.volume, Some(30));
+        g.show_volume(70);
+        g.volume_set = Some((ago(6), Some(30)));
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(30), "Windows did not do it");
 
         // Orders that wait are put together.
         let sound = |program: &str, level| shell::Sound { program: program.into(), level, muted: false };
         let mut waiting = vec![];
-        for order in [SoundOrder::Turn(0.02), SoundOrder::Turn(0.02), SoundOrder::Set(sound("a", 0.1)), SoundOrder::Set(sound("b", 0.2)), SoundOrder::Set(sound("a", 0.3)), SoundOrder::Mute, SoundOrder::Mute, SoundOrder::Turn(-0.02)] {
+        for order in [SoundOrder::Turn(0.02), SoundOrder::Turn(0.02), SoundOrder::Set(sound("a", 0.1)), SoundOrder::Set(sound("b", 0.2)), SoundOrder::Set(sound("a", 0.3)), SoundOrder::Mute(None), SoundOrder::Mute(None), SoundOrder::Turn(-0.02)] {
             add_order(&mut waiting, order);
         }
-        assert_eq!(waiting, [SoundOrder::Turn(0.04), SoundOrder::Set(sound("b", 0.2)), SoundOrder::Set(sound("a", 0.3)), SoundOrder::Mute, SoundOrder::Mute, SoundOrder::Turn(-0.02)]);
+        assert_eq!(waiting, [SoundOrder::Turn(0.04), SoundOrder::Set(sound("b", 0.2)), SoundOrder::Set(sound("a", 0.3)), SoundOrder::Mute(None), SoundOrder::Mute(None), SoundOrder::Turn(-0.02)]);
+
+        // An answer to a turn is not shown over a line that was pulled after it.
+        let mut orders = SoundOrders { waiting: vec![SoundOrder::Turn(0.02), SoundOrder::Set(sound("a", 0.1))], ..Default::default() };
+        assert!(orders.next() == Some(SoundOrder::Turn(0.02)) && orders.busy);
+        orders.volume = Some(52);
+        assert_eq!(orders.answer(), Some(52));
+        orders.waiting.push(SoundOrder::Set(sound(shell::MASTER, 0.2)));
+        assert_eq!(orders.answer(), None, "it waits");
+        assert!(orders.next().is_some() && orders.volume == Some(52), "the line of a program says nothing about the whole");
+        assert!(orders.next().is_some_and(|order| order.pulls()) && orders.answer().is_none(), "it has been taken");
+        assert!(orders.next().is_none() && !orders.busy);
 
         // The line of the loudspeaker is shown at once, here and in the dock, and Windows is told later.
-        g.sound_orders.lock().unwrap().0.clear();
+        g.sound_orders.lock().unwrap().waiting.clear();
         g.app.set_sounds(&g.g, g.scale, vec![sound(shell::MASTER, 0.5)]);
         g.asking_sounds = Some((Instant::now(), false));
         g.change_sound(shell::MASTER, |s| s.level = 0.9);
         assert!(g.app.status.volume == Some(90) && g.app.mixer[0].sound.level == 0.9 && g.volume_set.is_some());
-        assert_eq!(g.sound_orders.lock().unwrap().0, [SoundOrder::Set(sound(shell::MASTER, 0.9))]);
+        assert_eq!(g.sound_orders.lock().unwrap().waiting, [SoundOrder::Set(sound(shell::MASTER, 0.9))]);
+        assert!(g.telling_sounds(), "so nothing is asked now");
         // An answer that was asked for before that is thrown away, as is one while an order waits or a line is held.
         let answer = |g: &mut Glimt, level| {
             *g.heard_sounds.lock().unwrap() = Some((vec![sound(shell::MASTER, level)], vec![]));
@@ -7262,7 +7336,7 @@ mod tests {
         };
         assert_eq!(answer(g, 0.1), 0.9, "asked before the line was moved");
         assert_eq!(answer(g, 0.2), 0.9, "Windows has not been told yet");
-        g.sound_orders.lock().unwrap().0.clear();
+        g.sound_orders.lock().unwrap().waiting.clear();
         g.sliding = Some((String::new(), rect(0.0, 0.0, 1.0, 1.0)));
         assert_eq!(answer(g, 0.3), 0.9, "the line is held");
         g.sliding = None;
@@ -7279,18 +7353,19 @@ mod tests {
         let own = g.app.icon(&g.g, r"C:\Windows\explorer.exe", 46.0);
         assert!(own.is_some());
         let size = (46.0 * g.scale).round() as u32;
-        g.app.icon_cache.insert(("made up".into(), size, false), own.clone());
+        g.app.icon_cache.insert(("made up".into(), size, false), own.clone().unwrap());
         let mut notice = settings::Notice::own("Discord", "Hej".into());
         notice.target = "made up".into();
         let full = std::mem::replace(&mut g.full_screen, false);
         g.peek(Some(notice));
         assert!(g.app.peek.as_ref().is_some_and(|p| p.icon == own));
         g.full_screen = full;
-        // No more than 200 are kept, and none after another look or size.
+        // No more than 200 are kept, none that was not found, and none after another look or size.
         for i in 0..199 {
-            g.app.icon_cache.insert((i.to_string(), 1, false), None);
+            g.app.icon_cache.insert((i.to_string(), 1, false), own.clone().unwrap());
         }
-        assert!(g.app.cached_icon(&g.g, "also made up", 1.0, false).is_none() && g.app.icon_cache.len() == 1);
+        assert!(g.app.cached_icon(&g.g, "also made up", 1.0, false).is_none() && g.app.icon_cache.len() == 200);
+        assert!(g.app.cached_icon(&g.g, r"C:\Windows\explorer.exe", 16.0, false).is_some() && g.app.icon_cache.len() == 1);
         g.load_icons();
         assert!(g.app.icon_cache.is_empty());
         g.app.names.insert("made up".into(), "Made up".into());
@@ -7362,6 +7437,7 @@ mod tests {
         (g.app.outside, g.app.peek, g.app.icon_cache, g.launched, g.others) = kept;
     }
 
+    /// Every page, clock, style and widget, the wheel everywhere, and wallpapers that change by themselves.
     fn everything_once(g: &mut Glimt) {
         _ = g.act(Action::SettingsAt(None));
         assert!(g.app.scenes.len() == wallpaper::SCENES.len() && g.app.stills.len() == wallpaper::stills().len());

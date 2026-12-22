@@ -888,8 +888,8 @@ pub struct App {
     pub covered: bool,
     /// Small icons of the programs in the screen time and the top apps, by file.
     pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
-    /// Icons asked for one at a time, by program, size and whether they have the look of the dock, see `cached_icon`.
-    pub icon_cache: HashMap<(String, u32, bool), Option<ID2D1Bitmap>>,
+    /// Icons asked for one at a time, by where they are, size and whether they have the look of the dock, see `cached_icon`.
+    pub icon_cache: HashMap<(String, u32, bool), ID2D1Bitmap>,
     /// What programs are called, see `name_of`.
     pub names: HashMap<String, String>,
     /// The Discord watch is on, and is being turned on or off while Windows asks.
@@ -1475,16 +1475,17 @@ impl App {
 
     /// Windows takes its time with an icon, and the same ones are asked for again for every notification, call and program that starts.
     pub fn cached_icon(&mut self, g: &Gfx, path: &str, size: f32, dock: bool) -> Option<ID2D1Bitmap> {
-        let key = (path.to_string(), size as u32, dock);
+        // A Store app has another icon once its name is known.
+        let key = (sys::icon_source(path), size as u32, dock);
         if let Some(known) = self.icon_cache.get(&key) {
-            return known.clone();
+            return Some(known.clone());
         }
-        let icon = if dock { self.dock_icon(g, path, size) } else { self.icon(g, path, size) };
+        let icon = if dock { self.dock_icon(g, path, size) } else { self.icon(g, path, size) }?;
         if self.icon_cache.len() >= 200 {
             self.icon_cache.clear();
         }
         self.icon_cache.insert(key, icon.clone());
-        icon
+        Some(icon)
     }
 
     /// The name of a program, which Windows reads from its file.
@@ -1876,23 +1877,17 @@ impl App {
     pub fn load_scenes(&mut self, g: &Gfx) {
         if self.scenes.is_empty() {
             // The pictures never change, so their colours are only worked out the first time.
-            let known = self.scene_hues.len() == wallpaper::PICTURES.len();
-            let (scenes, hues): (Vec<_>, Vec<_>) = wallpaper::PICTURES.iter().filter_map(|data| { let picture = g.picture_from_bytes(data, 376, 212).ok()?; Some((g.bitmap(&picture).ok()?, (!known).then(|| wallpaper::hues(&picture.pixels)))) }).unzip();
-            self.scenes = scenes;
-            if !known {
-                self.scene_hues = hues.into_iter().flatten().collect();
-            }
+            let kept = std::mem::take(&mut self.scene_hues);
+            let known = kept.len() == wallpaper::PICTURES.len();
+            (self.scenes, self.scene_hues) = wallpaper::PICTURES.iter().enumerate().filter_map(|(i, data)| { let picture = g.picture_from_bytes(data, 376, 212).ok()?; Some((g.bitmap(&picture).ok()?, if known { kept[i] } else { wallpaper::hues(&picture.pixels) })) }).unzip();
         }
     }
 
     pub fn load_stills(&mut self, g: &Gfx) {
         let Ok(sheet) = g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1) else { return };
-        let known = self.still_hues.len() == wallpaper::stills().len();
-        let (stills, hues): (Vec<_>, Vec<_>) = (0..wallpaper::stills().len()).filter_map(|i| { let picture = sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135); Some((g.bitmap(&picture).ok()?, (!known).then(|| wallpaper::hues(&picture.pixels)))) }).unzip();
-        self.stills = stills;
-        if !known {
-            self.still_hues = hues.into_iter().flatten().collect();
-        }
+        let kept = std::mem::take(&mut self.still_hues);
+        let known = kept.len() == wallpaper::stills().len();
+        (self.stills, self.still_hues) = (0..wallpaper::stills().len()).filter_map(|i| { let picture = sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135); Some((g.bitmap(&picture).ok()?, if known { kept[i] } else { wallpaper::hues(&picture.pixels) })) }).unzip();
     }
 
     /// The pictures of a wallpaper: one for a live one, one for each colour of a family.
