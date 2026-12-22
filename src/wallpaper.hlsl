@@ -879,6 +879,7 @@ float3 cabin(float2 p, float wide) {
                 float up = saturate((p.y - foot) / high);
                 for (int q = 0; q < 3; q++) {
                     float4 hit = shaken[q] == i * 15 + n, a = shook[q];
+                    [branch] if (!any(hit)) continue;
                     sway += dot(hit, exp(-2.1 * a) * sin(15 * a)) * 0.085 * up * up * high;
                     // Bare from the top down, and then it snows on again.
                     float4 bare = hit * smoothstep(0, 0.16, a - (1 - up) * 0.3) * smoothstep(12.5, 4, a);
