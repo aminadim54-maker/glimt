@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -670,13 +670,15 @@ impl Shot {
 
     /// Changes something, and says which pieces that painted anew.
     fn change(&mut self, g: &Gfx, edit: impl FnOnce(&mut Shot)) -> Vec<RECT> {
-        let before = (self.bright(), self.outlined(), self.at, self.tool, self.over_bar());
+        // The magnifier and the label also hang on the stage and on where the bar stands.
+        let seen = |s: &Shot| (s.bright(), s.outlined(), s.at, s.tool, s.over_bar(), s.bar_sheet(), matches!(s.stage, Stage::Drawing { .. }));
+        let before = seen(self);
         let (count, last, wide) = (self.strokes.len(), self.strokes.last().cloned().unwrap_or_default(), self.pen_wide());
         let mut pieces = self.elements(&self.things(g));
         edit(self);
         let now = self.strokes.last().map_or(&[][..], Vec::as_slice);
         let same_strokes = count == self.strokes.len() && last == now;
-        if same_strokes && before == (self.bright(), self.outlined(), self.at, self.tool, self.over_bar()) {
+        if same_strokes && before == seen(self) {
             return vec![];
         }
         if !same_strokes {
@@ -694,6 +696,29 @@ impl Shot {
         let pieces = merged(pieces);
         self.paint(g, &things, &pieces);
         pieces
+    }
+
+    /// A pull is one only while it is that far from where it began: back there, letting go is a click again.
+    fn pull(&mut self, to: (i32, i32)) {
+        if let Stage::Pulling { from, .. } = self.stage {
+            let least = PULL * self.scale(from);
+            self.stage = Stage::Pulling { from, pulled: (to.0 - from.0).abs() as f32 >= least || (to.1 - from.1).abs() as f32 >= least };
+        }
+    }
+
+    /// A tool or the pen is lit. Words and colours are not read from a drawing, so those two and the pen put each other out.
+    fn light(&mut self, tile: Tile) {
+        let reads = |tool| matches!(tool, Tool::Text | Tool::Colour);
+        match tile {
+            Tile::Tool(tool) => (self.tool, self.pen) = (tool, self.pen && !reads(tool)),
+            Tile::Pen => {
+                self.pen ^= true;
+                if self.pen && reads(self.tool) {
+                    self.tool = Tool::Copy;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The piece that a release of the button takes, if any.
@@ -726,6 +751,8 @@ struct Snip {
     painted: Option<(Bar, RECT)>,
     /// The tiles of the bar, in its units.
     hits: Vec<(Rect, Tile)>,
+    /// When the still screen stood there, in the ticks of Windows.
+    opened: u32,
 }
 
 thread_local! {
@@ -790,22 +817,28 @@ pub fn open(tool: Tool, waited: bool, home: HWND, back: HWND) {
         RegisterClassW(&bar);
         // Its owner is the overlay, so it stays above it and goes with it. It never takes the keyboard from it.
         let bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GlimtSnipBar"), None, WS_POPUP, 0, 0, 0, 0, Some(window), None, Some(instance), None).unwrap_or_default();
-        SNIP.set(Some(Snip { window, bar, home, back, origin: (x, y), hooks: Default::default(), shot, painted: None, hits: vec![] }));
+        SNIP.set(Some(Snip { window, bar, home, back, origin: (x, y), hooks: Default::default(), shot, painted: None, hits: vec![], opened: 0 }));
         _ = ShowWindow(window, SW_SHOW);
         _ = UpdateWindow(window);
         sync_bar();
         shell::take_keyboard(window);
         // Whatever comes to the front, the lock screen included, ends it, also if the keyboard never came here.
         let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_DESKTOPSWITCH].map(|event| SetWinEventHook(event, event, None, Some(on_front), 0, 0, WINEVENT_OUTOFCONTEXT));
-        with_snip(|s| s.hooks = hooks);
+        with_snip(|s| (s.hooks, s.opened) = (hooks, GetTickCount()));
     }
 }
 
-/// The whole screen under the pointer, as with the All tile.
-pub fn whole() {
-    if with_snip(|s| matches!(s.shot.stage, Stage::Pointing) && s.shot.tool != Tool::Colour) == Some(true) {
+/// The whole screen under the pointer, as with the All tile. `pressed` is when the key went down: a press from before the
+/// still screen stood there was not meant for it.
+pub fn whole(pressed: u32) {
+    if with_snip(|s| later(pressed, s.opened) && matches!(s.shot.stage, Stage::Pointing) && s.shot.tool != Tool::Colour) == Some(true) {
         press(Tile::All);
     }
+}
+
+/// The ticks of Windows start over after 49 days.
+fn later(tick: u32, than: u32) -> bool {
+    tick.wrapping_sub(than) as i32 > 0
 }
 
 /// The screen could not be taken, for want of memory or because Windows says no.
@@ -999,21 +1032,15 @@ fn update(edit: impl FnOnce(&mut Shot)) {
 
 /// A piece has been chosen: taken at once, or first drawn on.
 fn chosen(piece: RECT) {
-    if with_snip(|s| s.shot.pen && s.shot.tool != Tool::Colour) != Some(true) {
+    if with_snip(|s| s.shot.pen) != Some(true) {
         return take(piece);
     }
-    update(|shot| {
-        // Words and colours are not read from a drawing.
-        if matches!(shot.tool, Tool::Text | Tool::Colour) {
-            shot.tool = Tool::Copy;
-        }
-        shot.stage = Stage::Drawing { piece, down: false };
-    });
+    update(|shot| shot.stage = Stage::Drawing { piece, down: false });
 }
 
-/// Back to pointing, without the strokes.
+/// Back to pointing, without the strokes. A button that is still down stays captured, so that its release does not press
+/// the tile of the bar that shows up under it.
 fn back_to_pointing() {
-    _ = unsafe { ReleaseCapture() };
     update(|shot| {
         shot.strokes.clear();
         shot.stage = Stage::Pointing;
@@ -1031,8 +1058,7 @@ fn undo() {
 /// A tile of the bar was pressed. A tool only moves the light.
 fn press(tile: Tile) {
     match tile {
-        Tile::Tool(tool) => update(|shot| shot.tool = tool),
-        Tile::Pen => update(|shot| shot.pen ^= true),
+        Tile::Tool(_) | Tile::Pen => update(|shot| shot.light(tile)),
         Tile::All => {
             if let Some(screen) = with_snip(|s| s.shot.screen(s.shot.at).0) {
                 chosen(screen);
@@ -1114,14 +1140,13 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             if let Stage::Drawing { piece, down: true } = shot.stage && let Some(stroke) = shot.strokes.last_mut() {
                 drawn(stroke, point, piece, wparam.0 & MK_SHIFT.0 as usize != 0);
             }
-            if let Stage::Pulling { from, pulled } = shot.stage {
-                let least = PULL * shot.scale(from);
-                let far = (point.0 - from.0).abs() as f32 >= least || (point.1 - from.1).abs() as f32 >= least;
-                shot.stage = Stage::Pulling { from, pulled: pulled || far };
-            }
+            shot.pull(point);
         }),
         WM_LBUTTONUP => {
-            update(|shot| shot.at = point);
+            update(|shot| {
+                shot.at = point;
+                shot.pull(point);
+            });
             let piece = with_snip(|s| s.shot.released()).flatten();
             _ = unsafe { ReleaseCapture() };
             if drawing().is_some() {
@@ -1350,6 +1375,36 @@ mod tests {
         let pieces = shot.shown.pixels().to_vec();
         shot.first(&g);
         assert!(pieces == shot.shown.pixels(), "painting only what changed gives the same picture as painting it all");
+        // Pulled out and back to where it began is a click, not a piece of a point or two.
+        shot.stage = Stage::Pulling { from: (100, 100), pulled: false };
+        shot.pull((300, 250));
+        assert!(shot.stage == Stage::Pulling { from: (100, 100), pulled: true });
+        shot.at = (101, 101);
+        shot.pull((101, 101));
+        assert_eq!(shot.released(), Some(layer.place));
+        // Letting go with the pen on: the magnifier goes, and the label moves when the bar does.
+        for (from, to) in [((350, 250), (50, 20)), ((50, 20), (390, 299))] {
+            let mut shot = Shot::new(still(400, 300), vec![(r(0, 0, 400, 300), 1.0)], vec![], Tool::Copy, from).unwrap();
+            shot.first(&g);
+            shot.change(&g, |s| (s.at, s.stage) = (to, Stage::Pulling { from, pulled: true }));
+            let piece = shot.released().unwrap();
+            shot.change(&g, |s| s.stage = Stage::Drawing { piece, down: false });
+            let pieces = shot.shown.pixels().to_vec();
+            shot.first(&g);
+            assert!(pieces == shot.shown.pixels(), "left behind after letting go at {to:?}");
+        }
+        // The pen puts out Text and Colour, and they put out the pen.
+        for tool in [Tool::Text, Tool::Colour] {
+            shot.light(Tile::Tool(tool));
+            shot.light(Tile::Pen);
+            assert!(shot.pen && shot.tool == Tool::Copy);
+            shot.light(Tile::Tool(Tool::Save));
+            assert!(shot.pen && shot.tool == Tool::Save);
+            shot.light(Tile::Tool(tool));
+            assert!(!shot.pen && shot.tool == tool);
+        }
+        // A key pressed before the still screen stood there, also over the turn of the ticks.
+        assert!(later(11, 10) && !later(10, 10) && !later(9, 10) && later(3, u32::MAX - 3) && !later(u32::MAX, 3));
     }
 
     fn keep(g: &Gfx, shot: &mut Shot, file: &str) {
