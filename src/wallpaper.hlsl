@@ -3617,6 +3617,12 @@ float3 horizon(float2 p, float wide) {
 
 // ---------- Skogen ----------
 
+/// Where a press lets the sun through: the place it lands on, and how strongly, for those that are still open.
+float3 opening(int k) {
+    float age = marks[k].z;
+    return float3(marks[k].x, min(marks[k].y, 0.52), alive * smoothstep(0, 0.45, age) * smoothstep(8, 4.5, age));
+}
+
 /// The first sun over a forest of spruces, with the mist still lying between the ridges.
 float3 forest(float2 p, float wide) {
     float shift = alive * (pointer.x - wide / 2);
@@ -3634,11 +3640,53 @@ float3 forest(float2 p, float wide) {
         float tall = lerp(0.060, 0.46, pow(k, 1.5)), sway = 0.004 * k * sin(time * 0.6 + x * 3) * saturate((p.y - ground) / tall);
         float shape = max(smoothstep(0.002, -0.002, p.y - ground), pines(float2(x + sway, p.y - ground + tall * 0.06), tall, i * 3.1 + 1));
         color = lerp(color, tone_ * (1 - 0.35 * k * smoothstep(0.0, 0.25, ground - p.y)), shape);
+        // The crowns that stand in a shaft of sun turn to gold, brightest on the side towards it.
+        float lit = 0;
+        [branch] if (alive > 0 && marks[0].z < 8) {
+            [loop] for (int m = 0; m < 16; m++) {
+                [branch] if (marks[m].z >= 8 || abs(p.x - marks[m].x) > 0.4) continue;
+                float3 o = opening(m);
+                float deep = i - clamp((0.62 - o.y) / 0.118, 0.5, 5.6);
+                float2 d = (p - o.xy - float2(0, 0.015)) / float2(0.125, 0.105);
+                lit = max(lit, o.z * exp(-dot(d, d) - deep * deep * 0.45));
+            }
+        }
+        [branch] if (lit > 0.01) {
+            float edge = shape * saturate(1 - pines(float2(x + sway - 0.0035 - 0.004 * k, p.y - ground + tall * 0.06 + 0.002), tall, i * 3.1 + 1)) * step(ground + 0.002, p.y);
+            float3 gilt = lerp(color * 1.25 + hex(0xffc25a) * 0.20, hex(0xfff0b8), edge * 0.85);
+            color = lerp(color, gilt, saturate(lit * 1.25) * lerp(0.25, 1, shape));
+        }
         // Mist that lies between the rows and moves.
         float bank = clouds(float2(x * 1.3 - time * (0.010 + 0.004 * i), p.y * 3.4 + i + time * 0.006), 4);
         float lies = smoothstep(0.10, -0.12, p.y - ground - 0.02 * i) * smoothstep(0.26, 0.62, bank);
         lies = saturate(lies * (1 - flow.z * 1.2) * (1 - alive * 0.6 * exp(-dot(p - pointer, p - pointer) * 70))); // it parts where the pointer is
-        color = lerp(color, lerp(hex(0x8fb8bd), hex(0xffe9bc), saturate(exp(-away * 1.5) * 1.1)), lies * lerp(0.16, 0.84, far));
+        color = lerp(color, lerp(hex(0x8fb8bd), hex(0xffe9bc), saturate(exp(-away * 1.5) * 1.1)), lies * lerp(0.16, 0.84, far) * (1 - 0.6 * lit));
+        color += hex(0xffd98a) * lit * lies * 0.35;
+        // The shaft itself hangs in the air where it lands, so the rows nearer to us stand in front of it.
+        [branch] if (alive > 0 && marks[0].z < 8) {
+            [loop] for (int m = 0; m < 16; m++) {
+                [branch] if (marks[m].z >= 8) continue;
+                float3 o = opening(m);
+                if (i != (int)round(clamp((0.62 - o.y) / 0.118, 0.5, 5.6))) continue;
+                // It comes from the sun's side, high up, and widens on its way down.
+                float2 way = normalize(float2((o.x - sun.x) * 0.55 + 0.10, -0.75)), rel = p - o.xy;
+                float along = dot(rel, way), across = way.x * rel.y - way.y * rel.x;
+                float wide_ = 0.050 + 0.035 * saturate(1 + along / 0.9);
+                [branch] if (abs(across) > wide_ * 2.2 || along > 0.12) continue;
+                float u = across / wide_, fall = smoothstep(-1.05 * smoothstep(0, 0.4, marks[m].z) - 0.01, -0.94 * smoothstep(0, 0.4, marks[m].z), along);
+                float rays = 0.55 + 0.75 * noise(float2(u * 3.1 + m * 7, time * 0.35)) * (0.5 + noise(float2(u * 8, time * 0.2 + m)));
+                float body = exp(-u * u * u * u * 0.8) * rays * smoothstep(0.10, -0.06, along) * smoothstep(-1.15, -0.35, along);
+                float ahead = -along; // distance above the landing place
+                float front = smoothstep(0, 0.12, 1.2 * smoothstep(0, 0.45, marks[m].z) - (1.1 - ahead));
+                float a = body * front * o.z;
+                color = lerp(color, hex(0xfff0c4) * 1.15, saturate(a * 0.55));
+                // Dust and pollen that shows only where the light is.
+                float2 g = float2(across, along + time * 0.012) * 70, cell = floor(g);
+                float2 off = frac(g) - 0.5 - (float2(hash(cell + 3), hash(cell + 9)) - 0.5) * 0.6;
+                float twinkle = 0.5 + 0.5 * sin(time * 3 + hash(cell) * 40);
+                color += hex(0xfff6d0) * step(0.80, hash(cell + 5)) * exp(-dot(off, off) * 38) * twinkle * saturate(a * 1.6) * 0.9;
+            }
+        }
     }
     // Light that falls between the trees.
     float2 d = p - sun - float2(0, 0.06);
