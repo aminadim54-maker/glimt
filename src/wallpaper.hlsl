@@ -1187,6 +1187,65 @@ float3 strangeSky(float2 p, float wide, float shore) {
     return color;
 }
 
+/// Where crystal `n` on the planet's beach stands (xy), and how tall it is (z).
+float3 crystal(int n, float wide) {
+    float seed = hash(float2(n, 3)), other = hash(float2(n, 17));
+    float x0 = n < 5 ? wide * (0.80 + 0.030 * n) + 0.02 * seed : wide * (0.055 + 0.030 * (n - 5)) + 0.02 * seed;
+    return float3(x0, 0.085 + 0.060 * sin(x0 * 1.7 + 0.4) - 0.015, (0.07 + 0.13 * other) * (n % 3 == 1 ? 1.35 : 1));
+}
+
+/// A press strikes the nearest crystal. It rings, and the others answer one after another, the nearest first:
+/// the light they give. `beach` is how much of the place is the sand in front of them.
+float3 struck(float2 p, float wide, float beach) {
+    [branch] if (p.x > wide * 0.145 + 0.35 && p.x < wide * 0.80 - 0.35) return 0; // no crystal's light reaches there
+    float rings[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 }, rung[9] = { 9, 9, 9, 9, 9, 9, 9, 9, 9 };
+    [loop] for (int k = 0; k < 16; k++) {
+        float4 m = marks[k];
+        if (m.z >= 7) continue;
+        float nearest = 9, from = 0;
+        for (int n = 0; n < 9; n++) {
+            float3 c = crystal(n, wide);
+            float d = distance(m.xy, float2(c.x, clamp(m.y, c.y, c.y + c.z)));
+            if (d < nearest) {
+                nearest = d;
+                from = c.x;
+            }
+        }
+        for (int i = 0; i < 9; i++) {
+            float away = abs(crystal(i, wide).x - from), t = m.z - (away > 0 ? 0.16 + away * 1.1 : 0);
+            if (t < 0) continue;
+            rings[i] += bump(t, 0.03, 0.65) * (away > 0 ? 1.0 / (1 + 0.45 * away) : 1.45) * (0.78 + 0.22 * cos(34 * t));
+            rung[i] = min(rung[i], t);
+        }
+    }
+    float3 sum = 0;
+    [unroll] for (int n = 0; n < 9; n++) {
+        float e = min(rings[n], 1.6), t = rung[n];
+        if (e < 0.001) continue;
+        float3 c = crystal(n, wide);
+        float seed = hash(float2(n, 3));
+        float3 tint = lerp(float3(0.14, 1.12, 1.18), float3(0.94, 0.37, 1.34), frac(seed * 13.7));
+        float2 q = turned(p - c.xy, (seed - 0.5) * 1.02), tip = c.xy + turned(float2(0, c.z), (0.5 - seed) * 1.02);
+        float up = q.y / c.z, half_ = c.z * 0.13 * (up < 0.72 ? 1 : (1 - up) / 0.28);
+        // It lights up from inside, and a bright band runs up through it.
+        float side = q.x / max(half_, 1e-4), facet = side < -0.22 ? 0.95 : side < 0.42 ? 0.50 : 0.22;
+        float within = smoothstep(0.0015, -0.0015, abs(q.x) - half_) * step(0, up) * step(up, 1) * (1 - beach);
+        sum += (tint * (0.45 + 0.9 * facet) + 1.1 * exp(-pow((up - t * 3.2) / 0.11, 2))) * within * e * 0.9;
+        // Light in the air around it and on the sand, and a shaft that stands up from its tip.
+        sum += tint * e * exp(-length((p - c.xy - float2(0, c.z * 0.6)) * float2(1.4, 1)) * 11) * 0.34;
+        sum += tint * e * exp(-length((p - c.xy) * float2(1, 2.6)) * 13) * 0.36 * beach;
+        float rise = p.y - tip.y + 0.03, width = 0.008 + 0.05 * max(rise, 0);
+        sum += lerp(tint, 1.0, 0.3) * e * exp(-pow((p.x - tip.x) / width, 2)) * smoothstep(0.0, 0.05, rise) * exp(-max(rise, 0) * 3.4) * 0.55;
+        // Specks of light that drift away from it.
+        [branch] if (length(p - tip) < 0.2) for (int j = 0; j < 6; j++) {
+            float h = hash(float2(j, n + 41)), g = hash(float2(j, n + 57)), f = hash(float2(j, n + 73));
+            float2 off = p - tip - float2((h - 0.5) * 0.10 + 0.014 * sin(t * (2 + 3 * f) + j), (g - 0.7) * 0.10 + t * (0.02 + 0.11 * f));
+            sum += lerp(tint, 1.6, 0.5) * exp(-dot(off, off) * lerp(60000, 200000, g)) * e * 1.4;
+        }
+    }
+    return sum;
+}
+
 float3 planet(float2 p, float wide) {
     const float shore = 0.335;
     float3 color;
@@ -1224,7 +1283,9 @@ float3 planet(float2 p, float wide) {
             color = lerp(color, face, smoothstep(1 + 0.002 / max(half_, 1e-3), 1 - 0.002 / max(half_, 1e-3), abs(side)));
         }
     }
-    return lerp(color, ground, smoothstep(0.0015, -0.0015, p.y - sand));
+    float3 glow = 0;
+    [branch] if (marks[0].z < 7) glow = struck(p, wide, smoothstep(0.0015, -0.0015, p.y - sand));
+    return lerp(color, ground, smoothstep(0.0015, -0.0015, p.y - sand)) + glow;
 }
 
 // ---------- Fyren ----------
