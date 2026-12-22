@@ -198,16 +198,24 @@ impl Glimt {
         let number: usize = rest.parse().unwrap_or(0);
         match what {
             // Asked now: the switch in the settings is only up to date while they are open.
-            "dark" | "light" => {
-                if !cfg!(test) && settings::is_on(settings::REAL, &logic::TWEAKS[0]) != (what == "dark") {
+            "dark" if !cfg!(test) => {
+                if !settings::is_on(settings::REAL, &logic::TWEAKS[0]) {
                     self.set(Setting::Tweak(0));
                 }
+            }
+            // Both parts of it, for somebody who had only one of them dark.
+            "light" if !cfg!(test) => {
+                _ = settings::turn_off(settings::REAL, &logic::TWEAKS[0], None);
+                settings::announce();
+                self.app.state.before.remove(logic::TWEAKS[0].id);
+                self.unsaved = true;
+                self.save();
             }
             // By what shows now: the automatic one is off during the day.
             "night" => {
                 let now = crate::sys::now();
                 let warm = logic::night_warmth(self.app.state.night, 0, now.wHour as f32 + now.wMinute as f32 / 60.0) > 0.0;
-                self.set(Setting::Night(if warm { 0 } else { 2 }));
+                self.carry_out(Action::Set(Setting::Night(if warm { 0 } else { 2 })));
             }
             "lock" => return self.carry_out(Action::Power(Power::Lock)),
             "sleep" => return self.carry_out(Action::Power(Power::Sleep)),
@@ -230,9 +238,17 @@ impl Glimt {
                 }
             }
             "text" => return self.carry_out(Action::ReadScreen),
-            "surprise" => _ = self.set(Setting::Surprise),
-            "theme" => _ = self.set(Setting::Ready(number)),
-            "desktop" => _ = self.set(Setting::Preset(number)),
+            "surprise" | "theme" | "desktop" => {
+                // Only while the settings are open is it known which pictures there are, and both the look and the way back from it need that.
+                let closed = self.app.stills.is_empty();
+                if closed {
+                    self.load_pictures();
+                }
+                self.carry_out(Action::Set(match what { "theme" => Setting::Ready(number), "desktop" => Setting::Preset(number), _ => Setting::Surprise }));
+                if closed {
+                    self.forget(Kind::Settings);
+                }
+            }
             "altab" => {
                 _ = self.set(Setting::AltTab);
                 self.peek(Some(settings::Notice::own("Alt+Tab", crate::switch::state_line(self.app.state.alt_tab).into())));

@@ -4562,7 +4562,9 @@ impl Glimt {
                 } else if let Ok(before) = settings::turn_on(settings::REAL, tweak) {
                     state.before.insert(tweak.id.into(), before);
                 }
-                self.read_tweaks();
+                if self.surface(Kind::Settings).visible {
+                    self.read_tweaks(); // it can come from Start as well
+                }
                 if tweak.id == "dark" {
                     settings::announce();
                 }
@@ -6902,6 +6904,14 @@ mod tests {
         _ = run(g, "night light", "do:night");
         assert_ne!(g.app.state.night, kept.3);
         _ = run(g, "nattljus", "do:night");
+        // A look from Start can be taken back like one from the settings, and leaves none of their pictures in memory.
+        _ = g.set(Setting::Wallpaper(3));
+        let (worn, undo) = (g.app.worn(), std::mem::take(&mut g.app.undo));
+        _ = run(g, "surprise me", "do:surprise");
+        assert!(g.app.undo.len() == 1 && g.app.worn() != worn && g.app.pictures.is_empty() && g.app.stills.is_empty());
+        _ = g.set(Setting::Undo);
+        assert_eq!(g.app.worn(), worn);
+        g.app.undo = undo;
         // A word to be finished stays in Start, and a right click on a command gives no menu to pin it with.
         _ = run(g, "?", "do:type:volume 40");
         assert!(g.surface(Kind::Search).visible && g.app.search.query == "volume 40" && g.app.search.results[0].target == "do:volume:40");
@@ -6965,6 +6975,9 @@ mod tests {
         _ = g.wheel_turned(-120);
         assert!(g.app.marked.is_none() && g.app.status.volume != Some(7));
         // And the other way around: the volume is left alone while the wheel still goes after a window has come forward.
+        g.end_glance();
+        g.glance.done = None;
+        show(g);
         (g.wheel_for, g.app.status.volume) = (None, Some(7));
         _ = g.wheel_turned(-120);
         assert!(g.app.marked == Some(other) && matches!(g.take_mark(), After::Show(_)));
