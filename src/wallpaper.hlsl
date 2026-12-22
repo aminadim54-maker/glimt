@@ -4075,6 +4075,64 @@ float3 pixelGarden(float2 p, float wide) {
 
 // ---------- Pixelstad ----------
 
+/// A rocket from the quay for each press, climbing to it and bursting into two shells of sparks that sag and flicker out.
+float3 fireworks(float3 color, float2 c, float d, float shore, float m) {
+    const uint tints[6] = { 0xff4fa8, 0x4ff0ff, 0xffc23c, 0x7dff8a, 0xb878ff, 0xff7a4a };
+    [loop] for (int k = 15; k >= 0; k--) {
+        if (marks[k].z > 3.4) continue;
+        float2 to = floor(marks[k].xy * d);
+        if (to.y < shore) to.y = shore + (shore - to.y) * 1.7; // pressed in the river: it shows there, mirrored
+        to.y = max(to.y, shore + floor(0.20 * d));
+        float h = hash(to + 1), a = floor(marks[k].z * 12) / 12, rise = 0.42 + 0.2 * saturate((to.y - shore) / d);
+        float2 from = float2(to.x + floor((h - 0.5) * 30), shore);
+        int hue = (int)(frac(h * 7.3) * 6);
+        float t = a - rise;
+        if (t < 0) { // on its way up, sparks falling from its tail
+            float u = saturate((c.y - from.y) / max(to.y - from.y, 1));
+            float s = a / rise, head = 1 - (1 - s) * (1 - s), x = floor(lerp(from.x, to.x, u) + sin(u * 9 + h * 6) * (1 - u));
+            float behind = (head - u) * (to.y - from.y);
+            if (c.y >= from.y && c.y <= to.y + 1 && behind > -2 && behind < 22) {
+                if (abs(c.x - x - 0.5) < 1 && behind < 2) color = hex(0xfff6d8) * 1.6;
+                else if (c.x == x && hash(float2(c.y, floor(a * 12))) > behind / 24) color = lerp(hex(0xffd860), hex(0xff6a3a), saturate(behind / 16)) * 1.2;
+            }
+            float2 o = abs(c - float2(from.x, shore + 1));
+            if (s < 0.3 && o.x + o.y * 2 < 7) color = hex(0xffe0a0) * (1.3 - s); // the flash where it leaves
+            continue;
+        }
+        float R = d * (0.23 + 0.06 * frac(h * 3.7));
+        float2 mid = to - float2(0, floor(0.045 * d * t * t));
+        float2 o = c - mid;
+        float far = length(o);
+        if (far > R * 1.5) continue;
+        float3 first = hex(tints[hue]), second = hex(tints[(hue + 2) % 6]);
+        // Its light on the sky and the roofs around it.
+        float lit = saturate(1 - far / (R * 1.4));
+        color = lerp(color, first, 0.5 * step(m, lit * lit * exp(-t * 4)));
+        if (t < 0.12 && far < 7 - t * 40) color = 1.6;
+        float fade = saturate((t - 1.1) / 1.3);
+        for (int shell = 0; shell < 2; shell++) {
+            float count = shell ? 14 : 30, step_ = 2 * PI / count, angle = atan2(o.y, o.x + 0.001) - h * 6 - shell * 0.2;
+            float nearest_ = floor(angle / step_ + 0.5);
+            for (int n = -1; n <= 1; n++) {
+                float i = fmod(nearest_ + n + count * 4, count), g = hash(float2(i + shell * 40, h * 90));
+                float a_ = i * step_ + h * 6 + shell * 0.2 + (g - 0.5) * step_ * 0.7;
+                float2 way = float2(cos(a_), sin(a_)) * R * (shell ? 0.52 : 1) * (0.86 + 0.28 * frac(g * 13));
+                if (hash(float2(g * 50, floor(a * 12))) < fade * 1.15) continue; // flickering out
+                for (int tail = 5; tail >= 0; tail--) {
+                    float then = t - tail * 0.085;
+                    if (then < 0) continue;
+                    float2 at = floor(way * (1 - exp(-3.0 * then)));
+                    float2 q = o - at;
+                    float big = tail < 2 && t < 1.5 ? 1 : 0;
+                    float3 tint = shell ? second : first;
+                    if (q.x >= 0 && q.x <= big && q.y >= 0 && q.y <= big) color = tail > 0 ? tint * (1.6 - 0.22 * tail) : q.x + q.y == 0 || t < 0.35 ? lerp(tint, 2.5, 0.6) : tint * 2.4;
+                }
+            }
+        }
+    }
+    return color;
+}
+
 /// A city at night in large dots, with lit windows and signs, and all of it again in the river.
 float3 pixelCity(float2 p, float wide) {
     float d = dots(), shore = floor(0.19 * d);
@@ -4127,6 +4185,7 @@ float3 pixelCity(float2 p, float wide) {
         }
         if (mast > roof && from == mast - 1) color = hex(0xff4a50) * (0.5 + 1.2 * step(0.5, frac(time * 0.5 + h)));
     }
+    [branch] if (marks[0].z < 3.4) color = fireworks(color, c, d, shore, m);
     if (down > 0) {
         color = lerp(color * 0.62, hex(0x1a1450), 0.28 + 0.25 * down / shore);
         float long_ = 5 + floor(16 * down / shore), seg = floor((cell.x + floor(time * (2 + 5 * hash(float2(cell.y, 3))))) / long_);
