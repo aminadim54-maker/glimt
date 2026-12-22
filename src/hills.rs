@@ -505,6 +505,7 @@ fn run(window: HWND, (at, size, scale): Place, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::PI;
 
     fn tone(hertz: f32) -> Bands {
         bands(&std::array::from_fn(|i| 0.5 * (TAU * hertz * i as f32 / 48_000.0).sin()), 48_000.0)
