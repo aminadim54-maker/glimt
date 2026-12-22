@@ -4609,7 +4609,7 @@ impl App {
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - (4 - i) as f32 * 94.0 + 4.0, area.top + 10.0, 90.0, 32.0), name, on, Some(Action::Set(setting)));
                 }
                 let area = row(t("AI-kompisen"), t("Vaknar när Claude Code eller Codex arbetar"));
-                self.choice(g, &mut hits, area, &[t("Av"), t("Skrivbordet"), t("Dockan")], self.friend(), Setting::Friend);
+                self.choice(g, &mut hits, area, &[t("Dold"), t("Skrivbordet"), t("Dockan")], self.friend(), Setting::Friend);
                 if !state.no_apps && !self.items.is_empty() {
                     let area = row(t("Välj appar"), t("Klicka för att dölja eller visa"));
                     let step = ((area.right - area.left - 190.0) / self.items.len() as f32).min(38.0);
@@ -7118,7 +7118,7 @@ impl App {
             0.0
         } else {
             let room = ((STEP / PERCH - columns * pixel) / 2.0).max(0.0);
-            walk.clamp(-room, room)
+            walk.clamp(-room, (room - 2.0 / PERCH).max(0.0)) // the glass may end round
         };
         let snap = |v: f32| if small { (v * PERCH * zoom).round() / (PERCH * zoom) } else { v };
         let (left, floor) = (snap((wide - columns * pixel) / 2.0 + walk), high - 16.0);
@@ -7199,7 +7199,8 @@ impl App {
         let (x, y) = (left * PERCH, (top - STAGE) * PERCH);
         g.catch(rect(x, y, across, (floor - bounce - top) * PERCH));
         // The z goes when the pointer wakes it, so its place takes the pointer awake too, or it would fall asleep under it again and again.
-        let z = rect(x + across - 7.0, y - 9.0, 12.0, 12.0);
+        // It lies on the inner side, for the glass may end round on the other.
+        let z = rect(x - 4.0, y - 7.5, 12.0, 12.0);
         g.catch(z);
         if matches!(act, Act::Sleep) {
             g.text("z", z, 11.0, 700, Align::Center, self.look().ink(0.85));

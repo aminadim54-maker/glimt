@@ -2083,6 +2083,7 @@ impl Glimt {
         }
         self.perch();
         self.lay_friend();
+        self.update_dance();
     }
 
     /// Takes it out of the dock. Its place there stays empty, and it is over everything until it is back.
@@ -8349,7 +8350,8 @@ impl Glimt {
                 _ => LIVELY,
             };
             // The friend in the dock is there only while the dock lies still in its place: gone as soon as it leaves, and back when it has arrived.
-            if perch && surface.kind == Kind::Buddy && !dock_there {
+            // Turned off it is gone at once as well, for the dock has already taken its place away.
+            if perch && surface.kind == Kind::Buddy && !(dock_there && surface.wanted) {
                 surface.moved |= std::mem::replace(&mut surface.progress, Spring::resting(0.0)) != Spring::resting(0.0);
             } else if go(&mut surface.progress, surface.wanted as u8 as f32, feel) {
                 (surface.moved, moving) = (true, true);
@@ -8934,7 +8936,9 @@ mod tests {
         // Off goes the ordinary way, and nothing of it is left behind.
         let moves = g.animated();
         _ = g.act(Action::Set(Setting::Friend(0)));
-        assert!(g.app.state.hidden.contains(buddy) && (!moves || g.surface(Kind::Buddy).shown && !g.surface(Kind::Buddy).wanted), "it fades out");
+        assert!(g.app.state.hidden.contains(buddy) && (!moves || g.surface(Kind::Buddy).shown && !g.surface(Kind::Buddy).wanted));
+        g.step(0.016);
+        assert!(!g.surface(Kind::Buddy).shown, "gone with its place in the dock, not left beside it");
         settle(g);
         assert!(!g.surface(Kind::Buddy).shown && !g.surface(Kind::Buddy).visible);
         // Undo gives back what was chosen, and the switch among the parts shows it where it last was.
@@ -9022,10 +9026,10 @@ mod tests {
         drag(g, (200, -200), 0);
         assert!(matches!(g.toss, Some(Toss::Air { speed, tumbles: true, .. }) if speed.0 > 0.0 && speed.1 < 0.0));
         assert!(g.out() && g.app.tossed.is_some());
+        g.app.pointer = None;
         lands(g);
         home(g);
-        g.app.pointer = None;
-        g.update_dance();
+        assert!(!g.dancing, "its legs rest as soon as it is home");
         settle(g);
         there(g);
         assert!(!g.step(0.03) && !g.dancing && !g.app.state.positions.contains_key(Kind::Buddy.name()));
