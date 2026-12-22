@@ -764,6 +764,12 @@ fn main() -> Result<()> {
     }
 }
 
+/// Whether the screen is dark, from how long the waits for it take: two in a row are over at once. One alone also happens on a lit
+/// screen, on the first picture of a movement and when the thread wakes late.
+fn dark_screen(quick: bool, was_quick: &mut bool) -> bool {
+    std::mem::replace(was_quick, quick) && quick
+}
+
 /// Makes all the windows and everything that they show, still hidden.
 fn build(state: State, folder: PathBuf) -> Result<Glimt> {
     unsafe {
@@ -807,16 +813,21 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         let moving = Arc::new(AtomicBool::new(false));
         let pacer = std::thread::spawn({
             let (moving, window) = (moving.clone(), main_window.0 as isize);
-            move || loop {
-                while !moving.load(Ordering::Acquire) {
-                    std::thread::park();
-                }
-                let began = Instant::now();
-                if DwmFlush().is_err() || began.elapsed() < Duration::from_millis(2) {
-                    std::thread::sleep(Duration::from_millis(5)); // the screen is off or locked
-                }
-                if !FRAME_DUE.swap(true, Ordering::AcqRel) {
-                    _ = PostMessageW(Some(HWND(window as _)), FRAME, WPARAM(0), LPARAM(0));
+            move || {
+                let mut was_quick = false;
+                loop {
+                    while !moving.load(Ordering::Acquire) {
+                        std::thread::park();
+                        was_quick = false;
+                    }
+                    let began = Instant::now();
+                    let failed = DwmFlush().is_err();
+                    if dark_screen(began.elapsed() < Duration::from_millis(2), &mut was_quick) || failed {
+                        std::thread::sleep(Duration::from_millis(5)); // the screen is off or locked
+                    }
+                    if !FRAME_DUE.swap(true, Ordering::AcqRel) {
+                        _ = PostMessageW(Some(HWND(window as _)), FRAME, WPARAM(0), LPARAM(0));
+                    }
                 }
             }
         });
@@ -6474,7 +6485,8 @@ impl Glimt {
                 note_slow(format!("moved {frames} {late} {}", worst.as_millis())); // pictures in all, those that came too late, and the longest wait
             }
             if self.late {
-                return self.second_now();
+                // What the user has done meanwhile goes first: Windows gives a timer only when nothing else waits.
+                _ = unsafe { SetTimer(Some(self.surfaces[0].window), LATE, USER_TIMER_MINIMUM, None) };
             }
         }
         After::Nothing
@@ -6599,6 +6611,33 @@ mod tests {
             (s.visible, s.shown, s.wanted, s.stale, s.progress, s.ends, s.snapshot) = had;
             g.app.state.tuck = was;
         }
+    }
+
+    /// A second that was put off for a movement waits its turn after it, and runs once.
+    fn a_late_second_waits(mut g: Glimt) -> Glimt {
+        g.start_moving();
+        g.late = true;
+        for _ in 0..1000 {
+            g.frame();
+            if !g.moving.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!g.moving.load(Ordering::Acquire) && g.late, "not in the same message as the last picture");
+        let window = g.surfaces[0].window;
+        GLIMT.set(Some(g));
+        on_message(window, WM_TIMER, WPARAM(LATE), LPARAM(0));
+        let g = GLIMT.take().unwrap();
+        assert!(!g.late);
+        g
+    }
+
+    #[test]
+    fn a_dark_screen_is_two_quick_waits_in_a_row() {
+        let mut before = false;
+        let waits = [true, true, true, false, true, false, true, true];
+        assert_eq!(waits.map(|quick| dark_screen(quick, &mut before)), [false, true, true, false, false, false, false, true]);
     }
 
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
@@ -7906,6 +7945,7 @@ mod tests {
         saved_desktops(&mut g);
         commands_and_modes(&mut g, small);
         what_is_covered_rests(&mut g, game, small);
+        g = a_late_second_waits(g);
         a_snapshot_is_made_from_the_canvas(&mut g);
         alt_tab(&mut g);
         welcome_and_update(&mut g);
