@@ -5098,6 +5098,7 @@ impl Glimt {
         } else {
             (t("Tiden är ute"), fill("Timer {} min", &minutes.to_string()))
         };
+        self.stale(Kind::Toolbox); // its page would stand still on the last seconds
         self.app.timer = work.then(|| view::Timer { until: Instant::now() + Duration::from_secs(5 * 60), total: Duration::from_secs(5 * 60), work: false, pause: true });
         beep(MB_ICONASTERISK);
         let mut notice = settings::Notice::own(t("Timer"), title.into());
@@ -10434,7 +10435,9 @@ mod tests {
             _ = g.act(action);
         }
         g.app.timer = Some(view::Timer { until: Instant::now(), total: Duration::from_secs(1500), work: true, pause: false });
+        g.surface(Kind::Toolbox).stale = false;
         g.tick_timer();
+        assert!(g.surface(Kind::Toolbox).stale, "the Timer page shows that the time is out");
         assert!(g.app.timer.as_ref().is_some_and(|t| t.pause) && g.app.peek.as_ref().is_some_and(|p| p.notice.is_some()), "a pause follows the work");
         g.app.timer = None;
         // A notice from a program that is open behind the others: its window unfolds out of the island.
