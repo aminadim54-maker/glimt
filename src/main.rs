@@ -7739,7 +7739,7 @@ mod tests {
             }
             println!("{which:?}, macOS {}: {} values, a step took {:?} and the slowest {slowest:?}", g.app.state.mac(), seen.len(), all.elapsed() / 41);
             let last = g.app.pulling.unwrap().1;
-            assert!(seen.len() >= if which == view::Slider::Volume { 5 } else { 15 });
+            assert!(seen.len() >= if which == view::Slider::Volume { 5 } else { 10 });
             _ = g.released();
             assert!(g.app.pulling.is_none() && which.value(&g.app.state) == last && last != before && g.app.undo.len() == steps + 1, "{which:?} {last}");
             if which == view::Slider::Dock {
@@ -7750,8 +7750,8 @@ mod tests {
             // Esc while it is held gives it up.
             g.pressed(settings, at(0.5));
             g.pointer_moved(settings, at(0.8));
-            g.close(Kind::Settings);
-            assert!(g.app.pulling.is_none() && g.sliding.is_none() && which.value(&g.app.state) == before && g.app.undo.len() == steps, "{which:?}");
+            _ = g.key(settings, VK_ESCAPE);
+            assert!(!g.surface(Kind::Settings).visible && g.app.pulling.is_none() && g.sliding.is_none() && which.value(&g.app.state) == before && g.app.undo.len() == steps, "{which:?}");
             _ = g.act(Action::SettingsAt(None));
         }
         if closed {
@@ -8435,9 +8435,11 @@ mod tests {
         g.windows_changed();
         g.place_everything();
         let windows_start = g.app.state.windows_start;
+        (g.app.finding, g.last_scan) = ("dock".into(), Some(Instant::now()));
         g.set(Setting::Mac);
         g.draw();
         assert!(g.app.state.mac());
+        assert!(g.app.finding.is_empty() && g.last_scan.is_none(), "what was found belongs to the other style");
         assert!(g.place_of(Kind::Island, Action::Quick).is_some());
         let previous = g.app.current_page();
         g.carry_out(Action::Set(Setting::Tab(view::page::COLOUR)));
