@@ -711,6 +711,7 @@ fn main() -> Result<()> {
         with(|g| {
             // Gone at once. Giving Windows back what it had can take seconds, when other programs are slow to answer.
             g.surfaces.iter().for_each(|s| _ = ShowWindow(s.window, SW_HIDE));
+            g.lens.show(vec![], g.screen, &None, || {}); // the glass has a window of its own
             g.save();
             g.untile();
             if g.warm > 0.0 {
@@ -1501,7 +1502,7 @@ impl Glimt {
     /// Whether the glass of this surface can be drawn by the graphics card, which has to know all that lies behind it.
     fn on_card(&self, i: usize) -> bool {
         let kind = self.surfaces[i].kind;
-        self.app.state.liquid() && self.app.state.through && !self.full_screen && !cfg!(test) && (self.behind.is_some() || self.g.backdrop.is_some())
+        self.app.state.liquid() && self.app.state.through && !self.full_screen && !self.dock_carried && !cfg!(test) && (self.behind.is_some() || self.g.backdrop.is_some())
             && self.surfaces[i].wanted && (kind == Kind::Dock || self.app.state.mac() && kind == Kind::Mixer && self.app.showing_controls())
     }
 
@@ -1535,8 +1536,9 @@ impl Glimt {
         let mut order: Vec<usize> = (0..self.surfaces.len()).collect();
         order.sort_by_key(|&i| { let kind = self.surfaces[i].kind; (Some(kind) != pointed, Kind::WIDGETS.contains(&kind)) });
         for i in order {
-            let Surface { kind, window, at, shown, wanted, stale, progress, moved, .. } = self.surfaces[i];
-            if !shown || !stale && !moved {
+            let Surface { kind, window, at, shown, wanted, stale, progress, moved, hollow, .. } = self.surfaces[i];
+            // A surface that is about to lose its live glass paints its own first.
+            if !shown || !stale && !moved && (!hollow || self.on_card(i)) {
                 continue;
             }
             if !moved && wanted && progress.at == 1.0 && Kind::WIDGETS.contains(&kind) && Some(kind) != pointed && began.elapsed() > self.patience {

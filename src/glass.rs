@@ -397,6 +397,7 @@ struct Looking {
     size: (i32, i32),
     /// The latest whole picture. It stays on the graphics card, because a window that is only moved gives no new one.
     whole: Option<ID3D11Texture2D>,
+    since: Instant,
 }
 
 impl Drop for Looking {
@@ -458,8 +459,8 @@ impl Eyes {
                     Err(_) => _ = self.refused.insert(window, Instant::now()),
                 }
             }
-            if self.looks.get(&window).is_some_and(|look| look.whole.is_none()) {
-                self.fresh.insert(window); // until the first picture has come
+            if self.looks.get(&window).is_some_and(|look| look.whole.is_none() && look.since.elapsed() < Duration::from_secs(1)) {
+                self.fresh.insert(window); // until the first picture has come, but not for ever
             } else if self.skip == Some(window) {
                 continue;
             }
@@ -531,7 +532,7 @@ impl Eyes {
             }))?;
         }
         let session = pool.CreateCaptureSession(&item)?;
-        let look = Looking { pool, session, size: (size.Width, size.Height), whole: None };
+        let look = Looking { pool, session, size: (size.Width, size.Height), whole: None, since: Instant::now() };
         look.session.SetIsBorderRequired(false)?;
         look.session.SetIsCursorCaptureEnabled(false)?;
         look.session.StartCapture()?;

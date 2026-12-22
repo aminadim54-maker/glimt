@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -171,15 +171,24 @@ fn work(shared: &Shared, tell: impl Fn()) -> Result<()> {
             return Ok(());
         }
         let mut lasting = 0u32;
+        let mut real = false;
         loop {
+            while shared.wish.lock().unwrap().panes.is_empty() {
+                WaitForSingleObject(HANDLE(shared.wake as _), INFINITE);
+            }
             // The graphics card can be taken away, by a new driver for example. Then all of it is made once more, less often the more it fails.
             let began = Instant::now();
             let ended = look(shared, &tell);
             shared.ready.store(0, Ordering::Release);
-            shared.works.store(false, Ordering::Relaxed);
+            real |= shared.works.swap(false, Ordering::Relaxed);
             tell();
+            if ended.is_ok() {
+                lasting = 0; // glass that is wanted again does not have to wait
+                continue;
+            }
             lasting = if began.elapsed() > Duration::from_secs(60) { 0 } else { lasting + 1 };
-            if ended.as_ref().is_err_and(|e| e.code() == E_NOTIMPL) {
+            // While a driver is replaced Windows offers a stand-in card, so it is only given up if there never was a real one.
+            if !real && ended.as_ref().is_err_and(|e| e.code() == E_NOTIMPL) {
                 return ended; // there is no card that can do it
             }
             std::thread::sleep(Duration::from_secs((1 << lasting.min(6)) - 1).max(Duration::from_millis(300)));
@@ -234,13 +243,19 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             eyes.rest(); // after a change of the screen the pictures of windows can stop coming
         }
         if panes.is_empty() {
+            if rest == 60_000 {
+                return Ok(()); // nobody has wanted glass for a minute, so the graphics card is given back too
+            }
             // What moves does not matter as long as there is no glass.
+            piled = None; // nothing is heard from now on
             hooks = None;
             NEWS.take();
             eyes.rest();
             rest = 60_000;
             continue;
         }
+        // A new driver takes the card away without a word while all is still.
+        unsafe { card.device.GetDeviceRemovedReason() }?;
         hooks.get_or_insert_with(Hooks::set);
         let new_wall = !match (&wallpaper, &now) { (Some(a), Some(b)) => Arc::ptr_eq(a, b), (a, b) => a.is_none() && b.is_none() };
         if new_wall {
@@ -257,9 +272,10 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
         }
         let mut desktop = 0;
         let behind: Vec<Vec<Layer>> = panes.iter().map(|p| {
-            let mut all = under(&pile, p.window, p.at);
+            let glass = glass_of(p);
+            let mut all = under(&pile, p.window, glass);
             // What moves on the desktop costs something as long as it is looked at, so it is not when nobody can see it.
-            let hidden = all.iter().any(|l| l.place[0] <= p.at[0] && l.place[1] <= p.at[1] && l.place[2] >= p.at[2] && l.place[3] >= p.at[3]);
+            let hidden = all.iter().any(|l| l.place[0] <= glass[0] && l.place[1] <= glass[1] && l.place[2] >= glass[2] && l.place[3] >= glass[3]);
             if p.desktop != 0 && !hidden && let Some(place) = place_of(HWND(p.desktop as _)) {
                 desktop = p.desktop;
                 all.push(Layer { window: p.desktop, place, foreign: true });
@@ -366,6 +382,15 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             rest = if restless { 50 } else if too_soon { pause.saturating_sub(desktop_seen.elapsed()).as_millis() as u32 + 1 } else if active.elapsed() < Duration::from_millis(60) { 4 } else { 1500 };
         }
     }
+}
+
+/// Where a pane has glass, without the see-through strip above a dock. Two pixels inside, so that a window which only touches it does not count.
+fn glass_of(pane: &Pane) -> [i32; 4] {
+    let [left, top, right, bottom] = pane.orders.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |all, order| {
+        let [x, y, w, h] = order.place;
+        [all[0].min(x), all[1].min(y), all[2].max(x + w), all[3].max(y + h)]
+    });
+    [(left as i32 + 2).max(pane.at[0]), (top as i32 + 2).max(pane.at[1]), (right as i32 - 2).min(pane.at[2]), (bottom as i32 - 2).min(pane.at[3])]
 }
 
 /// Until something is heard that has to do with the glass, or the time is up. Windows also tells of every step of the pointer, and that is
@@ -729,6 +754,15 @@ mod tests {
     /// When each picture was given to Windows, and where the windows were in it.
     #[allow(clippy::type_complexity)]
     pub static SHOWN: Mutex<Vec<(Instant, Vec<[i32; 4]>)>> = Mutex::new(vec![]);
+
+    #[test]
+    fn only_what_reaches_the_glass_lies_behind_it() {
+        let piece = |place| Order { place, shape: [0.0; 4], light: [0.0; 4], top: [0.0; 4], bottom: [0.0; 4], shown: 1.0 };
+        // A dock with names above its glass, and one at the side whose glass goes beyond the screen.
+        let pane = |at, place| Pane { surface: 0, window: 0, at, orders: vec![piece(place)], soft: 1, desktop: 0 };
+        assert_eq!(glass_of(&pane([0, 962, 1920, 1080], [500.0, 1000.0, 900.0, 70.0])), [502, 1002, 1398, 1068]);
+        assert_eq!(glass_of(&pane([0, 0, 300, 1080], [-20.0, 200.0, 90.0, 600.0])), [0, 202, 68, 798]);
+    }
 
     /// What can be seen of the desktop itself, with whatever wallpaper program there is.
     #[test]
