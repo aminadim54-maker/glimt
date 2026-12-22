@@ -35,7 +35,7 @@ pub fn start(window: HWND, message: u32, wanted: Arc<AtomicBool>) -> Shared {
     let shared = Shared::default();
     let (result, window) = (shared.clone(), window.0 as isize);
     let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
-    std::thread::spawn(move || {
+    std::thread::Builder::new().name("ai".into()).spawn(move || {
         let mut known = HashMap::new();
         loop {
             let count = |folder: PathBuf, depth, known: &mut Known| if wanted.load(Ordering::Relaxed) { working(&folder, depth, known) } else { (0, THINKING) };
@@ -47,7 +47,7 @@ pub fn start(window: HWND, message: u32, wanted: Arc<AtomicBool>) -> Shared {
             }
             std::thread::sleep(Duration::from_secs(2));
         }
-    });
+    }).unwrap();
     shared
 }
 

@@ -1,11 +1,12 @@
 //! What Glimt reads and changes in Windows itself, and only when the user clicks: radios, notifications, a few settings, power and the lock screen.
 
 use std::ffi::c_void;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Foundation::Uri;
 use windows::Storage::StorageFile;
@@ -68,6 +69,12 @@ impl Report {
         self.notices.iter().filter(|n| before.allowed && !before.notices.iter().any(|b| b.id == n.id)).collect()
     }
 
+    /// Whether nothing has happened since `other` but that the notifications have got older.
+    pub fn same_but_ages(&self, other: &Report) -> bool {
+        let but_age = |n: &Notice| (n.id, n.app.clone(), n.title.clone(), n.text.clone(), n.target.clone());
+        self.wifi == other.wifi && self.bluetooth == other.bluetooth && self.allowed == other.allowed && self.notices.len() == other.notices.len() && self.notices.iter().zip(&other.notices).all(|(a, b)| but_age(a) == but_age(b))
+    }
+
     /// The newest notification that was not there `before`.
     pub fn news(&self, before: &Report) -> Option<&Notice> {
         // An old one can come back when it was dismissed while Windows was being asked.
@@ -86,11 +93,41 @@ pub enum Job {
 
 pub type Shared = Arc<Mutex<Report>>;
 
-/// Does the job on a thread of its own, looks again and then posts `message` to `window`.
+/// Where the answer to a job goes: the window, the message and what is filled in first.
+type Reply = (isize, u32, Shared);
+
+/// Does the job on the thread for notifications, looks again and then posts `message` to `window`.
 pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
-    let window = window.0 as isize;
-    std::thread::spawn(move || {
-        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // One thread for as long as Glimt lives: a new one, with a new listener, every other second cost more than the question.
+    static JOBS: OnceLock<Sender<(Job, Reply)>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (send, jobs) = channel();
+        std::thread::Builder::new().name("notices".into()).spawn(move || work(jobs)).unwrap();
+        send
+    });
+    _ = jobs.send((job, (window.0 as isize, message, shared)));
+}
+
+/// The next job. A `Listen` is dropped when another one waits behind it, which answers for both.
+fn next<T>(waiting: &mut VecDeque<(Job, T)>) -> Option<(Job, T)> {
+    while let Some(order) = waiting.pop_front() {
+        if !matches!(order.0, Job::Listen) || !waiting.iter().any(|later| matches!(later.0, Job::Listen)) {
+            return Some(order);
+        }
+    }
+    None
+}
+
+fn work(jobs: Receiver<(Job, Reply)>) {
+    _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let (mut listener, mut waiting) = (None, VecDeque::new());
+    loop {
+        if waiting.is_empty() {
+            let Ok(job) = jobs.recv() else { return };
+            waiting.push_back(job);
+        }
+        waiting.extend(jobs.try_iter());
+        let Some((job, (window, message, shared))) = next(&mut waiting) else { continue };
         let listen = matches!(job, Job::Listen);
         // Whatever Windows refuses shows in the new look, which tells how things really are.
         _ = match job {
@@ -101,20 +138,20 @@ pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
         };
         if listen {
             let known = shared.lock().unwrap().notices.clone();
-            let notices = notices(&known);
+            let notices = notices(&mut listener, &known);
             let mut report = shared.lock().unwrap();
             (report.allowed, report.notices) = (notices.is_ok(), notices.unwrap_or_default());
         } else {
-            let report = look();
+            let report = look(&mut listener);
             *shared.lock().unwrap() = report;
         }
         _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
-    });
+    }
 }
 
-fn look() -> Report {
+fn look(listener: &mut Option<UserNotificationListener>) -> Report {
     let radio = |kind| radios(kind).ok()?.first().map(|r| r.State() == Ok(RadioState::On));
-    let notices = notices(&[]);
+    let notices = notices(listener, &[]);
     Report { wifi: radio(RadioKind::WiFi), bluetooth: radio(RadioKind::Bluetooth), allowed: notices.is_ok(), notices: notices.unwrap_or_default() }
 }
 
@@ -133,8 +170,12 @@ fn switch(kind: RadioKind, on: bool) -> Result<()> {
 }
 
 /// What is `known` from before is not asked for again, because the names of the programs take Windows a long time.
-fn notices(known: &[Notice]) -> Result<Vec<Notice>> {
-    let listener = UserNotificationListener::Current()?;
+/// The listener is kept for the next time, but not one that gave an error.
+fn notices(kept: &mut Option<UserNotificationListener>, known: &[Notice]) -> Result<Vec<Notice>> {
+    let listener = match kept.take() {
+        Some(listener) => listener,
+        None => UserNotificationListener::Current()?,
+    };
     if listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
         return Err(E_ACCESSDENIED.into());
     }
@@ -142,6 +183,7 @@ fn notices(known: &[Notice]) -> Result<Vec<Notice>> {
     let now = ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64;
     let mut found: Vec<(i64, Notice)> = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter().filter_map(|n| read(&n, now, known).ok()).collect();
     found.sort_by_key(|(age, _)| *age);
+    *kept = Some(listener);
     Ok(found.into_iter().map(|(_, notice)| notice).collect())
 }
 
@@ -541,6 +583,102 @@ mod tests {
     use super::*;
     use crate::logic::TWEAKS;
 
+    /// Only times and a count are printed, never what a notification says or who sent it.
+    #[test]
+    #[ignore = "only measures"]
+    fn what_asking_for_notifications_costs() {
+        fn timed<R>(times: &mut Vec<f32>, run: impl FnOnce() -> R) -> R {
+            let at = std::time::Instant::now();
+            let result = run();
+            times.push(at.elapsed().as_secs_f32() * 1000.0);
+            result
+        }
+        // Processor time of the whole test program, in thousandths of a second.
+        fn processor() -> f32 {
+            let (mut start, mut end, mut kernel, mut user) = Default::default();
+            _ = unsafe { windows::Win32::System::Threading::GetProcessTimes(GetCurrentProcess(), &mut start, &mut end, &mut kernel, &mut user) };
+            let part = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f32 / 10_000.0;
+            part(kernel) + part(user)
+        }
+        fn show(name: &str, mut times: Vec<f32>) {
+            times.sort_by(f32::total_cmp);
+            println!("{name}: {:.2} ms, at most {:.2} ms", times[times.len() / 2], times[times.len() - 1]);
+        }
+        let com = || _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        // As before: a new thread each time.
+        let (mut turns, mut known, used) = (vec![], vec![], processor());
+        for _ in 0..20 {
+            known = timed(&mut turns, || {
+                let known = known.clone();
+                std::thread::spawn(move || {
+                    com();
+                    notices(&mut None, &known)
+                }).join().unwrap()
+            }).unwrap_or_default();
+        }
+        println!("{} notifications", known.len());
+        show("a new thread for each turn", turns);
+        println!("  processor for each turn: {:.1} ms", (processor() - used) / 20.0);
+        // As now: one thread that keeps its listener.
+        let known_now = known.clone();
+        std::thread::spawn(move || {
+            com();
+            let (mut turns, mut kept, used) = (vec![], None, processor());
+            for _ in 0..20 {
+                _ = timed(&mut turns, || notices(&mut kept, &known_now));
+            }
+            show("one thread that keeps its listener", turns);
+            println!("  processor for each turn: {:.1} ms", (processor() - used) / 20.0);
+        }).join().unwrap();
+        std::thread::spawn(move || {
+            com();
+            let (mut listener_new, mut access, mut get, mut whole, mut radios_new) = (vec![], vec![], vec![], vec![], vec![]);
+            for _ in 0..20 {
+                _ = timed(&mut listener_new, UserNotificationListener::Current);
+            }
+            let listener = UserNotificationListener::Current().unwrap();
+            for _ in 0..20 {
+                let allowed = timed(&mut access, || listener.GetAccessStatus());
+                let got = timed(&mut get, || listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join()));
+                _ = timed(&mut whole, || {
+                    let time = unsafe { GetSystemTimeAsFileTime() };
+                    let now = ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64;
+                    listener.GetAccessStatus().and_then(|_| listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()).map(|all| all.into_iter().filter_map(|n| read(&n, now, &known).ok()).count())
+                });
+                if allowed != Ok(UserNotificationListenerAccessStatus::Allowed) || got.is_err() {
+                    println!("Windows does not let this program read notifications");
+                    break;
+                }
+            }
+            for _ in 0..20 {
+                timed(&mut radios_new, || (radios(RadioKind::WiFi).map(|r| r.first().map(|r| r.State())), radios(RadioKind::Bluetooth).map(|r| r.first().map(|r| r.State()))).0.is_ok());
+            }
+            show("Current alone", listener_new);
+            show("GetAccessStatus alone", access);
+            show("GetNotificationsAsync alone", get);
+            show("a turn with the listener kept", whole);
+            show("the radios of Job::Look", radios_new);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn a_notification_that_only_got_older_is_the_same() {
+        let notice = |id, title: &str, age: &str| Notice { id, ..Notice::made_up("Discord", title, "", age) };
+        let report = |notices| Report { allowed: true, notices, ..Default::default() };
+        let now = report(vec![notice(2, "a", NOW), notice(1, "b", "1 min")]);
+        assert!(now.same_but_ages(&report(vec![notice(2, "a", "1 min"), notice(1, "b", "2 min")])));
+        for other in [vec![notice(3, "a", NOW), notice(1, "b", "1 min")], vec![notice(2, "c", NOW), notice(1, "b", "1 min")], vec![notice(1, "b", "1 min"), notice(2, "a", NOW)], vec![notice(2, "a", NOW)]] {
+            assert!(!now.same_but_ages(&report(other)));
+        }
+        assert!(!now.same_but_ages(&Report { wifi: Some(true), ..now.clone() }) && !now.same_but_ages(&Report { allowed: false, ..now.clone() }));
+    }
+
+    #[test]
+    fn a_listen_that_waits_is_dropped_for_the_next() {
+        let mut waiting: VecDeque<(Job, u8)> = [(Job::Listen, 1), (Job::Wifi(true), 2), (Job::Listen, 3), (Job::Look, 4)].into_iter().collect();
+        assert_eq!(std::iter::from_fn(|| next(&mut waiting)).map(|job| job.1).collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
     #[test]
     fn only_new_notifications_are_news() {
         let notice = |id, age: &str| Notice { id, ..Notice::made_up("Discord", "Hej", "", age) };
@@ -557,9 +695,10 @@ mod tests {
     #[test]
     fn listens_quickly() {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let known = notices(&[]).unwrap_or_default();
+        let mut listener = None;
+        let known = notices(&mut listener, &[]).unwrap_or_default();
         let began = std::time::Instant::now();
-        let found = notices(&known).map(|n| n.len());
+        let found = notices(&mut listener, &known).map(|n| n.len());
         println!("notifications {found:?} in {:?}", began.elapsed());
     }
 
@@ -629,7 +768,7 @@ mod tests {
     #[test]
     fn looking_at_radios_and_notifications_works() {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let report = look();
+        let report = look(&mut None);
         println!("wifi {:?}, bluetooth {:?}, notifications allowed {} ({})", report.wifi, report.bluetooth, report.allowed, report.notices.len());
         println!("may switch radios: {:?}", Radio::RequestAccessAsync().and_then(|r| r.join()));
         may_shut_down().unwrap();

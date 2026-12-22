@@ -1251,11 +1251,28 @@ pub fn desktop_list() -> Option<HWND> {
             (*(data.0 as *mut HWND)).is_invalid().into()
         }
     }
-    let mut list = HWND::default();
-    unsafe {
-        _ = EnumWindows(Some(visit), LPARAM(&mut list as *mut _ as isize));
+    // Asked every second, and it only moves when Explorer starts again.
+    static LIST: AtomicIsize = AtomicIsize::new(0);
+    let mut list = HWND(LIST.load(Ordering::Relaxed) as _);
+    if !holds_icons(list) {
+        list = HWND::default();
+        unsafe {
+            _ = EnumWindows(Some(visit), LPARAM(&mut list as *mut _ as isize));
+        }
+        LIST.store(list.0 as isize, Ordering::Relaxed);
     }
     (!list.is_invalid()).then_some(list)
+}
+
+/// Whether a list that was found before is still there, in the view that holds the icons.
+fn holds_icons(list: HWND) -> bool {
+    let mut name = [0u16; 32];
+    unsafe {
+        IsWindow(Some(list)).as_bool() && GetParent(list).is_ok_and(|view| {
+            let length = GetClassNameW(view, &mut name) as usize;
+            String::from_utf16_lossy(&name[..length]) == "SHELLDLL_DefView"
+        })
+    }
 }
 
 /// Lets windows use `space`, also the strip of the hidden taskbar, or gives the strip back.
@@ -1518,7 +1535,7 @@ pub fn watch_windows_key() {
         return; // a test must never take the user's Windows key
     }
     // A thread of its own, because every key press of the computer waits for the answer.
-    std::thread::spawn(|| unsafe {
+    std::thread::Builder::new().name("keys".into()).spawn(|| unsafe {
         _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
         // Windows drops a hook without a word when the computer has been too busy for it to answer, so it is renewed now and then.
@@ -1531,7 +1548,7 @@ pub fn watch_windows_key() {
                 }
             }
         }
-    });
+    }).unwrap();
 }
 
 /// Whether the Windows key was let go without any other key in between. Remembers the latest key and nothing more.
@@ -1578,6 +1595,23 @@ fn takes_volume(key: u32, down: bool, window: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_icons_that_was_found_is_still_there_only_in_its_view() {
+        unsafe {
+            unsafe extern "system" fn plain(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                unsafe { DefWindowProcW(window, message, w, l) }
+            }
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("SHELLDLL_DefView"), ..Default::default() });
+            let make = |class, style, parent| CreateWindowExW(WINDOW_EX_STYLE(0), class, None, style, 0, 0, 1, 1, parent, None, None, None).unwrap();
+            let view = make(w!("SHELLDLL_DefView"), WS_POPUP, None);
+            let list = make(w!("Static"), WS_CHILD, Some(view));
+            let elsewhere = make(w!("Static"), WS_CHILD, Some(list));
+            assert!(holds_icons(list) && !holds_icons(elsewhere) && !holds_icons(view) && !holds_icons(HWND::default()));
+            _ = DestroyWindow(view);
+            assert!(!holds_icons(list), "Explorer has started again");
+        }
+    }
 
     /// Chooses the one that is used already, so nothing changes for whoever sits at the computer.
     #[test]

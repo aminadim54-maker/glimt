@@ -59,7 +59,7 @@ pub fn start(window: HWND, message: u32) -> Shared {
     }
     let (shared, window) = (icons.clone(), window.0 as isize);
     // On its own thread, so that no program has to wait for Glimt.
-    std::thread::spawn(move || _ = host(Host { icons: shared, window: HWND(window as _), message }));
+    std::thread::Builder::new().name("tray".into()).spawn(move || _ = host(Host { icons: shared, window: HWND(window as _), message })).unwrap();
     icons
 }
 

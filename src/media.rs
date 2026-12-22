@@ -90,7 +90,7 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
     let (sender, commands) = channel();
     let shared = Shared::default();
     let (result, window, wake) = (shared.clone(), window.0 as isize, sender.clone());
-    std::thread::spawn(move || {
+    std::thread::Builder::new().name("media".into()).spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let ask = || GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|m| m.join()).ok();
         let (mut manager, mut asked) = (ask(), Instant::now());
@@ -163,7 +163,7 @@ pub fn start(window: HWND, message: u32) -> (Sender<Option<Command>>, Shared) {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
-    });
+    }).unwrap();
     (sender, shared)
 }
 

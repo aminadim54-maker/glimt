@@ -214,14 +214,14 @@ pub type Shared = Arc<Mutex<Option<Heard>>>;
 
 /// Looks every second on a thread of its own, because Windows can take long to answer about a headset that comes or goes.
 pub fn start(shared: Shared) {
-    std::thread::spawn(move || {
+    std::thread::Builder::new().name("calls".into()).spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         loop {
             let heard = look(CALLING.load(Relaxed));
             *shared.lock().unwrap() = Some(heard);
             std::thread::sleep(Duration::from_secs(1));
         }
-    });
+    }).unwrap();
 }
 
 pub fn meter(id: &str) -> Option<IAudioMeterInformation> {

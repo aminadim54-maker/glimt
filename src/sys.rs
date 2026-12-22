@@ -51,9 +51,6 @@ impl Cpu {
 /// How busy the graphics card is with 3D, the same number as in Task Manager. Windows only counts while this lives.
 pub struct Graphics(PDH_HQUERY, PDH_HCOUNTER);
 
-// SAFETY: Windows lets any thread use them, and only the one that has this does.
-unsafe impl Send for Graphics {}
-
 impl Graphics {
     pub fn new() -> Option<Self> {
         let (mut query, mut counter) = Default::default();

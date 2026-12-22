@@ -40,7 +40,7 @@ use std::panic::Location;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::os::windows::process::CommandExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -274,10 +274,11 @@ struct Glimt {
     asking_sounds: Option<(Instant, bool)>,
     /// How high the sound panel was when it got its place. What is in it comes and goes.
     mixer_high: i32,
-    /// Reads the graphics card while that is shown.
-    graphics: Option<sys::Graphics>,
-    /// It takes a quarter of a second to open, just as a game starts, so nothing waits for it.
-    opening_graphics: Option<std::thread::JoinHandle<Option<sys::Graphics>>>,
+    /// Reads the graphics card while that is shown. Opening it takes a quarter of a second, and reading it is slow just when a game runs.
+    graphics: Option<std::thread::JoinHandle<()>>,
+    /// Whether that thread is to go on, and what it read last.
+    load_wanted: Arc<AtomicBool>,
+    load_read: Arc<AtomicU32>,
     /// Windows that share the screen, in order, and where they were before.
     tiled: Vec<isize>,
     before_tiles: HashMap<isize, RECT>,
@@ -730,16 +731,19 @@ fn main() -> Result<()> {
         glimt.second();
         let pins = glimt.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect();
         trust::start(main_window, TRUST_DONE, glimt.trust.clone(), pins);
-        // The copies that Windows uses follow along when Glimt has been replaced or moved.
-        if settings::own_lock(&glimt.folder) {
-            _ = settings::copy_saver(&glimt.folder);
-        }
-        if settings::opens_text() {
-            _ = settings::open_text(true);
-        }
-        if settings::starts() {
-            _ = settings::set_starts(true);
-        }
+        // The copies that Windows uses follow along when Glimt has been replaced or moved. The disk and the registry are slow at a login, so nothing waits.
+        let folder = glimt.folder.clone();
+        std::thread::spawn(move || {
+            if settings::own_lock(&folder) {
+                _ = settings::copy_saver(&folder);
+            }
+            if settings::opens_text() {
+                _ = settings::open_text(true);
+            }
+            if settings::starts() {
+                _ = settings::set_starts(true);
+            }
+        });
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
         switch::TO.store(main_window.0 as isize, Ordering::Relaxed);
         switch::ON.store(glimt.app.state.alt_tab, Ordering::Relaxed);
@@ -852,7 +856,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         }
         // Orders a frame each time the screen is ready for one, whatever its speed, and sleeps when nothing moves.
         let moving = Arc::new(AtomicBool::new(false));
-        let pacer = std::thread::spawn({
+        let pacer = std::thread::Builder::new().name("pace".into()).spawn({
             let (moving, window) = (moving.clone(), main_window.0 as isize);
             move || loop {
                 while !moving.load(Ordering::Acquire) {
@@ -866,12 +870,12 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     _ = PostMessageW(Some(HWND(window as _)), FRAME, WPARAM(0), LPARAM(0));
                 }
             }
-        });
+        }).unwrap();
         let mut app = App::new(state, sys::now());
         let (send, jobs) = std::sync::mpsc::channel::<view::LoadIcon>();
         app.icon_loader = Some(send);
         let window = main_window.0 as isize;
-        std::thread::spawn(move || {
+        std::thread::Builder::new().name("icons".into()).spawn(move || {
             _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             if let Ok(g) = Gfx::new() {
                 for job in jobs {
@@ -879,7 +883,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
                 }
             }
-        });
+        }).unwrap();
         Ok(Glimt {
             g: Gfx::new()?,
             app,
@@ -931,7 +935,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             asking_sounds: None,
             mixer_high: 0,
             graphics: None,
-            opening_graphics: None,
+            load_wanted: Default::default(),
+            load_read: Default::default(),
             tiled: vec![],
             before_tiles: HashMap::new(),
             fixed: HashSet::new(),
@@ -2321,7 +2326,10 @@ impl Glimt {
     /// The area that the user pulls up over the desktop, and the icons in it.
     fn mark(&mut self) {
         if !desktop::marking() {
-            _ = unsafe { ShowWindow(self.marking, SW_HIDE) };
+            // Asked every second, and it is all but never there.
+            if unsafe { IsWindowVisible(self.marking) }.as_bool() {
+                _ = unsafe { ShowWindow(self.marking, SW_HIDE) };
+            }
             return;
         }
         let (from, to) = (desktop::start(), pointer_now());
@@ -2353,7 +2361,7 @@ impl Glimt {
     fn start_splash(&mut self, place: Option<RECT>, path: &str, name: String) {
         let Some(place) = place.filter(|_| self.animated() && !self.full_screen) else { return };
         let from = ((place.left + place.right) as f32 / 2.0, (place.top + place.bottom) as f32 / 2.0);
-        let icon = self.app.dock_icon(&self.g, path, (96.0 * self.scale).round());
+        let icon = self.app.cached_icon(&self.g, path, (96.0 * self.scale).round(), true);
         mark();
         self.app.splash = Some(Splash { icon, name, from, t: Spring::default(), since: Instant::now(), front: self.last_front });
         self.surface(Kind::Splash).visible = true;
@@ -2478,7 +2486,8 @@ impl Glimt {
             mark();
         }
         if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
-            self.app.state.use_program(&sys::display_name(&program), sys::seconds());
+            let name = self.app.name_of(&program);
+            self.app.state.use_program(&name, sys::seconds());
             self.in_use = program;
             self.unsaved = true;
             mark();
@@ -2503,20 +2512,7 @@ impl Glimt {
                 self.stale(Kind::Island);
             }
         }
-        if !self.app.shows_load() {
-            self.graphics = None;
-        } else if let Some(graphics) = self.graphics.as_ref().filter(|_| now.wSecond.is_multiple_of(2)) {
-            let gpu = graphics.read().round();
-            if std::mem::replace(&mut self.app.gpu, gpu) != gpu {
-                self.stale(Kind::Island);
-            }
-        } else if self.graphics.is_none() {
-            match self.opening_graphics.take() {
-                Some(opened) if opened.is_finished() => self.graphics = opened.join().ok().flatten(),
-                Some(soon) => self.opening_graphics = Some(soon),
-                None => self.opening_graphics = Some(std::thread::spawn(sys::Graphics::new)),
-            }
-        }
+        self.update_graphics();
 
         if let Some(end) = self.app.focus.end {
             self.app.focus.left = end.saturating_duration_since(Instant::now());
@@ -2596,6 +2592,33 @@ impl Glimt {
             if resized {
                 self.arrange();
             }
+        }
+    }
+
+    /// The thread that opens the query reads it and closes it, every other second for as long as the load is shown.
+    fn update_graphics(&mut self) {
+        let wanted = self.app.shows_load();
+        self.load_wanted.store(wanted, Ordering::Release);
+        if !wanted {
+            return;
+        }
+        let gpu = self.load_read.load(Ordering::Relaxed) as f32;
+        if std::mem::replace(&mut self.app.gpu, gpu) != gpu {
+            self.stale(Kind::Island);
+        }
+        // One that has not yet seen that it was not wanted goes on, so there are never two.
+        if self.graphics.as_ref().is_none_or(|thread| thread.is_finished()) {
+            let (wanted, read) = (self.load_wanted.clone(), self.load_read.clone());
+            self.graphics = Some(std::thread::spawn(move || {
+                let Some(graphics) = sys::Graphics::new() else { return };
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !wanted.load(Ordering::Acquire) {
+                        return;
+                    }
+                    read.store(graphics.read().round() as u32, Ordering::Relaxed);
+                }
+            }));
         }
     }
 
@@ -3594,7 +3617,12 @@ impl Glimt {
     fn outside_done(&mut self) -> After {
         self.outside_busy = false;
         let report = self.outside.lock().unwrap().clone();
-        if self.app.outside.as_ref() != Some(&report) {
+        // A minute older is only seen in the panel Notices, so nothing else is placed or painted again.
+        if self.app.outside.as_ref().is_some_and(|before| *before != report && report.same_but_ages(before)) {
+            self.app.outside = Some(report);
+            self.stale(Kind::Notices);
+            self.draw();
+        } else if self.app.outside.as_ref() != Some(&report) {
             let news = self.app.outside.as_ref().and_then(|before| report.news(before)).cloned();
             // Someone who called has given up, or been answered.
             if self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| !n.target.is_empty() && calls::rings(&n.title, &n.text) && !report.notices.iter().any(|r| (&r.title, &r.text) == (&n.title, &n.text)))).is_some() {
@@ -3993,7 +4021,7 @@ impl Glimt {
             }
             None => {
                 let until = Instant::now() + Duration::from_secs(if self.quiet() { 0 } else { 4 });
-                let icon = self.app.icon(&self.g, &call.program, (52.0 * self.scale).round());
+                let icon = self.app.cached_icon(&self.g, &call.program, (52.0 * self.scale).round(), false);
                 mark();
                 // Whoever called has been answered.
                 self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)));
@@ -4863,7 +4891,7 @@ impl Glimt {
         }
         // A game is not covered more than it has to be.
         let card = notice.as_ref().is_some_and(|n| !n.target.is_empty()) && !self.full_screen;
-        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round()));
+        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.cached_icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round(), false));
         mark();
         self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)) { 25 } else if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
         self.stale(Kind::Island);
@@ -5096,6 +5124,7 @@ impl Glimt {
         let scale = unsafe { GetDpiForWindow(self.surfaces[0].window) }.max(96) as f32 / 96.0;
         if scale != self.scale || self.reload {
             (self.scale, self.reload) = (scale, false);
+            self.app.icon_cache.clear(); // another size or look, or an icon of the user's own
             let before = self.app.load_pins(&self.g, self.zoom(Kind::Dock));
             self.app.items.retain(|i| !self.blocked.contains(&i.launch));
             let windows = shell::app_windows();
@@ -5669,7 +5698,8 @@ impl Glimt {
         let from = pointed.into_iter().chain(Kind::ALL).filter(|kind| *kind != Kind::Dock).find_map(|kind| Some((kind, self.place_of(kind, action)?))).filter(|_| self.animated() && !self.full_screen);
         let after = self.carry_out(action);
         if matches!(after, After::Launch(_)) {
-            self.launched = Some((Instant::now(), self.last_front, shell::app_windows().iter().map(|w| w.0.0 as isize).collect()));
+            // The windows of the last listing: asking again here would hold up the start.
+            self.launched = Some((Instant::now(), self.last_front, self.others.iter().map(|w| w.0 as isize).collect()));
         }
         match (after, from) {
             // Also one that is only behind the others. The one in front has nowhere to come from.
@@ -6744,6 +6774,21 @@ mod tests {
             let graphics = sys::Graphics::new();
             often("graphics", || graphics.as_ref().map(|g| g.read()));
             often("icon", || sys::icon(r"C:\Windows\explorer.exe", 256));
+            often("desktop list", shell::desktop_list);
+            often("display name", || sys::display_name(r"C:\Windows\explorer.exe"));
+            // What opening the settings reads, with eight large pictures of the user's own.
+            let own = g.folder.join("bakgrunder");
+            std::fs::create_dir_all(&own).unwrap();
+            (0..8).for_each(|i| std::fs::write(own.join(format!("{i}.jpg")), wallpaper::STILL_SHEET).unwrap());
+            often("the sheet of stills", || g.app.load_stills(&g.g));
+            often("the 52 pictures", || { g.app.scenes.clear(); g.app.load_scenes(&g.g); });
+            let pictures: Vec<_> = wallpaper::PICTURES.iter().filter_map(|data| g.g.picture_from_bytes(data, 376, 212).ok()).collect();
+            let sheet = g.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).unwrap();
+            let stills: Vec<_> = (0..wallpaper::stills().len()).map(|i| sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).collect();
+            often("the colours of them all", || pictures.iter().chain(&stills).map(|p| wallpaper::hues(&p.pixels)[0]).sum::<f32>());
+            often("the user's own pictures", || g.load_pictures());
+            often("read_tweaks as the settings open", || { g.forget(Kind::Settings); g.read_tweaks(); });
+            g.forget(Kind::Settings);
             // What a game has beside it: ten looks at its size and one round of everything else each second.
             let game = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
             FRONT.set(game);
@@ -7225,6 +7270,96 @@ mod tests {
 
         *g.heard_status.lock().unwrap() = None;
         (g.app.status, g.volume_set, g.app.mixer, g.app.peek) = kept;
+    }
+
+    /// What Windows was asked for every time is asked for once, and a notification that only got older moves nothing.
+    fn asked_once(g: &mut Glimt) {
+        let kept = (g.app.outside.take(), g.app.peek.take(), std::mem::take(&mut g.app.icon_cache), g.launched.take(), std::mem::take(&mut g.others));
+        // What has been asked for is what is shown, here an icon for a program that does not exist.
+        let own = g.app.icon(&g.g, r"C:\Windows\explorer.exe", 46.0);
+        assert!(own.is_some());
+        let size = (46.0 * g.scale).round() as u32;
+        g.app.icon_cache.insert(("made up".into(), size, false), own.clone());
+        let mut notice = settings::Notice::own("Discord", "Hej".into());
+        notice.target = "made up".into();
+        let full = std::mem::replace(&mut g.full_screen, false);
+        g.peek(Some(notice));
+        assert!(g.app.peek.as_ref().is_some_and(|p| p.icon == own));
+        g.full_screen = full;
+        // No more than 200 are kept, and none after another look or size.
+        for i in 0..199 {
+            g.app.icon_cache.insert((i.to_string(), 1, false), None);
+        }
+        assert!(g.app.cached_icon(&g.g, "also made up", 1.0, false).is_none() && g.app.icon_cache.len() == 1);
+        g.load_icons();
+        assert!(g.app.icon_cache.is_empty());
+        g.app.names.insert("made up".into(), "Made up".into());
+        assert_eq!(g.app.name_of("made up"), "Made up");
+        g.app.names.remove("made up");
+
+        // A program that starts is told apart from the windows of the last listing.
+        let windows = std::mem::take(&mut g.app.items[0].windows);
+        g.others = vec![HWND(12345 as _)];
+        assert!(matches!(g.act(Action::Item(0)), After::Launch(_)));
+        assert!(g.launched.as_ref().is_some_and(|l| l.2 == HashSet::from([12345])));
+        g.app.items[0].windows = windows;
+        g.close(Kind::Splash);
+
+        // Only older: nothing but the notifications' own panel is made again.
+        let report = |age: &str| settings::Report { allowed: true, notices: vec![settings::Notice::made_up("Discord", "Hej", "", age)], ..Default::default() };
+        let take = |g: &mut Glimt, report: settings::Report| {
+            *g.outside.lock().unwrap() = report;
+            g.surfaces.iter_mut().for_each(|s| s.stale = false);
+            _ = g.outside_done();
+        };
+        take(g, report("1 min"));
+        let shown = g.surface(Kind::Notices).visible;
+        g.surface(Kind::Notices).visible = false;
+        take(g, report("2 min"));
+        assert!(g.app.outside.as_ref() == Some(&report("2 min")) && g.surface(Kind::Notices).stale);
+        assert!(g.surfaces.iter().all(|s| s.kind == Kind::Notices || !s.stale));
+        g.surface(Kind::Notices).visible = shown;
+
+        // The thread for the load: one only, however quickly the load goes and comes.
+        let was = (g.app.game, g.app.state.game_load);
+        (g.app.game, g.app.state.game_load) = (true, true);
+        g.update_graphics();
+        let first = g.graphics.as_ref().map(|t| t.thread().id());
+        g.app.game = false;
+        g.update_graphics();
+        g.app.game = true;
+        g.update_graphics();
+        if sys::Graphics::new().is_some() {
+            assert_eq!(g.graphics.as_ref().map(|t| t.thread().id()), first);
+        }
+        g.app.game = false;
+        g.update_graphics();
+        let began = Instant::now();
+        while g.graphics.as_ref().is_some_and(|t| !t.is_finished()) && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(g.graphics.as_ref().is_some_and(|t| t.is_finished()), "it goes on although nobody wants it");
+        (g.app.game, g.app.state.game_load) = was;
+
+        // The marking is hidden when it is over.
+        _ = unsafe { ShowWindow(g.marking, SW_SHOWNA) };
+        g.mark();
+        assert!(!unsafe { IsWindowVisible(g.marking) }.as_bool());
+
+        // The colours of the wallpapers are worked out once, their pictures again each time the settings open.
+        g.app.load_scenes(&g.g);
+        g.app.load_stills(&g.g);
+        let real = (g.app.scene_hues[0][0], g.app.still_hues[0][0]);
+        (g.app.scene_hues[0][0], g.app.still_hues[0][0]) = (-1.0, -1.0);
+        g.forget(Kind::Settings);
+        g.app.load_scenes(&g.g);
+        g.app.load_stills(&g.g);
+        assert!(g.app.scenes.len() == wallpaper::PICTURES.len() && g.app.stills.len() == wallpaper::stills().len());
+        assert_eq!((g.app.scene_hues[0][0], g.app.still_hues[0][0]), (-1.0, -1.0));
+        (g.app.scene_hues[0][0], g.app.still_hues[0][0]) = real;
+        g.forget(Kind::Settings);
+
+        (g.app.outside, g.app.peek, g.app.icon_cache, g.launched, g.others) = kept;
     }
 
     fn everything_once(g: &mut Glimt) {
@@ -7946,6 +8081,7 @@ mod tests {
         alt_tab(&mut g);
         welcome_and_update(&mut g);
         answers_from_threads(&mut g);
+        asked_once(&mut g);
         everything_once(&mut g);
         let mut latest: Vec<String> = vec![];
         let mut pressed: std::collections::BTreeMap<String, usize> = Default::default();

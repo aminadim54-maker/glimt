@@ -444,17 +444,18 @@ pub fn running() -> (Option<HWND>, Option<HWND>) {
         }
         true.into()
     }
-    unsafe extern "system" fn top(window: HWND, data: LPARAM) -> BOOL {
-        if is_desktop(window) {
-            _ = unsafe { EnumChildWindows(Some(window), Some(child), data) };
-        }
-        true.into()
-    }
     let mut look = Look { explorer: 0, own: None, other: None };
     unsafe {
         if let Ok(desktop) = FindWindowW(w!("Progman"), None) {
             GetWindowThreadProcessId(desktop, Some(&mut look.explorer));
-            _ = EnumWindows(Some(top), LPARAM(&mut look as *mut _ as isize));
+            // The windows of the desktop are asked for by their class, instead of asking every window of the computer for its class.
+            let data = LPARAM(&mut look as *mut _ as isize);
+            let mut worker = None;
+            while let Ok(next) = FindWindowExW(None, worker, w!("WorkerW"), None) {
+                _ = EnumChildWindows(Some(next), Some(child), data);
+                worker = Some(next);
+            }
+            _ = EnumChildWindows(Some(desktop), Some(child), data);
         }
     }
     (look.own, look.other)

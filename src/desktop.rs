@@ -90,7 +90,7 @@ pub fn listen(on: bool, main: HWND, message: u32, wallpaper: Option<HWND>) {
             std::thread::spawn(move || do_later(later));
             send
         });
-        std::thread::spawn(watch);
+        std::thread::Builder::new().name("mouse".into()).spawn(watch).unwrap();
     } else {
         _ = unsafe { PostThreadMessageW(HOOK_THREAD.load(Relaxed), WM_QUIT, WPARAM(0), LPARAM(0)) };
     }
