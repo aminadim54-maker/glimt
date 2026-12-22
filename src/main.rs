@@ -129,8 +129,10 @@ const NOTE_SIZE: &str = "Skrivrutans storlek";
 /// A file that a second copy of Glimt was asked to open.
 const OPEN_TEXT: usize = 0x474C;
 
-/// A frame has been ordered and not drawn yet.
-static FRAME_DUE: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// A frame has been ordered and not drawn yet.
+    static FRAME_DUE: Arc<AtomicBool> = Arc::default();
+}
 
 struct Surface {
     kind: Kind,
@@ -812,7 +814,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         // Orders a frame each time the screen is ready for one, whatever its speed, and sleeps when nothing moves.
         let moving = Arc::new(AtomicBool::new(false));
         let pacer = std::thread::spawn({
-            let (moving, window) = (moving.clone(), main_window.0 as isize);
+            let (moving, due, window) = (moving.clone(), FRAME_DUE.with(Arc::clone), main_window.0 as isize);
             move || {
                 let mut was_quick = false;
                 loop {
@@ -825,8 +827,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     if dark_screen(began.elapsed() < Duration::from_millis(2), &mut was_quick) || failed {
                         std::thread::sleep(Duration::from_millis(5)); // the screen is off or locked
                     }
-                    if !FRAME_DUE.swap(true, Ordering::AcqRel) {
-                        _ = PostMessageW(Some(HWND(window as _)), FRAME, WPARAM(0), LPARAM(0));
+                    if !due.swap(true, Ordering::AcqRel) && PostMessageW(Some(HWND(window as _)), FRAME, WPARAM(0), LPARAM(0)).is_err() {
+                        due.store(false, Ordering::Release); // or nothing would ever move again
                     }
                 }
             }
@@ -1209,7 +1211,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             let after = with(|g| g.frame());
             // Only now may the next one be ordered. Windows hands over posted messages before clicks and keys, so a frame that is
             // slower than the screen would otherwise always have another one waiting, and Glimt would never hear the user again.
-            FRAME_DUE.store(false, Ordering::Release);
+            FRAME_DUE.with(|due| due.store(false, Ordering::Release));
             after
         }
         WM_COPYDATA => {
