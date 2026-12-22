@@ -663,6 +663,33 @@ float3 evening(float2 p, float2 sun) {
     return color;
 }
 
+/// How much the sea has smoothed out again what was made in the sand at `at`, `age` seconds ago, as the newest of `newer` presses.
+float washed(float2 at, float age, int newer) {
+    // The waves of the sea itself, at the last time that one ran all the way up.
+    float beat = time * 0.125, ran = floor(beat - 0.5) + 0.5, when = ran * 8;
+    float low = 0.151 + 0.018 * sin(at.x * 2.1 + 1) + 0.012 * noise(float2(at.x * 7, when * 0.10)) - 0.020 * clouds(float2(at.x * 11 + floor(ran + 0.5) * 7, 4), 4);
+    float gone = smoothstep(low - 0.006, low + 0.006, at.y) * step(time - when, age * pace);
+    // And those that a press on the water has sent in.
+    [loop] for (int k = 0; k < newer; k++) {
+        float4 m = marks[k];
+        if (m.z >= 12 || m.z >= age || m.y < 0.17) continue;
+        float dx = at.x - m.x;
+        gone = max(gone, smoothstep(0.155, 0.175, at.y + 0.075 * exp(-dx * dx * 45)) * smoothstep(1.6, 2.0, m.z));
+    }
+    return gone;
+}
+
+/// A bare foot, `q` in half feet: less than nothing inside.
+float sole(float2 q) {
+    float ball = length((q - float2(0.02, 0.22)) / float2(0.46, 0.40)) - 1, heel = length((q - float2(-0.03, -0.62)) / float2(0.33, 0.34)) - 1;
+    float waist = length((q - float2(0.10, -0.22)) / float2(0.27, 0.52)) - 1;
+    float d = blend(blend(ball, waist, 0.35), heel, 0.35) * 0.36;
+    for (int t = 0; t < 5; t++) {
+        d = min(d, length(q - float2(-0.33 + 0.175 * t, 0.83 - 0.035 * t * t + 0.03 * t)) - (t ? 0.095 - 0.008 * t : 0.15));
+    }
+    return d;
+}
+
 float3 paradise(float2 p, float wide) {
     const float far = 0.44;
     float shift = alive * (pointer.x - wide / 2);
@@ -676,6 +703,15 @@ float3 paradise(float2 p, float wide) {
     float tide = 0.185 + 0.018 * sin(p.x * 2.1 + 1) + 0.012 * noise(float2(p.x * 7, time * 0.10));
     float beat = time * 0.125, part = frac(beat);
     float front = tide + 0.034 * cos(part * 2 * PI) - 0.020 * clouds(float2(p.x * 11 + floor(beat + 0.5) * 7, 4), 4);
+    // A press on the water sends a wave of its own in, and it runs far up the sand.
+    float surge = 0;
+    [branch] if (marks[0].z < 8 && p.y < far) [loop] for (int k = 0; k < 16; k++) {
+        float4 m = marks[k];
+        if (m.z >= 8 || m.y < 0.17) continue;
+        float dx = p.x - m.x + 0.025 * (noise(float2(p.x * 24, k)) - 0.5);
+        surge = max(surge, 0.075 * exp(-dx * dx * 45) * bump(m.z - 1.15, 0.55, 0.9));
+    }
+    front -= surge;
     if (p.y < far) {
         float d = far - p.y, z = 1 / (d + 0.016);
         float2 s = float2((p.x - wide / 2) * z * 0.9, z * 1.35);
@@ -693,6 +729,31 @@ float3 paradise(float2 p, float wide) {
             float foam = smoothstep(0.011 * (0.4 + come), 0.0, abs(p.y - y)) * smoothstep(0.36, 0.60, clouds(float2(p.x * 26, p.y * 95 + time * 0.4), 5) + 0.22 * come) * sin(PI * come);
             sea = lerp(sea, float3(2.0, 1.45, 1.20), foam * 0.75);
         }
+        [branch] if (marks[0].z < 2) [loop] for (int k = 0; k < 16; k++) {
+            float4 m = marks[k];
+            if (m.z >= 1.9 || m.y < 0.17) continue;
+            // It rises where the water was pressed, and grows as it comes.
+            float t = saturate(m.z / 1.45), come = t * (0.55 + 0.45 * t);
+            float at = lerp(clamp(m.y, 0.23, 0.41), 0.165, come), near_ = saturate((0.43 - at) / 0.25);
+            float dx = (p.x - m.x) / (0.17 + 0.15 * near_);
+            if (abs(dx) >= 1) continue;
+            float env = smoothstep(0.0, 0.08, m.z) * smoothstep(1.9, 1.35, m.z), hump = (1 - dx * dx) * (1 - dx * dx);
+            float tall = (0.020 + 0.026 * near_) * hump * env;
+            float torn = clouds(float2(p.x * 34 + k, p.y * 90 - m.z * 3), 4);
+            float crest = at + tall * 0.7 + 0.010 * (torn - 0.5) * hump;
+            float under = crest - p.y; // towards us from the crest
+            // A glassy face with the light through its top, the shade it throws, and the white that breaks over it.
+            float face = smoothstep(-0.002, 0.001, under) * smoothstep(tall * 1.5, tall * 0.6, under) * smoothstep(0.0, 0.004, tall);
+            float trough = exp(-pow((under - tall * 1.55) / max(tall * 0.5, 1e-4), 2));
+            sea *= 1 - 0.26 * trough * hump * env;
+            sea = lerp(sea, lerp(float3(0.03, 0.18, 0.30), float3(0.30, 1.05, 0.80), pow(saturate(1 - under / max(tall * 1.3, 1e-4)), 1.8)), face * 0.92);
+            float head = smoothstep(0.0, 0.008, tall * (0.10 + 1.7 * (torn - 0.40)) - abs(under + tall * 0.08)) * env;
+            sea = lerp(sea, float3(2.5, 1.90, 1.65), saturate(head * 1.2));
+            // Drops thrown up where it starts to break.
+            float2 grid = float2(p.x, p.y - 0.05 * sin(saturate(m.z / 0.7) * PI)) * 190, cell = floor(grid);
+            float drop = step(0.72, hash(cell + k)) * smoothstep(0.42, 0.15, length(frac(grid) - 0.5));
+            sea = lerp(sea, float3(2.7, 2.1, 1.8), drop * smoothstep(tall * 1.4, 0, -under) * step(under, 0) * step(0.008, tall) * env);
+        }
         color = sea;
         // The sand, dark and shining where the water has just been.
         float dry = front - p.y;
@@ -700,6 +761,39 @@ float3 paradise(float2 p, float wide) {
         float3 sand = float3(0.95, 0.52, 0.31) * (0.52 + grain) * lerp(1.0, 0.62, smoothstep(0.16, 0.0, p.y));
         float wet = smoothstep(0.060, 0.0, dry);
         [branch] if (wet > 0.001 && dry > -0.002) sand = lerp(sand, sand * 0.40 + evening(float2(p.x, far + dry * 1.6 + 0.14), sun) * 0.42, wet);
+        // Footprints where the sand is pressed, and the line a drag writes in it.
+        [branch] if ((marks[0].z < 12 || marks[16].z < 12) && p.y < 0.24 && dry > -0.002) {
+            float3 deep_ = 0; // how deep it is here, a little further out and a little nearer
+            [loop] for (int k = 0; k < 16; k++) {
+                float4 m = marks[k];
+                if (m.z >= 12 || m.y >= 0.17) continue;
+                float big = 0.047 + 0.12 * max(0.17 - m.y, 0);
+                float2 q = (p - m.xy) / float2(big, big * 0.82);
+                if (dot(q, q) > 2.2) continue;
+                q = turned(q, m.x > wide * 0.5 ? 0.22 : -0.22);
+                q.x *= frac(m.x * 41 + m.y * 67) < 0.5 ? 1 : -1;
+                float press = smoothstep(0.0, 0.12, m.z) * smoothstep(12.0, 8.0, m.z) * (1 - washed(m.xy, m.z, k));
+                deep_ = max(deep_, press * smoothstep(0.10, -0.12, float3(sole(q), sole(q + float2(0, 0.15)), sole(q - float2(0, 0.15)))));
+            }
+            [loop] for (int k = 16; k < 63; k++) {
+                float4 m = marks[k], n = marks[k + 1];
+                if (m.z >= 9 || m.y >= 0.19) continue;
+                float2 way = n.xy - m.xy;
+                if (n.z >= 9 || dot(way, way) > 0.0049 || n.z - m.z > 0.5) way = 0;
+                float2 to = p - m.xy;
+                if (dot(to, to) > 0.0064) continue;
+                float3 d;
+                for (int i = 0; i < 3; i++) {
+                    float2 at = to + float2(0, i == 0 ? 0 : i == 1 ? 0.004 : -0.004);
+                    d[i] = length(at - way * saturate(dot(at, way) / max(dot(way, way), 1e-6)));
+                }
+                float left = smoothstep(9.0, 6.0, m.z);
+                [branch] if (left > 0) deep_ = max(deep_, left * (1 - washed(m.xy, m.z, 16)) * smoothstep(0.0090, 0.0030, d));
+            }
+            float slope = deep_.y - deep_.z; // the wall that faces the low sun is lit, the other lies in shade
+            sand *= 1 - 0.34 * deep_.x - 0.42 * max(-slope, 0);
+            sand += float3(1.25, 0.62, 0.34) * max(slope, 0) * 0.85;
+        }
         float edge = smoothstep(-0.0012, 0.0012, dry);
         color = lerp(color, sand, edge);
         float lace = smoothstep(0.024, 0.0, abs(dry + 0.007)) * smoothstep(0.36, 0.58, clouds(float2(p.x * 34, p.y * 80 - time * 0.2), 6) + 0.30 * smoothstep(0.006, 0.0, abs(dry)));
