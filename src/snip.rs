@@ -14,7 +14,6 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -888,7 +887,7 @@ fn take(piece: RECT) {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let done = match job {
             None => Done::Copied(false, 0, 0),
-            Some(Job::Copy(block, wide, high)) => Done::Copied(put_on_clipboard(block, DIB), wide, high),
+            Some(Job::Copy(block, wide, high)) => Done::Copied(shell::set_clipboard(block, DIB), wide, high),
             Some(Job::Colour(hex)) => Done::Colour(copy_text(&hex).then_some(hex)),
             Some(Job::Text(wide, high, pixels)) => match ocr::read(wide, high, &pixels) {
                 Err(_) => Done::Text(Err(())),
@@ -961,22 +960,6 @@ impl Shot {
             // Made into a window on this thread, see `take`.
             Tool::Pin => return None,
         })
-    }
-}
-
-/// Another program may hold the clipboard for a moment.
-fn put_on_clipboard(block: isize, format: u32) -> bool {
-    let block = HGLOBAL(block as *mut c_void);
-    unsafe {
-        let open = (0..10).any(|_| OpenClipboard(None).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false });
-        let put = open && EmptyClipboard().is_ok() && SetClipboardData(format, Some(HANDLE(block.0))).is_ok();
-        if open {
-            _ = CloseClipboard();
-        }
-        if !put {
-            _ = GlobalFree(Some(block));
-        }
-        put
     }
 }
 

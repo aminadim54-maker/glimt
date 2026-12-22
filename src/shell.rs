@@ -1034,8 +1034,125 @@ unsafe fn open_text() -> Option<String> {
     }
 }
 
-/// The texts that were copied last, newest first. They are never written to the disk.
-pub static CLIPS: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Puts a block from `GlobalAlloc` on the clipboard, which takes it over. It is freed when that cannot be done.
+/// Another program may hold the clipboard for a moment.
+pub fn set_clipboard(block: isize, format: u32) -> bool {
+    let block = HGLOBAL(block as *mut std::ffi::c_void);
+    unsafe {
+        let open = (0..10).any(|_| OpenClipboard(None).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false });
+        let put = open && EmptyClipboard().is_ok() && SetClipboardData(format, Some(HANDLE(block.0))).is_ok();
+        if open {
+            _ = CloseClipboard();
+        }
+        if !put {
+            _ = GlobalFree(Some(block));
+        }
+        put
+    }
+}
+
+/// The format of the clipboard for a picture: a header and then the pixels.
+pub const DIB: u32 = 8;
+/// So many of the copied pictures are kept, and so many bytes of them together: a whole 4K screen is 33 MB.
+const MOST_SHOTS: usize = 3;
+const SHOT_BYTES: usize = 36 << 20;
+/// A thumbnail in pixels, twice the place it has in the list.
+pub const THUMB: (usize, usize) = (144, 80);
+
+/// Something that was copied.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    Text(String),
+    Shot(Arc<Shot>),
+}
+
+/// A copied picture: the block as the clipboard had it, to be put back as it was, and a small one to show.
+pub struct Shot {
+    pub dib: Vec<u8>,
+    pub key: u64,
+    pub wide: u32,
+    pub high: u32,
+    pub small: crate::draw::Picture,
+}
+
+impl PartialEq for Shot {
+    fn eq(&self, other: &Shot) -> bool {
+        self.key == other.key && self.dib.len() == other.dib.len()
+    }
+}
+
+impl std::fmt::Debug for Shot {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} x {}", self.wide, self.high)
+    }
+}
+
+/// Where the pixels lie in a block of the clipboard: width, height, bytes of a pixel, whether the first row is the top one, where the rows begin
+/// and how long one is. None for what is not 24 or 32 bits without a palette, or promises more than is there.
+fn dib_layout(dib: &[u8]) -> Option<(usize, usize, usize, bool, usize, usize)> {
+    let number = |at: usize| dib.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let (header, wide, high) = (number(0)? as usize, number(4)? as i32, number(8)? as i32);
+    let (bits, packed, colours) = ((number(14)? & 0xffff) as usize, number(16)?, number(32)? as usize);
+    let (wide, tall) = (usize::try_from(wide).ok()?, high.unsigned_abs() as usize);
+    let fits = header >= 40 && header <= dib.len() && colours <= 256 && (1..=16384).contains(&wide) && (1..=16384).contains(&tall);
+    if !fits || !(bits == 24 || bits == 32) || !(packed == 0 || packed == 3 && bits == 32) {
+        return None;
+    }
+    // With the short header the three masks come after it.
+    let start = header + if packed == 3 && header == 40 { 12 } else { 0 } + colours * 4;
+    let row = (wide * bits).div_ceil(32) * 4;
+    (start + row * tall <= dib.len()).then_some((wide, tall, bits / 8, high < 0, start, row))
+}
+
+/// The middle of the picture, as much of it as has the shape of a thumbnail. A smaller one lies in the middle with nothing around it.
+/// Every pixel that is there is opaque: the fourth byte of a block is often 0.
+fn thumbnail(dib: &[u8], (wide, high, bytes, top_down, start, row): (usize, usize, usize, bool, usize, usize)) -> crate::draw::Picture {
+    let (w, h) = THUMB;
+    let step = (wide as f32 / w as f32).min(high as f32 / h as f32).max(1.0);
+    let mut pixels = vec![0; w * h * 4];
+    for (i, to) in pixels.chunks_exact_mut(4).enumerate() {
+        let from = |small: usize, side: usize, large: usize| ((small as f32 + 0.5 - side as f32 / 2.0) * step + large as f32 / 2.0).floor();
+        let (x, y) = (from(i % w, w, wide), from(i / w, h, high));
+        if x >= 0.0 && y >= 0.0 && (x as usize) < wide && (y as usize) < high {
+            let line = if top_down { y as usize } else { high - 1 - y as usize };
+            let at = start + line * row + x as usize * bytes;
+            to[..3].copy_from_slice(&dib[at..at + 3]);
+            to[3] = 255;
+        }
+    }
+    crate::draw::Picture { width: w as u32, height: h as u32, pixels }
+}
+
+impl Shot {
+    pub fn new(dib: Vec<u8>) -> Option<Shot> {
+        let layout = dib_layout(&dib)?;
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&dib, &mut hasher);
+        Some(Shot { small: thumbnail(&dib, layout), key: std::hash::Hasher::finish(&hasher), wide: layout.0 as u32, high: layout.1 as u32, dib })
+    }
+}
+
+/// The picture in the clipboard, which has to be open, if it is one that can be kept.
+unsafe fn open_picture() -> Option<Vec<u8>> {
+    unsafe {
+        let memory = HGLOBAL(GetClipboardData(DIB).ok()?.0);
+        let size = GlobalSize(memory);
+        if !(40..=SHOT_BYTES).contains(&size) {
+            return None;
+        }
+        let start = GlobalLock(memory) as *const u8;
+        if start.is_null() {
+            return None;
+        }
+        let block = std::slice::from_raw_parts(start, size);
+        let picture = dib_layout(block).map(|_| block.to_vec());
+        _ = GlobalUnlock(memory);
+        picture
+    }
+}
+
+/// What was copied last, newest first. It is never written to the disk.
+pub static CLIPS: Mutex<Vec<Clip>> = Mutex::new(vec![]);
 /// Off until the user wants it.
 static KEEPS_CLIPS: AtomicBool = AtomicBool::new(false);
 
@@ -1055,11 +1172,18 @@ pub fn remember_clip() {
     std::thread::spawn(|| {
         for _ in 0..8 {
             if unsafe { OpenClipboard(None) }.is_ok() {
-                let text = unsafe { if is_secret() { None } else { open_text() } };
+                // A text wins: a program that offers both, as Excel does, means the words.
+                let (text, picture) = unsafe {
+                    let secret = is_secret();
+                    let text = if secret { None } else { open_text() };
+                    let picture = if secret || text.as_ref().is_some_and(|text| !text.trim().is_empty()) { None } else { open_picture() };
+                    (text, picture)
+                };
                 _ = unsafe { CloseClipboard() };
+                let Some(clip) = picture.and_then(Shot::new).map(|shot| Clip::Shot(Arc::new(shot))).or(text.map(Clip::Text)) else { return };
                 let mut clips = CLIPS.lock().unwrap();
-                if let Some(text) = text && KEEPS_CLIPS.load(Ordering::SeqCst) {
-                    add_clip(&mut clips, text);
+                if KEEPS_CLIPS.load(Ordering::SeqCst) {
+                    add_clip(&mut clips, clip);
                 }
                 return;
             }
@@ -1100,15 +1224,30 @@ pub fn pin_clip(pinned: &mut Vec<String>, text: &str) -> Option<String> {
     None
 }
 
-pub fn add_clip(clips: &mut Vec<String>, text: String) {
+/// First in the list, once. Texts and pictures are counted each by itself, and the oldest pictures go when they take too much.
+pub fn add_clip(clips: &mut Vec<Clip>, new: Clip) {
     const MOST: usize = 20; // more than are shown, for those who search among them
     const LONGEST: usize = 100_000;
-    if text.trim().is_empty() || text.len() > LONGEST {
+    let keep = match &new {
+        Clip::Text(text) => !text.trim().is_empty() && text.len() <= LONGEST,
+        Clip::Shot(shot) => shot.dib.len() <= SHOT_BYTES,
+    };
+    if !keep {
         return;
     }
-    clips.retain(|old| *old != text);
-    clips.insert(0, text);
-    clips.truncate(MOST);
+    clips.retain(|old| *old != new);
+    clips.insert(0, new);
+    let (mut texts, mut shots, mut bytes) = (0, 0, 0);
+    clips.retain(|clip| match clip {
+        Clip::Text(_) => {
+            texts += 1;
+            texts <= MOST
+        }
+        Clip::Shot(shot) => {
+            (shots, bytes) = (shots + 1, bytes + shot.dib.len());
+            shots <= MOST_SHOTS && bytes <= SHOT_BYTES
+        }
+    });
 }
 
 // ---------- status ----------
@@ -2184,11 +2323,57 @@ mod tests {
     fn the_latest_copies_are_kept_once_each() {
         let mut clips = vec![];
         for text in ["a", "b", " \r\n", "a", &"x".repeat(200_000)] {
-            add_clip(&mut clips, text.into());
+            add_clip(&mut clips, Clip::Text(text.into()));
         }
-        assert_eq!(clips, ["a", "b"]);
-        (0..50).for_each(|i| add_clip(&mut clips, i.to_string()));
-        assert!(clips.len() == 20 && clips[0] == "49");
+        assert_eq!(clips, [Clip::Text("a".into()), Clip::Text("b".into())]);
+        (0..50).for_each(|i| add_clip(&mut clips, Clip::Text(i.to_string())));
+        assert!(clips.len() == 20 && clips[0] == Clip::Text("49".into()));
+        // Pictures have their own room: three, and 36 MB together. The same one again only moves to the top.
+        let shot = |key: u64, size: usize| Clip::Shot(Arc::new(Shot { dib: vec![0; size], key, wide: 1, high: 1, small: crate::draw::Picture { width: 1, height: 1, pixels: vec![] } }));
+        (0..5).for_each(|i| add_clip(&mut clips, shot(i, 100)));
+        add_clip(&mut clips, shot(3, 100));
+        let keys = |clips: &[Clip]| clips.iter().filter_map(|clip| match clip { Clip::Shot(shot) => Some(shot.key), _ => None }).collect::<Vec<_>>();
+        assert_eq!((keys(&clips), clips.len()), (vec![3, 4, 2], 23));
+        add_clip(&mut clips, shot(7, 20 << 20));
+        add_clip(&mut clips, shot(8, 20 << 20));
+        assert_eq!(keys(&clips), [8], "two of 20 MB do not fit");
+        add_clip(&mut clips, shot(9, SHOT_BYTES + 1));
+        assert_eq!(keys(&clips), [8]);
+    }
+
+    /// A block as the clipboard has it, `bits` to a pixel, with one red pixel at the top left and the fourth byte 0.
+    fn block(wide: i32, high: i32, bits: u16) -> Vec<u8> {
+        let row = (wide as usize * bits as usize).div_ceil(32) * 4;
+        let mut dib = vec![0; 40 + row * high.unsigned_abs() as usize];
+        dib[..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&wide.to_le_bytes());
+        dib[8..12].copy_from_slice(&high.to_le_bytes());
+        dib[14..16].copy_from_slice(&bits.to_le_bytes());
+        let top = if high < 0 { 40 } else { 40 + row * (high as usize - 1) };
+        dib[top + 2] = 255;
+        dib
+    }
+
+    #[test]
+    fn a_copied_picture_is_checked_and_made_small() {
+        for (dib, bytes, top_down) in [(block(3, 2, 24), 3, false), (block(3, -2, 32), 4, true)] {
+            let (wide, high, got, down, ..) = dib_layout(&dib).unwrap();
+            assert_eq!((wide, high, got, down), (3, 2, bytes, top_down));
+            // Smaller than the thumbnail: in the middle of it, opaque, with nothing around.
+            let shot = Shot::new(dib).unwrap();
+            let pixel = |x: usize, y: usize| shot.small.pixels[(y * THUMB.0 + x) * 4..][..4].to_vec();
+            assert_eq!((pixel(70, 39), pixel(71, 39), pixel(0, 0)), (vec![0, 0, 255, 255], vec![0, 0, 0, 255], vec![0; 4]));
+        }
+        // Larger: the middle of it fills the thumbnail.
+        let large = Shot::new(block(2880, 1600, 32)).unwrap();
+        assert!(large.small.pixels.chunks_exact(4).all(|p| p[3] == 255) && large.small.pixels[2] == 0, "the corner is not the first pixel");
+        let mut palette = block(3, 2, 24);
+        palette[14] = 8;
+        let mut short = block(3, 2, 32);
+        short[8] = 200;
+        let mut huge = block(3, 2, 32);
+        huge[4..8].copy_from_slice(&100_000i32.to_le_bytes());
+        assert!([palette, short, huge, vec![0; 10], vec![]].iter().all(|dib| dib_layout(dib).is_none()));
     }
 
     /// Alone, with `--ignored`: the program gets a window station of its own, with a clipboard that is not the user's.
@@ -2220,6 +2405,16 @@ mod tests {
                 assert_eq!((is_secret(), open_text()), (secret, Some("hemligt".into())));
                 CloseClipboard().unwrap();
             }
+            // A picture is put back with the same writer as the snip's, and read as it was.
+            let dib = block(3, 2, 32);
+            let memory = GlobalAlloc(GMEM_MOVEABLE, dib.len()).unwrap();
+            std::ptr::copy_nonoverlapping(dib.as_ptr(), GlobalLock(memory) as *mut u8, dib.len());
+            _ = GlobalUnlock(memory);
+            assert!(set_clipboard(memory.0 as isize, DIB));
+            OpenClipboard(None).unwrap();
+            let back = open_picture().unwrap();
+            CloseClipboard().unwrap();
+            assert_eq!(&back[..dib.len()], &dib[..]);
         }
     }
 

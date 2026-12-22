@@ -3,13 +3,15 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, LPARAM, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
 
 use crate::draw::*;
 use crate::lang::{fill, t};
 use crate::logic;
-use crate::shell;
+use crate::shell::{self, Clip, Shot};
 use crate::sys;
 use crate::ocr;
 use crate::view::{self, Action, App, Kind};
@@ -25,9 +27,11 @@ const TODO_ROWS: usize = 8;
 const TODO_HIGH: f32 = 40.0;
 const CLIP_ROWS: usize = 6;
 const CLIP_HIGH: f32 = 48.0;
-/// The buttons over what has been copied: everything, or the pinned alone.
+/// The buttons over what has been copied: everything, or one kind of it.
 const ALL_KINDS: u8 = 0;
-const PINNED: u8 = 1;
+const TEXTS: u8 = 1;
+const PICTURES: u8 = 2;
+const PINNED: u8 = 3;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Tab {
@@ -96,6 +100,16 @@ pub struct Tools {
     /// What is looked for among the copied, and which button over the list is lit.
     pub find: String,
     pub kind: u8,
+    /// Small pictures of the copied ones, by their key, for as long as the list is shown.
+    pub thumbs: Vec<(u64, ID2D1Bitmap)>,
+}
+
+/// One row of what has been copied.
+#[derive(Debug, PartialEq)]
+pub enum Listed<'a> {
+    /// And whether it is pinned.
+    Text(bool, &'a str),
+    Picture(&'a Shot),
 }
 
 /// How far Glimt has come with a file of the user's: nothing is written over one that has not been read.
@@ -171,6 +185,21 @@ fn todo_read(path: &Path) -> Option<Vec<(bool, String)>> {
     }
 }
 
+/// The bytes in memory that the clipboard can take over.
+fn block_of(bytes: &[u8]) -> Option<isize> {
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+        let start = GlobalLock(block) as *mut u8;
+        if start.is_null() {
+            _ = GlobalFree(Some(block));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+        _ = GlobalUnlock(block);
+        Some(block.0 as isize)
+    }
+}
+
 /// The text of the note, or nothing when there is none.
 pub fn note_of(path: &Path) -> String {
     String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).trim_start_matches('\u{feff}').chars().take(NOTE_MOST).collect()
@@ -186,13 +215,21 @@ impl App {
         }
     }
 
-    /// What has been copied as it is listed, and whether it is pinned: the pinned first, in the order they were pinned, then the others newest first.
-    pub fn clips_shown(&self) -> Vec<(bool, &str)> {
-        let words = self.tools.find.trim().to_lowercase();
-        let pinned = &self.pinned_clips;
-        let others = self.clips.iter().filter(|text| !pinned.contains(text) && self.tools.kind != PINNED);
-        let all = pinned.iter().map(|text| (true, text.as_str())).chain(others.map(|text| (false, text.as_str())));
-        all.filter(|clip| clip.1.to_lowercase().contains(&words)).collect()
+    /// What has been copied as it is listed: the pinned texts first, in the order they were pinned, then the rest newest first.
+    /// Pictures have no words, so none of them is left when something is searched for.
+    pub fn clips_shown(&self) -> Vec<Listed<'_>> {
+        let (words, kind) = (self.tools.find.trim().to_lowercase(), self.tools.kind);
+        let pinned = self.pinned_clips.iter().filter(|_| kind != PICTURES).map(|text| Listed::Text(true, text));
+        let others = self.clips.iter().filter_map(|clip| match clip {
+            Clip::Text(text) => (matches!(kind, ALL_KINDS | TEXTS) && !self.pinned_clips.contains(text)).then(|| Listed::Text(false, text)),
+            Clip::Shot(shot) => (matches!(kind, ALL_KINDS | PICTURES) && words.is_empty()).then(|| Listed::Picture(shot)),
+        });
+        pinned.chain(others).filter(|row| !matches!(row, Listed::Text(_, text) if !text.to_lowercase().contains(&words))).collect()
+    }
+
+    /// Whether there is something that "Glöm allt" would forget.
+    fn forgettable(&self) -> bool {
+        self.clips.iter().any(|clip| !matches!(clip, Clip::Text(text) if self.pinned_clips.contains(text)))
     }
 
     /// The rows of the list on the page that is shown, and how many of them are seen at once.
@@ -294,7 +331,7 @@ impl App {
         }
         let tools = &self.tools;
         self.tool_field(g, page, "\u{E721}", t("Sök bland det kopierade"), &tools.find);
-        for (i, (value, name)) in [(ALL_KINDS, t("Alla")), (PINNED, t("Fästa"))].into_iter().enumerate() {
+        for (i, (value, name)) in [(ALL_KINDS, t("Alla")), (TEXTS, t("Text")), (PICTURES, t("Bilder")), (PINNED, t("Fästa"))].into_iter().enumerate() {
             self.button(g, kind, hits, rect(page.left + i as f32 * 97.5, page.top + 44.0, 91.5, 28.0), name, tools.kind == value, Some(Action::ClipKind(value)));
         }
         let top = page.top + 80.0;
@@ -302,6 +339,8 @@ impl App {
         if shown.is_empty() {
             let why = if !tools.find.trim().is_empty() {
                 t("Inget kopierat passar")
+            } else if tools.kind == PICTURES {
+                t("Inga bilder än")
             } else if tools.kind == PINNED {
                 t("Fäst en text med stjärnan, så ligger den kvar tills Glimt stängs")
             } else {
@@ -309,12 +348,25 @@ impl App {
             };
             self.tool_empty(g, page, top + 110.0, why);
         }
-        for (i, (pinned, text)) in shown.iter().enumerate().skip(tools.scroll).take(CLIP_ROWS) {
+        for (i, listed) in shown.iter().enumerate().skip(tools.scroll).take(CLIP_ROWS) {
             let row = rect(page.left - 4.0, top + (i - tools.scroll) as f32 * CLIP_HIGH, wide + 8.0, CLIP_HIGH);
             let (chosen, pointed) = (tools.chosen == Some(i), self.pointed(kind, &row));
             if chosen || pointed {
                 g.fill(rect(row.left, row.top + 1.0, row.right - row.left, CLIP_HIGH - 2.0), self.corner(10.0), white(if chosen { 0.11 } else { 0.06 }));
             }
+            let (pinned, text) = match *listed {
+                Listed::Text(pinned, text) => (pinned, text),
+                Listed::Picture(shot) => {
+                    if let Some((_, small)) = tools.thumbs.iter().find(|thumb| thumb.0 == shot.key) {
+                        g.picture(small, rect(row.left + 6.0, row.top + 4.0, 72.0, 40.0), self.corner(6.0), 1.0);
+                    }
+                    let line = |down: f32, high: f32| rect(row.left + 88.0, row.top + down, row.right - row.left - 96.0, high);
+                    g.text(&format!("{} \u{D7} {}", shot.wide, shot.high), line(6.0, 18.0), 13.5, 500, Align::Left, white(0.97));
+                    g.text(t("Bild"), line(26.0, 16.0), 11.5, 400, Align::Left, white(0.65));
+                    hits.push((row, Action::Clip(i)));
+                    continue;
+                }
+            };
             g.symbol("\u{E8C8}", rect(row.left + 9.0, row.top + 10.0, 28.0, 28.0), 16.0, white(0.85));
             let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
             let room = row.right - row.left - 92.0;
@@ -327,10 +379,10 @@ impl App {
                 g.text(second, line(26.0, 16.0), 11.5, 400, Align::Left, white(0.65));
             }
             // The star comes before the row, so that it is the one that is pressed.
-            if *pinned || self.pinned_clips.len() < shell::MOST_PINNED {
+            if pinned || self.pinned_clips.len() < shell::MOST_PINNED {
                 let star = rect(row.right - 40.0, row.top + 7.0, 34.0, 34.0);
-                let color = if *pinned || self.pointed(kind, &star) { tone(g.light, 1.0) } else { white(0.55) };
-                g.symbol(if *pinned { "\u{E735}" } else { "\u{E734}" }, star, 14.0, color);
+                let color = if pinned || self.pointed(kind, &star) { tone(g.light, 1.0) } else { white(0.55) };
+                g.symbol(if pinned { "\u{E735}" } else { "\u{E734}" }, star, 14.0, color);
                 hits.push((star, Action::PinClip(i)));
             }
             hits.push((row, Action::Clip(i)));
@@ -340,7 +392,7 @@ impl App {
         if !shown.is_empty() {
             g.text(t("Klicka för att kopiera igen"), rect(page.left, foot, 230.0, 32.0), 11.5, 400, Align::Left, white(0.55));
         }
-        if self.clips.iter().any(|text| !self.pinned_clips.contains(text)) {
+        if self.forgettable() {
             let words = t("Glöm allt");
             let button = g.width(words, 13.0, 600) + 24.0;
             self.button(g, kind, hits, rect(page.right - button, foot, button, 32.0), words, false, Some(Action::ForgetClips));
@@ -469,6 +521,10 @@ impl Glimt {
                 if !cfg!(test) && self.app.state.clips {
                     self.app.clips.clone_from(&shell::CLIPS.lock().unwrap());
                 }
+                self.app.tools.thumbs = self.app.clips.iter().filter_map(|clip| match clip {
+                    Clip::Shot(shot) => Some((shot.key, self.g.bitmap(&shot.small).ok()?)),
+                    Clip::Text(_) => None,
+                }).collect();
             }
             Tab::Note => {
                 let path = self.folder.join("note.txt");
@@ -542,17 +598,25 @@ impl Glimt {
     pub(crate) fn clip_act(&mut self, action: Action) -> After {
         match action {
             Action::Clip(i) => {
-                let Some(text) = self.app.clips_shown().get(i).map(|clip| clip.1.to_string()) else { return After::Nothing };
-                self.copy_again(text);
+                let clip = match self.app.clips_shown().get(i) {
+                    Some(Listed::Text(_, text)) => Clip::Text(text.to_string()),
+                    Some(Listed::Picture(shot)) => {
+                        let Some(clip) = self.app.clips.iter().find(|clip| matches!(clip, Clip::Shot(kept) if kept.key == shot.key)) else { return After::Nothing };
+                        clip.clone()
+                    }
+                    None => return After::Nothing,
+                };
+                self.copy_again(clip);
                 // Back to the program the user was in, where it can be pasted at once.
                 return self.dismiss(Kind::Toolbox);
             }
             Action::PinClip(i) => {
-                let Some(text) = self.app.clips_shown().get(i).map(|clip| clip.1.to_string()) else { return After::Nothing };
+                let Some(Listed::Text(_, text)) = self.app.clips_shown().into_iter().nth(i) else { return After::Nothing };
+                let text = text.to_string();
                 if let Some(back) = shell::pin_clip(&mut self.app.pinned_clips, &text) {
-                    shell::add_clip(&mut self.app.clips, back.clone());
+                    shell::add_clip(&mut self.app.clips, Clip::Text(back.clone()));
                     if !cfg!(test) {
-                        shell::add_clip(&mut shell::CLIPS.lock().unwrap(), back);
+                        shell::add_clip(&mut shell::CLIPS.lock().unwrap(), Clip::Text(back));
                     }
                 }
                 self.app.tools.chosen = None;
@@ -563,6 +627,7 @@ impl Glimt {
                     shell::CLIPS.lock().unwrap().clear();
                 }
                 self.app.clips.clear();
+                self.app.tools.thumbs.clear();
                 (self.app.tools.chosen, self.app.tools.scroll) = (None, 0);
             }
             _ => {}
@@ -574,13 +639,16 @@ impl Glimt {
     }
 
     /// On a thread, since another program may hold the clipboard. Only when it cannot be done is anything said.
-    fn copy_again(&self, text: String) {
+    fn copy_again(&self, clip: Clip) {
         if cfg!(test) {
             return; // a test leaves what the user has copied alone
         }
         let window = self.surfaces[0].window.0 as isize;
         std::thread::spawn(move || {
-            let copied = (0..10).any(|_| ocr::set_clipboard_text(&text).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false });
+            let copied = match &clip {
+                Clip::Text(text) => (0..10).any(|_| ocr::set_clipboard_text(text).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false }),
+                Clip::Shot(shot) => block_of(&shot.dib).is_some_and(|block| shell::set_clipboard(block, shell::DIB)),
+            };
             if !copied {
                 _ = unsafe { PostMessageW(Some(windows::Win32::Foundation::HWND(window as _)), TOOL_COPIED, WPARAM(0), LPARAM(0)) };
             }

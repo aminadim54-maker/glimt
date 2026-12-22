@@ -2342,6 +2342,7 @@ impl Glimt {
             Kind::Switch => self.switch_forget(),
             Kind::Toolbox => {
                 (self.app.tools.entry, self.app.tools.find, self.app.tools.kind) = Default::default();
+                self.app.tools.thumbs.clear();
             }
             Kind::Mixer => {
                 self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
@@ -5983,6 +5984,7 @@ impl Glimt {
                 self.app.pinned_clips.clear();
                 shell::keep_clips(self.surfaces[0].window, on);
                 // The page of the tools shows the same switch.
+                self.app.tools.thumbs.clear();
                 (self.app.tools.chosen, self.app.tools.scroll) = (None, 0);
                 if self.surface(Kind::Toolbox).visible {
                     self.caret_on();
@@ -9790,18 +9792,19 @@ mod tests {
             item.windows = if i < 2 { vec![window] } else { vec![] };
         }
         // The star pins a copied text, and turning the history off forgets that one too.
-        let had = (g.app.state.clips, std::mem::replace(&mut g.app.clips, vec!["x".into(), "y".into()]));
+        let text = |text: &str| shell::Clip::Text(text.into());
+        let had = (g.app.state.clips, std::mem::replace(&mut g.app.clips, vec![text("x"), text("y")]));
         g.app.state.clips = true;
         _ = g.command("tools:copied");
         _ = g.act(Action::PinClip(1));
-        assert!(g.app.pinned_clips == ["y"] && g.app.clips_shown() == [(true, "y"), (false, "x")]);
+        assert!(g.app.pinned_clips == ["y"] && g.app.clips_shown() == [toolbox::Listed::Text(true, "y"), toolbox::Listed::Text(false, "x")]);
         _ = g.act(Action::PinClip(0));
-        assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == "y", "kept with the others again");
+        assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == text("y"), "kept with the others again");
         // Typed words search, the arrows choose, and Enter copies and closes.
         let window = g.surface(Kind::Toolbox).window;
         let start = g.app.search.query.clone();
         _ = g.typed(window, 'x' as u32);
-        assert_eq!((g.app.clips_shown(), &g.app.search.query), (vec![(false, "x")], &start), "not into Start");
+        assert_eq!((g.app.clips_shown(), &g.app.search.query), (vec![toolbox::Listed::Text(false, "x")], &start), "not into Start");
         _ = g.key(window, VK_RETURN);
         assert!(g.surface(Kind::Toolbox).visible, "no row is chosen yet");
         _ = g.key(window, VK_DOWN);
@@ -9811,7 +9814,7 @@ mod tests {
         assert!(g.app.tools.find.is_empty());
         _ = g.act(Action::PinClip(0));
         _ = g.act(Action::ForgetClips);
-        assert_eq!(g.app.clips_shown(), [(true, "y")], "what is pinned stays");
+        assert_eq!(g.app.clips_shown(), [toolbox::Listed::Text(true, "y")], "what is pinned stays");
         _ = g.set(Setting::Clips);
         assert!(!g.app.state.clips && g.app.clips.is_empty() && g.app.pinned_clips.is_empty());
         g.close(Kind::Toolbox);

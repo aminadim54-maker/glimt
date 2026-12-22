@@ -1103,7 +1103,7 @@ Kunde inte spara	Could not save	Konnte nicht speichern	No se pudo guardar
 {} kvar	{} left	{} übrig	Quedan {}
 Ta bort klara	Remove done	Erledigte entfernen	Quitar hechas
 Kopierat	Copied	Kopiert	Copiado
-Det du kopierar finns under Verktyg. Det sparas aldrig på disken	What you copy is under Tools. It is never saved to the disk	Was du kopierst, steht unter Werkzeuge. Es wird nie auf der Festplatte gespeichert	Lo que copias está en Herramientas. Nunca se guarda en el disco
+Texter och de tre senaste bilderna, under Verktyg. Aldrig på disken	Texts and your last three pictures, under Tools. Never on the disk	Texte und die letzten drei Bilder unter Werkzeuge. Nie auf der Platte	Textos y las tres últimas imágenes, en Herramientas. Nunca en disco
 Urklippshistoriken är av	Clipboard history is off	Der Zwischenablageverlauf ist aus	El historial del portapapeles está desactivado
 Det du kopierar finns bara i minnet och glöms när Glimt stängs	What you copy is only kept in memory and forgotten when Glimt closes	Was du kopierst, bleibt nur im Speicher und wird vergessen, wenn Glimt schließt	Lo que copias solo se guarda en memoria y se olvida al cerrar Glimt
 Sök bland det kopierade	Search what you copied	Kopiertes durchsuchen	Buscar en lo copiado
@@ -1113,3 +1113,6 @@ Kopiera något, så finns det här	Copy something and it shows up here	Kopiere e
 Klicka för att kopiera igen	Click to copy again	Klicken, um erneut zu kopieren	Haz clic para copiar de nuevo
 Glöm allt	Forget all	Alles vergessen	Olvidar todo
 Det gick inte att kopiera. Försök igen.	It could not be copied. Try again.	Es ließ sich nicht kopieren. Versuche es erneut.	No se pudo copiar. Inténtalo de nuevo.
+Bilder	Pictures	Bilder	Imágenes
+Bild	Picture	Bild	Imagen
+Inga bilder än	No pictures yet	Noch keine Bilder	Aún no hay imágenes

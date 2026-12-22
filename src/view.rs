@@ -980,7 +980,7 @@ pub struct App {
     pub lock_back: bool,
     pub own_lock: bool,
     /// The texts that were copied last, newest first. Only here, never in the settings file.
-    pub clips: Vec<String>,
+    pub clips: Vec<shell::Clip>,
     /// Those that are pinned: first in the list, and only forgotten with the history itself.
     pub pinned_clips: Vec<String>,
     pub opens_text: bool,
@@ -4628,7 +4628,7 @@ impl App {
                         hits.push((card, Action::Set(Setting::AltLook(n))));
                     }
                 }
-                let area = row(t("Urklippshistorik"), t("Det du kopierar finns under Verktyg. Det sparas aldrig på disken"));
+                let area = row(t("Urklippshistorik"), t("Texter och de tre senaste bilderna, under Verktyg. Aldrig på disken"));
                 self.switch(g, &mut hits, area, state.clips, Setting::Clips);
                 let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
                 self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
@@ -8641,8 +8641,8 @@ mod tests {
             }
             // What has been copied: off, nothing yet, nothing that fits, nothing pinned and a long list.
             app.tools.tab = toolbox::Tab::Copied;
-            for (state, on, clips, find, kind) in [("-av", false, 0, "", 0), ("-tom", true, 0, "", 0), ("-inget", true, 2, "x", 0), ("-fasta", true, 2, "", 1), ("-manga", true, 20, "", 0)] {
-                (app.state.clips, app.clips, app.tools.find, app.tools.kind) = (on, (0..clips).map(|i| format!("Kopia {i}")).collect(), find.into(), kind);
+            for (state, on, clips, find, kind) in [("-av", false, 0, "", 0), ("-tom", true, 0, "", 0), ("-inget", true, 2, "x", 0), ("-fasta", true, 2, "", 3), ("-inga-bilder", true, 2, "", 2), ("-manga", true, 20, "", 0)] {
+                (app.state.clips, app.clips, app.tools.find, app.tools.kind) = (on, (0..clips).map(|i| shell::Clip::Text(format!("Kopia {i}"))).collect(), find.into(), kind);
                 draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-Copied{state}-{name}.png"));
             }
             (app.state.clips, app.clips, app.tools.kind) = (true, vec![], 0);
@@ -9545,17 +9545,40 @@ mod tests {
             assert!(page(&mut app, toolbox::Tab::Copied, "-av").contains(&Action::Set(Setting::Clips)));
             app.state.clips = true;
             assert!(!page(&mut app, toolbox::Tab::Copied, "-tom").contains(&Action::ForgetClips));
-            app.clips = vec!["Hej\r\n  på dig".into(), "https://github.com/aminadim54-maker/glimt/en/adress/som/inte/har/ett/enda/mellanslag/och/fortsatter".into(), format!("En lång text {}", "sedan, ".repeat(40))];
-            app.clips.extend((0..9).map(|i| format!("Kopia {i}")));
+            let text = |text: &str| shell::Clip::Text(text.into());
+            // A whole screen and a picture smaller than its place, both with 0 as the fourth byte.
+            let shot = |wide: i32, high: i32| {
+                let mut dib = vec![0u8; 40 + wide as usize * high as usize * 4];
+                for (at, value) in [(0, 40), (4, wide), (8, high), (12, 1 | 32 << 16)] {
+                    dib[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                for (i, pixel) in dib[40..].chunks_exact_mut(4).enumerate() {
+                    let (x, y) = (i % wide as usize, i / wide as usize);
+                    pixel[..3].copy_from_slice(&[(x * 255 / wide as usize) as u8, (y * 255 / high as usize) as u8, 180]);
+                }
+                shell::Clip::Shot(std::sync::Arc::new(shell::Shot::new(dib).unwrap()))
+            };
+            app.clips = vec![text("Hej\r\n  på dig"), shot(2560, 1440), shot(40, 30), text("https://github.com/aminadim54-maker/glimt/en/adress/som/inte/har/ett/enda/mellanslag/och/fortsatter"), text(&format!("En lång text {}", "sedan, ".repeat(40)))];
+            app.clips.extend((0..9).map(|i| text(&format!("Kopia {i}"))));
+            app.tools.thumbs = app.clips.iter().filter_map(|clip| match clip {
+                shell::Clip::Shot(shot) => Some((shot.key, g.bitmap(&shot.small).unwrap())),
+                _ => None,
+            }).collect();
             app.pinned_clips = vec!["Min adress: Storgatan 1".into()];
             app.tools.chosen = Some(1);
             let hits = page(&mut app, toolbox::Tab::Copied, "");
             assert!(hits.contains(&Action::PinClip(0)) && hits.contains(&Action::Clip(5)) && !hits.contains(&Action::Clip(6)) && hits.contains(&Action::ForgetClips));
             (app.tools.find, app.caret, app.tools.chosen) = ("finns inte".into(), true, None);
             page(&mut app, toolbox::Tab::Copied, "-inget");
-            (app.tools.find, app.tools.kind, app.caret) = (String::new(), 1, false);
+            (app.tools.find, app.tools.kind, app.caret) = (String::new(), 2, false);
+            let hits = page(&mut app, toolbox::Tab::Copied, "-bilder");
+            assert!(hits.contains(&Action::Clip(1)) && !hits.contains(&Action::Clip(2)) && !hits.iter().any(|a| matches!(a, Action::PinClip(_))));
+            app.clips.retain(|clip| matches!(clip, shell::Clip::Text(_)));
+            page(&mut app, toolbox::Tab::Copied, "-inga-bilder");
+            app.tools.kind = 3;
             app.pinned_clips.clear();
             page(&mut app, toolbox::Tab::Copied, "-fasta");
+            app.tools.thumbs.clear();
             (app.tools.kind, app.state.clips, app.clips, app.pinned_clips) = (0, clips.0, clips.1, clips.2);
             app.tools.todo_file = toolbox::File::Ready;
             assert!(page(&mut app, toolbox::Tab::Todo, "-tom").iter().all(|a| !matches!(a, Action::Todo(_))));
