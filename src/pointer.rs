@@ -2,7 +2,9 @@
 //! They are drawn here, in the size that the user has chosen in Windows. Windows forgets them as soon as it is asked to read its own again,
 //! so nothing is changed that stays after Glimt.
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -241,41 +243,76 @@ fn size(scale: f32) -> u32 {
     ((base.clamp(32, 256) as f32 * scale).round() as u32).clamp(32, 384)
 }
 
-/// Whether Windows has them now, so that it is not asked to read its own again for nothing.
-static WORN: Mutex<bool> = Mutex::new(false);
+/// One change at a time, and only the one that was asked for last.
+static TURN: Mutex<()> = Mutex::new(());
+static LAST: AtomicU32 = AtomicU32::new(0);
+
+/// Written before Windows gets these pointers, so that only what was changed is given back, also by the guard after a crash.
+fn mark() -> PathBuf {
+    crate::data_folder().join("pointers-worn")
+}
+
+fn owed(mark: &Path, reload: impl FnOnce()) {
+    if mark.exists() {
+        reload();
+        _ = std::fs::remove_file(mark);
+    }
+}
+
+fn reload() {
+    _ = unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+}
 
 /// Gives Windows these pointers, or lets it have its own back. Also once more when Windows has read its own again by itself.
 pub fn wear(on: bool, scale: f32) {
     if cfg!(test) {
         return; // a test must never change what the user points with
     }
+    let asked = LAST.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
-        let mut worn = WORN.lock().unwrap();
-        if on {
-            let size = size(scale);
-            for pointer in all() {
-                // Windows takes it over, and there is nothing to throw away afterwards.
-                if let Ok(cursor) = pointer.load(size) {
-                    _ = unsafe { SetSystemCursor(cursor, pointer.of) };
-                }
+        let _turn = TURN.lock().unwrap();
+        if LAST.load(Ordering::SeqCst) != asked {
+            return; // something else has been chosen since
+        }
+        if !on {
+            return owed(&mark(), reload);
+        }
+        if std::fs::write(mark(), "").is_err() {
+            return; // or they could not be given back after a crash
+        }
+        let size = size(scale);
+        for pointer in all() {
+            // Windows takes it over, and there is nothing to throw away afterwards.
+            if let Ok(cursor) = pointer.load(size) {
+                _ = unsafe { SetSystemCursor(cursor, pointer.of) };
             }
-            *worn = true;
-        } else if std::mem::take(&mut *worn) {
-            give_back();
         }
     });
 }
 
-/// Windows reads the pointers that the user has chosen there again.
+/// Windows reads the pointers that the user has chosen there again, if Glimt has changed them. What is still on its way is called off.
 pub fn give_back() {
     if !cfg!(test) {
-        _ = unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+        LAST.fetch_add(1, Ordering::SeqCst);
+        let _turn = TURN.lock();
+        owed(&mark(), reload);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pointers_that_were_changed_are_given_back() {
+        let mark = std::env::temp_dir().join(format!("glimt-test-pointers-{}", std::process::id()));
+        let mut given = 0;
+        owed(&mark, || given += 1);
+        std::fs::write(&mark, "").unwrap();
+        owed(&mark, || given += 1);
+        owed(&mark, || given += 1);
+        assert!(given == 1 && !mark.exists());
+    }
 
     #[test]
     fn every_pointer_can_be_used_by_windows() {

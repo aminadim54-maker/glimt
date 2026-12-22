@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
-use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, Result, w};
@@ -170,9 +170,6 @@ fn work(shared: &Shared, tell: impl Fn()) -> Result<()> {
         if !GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)?.join().is_ok_and(|said| said == AppCapabilityAccessStatus::Allowed) {
             return Ok(());
         }
-        for (first, last) in [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)] {
-            SetWinEventHook(first, last, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT);
-        }
         let mut lasting = 0;
         loop {
             // The graphics card can be taken away, by a new driver for example. Then all of it is made once more, but not for ever.
@@ -190,7 +187,24 @@ fn work(shared: &Shared, tell: impl Fn()) -> Result<()> {
     }
 }
 
+/// What tells that windows have moved, for as long as there is glass that looks at them. Removed on the thread that set them, as Windows wants.
+struct Hooks(Vec<HWINEVENTHOOK>);
+
+impl Hooks {
+    fn set() -> Hooks {
+        let all = [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)];
+        Hooks(all.map(|(first, last)| unsafe { SetWinEventHook(first, last, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) }).to_vec())
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|&hook| _ = unsafe { UnhookWinEvent(hook) });
+    }
+}
+
 fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
+    let mut hooks = None;
     let wake = HANDLE(shared.wake as _);
     let mut eyes = Eyes::new()?;
     eyes.wake = Some(shared.wake);
@@ -215,11 +229,13 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
         stages.retain(|s| panes.iter().any(|p| (p.surface, p.window) == (s.surface, s.under)));
         if panes.is_empty() {
             // What moves does not matter as long as there is no glass.
+            hooks = None;
             NEWS.take();
             eyes.rest();
             rest = 60_000;
             continue;
         }
+        hooks.get_or_insert_with(Hooks::set);
         let new_wall = !match (&wallpaper, &now) { (Some(a), Some(b)) => Arc::ptr_eq(a, b), (a, b) => a.is_none() && b.is_none() };
         if new_wall {
             wall = now.as_ref().map(|b| card.picture(b.sharp.as_ref().unwrap_or(&b.soft))).transpose()?;
