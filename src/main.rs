@@ -21,6 +21,7 @@ mod settings;
 mod shelf;
 mod shell;
 mod switch;
+mod stage;
 mod sound;
 mod sys;
 mod tray;
@@ -86,6 +87,8 @@ const REST: usize = 12;
 const MARK: usize = 13;
 /// Every few milliseconds while Glimt's Alt+Tab is open.
 const SWITCH: usize = 14;
+/// Hides the stage of Alt+Tab, should its thread never say that the ending is over.
+const STAGE_OFF: usize = 15;
 const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
@@ -238,6 +241,10 @@ struct Glimt {
     glance: Glance,
     /// Glimt's Alt+Tab, while it is open.
     switching: Option<switch::Session>,
+    /// The window as large as the screen that the looks in three dimensions are shown on, see `stage`.
+    stage: HWND,
+    /// How many times its thread has been stuck.
+    stalls: u8,
     /// The island has become a window, and a new one comes at this time.
     reborn: Option<Instant>,
     /// The island fades where it is and grows out of its middle, instead of sliding in from above.
@@ -687,6 +694,9 @@ fn main() -> Result<()> {
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
         switch::TO.store(main_window.0 as isize, Ordering::Relaxed);
         switch::ON.store(glimt.app.state.alt_tab, Ordering::Relaxed);
+        if glimt.app.state.alt_tab && glimt.app.state.alt_look > 0 {
+            stage::warm();
+        }
         glimt.load_shelf();
         _ = shelf::listen(glimt.surface(Kind::Island).window, on_files);
         let (gaming, clips) = (glimt.app.game, glimt.app.state.clips);
@@ -771,6 +781,10 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         let edge = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("Glimt"), None, WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
         SetLayeredWindowAttributes(edge, COLORREF(0), 1, LWA_ALPHA)?; // as good as invisible, but it feels the pointer
 
+        // It takes clicks, so not WS_EX_TRANSPARENT, and never the keyboard. Only Glimt's main thread shows and hides it, whatever the graphics thread does.
+        let stage = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Glimt"), w!("Glimt – Alt+Tab"), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
+        SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA)?;
+
         let marking = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, w!("Glimt"), w!("Glimt – Marking"), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
 
         let main_window = surfaces[0].window;
@@ -848,6 +862,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             aside: false,
             glance: Glance::default(),
             switching: None,
+            stage,
+            stalls: 0,
             reborn: None,
             pops: false,
             tray: None,
@@ -986,6 +1002,14 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             let after = g.pointer_left();
             g.update_dance();
             after
+        }),
+        WM_LBUTTONUP | WM_MBUTTONUP if with(|g| g.stage == window) == Some(true) => with(|g| g.stage_click(point, message == WM_MBUTTONUP)),
+        WM_LBUTTONDOWN | WM_RBUTTONUP if with(|g| g.stage == window) == Some(true) => Some(After::Nothing),
+        WM_MOUSEACTIVATE if with(|g| g.stage == window) == Some(true) => return LRESULT(MA_NOACTIVATE as isize),
+        stage::NEWS => with(|g| g.stage_news(wparam.0, lparam.0 as u32)),
+        WM_TIMER if wparam.0 == STAGE_OFF => with(|g| {
+            g.stage_hide();
+            After::Nothing
         }),
         WM_LBUTTONDOWN => with(|g| {
             if g.kind_of(window) == Some(Kind::Buddy) {
@@ -1203,6 +1227,9 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         LOCK_DONE => with(|g| g.lock_done(wparam.0 == 1)),
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => with(|g| {
             g.rearrange = true; // done at the next second, when the change is complete
+            if message == WM_DISPLAYCHANGE {
+                g.switch_end(); // its stage is as large as the screen was
+            }
             After::Nothing
         }),
         WM_CLIPBOARDUPDATE => {
@@ -1457,7 +1484,7 @@ impl Glimt {
     /// Says which glass there is to look through. None in a game, so that nothing there gets slower.
     fn look_behind(&mut self) {
         let off = self.full_screen || !self.app.state.through || cfg!(test);
-        let places = self.surfaces.iter().enumerate().filter(|(_, s)| !off && s.shown && s.wanted && s.glassy && !Kind::WIDGETS.contains(&s.kind)).map(|(i, s)| {
+        let places = self.surfaces.iter().enumerate().filter(|(_, s)| !off && s.shown && s.wanted && s.glassy && !Kind::WIDGETS.contains(&s.kind) && !(s.kind == Kind::Switch && self.app.switch.look > 0)).map(|(i, s)| {
             let (w, h) = self.pixels(s.kind);
             (i, s.window.0 as isize, [s.at.0, s.at.1, s.at.0 + w, s.at.1 + h])
         }).collect();
@@ -4537,9 +4564,18 @@ impl Glimt {
             Setting::AltTab => {
                 state.alt_tab ^= true;
                 switch::ON.store(state.alt_tab, Ordering::Relaxed);
-                if !state.alt_tab {
-                    self.switch_end();
-                }
+                let wanted = state.alt_tab && state.alt_look > 0;
+                self.switch_end();
+                stage::set(|w| w.keep = wanted);
+            }
+            // A look chosen here turns Glimt's Alt+Tab on.
+            Setting::AltLook(look) => {
+                state.alt_look = look.min(stage::LOOKS - 1);
+                state.alt_tab = true;
+                switch::ON.store(true, Ordering::Relaxed);
+                let wanted = state.alt_look > 0;
+                self.switch_end();
+                stage::set(|w| w.keep = wanted);
             }
             Setting::Start => {
                 _ = settings::set_starts(!self.app.starts);
@@ -5118,6 +5154,10 @@ impl Glimt {
     // ---------- pointer ----------
 
     fn pointer_moved(&mut self, window: HWND, (x, y): (i32, i32)) -> After {
+        if window == self.stage {
+            self.stage_pointed((x, y));
+            return After::Nothing;
+        }
         if window == self.edge {
             return self.reach();
         }
@@ -6300,6 +6340,11 @@ impl Glimt {
             if self.app.unfolded(before) != self.app.unfolded(now) || now > view::PREVIEW - 0.3 || now < before {
                 self.stale(Kind::Settings); // all of the settings are painted again, so not while the window lies still
             }
+        // The little pictures of the looks of Alt+Tab take a step now and then.
+        } else if self.app.list_open == view::MENU_ALT && self.surface(Kind::Settings).shown {
+            self.app.preview.2 = (self.app.preview.2 + time) % view::PREVIEW;
+            moving = true;
+            self.stale(Kind::Settings);
         // The moving icon in the settings: the pointer comes to it again and again.
         } else if self.app.list_open == view::MENU_TUCK && self.surface(Kind::Settings).shown {
             let preview = &mut self.app.preview;
@@ -6835,6 +6880,7 @@ mod tests {
         _ = g.switch_key(Next as usize, now.wrapping_sub(2000));
         assert!(g.switching.is_none(), "far too old");
 
+        stage_in_the_session(g);
         // The command in Start turns it, and the island says so.
         _ = g.command("altab");
         assert!(!g.app.state.alt_tab && g.app.peek.as_ref().and_then(|p| p.notice.as_ref()).is_some_and(|n| n.title == switch::state_line(false)));
@@ -6842,6 +6888,94 @@ mod tests {
         (g.app.state.alt_tab, g.full_screen) = (was.0, was.1);
         FRONT.set(was.2);
         POINTER.set(was.3);
+        ALT.set(false);
+    }
+
+    /// The same with the windows on the stage, which no test shows: only what is asked of it is looked at.
+    fn stage_in_the_session(g: &mut Glimt) {
+        use switch::Step::*;
+        let w = |i: usize| HWND(i as _);
+        let step = |g: &mut Glimt, step: switch::Step| _ = g.switch_key(step as usize, unsafe { GetTickCount() });
+        stage::PRETEND.set(true);
+        (g.app.state.alt_tab, g.app.state.alt_look) = (true, stage::ORBIT);
+        LISTED.set(vec![w(101), w(102), w(103)]);
+        FRONT.set(w(101));
+        POINTER.set(Some(POINT { x: 5, y: 5 }));
+        ALT.set(true);
+        // A quick one shows nothing and asks for nothing.
+        step(g, Next);
+        ALT.set(false);
+        assert!(matches!(g.switch_tick(), After::Switch(window) if window == w(102)));
+        assert_eq!(stage::wish().phase, stage::Phase::Idle);
+
+        ALT.set(true);
+        let asked = |g: &mut Glimt| {
+            step(g, Next);
+            assert!(g.switching.as_ref().unwrap().look == stage::ORBIT && stage::wish().phase == stage::Phase::Warm && stage::wish().guests.len() == 3);
+            g.switching.as_mut().unwrap().since -= Duration::from_millis(100);
+            assert!(matches!(g.switch_tick(), After::Nothing));
+            assert!(stage::wish().phase == stage::Phase::Shown && !g.surface(Kind::Switch).visible, "nothing until there is a frame");
+        };
+        let open = |g: &mut Glimt| {
+            asked(g);
+            _ = g.stage_news(stage::READY, stage::wish().turn.wrapping_sub(1));
+            assert!(!g.switching.as_ref().unwrap().shown, "news of an old turn");
+            _ = g.stage_news(stage::READY, stage::wish().turn);
+            assert!(g.switching.as_ref().unwrap().shown && g.surface(Kind::Switch).visible);
+        };
+        let chosen = |g: &Glimt| g.switching.as_ref().unwrap().chosen;
+        open(g);
+        assert!(chosen(g) == 1 && g.app.switch.look == stage::ORBIT && g.app.switch.cards.len() == 3);
+        step(g, Next);
+        step(g, Next);
+        assert!(chosen(g) == 0 && stage::wish().chosen == 0 && stage::wish().goal == 3.0, "two more steps move the goal by two");
+        step(g, Up);
+        assert!(chosen(g) == 2 && stage::wish().goal == 2.0, "up is back");
+        // The pointer lights a card without choosing it, and a click chooses.
+        let spot = |i: usize| {
+            (0..1080).step_by(8).flat_map(|y| (0..1920).step_by(8).map(move |x| (x, y))).find(|p| stage::pointed_at(*p) == Some(i)).unwrap()
+        };
+        POINTER.set(Some(POINT { x: 6, y: 5 }));
+        let window = g.stage;
+        _ = g.pointer_moved(window, spot(0));
+        assert!(chosen(g) == 2 && stage::wish().pointed == Some(0));
+        assert!(matches!(g.stage_click(spot(1), false), After::Switch(window) if window == w(102)));
+        assert!(g.switching.is_none() && stage::wish().phase == stage::Phase::Ending && stage::wish().top == 1);
+        // Beside the cards cancels, and the one in front lands on top.
+        open(g);
+        assert!(matches!(g.stage_click((2, 2), false), After::Nothing));
+        assert!(g.switching.is_none() && stage::wish().phase == stage::Phase::Ending && stage::wish().top == 0 && stage::wish().target == 0);
+        // A window that closes leaves the stage, and the goal moves with the chosen one.
+        open(g);
+        g.switch_remove(0);
+        let wish = stage::wish();
+        assert!(chosen(g) == 0 && g.app.switch.cards.len() == 2 && wish.guests.iter().map(|g| g.window).eq([102, 103]) && wish.chosen == 0 && wish.goal.rem_euclid(2.0) == 0.0, "{}", wish.goal);
+        g.switch_remove(0);
+        g.switch_remove(0);
+        assert!(g.switching.is_none() && !g.surface(Kind::Switch).visible);
+        // No first frame in time: the grid, as ever.
+        asked(g);
+        g.switching.as_mut().unwrap().asked = Some(Instant::now() - Duration::from_millis(200));
+        assert!(matches!(g.switch_tick(), After::Nothing));
+        assert!(g.surface(Kind::Switch).visible && g.switching.as_ref().unwrap().look == 0 && g.app.switch.look == 0 && g.app.switch.grid.count == 3);
+        assert_eq!(stage::wish().phase, stage::Phase::Idle);
+        g.switch_end();
+        // The stage fails while it shows: the grid.
+        open(g);
+        _ = g.stage_news(stage::FAILED, stage::wish().turn);
+        assert!(g.switching.as_ref().unwrap().look == 0 && g.switching.as_ref().unwrap().shown && g.app.switch.look == 0 && g.app.switch.grid.count == 3);
+        g.switch_end();
+        open(g);
+        _ = g.set(Setting::AltLook(0));
+        assert!(g.switching.is_none() && g.app.state.alt_look == 0);
+        // The command turns both on.
+        g.app.state.alt_tab = false;
+        _ = g.command("altlook:3");
+        assert!(g.app.state.alt_tab && g.app.state.alt_look == stage::CASCADE);
+        g.app.peek = None;
+        g.app.state.alt_look = 0;
+        stage::PRETEND.set(false);
+        stage::set(|w| *w = Default::default());
         ALT.set(false);
     }
 
