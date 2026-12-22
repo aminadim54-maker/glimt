@@ -2142,13 +2142,49 @@ float around(float3 n, float f, int detail) {
     return w.x * clouds(n.yz + 4.2, detail) + w.y * clouds(n.zx + 11.7, detail) + w.z * clouds(n.xy + 7.3, detail);
 }
 
-float3 earth(float2 d, float r) {
+/// A globe that has been let go: it runs on a little, and then comes back.
+float coast(float age) {
+    return (1 + 5 * age) * exp(-2 * age);
+}
+
+/// How far the hand has turned the globe, sideways and over, in heights of the screen.
+float2 handled() {
+    // It takes hold while the pointer is on its way there, so that nothing jumps.
+    float2 turn = held > 0 ? (pointer - spot) * smoothstep(0.0, 0.4, marks[0].z) : (lerp(pointer, freed_at, smoothstep(0.0, 0.3, freed)) - spot) * coast(freed);
+    // What is left of the drag before, when the globe is caught again.
+    if (marks[1].w > 1.5 && marks[1].z < 9) {
+        [loop] for (int k = 16; k < 64; k++) {
+            if (marks[k].z > marks[0].z + 0.02) {
+                // How long ago it was let go is known exactly until this one is let go too.
+                float age = held > 0 ? lerp(min(freed, marks[k].z), marks[k].z, smoothstep(0.0, 0.5, marks[0].z)) : marks[k].z;
+                turn += (marks[k].xy - marks[1].xy) * step(marks[k].z, marks[1].z) * coast(age);
+                break;
+            }
+        }
+    }
+    // A tap flicks it, away from the side that was touched.
+    [loop] for (int i = 0; i < 16; i++) {
+        float age = marks[i].z;
+        if (age >= 7) break;
+        float2 off = clamp((float2(0.99, 0.40) - marks[i].xy) * 2.5, -1, 1);
+        turn += (off + float2(off.x < 0 ? -0.6 : 0.6, 0)) * 0.11 * exp(-1.1 * age) * sin(2.6 * age) * smoothstep(7.0, 4.0, age);
+    }
+    return turn;
+}
+
+float3 earth(float2 d, float r, float2 turn) {
     float l = length(d) / r;
     float3 sun = normalize(float3(-0.65, 0.50, 0.42));
     if (l >= 1) return hex(0x6ab4ff) * exp(-(l - 1) * 30) * saturate(dot(normalize(d), sun.xy) * 0.8 + 0.45) * 0.95;
     float3 n = float3(d / r, sqrt(1 - l * l));
     float s = sin(time * 0.010 + 0.6), c = cos(time * 0.010 + 0.6);
     float3 m = float3(c * n.x + s * n.z, n.y, c * n.z - s * n.x);
+    // The hand tips it and spins it.
+    [branch] if (any(abs(turn) > 0.00001)) {
+        m.yz = turned(m.yz, turn.y / (r + abs(turn.y)));
+        float2 spun = turned(m.xz, turn.x / r);
+        m.xz = spun;
+    }
     float lands = around(m, 2.3, 6), drift = around(m, 4.0, 3), air = around(m + 0.30 * (drift - 0.5) + float3(time * 0.0006, 0, 0), 4.6, 6);
     float coast = smoothstep(0.505, 0.520, lands), high = smoothstep(0.53, 0.64, lands);
     float3 ground = lerp(lerp(hex(0x0a2a62), hex(0x1f74a8), smoothstep(0.44, 0.515, lands)), lerp(hex(0x35593a), hex(0xb39a6c), high), coast);
@@ -2174,7 +2210,9 @@ float3 porthole(float2 p, float wide) {
         color = float3(0.002, 0.003, 0.009) + stars(q * 1.2) * 1.1 + stars(q * 2.6 + 4) * 0.5;
         color += float3(0.10, 0.07, 0.17) * band * pow(clouds(q * 5 + 2, 5), 1.6) * 1.2;
         float2 e = q - mid - float2(0.10, -0.26);
-        float3 globe = earth(e, 0.34);
+        float3 globe;
+        [branch] if (marks[0].z < 98) globe = earth(e, 0.34, handled());
+        else globe = earth(e, 0.34, 0);
         color = length(e) < 0.34 ? globe : color + globe;
         // The pane: a faint reflection of the room.
         color += float3(0.22, 0.26, 0.34) * smoothstep(0.020, 0.0, abs(r - R + 0.035 + 0.02 * sin(turn * 2))) * 0.10;
