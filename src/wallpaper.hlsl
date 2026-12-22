@@ -2302,7 +2302,24 @@ float3 redforest(float2 p, float wide) {
 
 // ---------- Drömträdet ----------
 
+/// How brightly a press has set the flower at `at` burning: the light runs out from where it struck, and each goes out in its own time.
+/// One made high up first has to sink down to the meadow.
+float kindled(float2 at, float seed, float wide) {
+    float on = 0;
+    [loop] for (int k = 0; k < 8; k++) {
+        float4 m = marks[k];
+        if (m.z > 12) continue;
+        float2 d = at - float2(m.x, min(m.y, 0.19));
+        float far = length(d * float2(1, 1.9)) / (0.17 + 0.08 * seed);
+        if (far >= 1) continue;
+        float since_ = m.z - max(m.y - 0.36, 0) * 1.7 - far * 0.35, out_ = 3.0 + 6.0 * frac(seed * 17.3);
+        on = max(on, smoothstep(0.0, 0.12, since_) * smoothstep(out_ + 0.7, out_, since_) * (1 + 0.9 * exp(-max(since_, 0) * 3)));
+    }
+    return on;
+}
+
 float3 dreamland(float2 p, float wide) {
+    bool marked = alive > 0 && (marks[0].z < 14 || marks[16].z < 14);
     float2 moon = p - float2(wide * 0.22, 0.80);
     float3 color = lerp(float3(0.16, 0.09, 0.34), float3(0.010, 0.014, 0.065), smoothstep(0.25, 0.95, p.y));
     float band = exp(-pow((turned(p - float2(wide * 0.5, 0.75), -0.45).y) * 4.2, 2));
@@ -2341,13 +2358,21 @@ float3 dreamland(float2 p, float wide) {
             float gx = 0.16 + 0.125 * exp(-pow((cx - root.x) * 1.55, 2)) + 0.012 * sin(cx * 5);
             float2 at = float2(cx, gx - line_ + big * 4.4 * (kind - 0.35)), d = (p - at) / big;
             float l = length(d * float2(1, 1.25)), turn = atan2(d.y * 1.25, d.x), leaf = 0.56 + 0.34 * abs(cos(turn * 2.5 + seed * 6));
-            float lit = glow_ * (0.7 + 0.5 * sin(time * 0.9 + seed * 30)) + 2.2 * alive * exp(-length(at - pointer) * 9);
+            // Where the hand has passed they burn, and go out one at a time.
+            float on = 0;
+            [branch] if (marked && abs(d.x) < 7 && abs(d.y) < 7) {
+                float trail = stirred.SampleLevel(smooth_, float2(at.x / wide, 1 - at.y), 0).z, enough = 0.07 + 0.55 * frac(seed * 7.7);
+                on = max(smoothstep(enough - 0.03, enough + 0.03, trail), kindled(at, seed, wide));
+            }
+            float lit = glow_ * (0.7 + 0.5 * sin(time * 0.9 + seed * 30)) + 2.6 * on;
             float3 tint = kind < 0.14 ? hex(0xff9ad8) : lerp(hex(0x3f6cf0), hex(0x8fd4ff), seed);
             float stem = smoothstep(0.13, 0.05, abs(d.x + 0.12 * sin(d.y * 1.4 + seed * 9))) * step(d.y, 0) * step(-5, d.y);
             color = lerp(color, hex(0x0d2c4c), stem * 0.75);
-            color += tint * exp(-l * 1.5) * 0.26 * lit * (0.4 + 0.6 * near);
+            float wing = smoothstep(3.2, 0.8, abs(d.x)); // no wider than the flowers beside it are looked at
+            color += tint * exp(-l * 1.5) * 0.26 * (lit - 2.6 * on * (1 - 0.6 * wing)) * (0.4 + 0.6 * near);
             color = lerp(color, tint * (0.38 + 0.50 * saturate(l) + 0.22 * lit) * (0.80 + 0.25 * cos(turn * 5 + seed * 12)), smoothstep(leaf + 0.10, leaf - 0.10, l) * step(0.16, seed));
             color += hex(0xfff2c0) * exp(-l * l * 36) * 0.75 * step(0.16, seed);
+            color += on * (tint * (exp(-l * 1.7) * 0.40 * wing + exp(-l * l * 2) * 0.5) + hex(0xfff2c0) * exp(-l * l * 9) * 0.7) * (0.45 + 0.55 * near);
         }
     }
     // The trunk with its boughs, and a crown of soft lumps.
@@ -2372,12 +2397,46 @@ float3 dreamland(float2 p, float wide) {
         [branch] if (dot(d, d) > 3 * r * r) continue;
         float rough = (clouds(d * 26 + c * 5, 4) - 0.47) * 0.075;
         float l = length(d * float2(0.88, 1.15)) - r + rough;
+        // The blossom of the crown answers too.
+        float on = 0;
+        [branch] if (marked) {
+            float2 mid = root + at;
+            float trail = stirred.SampleLevel(smooth_, float2(mid.x / wide, 1 - mid.y), 0).z;
+            on = smoothstep(0.1, 0.4, trail);
+            [loop] for (int k = 0; k < 6; k++) {
+                float age = marks[k].z;
+                if (age < 9) on = max(on, smoothstep(0.13 + 0.03 * b, 0.05, distance(marks[k].xy, mid)) * smoothstep(0.0, 0.1, age) * exp(-age / (1.0 + 2.0 * a)) * smoothstep(9.0, 7.0, age) * 1.6);
+            }
+        }
         float up = saturate(0.5 + dot(d, float2(-0.35, 0.94)) / r * 0.55 + rough * 5);
         float3 tint = lerp(float3(0.30, 0.045, 0.25), float3(1.45, 0.55, 0.95), up * up);
         tint = lerp(tint, float3(1.8, 1.05, 1.35), pow(up, 7) * 0.8);
-        color = lerp(color, tint * (0.60 + 0.30 * glow_), smoothstep(0.006, -0.010, l));
+        color = lerp(color, lerp(tint * (0.60 + 0.30 * glow_), float3(2.4, 1.5, 2.1) * (0.35 + 0.65 * up), saturate(on) * 0.55), smoothstep(0.006, -0.010, l));
+        color += float3(1.0, 0.40, 0.75) * on * exp(-max(l, 0) * 45) * 0.16;
     }
     color += float3(0.75, 0.20, 0.50) * exp(-length((q - float2(0, 0.33)) * float2(0.8, 1.2)) * 5.5) * 0.30;
+    // A press puffs up motes of light. Made high up, they drift down to the flowers instead.
+    [branch] if (marked) {
+        [loop] for (int k = 0; k < 6; k++) {
+            float4 m = marks[k];
+            float fall = max(m.y - 0.36, 0) * 1.7, t = m.z;
+            if (t > fall + 2.5 || abs(p.x - m.x) > 0.25) continue;
+            for (int i = 0; i < 9; i++) {
+                float a = hash(float2(i, 31)), b = hash(float2(i, 57));
+                float2 spread = float2((a - 0.5) * 0.24, (b - 0.5) * 0.07), from = m.xy + spread * 0.15;
+                float2 to = float2(m.x + spread.x, min(m.y, 0.19) + spread.y);
+                float s = fall > 0 ? saturate(t / (fall * (0.8 + 0.4 * b) + 0.3)) : 0;
+                float2 at = lerp(from, to, s * s * (3 - 2 * s));
+                if (fall <= 0) at += float2(spread.x * 0.8, 0.05 + 0.10 * b) * (1 - exp(-t * 2.2)) - float2(0, 0.012 * t * t);
+                at.x += 0.022 * sin(t * (2 + 2 * a) + i) * saturate(t * 2);
+                float2 d = p - at;
+                float l = dot(d, d);
+                if (l > 0.004) continue;
+                float fade = smoothstep(fall + 2.4, fall + 1.0, t) * smoothstep(0.0, 0.05, t) * (0.7 + 0.3 * sin(t * 11 + i * 2.4));
+                color += lerp(hex(0xff9ad8), hex(0x8fd4ff), a) * fade * (exp(-l * 160000) * 2.2 + exp(-sqrt(l) * 130) * 0.55);
+            }
+        }
+    }
     // Petals.
     for (int k = 0; k < 3; k++) {
         float size_ = 9 + 6 * k;
