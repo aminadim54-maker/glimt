@@ -40,7 +40,7 @@ mod hills;
 
 use std::cell::RefCell;
 use std::panic::Location;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -248,6 +248,9 @@ struct Glimt {
     warm: f32,
     /// The dock that is held has been moved further than a click, so it is being carried.
     dock_carried: bool,
+    /// Where the hand with the friend has been lately, and when.
+    hand: VecDeque<(i32, i32, u32)>,
+    toss: Option<Toss>,
     /// An app in the dock that is held: its program, since the list can change meanwhile, where it was pressed, and whether it has been pulled.
     holding: Option<(String, (i32, i32), bool)>,
     /// A desktop is being put on, so its own colour and dock style win over those that suit the wallpaper.
@@ -648,6 +651,36 @@ fn button_held() -> bool {
     unsafe { GetAsyncKeyState(first.0 as i32) < 0 }
 }
 
+/// When the message that is being handled was sent, in milliseconds. The hand's speed is measured by this, not by when Glimt had time for it.
+fn message_time() -> u32 {
+    #[cfg(test)]
+    return tests::CLOCK.get();
+    #[cfg(not(test))]
+    return unsafe { GetMessageTime() } as u32;
+}
+
+/// The friend that is out of the dock and not in the hand.
+#[derive(Clone, Copy)]
+enum Toss {
+    Air { at: (f32, f32), speed: (f32, f32), since: Instant, tumbles: bool, hard: bool },
+    /// On its back where it fell, since then. Nothing moves but its legs, so it needs no frames.
+    Dizzy(Instant),
+    /// The leap back to its place, from where and how far it has come.
+    Home { from: (f32, f32), t: f32 },
+}
+
+/// From this speed of the hand the friend tumbles, and after meeting the floor at this one it lies dizzy.
+const TUMBLE: f32 = 600.0;
+const HARD: f32 = 1300.0;
+const TURN: f32 = 0.15;
+const DIZZY: Duration = Duration::from_millis(1200);
+const AIRBORNE: Duration = Duration::from_millis(2500);
+/// How long the leap home takes, in seconds.
+const LEAP: f32 = 0.4;
+/// The hand's speed is that of the last `HAND` milliseconds, and none if it has not moved for `STILL`.
+const HAND: u32 = 100;
+const STILL: u32 = 60;
+
 fn pointer_now() -> POINT {
     #[cfg(test)]
     if let Some(at) = tests::POINTER.get() {
@@ -1029,6 +1062,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             rearrange: true,
             warm: 0.0,
             dock_carried: false,
+            hand: VecDeque::new(),
+            toss: None,
             holding: None,
             dressing: false,
             moving,
@@ -1192,6 +1227,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_MOUSEMOVE => with(|g| {
             // Windows never tells when something else has taken the pointer in the middle of a drag.
             if wparam.0 & 1 == 0 && (g.drag.is_some() || g.sliding.is_some()) {
+                g.hand.clear(); // a friend in the hand is dropped, not thrown
                 g.app.scrub = None; // the song goes on from where it is
                 _ = g.released();
             }
@@ -1234,6 +1270,8 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         WM_MOUSEWHEEL => with(|g| g.wheel_turned((wparam.0 >> 16) as i16 as i32)),
         WM_MOUSEACTIVATE if matches!(with(|g| g.kind_of(window)), Some(Some(Kind::Dock | Kind::Island | Kind::Windows | Kind::Switch))) => return LRESULT(MA_NOACTIVATE as isize),
+        // In the dock it is a part of the dock, and a click on it takes the keyboard from nobody.
+        WM_MOUSEACTIVATE if with(|g| g.app.state.perch && g.kind_of(window) == Some(Kind::Buddy)) == Some(true) => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
         WM_SYSCHAR => return LRESULT(0), // Windows looks for a menu to every key with Alt, and makes its sound because there is none
@@ -1404,6 +1442,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             After::Nothing
         }),
         WM_TIMER if wparam.0 == DANCE => with(|g| {
+            g.get_up();
             g.app.dance = g.app.dance.wrapping_add(1);
             g.stale(Kind::Buddy);
             g.draw();
@@ -1661,6 +1700,7 @@ fn show_parts() {
             _ = SetWindowPos(window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
+    with(|g| g.lay_friend());
 }
 
 
@@ -1707,7 +1747,7 @@ impl Glimt {
     fn zoom(&self, kind: Kind) -> f32 {
         self.scale * if kind == Kind::Hills {
             1.0
-        } else if kind == Kind::Dock {
+        } else if kind == Kind::Dock || kind == Kind::Buddy && self.app.state.perch {
             view::DOCK_SIZES[self.app.state.dock]
         } else if Kind::WIDGETS.contains(&kind) {
             view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1)]
@@ -1764,6 +1804,11 @@ impl Glimt {
     fn paint_all(&mut self) {
         if GROWS.iter().zip(self.grown).any(|(&kind, high)| self.surface(kind).visible && self.pixels(kind).1 != high) {
             self.arrange();
+        }
+        // Where the dock is now, the friend on it is too.
+        let dock = &self.surfaces[0];
+        if dock.stale || dock.moved {
+            self.perch();
         }
         // What the user works with comes first. Widgets that only have a new look can wait for the next turn, so that clicks are heard in between.
         self.unpainted = false;
@@ -1895,6 +1940,199 @@ impl Glimt {
         }
     }
 
+    /// The place of the friend in the dock, on the screen.
+    fn perched_at(&self) -> (i32, i32) {
+        let ((x, y), zoom, dock) = (self.app.perch_at(), self.zoom(Kind::Dock), self.surfaces[0].at);
+        (dock.0 + (x * zoom).round() as i32, dock.1 + (y * zoom).round() as i32)
+    }
+
+    fn move_friend(&mut self, at: (i32, i32)) {
+        let friend = self.surface(Kind::Buddy);
+        if friend.at != at {
+            (friend.at, friend.moved) = (at, true);
+        }
+    }
+
+    /// Where the friend stands on the screen when it lives in the dock and has not left it.
+    fn perch(&mut self) {
+        if self.app.perched() && !self.out() {
+            let at = self.perched_at();
+            self.move_friend(at);
+        }
+    }
+
+    fn carries_friend(&self) -> bool {
+        self.app.state.perch && self.dock_carried && matches!(self.drag, Some((Kind::Buddy, ..)))
+    }
+
+    /// The friend is in the hand, in the air or lying somewhere.
+    fn out(&self) -> bool {
+        self.toss.is_some() || self.carries_friend()
+    }
+
+    fn can_fly(&mut self) -> bool {
+        self.animated() && self.app.perched() && self.surface(Kind::Buddy).wanted
+    }
+
+    /// Nothing may leave it lying somewhere: without movements, or without the dock, it is home at once.
+    fn keep_friend_safe(&mut self) {
+        if self.toss.is_some() && !self.can_fly() || self.carries_friend() && !self.surface(Kind::Buddy).wanted {
+            self.send_home();
+        }
+    }
+
+    fn send_home(&mut self) {
+        if self.app.state.perch && matches!(self.drag, Some((Kind::Buddy, ..))) {
+            (self.drag, self.dock_carried) = (None, false);
+            _ = unsafe { ReleaseCapture() };
+        }
+        self.toss = None;
+        self.hand.clear();
+        if self.app.tossed.take().is_some() {
+            self.stale(Kind::Buddy);
+        }
+        self.perch();
+        self.lay_friend();
+    }
+
+    /// Takes it out of the dock. Its place there stays empty, and it is over everything until it is back.
+    fn lift(&mut self) {
+        self.show_tossed(false, false);
+        _ = unsafe { SetWindowPos(self.surface(Kind::Buddy).window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        self.update_dance();
+    }
+
+    fn show_tossed(&mut self, over: bool, dizzy: bool) {
+        let tossed = Some(view::Tossed { over, dizzy });
+        if self.app.tossed != tossed {
+            self.app.tossed = tossed;
+            self.stale(Kind::Buddy);
+        }
+    }
+
+    /// The hand lets go of the friend it carried, with the speed it had.
+    fn let_go(&mut self) {
+        let (first, last) = (self.hand.front().copied(), self.hand.back().copied());
+        let most = logic::FASTEST * self.scale;
+        let speed = match (first, last) {
+            (Some(first), Some(last)) if message_time().wrapping_sub(last.2) <= STILL && last.2 != first.2 => {
+                let each = |from: i32, to: i32| ((to - from) as f32 * 1000.0 / last.2.wrapping_sub(first.2) as f32).clamp(-most, most);
+                (each(first.0, last.0), each(first.1, last.1))
+            }
+            _ => (0.0, 0.0),
+        };
+        self.hand.clear();
+        if !self.can_fly() {
+            self.send_home();
+        } else {
+            let (at, hand) = (self.surface(Kind::Buddy).at, pointer_now());
+            let at = (at.0 as f32, at.1 as f32);
+            // The walls and the floor are those of the main screen. From another one it leaps home without a fall.
+            self.toss = Some(if (0..self.screen.0).contains(&hand.x) && (0..self.screen.1).contains(&hand.y) {
+                Toss::Air { at, speed, since: Instant::now(), tumbles: speed.0.hypot(speed.1) >= TUMBLE * self.scale, hard: false }
+            } else {
+                Toss::Home { from: at, t: 0.0 }
+            });
+            self.start_moving();
+            self.update_dance();
+        }
+        self.draw();
+    }
+
+    /// One frame of the flight. Only the friend's window moves.
+    fn fly(&mut self, time: f32) -> bool {
+        if matches!(self.toss, None | Some(Toss::Dizzy(_))) {
+            return false;
+        }
+        self.keep_friend_safe();
+        let zoom = self.zoom(Kind::Buddy);
+        match self.toss {
+            Some(Toss::Air { mut at, mut speed, since, tumbles, hard }) => {
+                let figure = self.app.figure(zoom).map(|v| v * zoom);
+                let mut floor = if self.replaces_taskbar() { self.screen.1 } else { sys::work_area().bottom } as f32;
+                // The top of the dock's glass, where the dock lies at the bottom and the friend comes from above it.
+                if self.app.state.edge() == 0 {
+                    let (dock_zoom, (dock, wide)) = (self.zoom(Kind::Dock), (self.surfaces[0].at, self.pixels(Kind::Dock).0));
+                    let (top, side) = (dock.1 as f32 + self.app.dock_top() * dock_zoom, view::SIDE * dock_zoom);
+                    let middle = at.0 + (figure[0] + figure[2]) / 2.0;
+                    if (dock.0 as f32 + side..(dock.0 + wide) as f32 - side).contains(&middle) && at.1 + figure[3] <= top + 1.0 {
+                        floor = top;
+                    }
+                }
+                let room = [-figure[0], -figure[1], self.screen.0 as f32 - figure[2], floor - figure[3]];
+                let hit = logic::fall(&mut at, &mut speed, room, logic::GRAVITY * self.scale, logic::BOUNCE, time);
+                let hard = hard || hit.is_some_and(|hit| hit >= HARD * self.scale);
+                let rests = hit.is_some_and(|hit| hit < logic::SETTLE * self.scale);
+                if rests && hard {
+                    self.toss = Some(Toss::Dizzy(Instant::now()));
+                    self.show_tossed(false, true);
+                } else {
+                    self.toss = Some(if rests || since.elapsed() >= AIRBORNE { Toss::Home { from: at, t: 0.0 } } else { Toss::Air { at, speed, since, tumbles, hard } });
+                    self.show_tossed(tumbles && !rests && (since.elapsed().as_secs_f32() / TURN) as u32 % 2 == 1, false);
+                }
+                self.move_friend((at.0.round() as i32, at.1.round() as i32));
+                true
+            }
+            Some(Toss::Home { from, t }) => {
+                let t = t + time / LEAP;
+                if t >= 1.0 {
+                    self.send_home();
+                    return false;
+                }
+                let to = self.perched_at();
+                let to = (to.0 as f32, to.1 as f32);
+                let high = 30.0 * zoom + 0.2 * (to.0 - from.0).hypot(to.1 - from.1);
+                self.toss = Some(Toss::Home { from, t });
+                self.show_tossed(false, false);
+                self.move_friend(((from.0 + (to.0 - from.0) * t).round() as i32, (from.1 + (to.1 - from.1) * t - high * 4.0 * t * (1.0 - t)).round() as i32));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The dizziness passes. The timer of its legs looks, for nothing else runs meanwhile.
+    fn get_up(&mut self) {
+        if let Some(Toss::Dizzy(since)) = self.toss && since.elapsed() >= DIZZY {
+            let at = self.surface(Kind::Buddy).at;
+            self.toss = Some(Toss::Home { from: (at.0 as f32, at.1 as f32), t: 0.0 });
+            self.show_tossed(false, false);
+            self.start_moving();
+        }
+    }
+
+    /// The friend in the dock lies on its glass, also where Windows' own taskbar stays and the dock is not on top of all.
+    /// By its neighbour and not by the layer: asking a window that is not on top of all for that changes nothing,
+    /// and the dock put under a friend that lies on the desktop would go down there with it.
+    fn lay_friend(&mut self) {
+        let friend = self.surface(Kind::Buddy);
+        let (friend, shown) = (friend.window, friend.shown);
+        if !shown || !self.app.state.perch || self.out() {
+            return;
+        }
+        let dock = self.surfaces[0].window;
+        unsafe {
+            let on_top = |window| GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            // Back from a flight over a dock that is not on top of all.
+            if on_top(friend) && !on_top(dock) {
+                _ = SetWindowPos(friend, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            let above = GetWindow(dock, GW_HWNDPREV).unwrap_or_default();
+            if above == friend {
+                return;
+            }
+            let after = if !above.is_invalid() && (!on_top(above) || on_top(dock)) {
+                above
+            } else if on_top(dock) {
+                HWND_TOPMOST
+            } else {
+                _ = SetWindowPos(friend, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                HWND_TOP
+            };
+            _ = SetWindowPos(friend, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
     // ---------- opening and closing ----------
 
     fn animated(&self) -> bool {
@@ -1915,8 +2153,15 @@ impl Glimt {
         }
         let (mut gone, mut panels, mut sunk) = (vec![], false, false);
         let dock_was_up = self.surface(Kind::Dock).wanted;
+        let (perch, mut dock_up) = (self.app.state.perch, false);
         for surface in &mut self.surfaces {
-            let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
+            let friend = perch && surface.kind == Kind::Buddy;
+            let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside)
+                // The friend in the dock comes and goes with it (the dock is the first), and is never over a game or a film.
+                && !(friend && (!dock_up || game));
+            if surface.kind == Kind::Dock {
+                dock_up = show;
+            }
             if surface.kind == Kind::Search && show != surface.wanted {
                 surface.progress.speed = 0.0;
             }
@@ -1925,7 +2170,7 @@ impl Glimt {
             surface.wanted = show;
             if show && !surface.shown {
                 (surface.shown, surface.stale, surface.progress) = (true, true, Spring::resting(if animated { 0.0 } else { 1.0 }));
-                if Kind::WIDGETS.contains(&surface.kind) {
+                if Kind::WIDGETS.contains(&surface.kind) && !friend {
                     sunk = true;
                     // They belong to the desktop, so they must not come up on top of what is open.
                     _ = unsafe { SetWindowPos(surface.window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
@@ -1938,6 +2183,8 @@ impl Glimt {
             }
         }
         gone.into_iter().for_each(|kind| self.forget(kind));
+        self.keep_friend_safe();
+        self.lay_friend();
         // The hills lie under the other widgets.
         if sunk && self.surface(Kind::Hills).shown {
             _ = unsafe { SetWindowPos(self.surface(Kind::Hills).window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
@@ -2155,6 +2402,7 @@ impl Glimt {
         let covered = fills && (self.app.state.hide_dock || self.others.iter().any(|window| shell::reaches(*window, &area)));
         let near = unsafe { PtInRect(&area, pointer_now()) }.as_bool();
         let used = near && (self.reached || !self.tucked)
+            || self.out() // thrown from the dock, it has to have one to come back to
             || self.app.keyboard.is_some_and(|k| k.0 == Kind::Dock)
             || [Kind::Search, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Menu, Kind::Windows].into_iter().any(|kind| self.surface(kind).visible);
         self.reached = false;
@@ -2415,10 +2663,12 @@ impl Glimt {
             menu.push(if locked { ("\u{E785}", t("Lås upp platsen").into(), Action::Set(Setting::Lock(kind))) } else { ("\u{E72E}", t("Lås platsen").into(), Action::Set(Setting::Lock(kind))) });
             let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1);
             let step = view::SIZE_LADDER.iter().position(|s| *s == size).unwrap_or(2);
-            if step + 1 < view::SIZE_LADDER.len() {
+            // In the dock it has the size of the dock.
+            let docked = kind == Kind::Buddy && self.app.state.perch;
+            if !docked && step + 1 < view::SIZE_LADDER.len() {
                 menu.push(("\u{E740}", fill("Större ({})", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind, true))));
             }
-            if step > 0 {
+            if !docked && step > 0 {
                 menu.push(("\u{E73F}", fill("Mindre ({})", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind, false))));
             }
             if !matches!(kind, Kind::Clock | Kind::Buddy | Kind::Frame) {
@@ -2765,6 +3015,7 @@ impl Glimt {
         if self.app.work_done.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(8)) {
             self.app.work_done = None;
             self.stale(Kind::Island);
+            self.stale(Kind::Buddy); // or it would stand there awake
             self.start_moving();
         }
 
@@ -3302,7 +3553,7 @@ impl Glimt {
         unsafe {
             let above = GetWindow(desktop, GW_HWNDPREV).unwrap_or_default();
             let on_top = above.is_invalid() || GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            let mut widgets: Vec<_> = self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)).collect();
+            let mut widgets: Vec<_> = self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind) && !(s.kind == Kind::Buddy && self.app.state.perch)).collect();
             widgets.sort_by_key(|s| s.kind != Kind::Hills); // lowest of them
             for surface in widgets {
                 _ = SetWindowPos(surface.window, Some(if on_top { HWND_TOP } else { above }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -4541,8 +4792,13 @@ impl Glimt {
 
     /// The friend dances only while it can be seen and someone works.
     fn update_dance(&mut self) {
-        let awake = matches!(self.app.pointer, Some((Kind::Buddy, ..))) || self.app.poked.is_some_and(|at| at.elapsed().as_secs_f32() < view::POKE);
-        let wanted = self.surface(Kind::Buddy).visible && self.animated() && (awake || self.app.working().is_some_and(|w| w.1) && !self.full_screen && !self.behind(Kind::Buddy));
+        self.keep_friend_safe();
+        let awake = self.app.tossed.is_some() || matches!(self.app.pointer, Some((Kind::Buddy, ..))) || self.app.poked.is_some_and(|at| at.elapsed().as_secs_f32() < view::POKE);
+        // In the dock it rests while the dock is away. A dock that is on top of all has no window over it.
+        let perch = self.app.state.perch;
+        let there = !perch || self.surface(Kind::Buddy).wanted;
+        let covered = !(perch && self.replaces_taskbar()) && self.behind(Kind::Buddy);
+        let wanted = self.surface(Kind::Buddy).visible && there && self.animated() && (awake || self.app.working().is_some_and(|w| w.1) && !self.full_screen && !covered);
         if wanted != self.dancing {
             self.dancing = wanted;
             self.stale(Kind::Buddy);
@@ -4983,6 +5239,26 @@ impl Glimt {
                 }
             }
             Setting::Lock(kind) => self.lock(kind, !self.app.state.locked.contains(kind.name())),
+            Setting::Friend(chosen) => {
+                self.send_home();
+                let (was, hidden, perched) = (self.app.state.perch, self.app.state.hidden.contains(Kind::Buddy.name()), self.app.perched());
+                if chosen > 0 {
+                    self.app.state.perch = chosen == 2;
+                }
+                if hidden != (chosen == 0) {
+                    self.toggle_widget(Kind::Buddy);
+                } else if chosen > 0 && perched != (chosen == 2) {
+                    // It stays on the screen and only changes place and size, so the picture that moves is made anew.
+                    let friend = self.surface(Kind::Buddy);
+                    (friend.stale, friend.snapshot) = (true, None);
+                }
+                // Back on the desktop it belongs under the windows again, and the hills under it.
+                if was && chosen == 1 {
+                    for kind in [Kind::Buddy, Kind::Hills] {
+                        _ = unsafe { SetWindowPos(self.surface(kind).window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                    }
+                }
+            }
             Setting::LockAll => {
                 let lock = !Kind::WIDGETS.iter().all(|kind| state.locked.contains(kind.name()));
                 Kind::WIDGETS.into_iter().for_each(|kind| self.lock(kind, lock));
@@ -5405,8 +5681,9 @@ impl Glimt {
             self.app.state.locked.remove(&name);
             return;
         }
+        let docked = kind == Kind::Buddy && self.app.state.perch; // the dock says where it is
         let surface = self.surface(kind);
-        if surface.visible {
+        if surface.visible && !docked {
             let at = surface.at;
             self.app.state.positions.insert(name.clone(), at);
         }
@@ -5866,7 +6143,8 @@ impl Glimt {
                 continue;
             }
             let (w, h) = self.pixels(kind);
-            if !self.surface(kind).visible || matches!(kind, Kind::Splash | Kind::Windows | Kind::Switch) {
+            // The friend in the dock is placed after the dock, see `perch`, and the widgets do not make way for it.
+            if !self.surface(kind).visible || matches!(kind, Kind::Splash | Kind::Windows | Kind::Switch) || kind == Kind::Buddy && self.app.state.perch {
                 continue;
             }
             let dock_right = dock_left + dock_wide;
@@ -5923,6 +6201,8 @@ impl Glimt {
         if search_only {
             self.stale(Kind::Search);
         } else {
+            self.perch();
+            self.lay_friend();
             self.all_stale();
         }
     }
@@ -6002,14 +6282,25 @@ impl Glimt {
         }
         if let Some((dragged, dx, dy)) = self.drag {
             let at = pointer_now();
-            // A click on the dock beside its icons is no move.
-            if dragged == Kind::Dock && !self.dock_carried {
-                let held = self.surface(Kind::Dock).at;
+            let docked = dragged == Kind::Buddy && self.app.state.perch;
+            if docked {
+                let now = message_time();
+                self.hand.push_back((at.x, at.y, now));
+                while self.hand.front().is_some_and(|from| now.wrapping_sub(from.2) > HAND) {
+                    self.hand.pop_front();
+                }
+            }
+            // A click on the dock beside its icons is no move, and one on the friend in it is no throw.
+            if (dragged == Kind::Dock || docked) && !self.dock_carried {
+                let held = self.surface(dragged).at;
                 let far = (at.x - held.0 - dx).abs().max((at.y - held.1 - dy).abs());
                 if far < (12.0 * self.scale) as i32 {
                     return After::Nothing;
                 }
                 self.dock_carried = true;
+                if docked {
+                    self.lift();
+                }
             }
             let (middle, near) = ((self.screen.0 - self.pixels(dragged).0) / 2, (14.0 * self.scale) as i32);
             let surface = self.surface(dragged);
@@ -6020,7 +6311,7 @@ impl Glimt {
             }
             // The larger ones only get new glass when they are let go.
             // Without glass the picture is the same wherever it lies.
-            if matches!(dragged, Kind::Settings | Kind::Dock) || !surface.glassy { surface.moved = true } else { surface.stale = true }
+            if docked || matches!(dragged, Kind::Settings | Kind::Dock) || !surface.glassy { surface.moved = true } else { surface.stale = true }
             self.draw();
             return After::Nothing;
         }
@@ -6248,6 +6539,15 @@ impl Glimt {
         let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
         (self.holding, self.app.carried, self.pulling) = (None, None, None); // a new press, so an old hold is over
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
+        self.hand.clear();
+        // Caught in the air it is in the hand at once, or letting go would be a click and leave it there.
+        if kind == Kind::Buddy && self.toss.is_some() && !self.app.state.locked.contains(kind.name()) {
+            (self.toss, self.drag, self.dock_carried) = (None, Some((kind, x, y)), true);
+            unsafe { SetCapture(window) };
+            self.lift();
+            self.draw();
+            return After::Nothing;
+        }
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
             self.pulling = matches!(action, Action::Set(Setting::Volume(_) | Setting::Long(_))).then_some(self.app.undo.len());
             if matches!(action, Action::Level(_) | Action::Bright | Action::Seek) {
@@ -6319,6 +6619,13 @@ impl Glimt {
         if let Some((kind, dx, dy)) = self.drag.take() {
             _ = unsafe { ReleaseCapture() };
             if kind == Kind::Dock && !std::mem::take(&mut self.dock_carried) {
+                return After::Nothing;
+            }
+            // The friend of the dock has no place to save. Not carried, the press was only a click.
+            if kind == Kind::Buddy && self.app.state.perch {
+                if std::mem::take(&mut self.dock_carried) {
+                    self.let_go();
+                }
                 return After::Nothing;
             }
             if kind == Kind::Dock {
@@ -6933,11 +7240,12 @@ impl Glimt {
     fn keyboard_moved(&mut self) {
         // `show_parts` laid the widgets over the windows for the keyboard. They belong to the desktop.
         if self.app.keyboard.is_none() {
-            let mut widgets: Vec<_> = self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)).collect();
+            let mut widgets: Vec<_> = self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind) && !(s.kind == Kind::Buddy && self.app.state.perch)).collect();
             widgets.sort_by_key(|s| s.kind == Kind::Hills); // lowest of them
             for surface in widgets {
                 _ = unsafe { SetWindowPos(surface.window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
             }
+            self.lay_friend();
         }
         self.all_stale();
         self.start_moving();
@@ -7267,6 +7575,7 @@ impl Glimt {
             self.update_shown();
         }
         moving |= self.reborn.is_some();
+        moving |= self.fly(time);
         let (mut gone, pops, tuck) = (vec![], self.pops, self.app.state.tuck);
         for surface in self.surfaces.iter_mut().filter(|s| s.shown) {
             let feel = match surface.kind {
@@ -7344,6 +7653,8 @@ mod tests {
         pub static LISTED: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
         /// How much longer every frame takes.
         pub static SLOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        /// What the clock of the messages says, see `message_time`.
+        pub static CLOCK: Cell<u32> = const { Cell::new(0) };
         /// How many pictures of surfaces have been copied.
         pub static COPIES: Cell<u32> = const { Cell::new(0) };
     }
@@ -7710,6 +8021,260 @@ mod tests {
         assert_eq!(waits.map(|quick| dark_screen(quick, &mut before)), [false, true, true, false, false, false, false, true]);
     }
 
+    /// The friend in the dock is where the dock says, lies on it, goes and comes with it and is never dragged.
+    fn the_friend_lives_in_the_dock(g: &mut Glimt) {
+        let buddy = Kind::Buddy.name();
+        let s = &g.app.state;
+        let (had, work) = ((s.hide_dock, s.keep_dock, s.still, s.perch, s.hidden.clone(), s.locked.clone(), s.positions.clone(), s.place), g.app.work);
+        let was = (g.full_screen, g.tucked, g.guarded, g.app.pointer.take(), g.app.poked.take(), g.surface(Kind::Dock).visible);
+        (g.full_screen, g.tucked, g.app.work, g.app.work_done, g.surface(Kind::Dock).visible) = (false, false, Default::default(), None, true);
+        (g.app.state.hide_dock, g.app.state.keep_dock, g.app.state.still) = (false, true, false);
+        if !g.surface(Kind::Buddy).visible {
+            g.toggle_widget(Kind::Buddy);
+        }
+        g.app.state.positions.remove(buddy);
+        g.app.state.locked.remove(buddy);
+        g.app.state.perch = false;
+        let settle = |g: &mut Glimt| {
+            let since = Instant::now();
+            while g.step(0.03) {
+                assert!(since.elapsed() < Duration::from_secs(10), "it never came to rest");
+                g.draw();
+            }
+            g.draw();
+        };
+        let there = |g: &mut Glimt| {
+            let ((x, y), zoom, dock) = (g.app.perch_at(), g.zoom(Kind::Dock), g.surface(Kind::Dock).at);
+            let (window, under) = (g.surface(Kind::Buddy).window, g.surfaces[0].window);
+            assert_eq!(g.surface(Kind::Buddy).at, (dock.0 + (x * zoom).round() as i32, dock.1 + (y * zoom).round() as i32), "where the dock says");
+            assert_eq!(unsafe { GetWindow(window, GW_HWNDNEXT) }.unwrap_or_default(), under, "the dock lies right under it");
+        };
+        _ = g.set(Setting::Friend(2));
+        g.update_shown();
+        settle(g);
+        assert!(g.app.perched() && g.surface(Kind::Buddy).shown && g.surface(Kind::Buddy).wanted && g.surface(Kind::Buddy).snapshot.is_none());
+        assert!(g.pixels(Kind::Buddy).0 < (100.0 * g.zoom(Kind::Dock)) as i32, "small");
+        there(g);
+        // Over the taskbar of Windows and in place of it, and after everything that lifts the dock or the parts.
+        for guarded in [true, false] {
+            g.guarded = guarded;
+            g.arrange();
+            g.draw();
+            let on_top = unsafe { GetWindowLongW(g.surfaces[0].window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+            assert_eq!(on_top, g.replaces_taskbar(), "both ways are tried");
+            there(g);
+            g.keyboard_moved();
+            there(g);
+        }
+        g.guarded = was.2;
+        g.arrange();
+        _ = unsafe { SetWindowPos(g.surfaces[0].window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        g.update_shown();
+        there(g);
+        // A click, a pull and a lock write nothing about where it is.
+        let window = g.surface(Kind::Buddy).window;
+        let at = g.surface(Kind::Buddy).at;
+        let middle = (g.pixels(Kind::Buddy).0 / 2, g.pixels(Kind::Buddy).1 * 3 / 4);
+        POINTER.set(Some(POINT { x: at.0 + middle.0, y: at.1 + middle.1 }));
+        g.pressed(window, middle);
+        g.pointer_moved(window, middle);
+        g.released();
+        _ = g.set(Setting::Lock(Kind::Buddy));
+        (0..2).for_each(|_| _ = g.set(Setting::LockAll));
+        assert!(!g.app.state.positions.contains_key(buddy) && g.surface(Kind::Buddy).at == at);
+        g.app.state.locked.clear();
+        g.app.pointer = None; // the press left it there
+        if g.animated() {
+            the_friend_is_thrown(g, &there);
+        }
+        POINTER.set(None);
+        // Away with the dock, and back with it.
+        for game in [false, true] {
+            (g.full_screen, g.tucked) = (game, !game);
+            g.update_shown();
+            g.update_dance();
+            assert!(!g.surface(Kind::Buddy).wanted && !g.dancing);
+            settle(g);
+            assert!(!g.surface(Kind::Buddy).shown);
+            (g.full_screen, g.tucked) = (false, false);
+            g.update_shown();
+            settle(g);
+            assert!(g.surface(Kind::Buddy).wanted && g.surface(Kind::Buddy).shown);
+            there(g);
+        }
+        // Nothing moves when nothing happens. While an AI works only the friend is painted again, and when it is done it sleeps.
+        g.update_dance();
+        assert!(!g.step(0.03));
+        let friend = g.surface(Kind::Buddy);
+        assert!(!friend.stale && !friend.moved && friend.progress == Spring::resting(1.0));
+        assert!(!g.dancing);
+        if g.animated() {
+            g.app.work.claude = 1;
+            g.update_dance();
+            assert!(g.dancing);
+            g.tucked = true;
+            g.update_shown();
+            g.update_dance();
+            assert!(!g.dancing, "it rests while the dock is away");
+            g.tucked = false;
+            g.update_shown();
+            g.app.work.claude = 0;
+            g.update_dance();
+        }
+        settle(g);
+        g.app.work_done = Some(("Claude", Instant::now() - Duration::from_secs(9)));
+        g.held = true;
+        g.surface(Kind::Buddy).stale = false;
+        g.second_now();
+        assert!(g.app.work_done.is_none() && g.surface(Kind::Buddy).stale, "or it would stay awake");
+        g.held = false;
+        g.draw();
+        // To the desktop and back while it is shown: at once, in its new size.
+        _ = g.set(Setting::Friend(1));
+        let friend = g.surface(Kind::Buddy);
+        assert!(friend.shown && friend.wanted && friend.snapshot.is_none());
+        assert!(!g.app.state.perch && g.pixels(Kind::Buddy).0 > (200.0 * g.scale) as i32);
+        _ = g.act(Action::Set(Setting::Friend(2)));
+        settle(g);
+        there(g);
+        // Off goes the ordinary way, and nothing of it is left behind.
+        let moves = g.animated();
+        _ = g.act(Action::Set(Setting::Friend(0)));
+        assert!(g.app.state.hidden.contains(buddy) && (!moves || g.surface(Kind::Buddy).shown && !g.surface(Kind::Buddy).wanted), "it fades out");
+        settle(g);
+        assert!(!g.surface(Kind::Buddy).shown && !g.surface(Kind::Buddy).visible);
+        // Undo gives back what was chosen, and the switch among the parts shows it where it last was.
+        _ = g.act(Action::Set(Setting::Undo));
+        settle(g);
+        assert!(g.app.perched() && g.surface(Kind::Buddy).shown);
+        there(g);
+        (0..2).for_each(|_| _ = g.set(Setting::Part(Kind::Buddy)));
+        settle(g);
+        assert!(g.app.perched());
+        there(g);
+        _ = g.set(Setting::Friend(0));
+        settle(g);
+        let s = &mut g.app.state;
+        (s.hide_dock, s.keep_dock, s.still, s.perch, s.hidden, s.locked, s.positions, s.place) = had;
+        (g.app.work, g.full_screen, g.tucked, g.app.pointer, g.app.poked, g.surface(Kind::Dock).visible) = (work, was.0, was.1, was.3, was.4, was.5);
+        let hidden = g.app.state.hidden.contains(buddy);
+        g.surface(Kind::Buddy).visible = !hidden;
+        g.update_shown();
+        g.arrange();
+        settle(g);
+    }
+
+    /// A click is no throw, what is thrown comes home, and nothing leaves it lying somewhere.
+    fn the_friend_is_thrown(g: &mut Glimt, there: &impl Fn(&mut Glimt)) {
+        let window = g.surface(Kind::Buddy).window;
+        // Presses it, moves the hand that far in two steps and lets go so many milliseconds later.
+        let drag = |g: &mut Glimt, (x, y): (i32, i32), wait: u32| {
+            let (at, size) = (g.surface(Kind::Buddy).at, g.pixels(Kind::Buddy));
+            let middle = (size.0 / 2, size.1 * 3 / 4);
+            let hand = |part: i32| POINTER.set(Some(POINT { x: at.0 + middle.0 + x * part / 2, y: at.1 + middle.1 + y * part / 2 }));
+            hand(0);
+            g.pressed(window, middle);
+            for part in 1..3 {
+                CLOCK.set(CLOCK.get() + 20);
+                hand(part);
+                g.pointer_moved(window, middle);
+            }
+            CLOCK.set(CLOCK.get() + wait);
+            g.released();
+        };
+        let lands = |g: &mut Glimt| {
+            for _ in 0..600 {
+                g.step(1.0 / 60.0);
+                if matches!(g.toss, Some(Toss::Dizzy(_))) {
+                    g.toss = Some(Toss::Dizzy(Instant::now() - DIZZY));
+                    g.get_up();
+                }
+                assert!(!g.surface(Kind::Dock).stale, "the dock is never painted for it");
+                g.draw();
+                if g.toss.is_none() {
+                    break;
+                }
+            }
+            assert!(g.toss.is_none() && g.app.tossed.is_none() && g.drag.is_none());
+        };
+        let home = |g: &mut Glimt| {
+            assert!(g.toss.is_none() && g.app.tossed.is_none() && g.drag.is_none());
+            let at = g.perched_at();
+            assert_eq!(g.surface(Kind::Buddy).at, at);
+        };
+        let settle = |g: &mut Glimt| {
+            for _ in 0..600 {
+                if !g.step(0.03) {
+                    break;
+                }
+                g.draw();
+            }
+            g.draw();
+        };
+        // Pressed, nudged and let go it is a click, on every edge.
+        let place = g.app.state.place;
+        for edge in 0..4 {
+            _ = g.set(Setting::Place(logic::place_at(edge, 1)));
+            settle(g);
+            let at = g.surface(Kind::Buddy).at;
+            drag(g, (4, -4), 0);
+            assert!(g.toss.is_none() && g.app.tossed.is_none() && g.surface(Kind::Buddy).at == at, "{edge}");
+        }
+        _ = g.set(Setting::Place(place));
+        g.app.pointer = None;
+        settle(g);
+        // Thrown up and to the side, it lands and leaps home, and nothing goes on or is written.
+        g.surface(Kind::Dock).stale = false;
+        drag(g, (200, -200), 0);
+        assert!(matches!(g.toss, Some(Toss::Air { speed, tumbles: true, .. }) if speed.0 > 0.0 && speed.1 < 0.0));
+        assert!(g.out() && g.app.tossed.is_some());
+        lands(g);
+        home(g);
+        g.app.pointer = None;
+        g.update_dance();
+        settle(g);
+        there(g);
+        assert!(!g.step(0.03) && !g.dancing && !g.app.state.positions.contains_key(Kind::Buddy.name()));
+        // A hand that has stopped only drops it.
+        drag(g, (200, -200), 200);
+        assert!(matches!(g.toss, Some(Toss::Air { speed: (0.0, 0.0), tumbles: false, .. })));
+        lands(g);
+        // Caught in the air it is in the hand, and dropped from there.
+        drag(g, (200, -200), 0);
+        (0..5).for_each(|_| _ = g.step(1.0 / 60.0));
+        g.draw();
+        let middle = (g.pixels(Kind::Buddy).0 / 2, g.pixels(Kind::Buddy).1 * 3 / 4);
+        g.pressed(window, middle);
+        assert!(g.toss.is_none() && g.carries_friend());
+        g.released();
+        assert!(matches!(g.toss, Some(Toss::Air { speed: (0.0, 0.0), .. })));
+        lands(g);
+        // Movements switched off, or the dock gone, while it is in the air: home at once.
+        drag(g, (200, -200), 0);
+        g.step(1.0 / 60.0);
+        _ = g.set(Setting::Still);
+        home(g);
+        _ = g.set(Setting::Still);
+        settle(g);
+        drag(g, (200, -200), 0);
+        g.step(1.0 / 60.0);
+        g.full_screen = true;
+        g.update_shown();
+        home(g);
+        g.full_screen = false;
+        g.update_shown();
+        settle(g);
+        there(g);
+        // Locked, it cannot be picked up.
+        _ = g.set(Setting::Lock(Kind::Buddy));
+        drag(g, (200, -200), 0);
+        assert!(g.toss.is_none() && !g.out());
+        _ = g.set(Setting::Lock(Kind::Buddy));
+        g.app.pointer = None;
+        g.update_dance();
+        settle(g);
+    }
+
     fn a_widget_without_glass_is_only_moved(g: &mut Glimt) {
         let (kind, pointer) = (Kind::Music, POINTER.get());
         let window = g.surface(kind).window;
@@ -8011,6 +8576,35 @@ mod tests {
             g.second_now();
             g.draw();
             println!("moves: {}, the friend dances: {}, shown: {:?}", g.animated(), g.dancing, g.surfaces.iter().filter(|s| s.shown).map(|s| s.kind).collect::<Vec<_>>());
+            // One step of its dance alone, on the desktop and in the dock.
+            for place in [1, 2, 1, 2] {
+                _ = g.set(Setting::Friend(place));
+                (0..200).for_each(|_| _ = g.step(0.03));
+                g.moving.store(false, Ordering::Release);
+                g.draw();
+                let mut ticks = vec![];
+                for _ in 0..300 {
+                    g.app.dance = g.app.dance.wrapping_add(1);
+                    g.stale(Kind::Buddy);
+                    let began = Instant::now();
+                    g.draw();
+                    ticks.push(began.elapsed().as_secs_f32() * 1000.0);
+                }
+                ticks.sort_by(f32::total_cmp);
+                println!("a step of the dance, place {place}, {:?} pixels: {:.3} ms, at most {:.3} ms", g.pixels(Kind::Buddy), ticks[150], ticks[299]);
+            }
+            g.app.work.claude = 0;
+            g.update_dance();
+            (0..200).for_each(|_| _ = g.step(0.03));
+            g.moving.store(false, Ordering::Release);
+            g.draw();
+            let made = g.g.made.get();
+            g.second_now();
+            let (moves, stale) = (g.step(0.03), g.surface(Kind::Buddy).stale);
+            println!("asleep in the dock: dances {}, moves {moves}, friend stale {stale}, canvases made {}", g.dancing, g.g.made.get() - made);
+            _ = g.set(Setting::Friend(1));
+            g.app.work.claude = 1;
+            g.update_dance();
             let mut times = vec![];
             let before = g.g.made.get();
             let mut moved = 0;
@@ -9466,6 +10060,7 @@ mod tests {
         saved_desktops(&mut g);
         commands_and_modes(&mut g, small);
         what_is_covered_rests(&mut g, game, small);
+        the_friend_lives_in_the_dock(&mut g);
         g = a_late_second_waits(g);
         a_snapshot_is_made_from_the_canvas(&mut g);
         a_widget_without_glass_is_only_moved(&mut g);

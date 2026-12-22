@@ -455,6 +455,8 @@ pub enum Setting {
     /// A part of the desktop that stays where it is, or can be moved again.
     Lock(Kind),
     LockAll,
+    /// Where the AI friend is, see `App::friend`.
+    Friend(usize),
     Volume(usize),
     Effects,
     Mouse,
@@ -923,6 +925,8 @@ pub struct App {
     pub readers: Vec<Reader>,
     /// When the friend was clicked.
     pub poked: Option<Instant>,
+    /// The friend of the dock is out of it: in the hand, in the air or lying where it fell.
+    pub tossed: Option<Tossed>,
     /// Moves the dots.
     pub beat: usize,
     /// Claude and Codex.
@@ -1313,6 +1317,15 @@ const GROUPS: [(&str, &[(Kind, &str)]); 4] = [
 ];
 const BUDDY: (f32, f32) = (280.0, 220.0);
 pub const DANCE_STEP: u32 = 60;
+/// How large the friend is in the dock, against the widget on the desktop.
+pub const PERCH: f32 = 3.0 / 14.0;
+/// The height at the top of the widget where only the words are, which the friend in the dock does without.
+const STAGE: f32 = 30.0;
+/// Where its feet stand in the dock, under the middle of the glass.
+const FEET: f32 = 11.0;
+/// Pixels as in an old game: a crab for Claude, and for Codex a cloud with a prompt for a mouth.
+const CRAB: [&str; 7] = ["..#######..", "..#e###e#..", "###########", ".#########.", "..#######..", "..#.#.#.#..", "..#.#.#.#.."];
+const CLOUD: [&str; 10] = ["....###.###....", "..###########..", ".#############.", ".###e#####e###.", "###############", "####k##########", "#####k#mmm#####", "####k##########", "...##.....##...", "...##.....##..."];
 /// Small, normal and large.
 /// By the number that is saved. The first three were there before, so the two new ones come after them.
 pub const WIDGET_SIZES: [f32; 5] = [0.8, 1.0, 1.25, 1.5, 0.65];
@@ -1323,6 +1336,15 @@ pub const WIDGET_LOOKS: [&str; 4] = ["Stilens", "Glas", "Mörk", "Utan ruta"];
 pub const SIZE_NAMES: [&str; 5] = ["Liten", "Normal", "Stor", "Störst", "Minst"];
 /// Seconds that a click wakes the friend.
 pub const POKE: f32 = 1.2;
+
+/// How the friend that is out of the dock is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tossed {
+    /// Upside down, as it is every other moment while it tumbles.
+    pub over: bool,
+    /// On its back after a hard fall.
+    pub dizzy: bool,
+}
 /// How many of the user's own pictures there are beside and below each other in the settings.
 const PICTURES_WIDE: usize = 6;
 const PICTURE_ROWS: usize = 8;
@@ -1450,6 +1472,7 @@ impl App {
             watch_busy: false,
             readers: vec![],
             poked: None,
+            tossed: None,
             work_since: None,
             work_done: None,
             beat: 0,
@@ -2084,6 +2107,7 @@ impl App {
             Kind::Year => card(186.0),
             Kind::Often => card(118.0),
             Kind::Frame => (FRAME.0 + 2.0 * SIDE, TOP + FRAME.1 + SIDE),
+            Kind::Buddy if self.state.perch => (BUDDY.0 * PERCH, (BUDDY.1 - STAGE) * PERCH),
             Kind::Buddy => (BUDDY.0, BUDDY.1),
             Kind::Countdown => card(130.0),
             Kind::Moon => card(156.0),
@@ -2327,6 +2351,44 @@ impl App {
         self.state.long > 0 && !self.wide() && !self.stands()
     }
 
+    /// What is chosen for the AI friend: 0 nowhere, 1 on the desktop, 2 in the dock.
+    pub fn friend(&self) -> usize {
+        if self.state.hidden.contains(Kind::Buddy.name()) { 0 } else if self.state.perch { 2 } else { 1 }
+    }
+
+    /// The friend is in the dock and has its place there.
+    pub fn perched(&self) -> bool {
+        self.friend() == 2
+    }
+
+    /// The corner of the friend's window in the dock's window, in the units of the dock: at its far end, in a place of its own.
+    pub fn perch_at(&self) -> (f32, f32) {
+        let ((width, height), depth) = (self.size(Kind::Dock), self.look().depth());
+        let (x, y) = if self.stands() { (self.dock_left() + depth / 2.0, height - 6.0 - STEP / 2.0) } else { (width - SIDE - 6.0 - STEP / 2.0, self.dock_top() + depth / 2.0) };
+        (x - BUDDY.0 / 2.0 * PERCH, y + FEET - (BUDDY.1 - 16.0 - STAGE) * PERCH)
+    }
+
+    /// The side of one cell of the friend's figure, in the units it is drawn in. In the dock it is a whole number of pixels, or the small cells
+    /// are blurred, and the figure is never wider than its place, or than a slim dock that stands by more than a unit.
+    fn cell(&self, columns: f32, rows: f32, zoom: f32) -> f32 {
+        let pixel = (110.0 / rows).min(14.0);
+        if !self.state.perch {
+            return pixel;
+        }
+        let unit = PERCH * zoom;
+        let most = if self.stands() { STEP.min(self.look().depth() + 1.0) } else { STEP };
+        (pixel * unit).round().min((most * zoom / columns).floor()).max(1.0) / unit
+    }
+
+    /// The box of the friend's figure in the dock where it stands still: left, top, right and bottom from the corner of its window,
+    /// in the units of the dock. Walls and floors stop this, not the window.
+    pub fn figure(&self, zoom: f32) -> [f32; 4] {
+        let (columns, rows) = if matches!(self.working(), Some(("Codex", _))) { (15.0, 10.0) } else { (11.0, 7.0) };
+        let across = columns * self.cell(columns, rows, zoom) * PERCH;
+        let (middle, floor) = (BUDDY.0 / 2.0 * PERCH, (BUDDY.1 - 16.0 - STAGE) * PERCH);
+        [middle - across / 2.0, floor - across * rows / columns, middle + across / 2.0, floor]
+    }
+
     /// The dock stands along the left or right side of the screen.
     pub fn stands(&self) -> bool {
         self.state.edge() >= 2
@@ -2380,7 +2442,8 @@ impl App {
     }
 
     fn symbol_width(&self) -> f32 {
-        self.tray_button() + self.status_width() + 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 }
+        // The friend has its place after the last symbol, and nothing else is drawn there.
+        self.tray_button() + self.status_width() + 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 } + if self.perched() { STEP } else { 0.0 }
     }
 
     /// Without the island nothing else tells the time, so the dock does where it has the room.
@@ -4009,6 +4072,8 @@ impl App {
                 for (i, (name, on, setting)) in [(t("Sök"), !state.no_field, Setting::Field), (t("Musik"), state.dock_song, Setting::DockSong), (t("Papperskorg"), !state.no_bin, Setting::Bin), (t("Appar"), !state.no_apps, Setting::Apps)].into_iter().enumerate() {
                     self.button(g, Kind::Settings, &mut hits, rect(area.right - (4 - i) as f32 * 94.0 + 4.0, area.top + 10.0, 90.0, 32.0), name, on, Some(Action::Set(setting)));
                 }
+                let area = row(t("AI-kompisen"), t("Vaknar när Claude Code eller Codex arbetar"));
+                self.choice(g, &mut hits, area, &[t("Av"), t("Skrivbordet"), t("Dockan")], self.friend(), Setting::Friend);
                 if !state.no_apps && !self.items.is_empty() {
                     let area = row(t("Välj appar"), t("Klicka för att dölja eller visa"));
                     let step = ((area.right - area.left - 190.0) / self.items.len() as f32).min(38.0);
@@ -4498,6 +4563,7 @@ impl App {
             Look(_) => Some(Look(s.look)),
             IconLook(_) => Some(IconLook(s.icon_look)),
             Behind(_) => Some(Behind(s.behind())),
+            Friend(_) => Some(Friend(self.friend())),
             Play(_) => Some(Play(s.play)),
             Tap(_) => Some(Tap(s.tap)),
             Colour(_) => Some(Colour(s.colour)),
@@ -4555,7 +4621,7 @@ impl App {
         match self.tab {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock), (s.long != 0, Long(0))]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
-            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
+            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0)), (self.friend() != 0, Friend(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.through != plain.through, Through), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
@@ -6230,15 +6296,22 @@ impl App {
     /// A pixel friend of Glimt's own. It acts out what an AI does, and sleeps when nobody works until the pointer wakes it.
     fn buddy(&self, g: &Gfx) -> Hits {
         use std::f32::consts::TAU;
-        enum Act { Sleep, Awake, Think, Type, Run, Look, Dance }
+        enum Act { Sleep, Awake, Think, Type, Run, Look, Dance, Dizzy }
         let (wide, high) = BUDDY;
-        g.catch(rect(0.0, 0.0, wide, high)); // something to drag it by
+        let small = self.state.perch;
+        if !small {
+            g.catch(rect(0.0, 0.0, wide, high)); // something to drag it by
+        }
         let working = self.working();
         let busy = working.is_some_and(|w| w.1);
         let time = self.dance as f32 * DANCE_STEP as f32 / 1000.0;
         let poke = self.poked.map(|at| at.elapsed().as_secs_f32()).filter(|s| *s < POKE);
         let awake = matches!(self.pointer, Some((Kind::Buddy, ..))) || poke.is_some();
+        // The one on the desktop is never thrown.
+        let tossed = self.tossed.filter(|_| small);
         let act = match (busy, self.work.doing) {
+            _ if tossed.is_some_and(|t| t.dizzy) => Act::Dizzy,
+            _ if tossed.is_some() => Act::Awake,
             (false, _) if working.is_some() || awake => Act::Awake,
             (false, _) => Act::Sleep,
             (true, "{} skriver kod") => Act::Type,
@@ -6255,7 +6328,8 @@ impl App {
             Some((name, false)) => fill(t("{} är klar"), name),
             None => t("Ingen AI arbetar").to_string(),
         };
-        if !matches!(act, Act::Sleep) {
+        // In the dock there is no room for words, and the island says them.
+        if !small && !matches!(act, Act::Sleep) {
             let bubble = rect(14.0, 6.0, wide - 28.0, 40.0);
             g.fill(Rect { top: bubble.top + 3.0, bottom: bubble.bottom + 3.0, ..bubble }, 14.0, shade(0.18));
             g.fill(bubble, 14.0, white(0.94));
@@ -6266,9 +6340,6 @@ impl App {
             }
             g.text(&say, Rect { left: bubble.left + if icon.is_some() { 26.0 } else { 0.0 }, ..bubble }, 13.0, 600, Align::Center, shade(0.92));
         }
-        // Pixels as in an old game: a crab for Claude, and for Codex a cloud with a prompt for a mouth.
-        const CRAB: [&str; 7] = ["..#######..", "..#e###e#..", "###########", ".#########.", "..#######..", "..#.#.#.#..", "..#.#.#.#.."];
-        const CLOUD: [&str; 10] = ["....###.###....", "..###########..", ".#############.", ".###e#####e###.", "###############", "####k##########", "#####k#mmm#####", "####k##########", "...##.....##...", "...##.....##..."];
         let (sprite, colour): (&[&str], Color) = match working {
             Some(("Codex", _)) => (&CLOUD, Color { r: 0.56, g: 0.58, b: 0.98, a: 1.0 }),
             Some(_) => (&CRAB, Color { r: 215.0 / 255.0, g: 119.0 / 255.0, b: 87.0 / 255.0, a: 1.0 }),
@@ -6279,7 +6350,8 @@ impl App {
         let hop = poke.map_or(0.0, |s| (s / POKE * std::f32::consts::PI).sin() * 34.0);
         let (walk, bounce, legs, claws, glance, lean) = match act {
             Act::Sleep => (0.0, 0.0, false, None, 0.0, 0.0),
-            Act::Awake => (0.0, hop, false, Some(wave(1.5) > 0.0), 0.0, 0.0),
+            Act::Awake => (0.0, if tossed.is_some() { 0.0 } else { hop }, false, Some(wave(1.5) > 0.0), 0.0, 0.0),
+            Act::Dizzy => (0.0, 0.0, wave(2.4) > 0.0, None, 0.0, 0.0),
             Act::Think => (wave(0.12) * 46.0, 0.0, wave(1.0) > 0.0, None, 0.0, 0.0),
             Act::Type => (0.0, wave(5.0).abs() * 2.0, false, Some(wave(4.0) > 0.0), 0.25, 0.0),
             Act::Run => (wave(0.2) * 30.0, wave(1.2).abs() * 18.0, wave(2.4) > 0.0, None, 0.0, 0.0),
@@ -6287,30 +6359,50 @@ impl App {
             Act::Dance => (0.0, wave(1.1).abs() * 16.0, wave(2.2) > 0.0, Some(wave(1.1) > 0.0), 0.0, wave(0.55) * 9.0),
         };
         let (columns, rows) = (sprite[0].len() as f32, sprite.len() as f32);
-        let pixel = (110.0 / rows).min(14.0);
-        let (left, floor) = ((wide - columns * pixel) / 2.0 + walk, high - 16.0);
-        let top = floor - rows * pixel - bounce;
+        let zoom = g.zoom();
+        let pixel = self.cell(columns, rows, zoom);
+        // In the dock it stays inside its own place, and in one that stands a step to the side would be off the glass.
+        let walk = if !small {
+            walk
+        } else if self.stands() {
+            0.0
+        } else {
+            let room = ((STEP / PERCH - columns * pixel) / 2.0).max(0.0);
+            walk.clamp(-room, room)
+        };
+        let snap = |v: f32| if small { (v * PERCH * zoom).round() / (PERCH * zoom) } else { v };
+        let (left, floor) = (snap((wide - columns * pixel) / 2.0 + walk), high - 16.0);
+        let top = snap(floor - rows * pixel - bounce - STAGE) + STAGE;
         let middle = left + columns * pixel / 2.0;
-        g.fill(rect(middle - 60.0 + bounce, floor - 2.0, 120.0 - 2.0 * bounce, 10.0), 5.0, shade(0.25)); // the shadow shrinks in the air
+        // Cells that meet on whole pixels need no overlap, which would only blur their edges.
+        let lap = if small { 0.0 } else { 0.5 };
+        let figure = || {
+        if tossed.is_none_or(|t| t.dizzy) {
+            g.fill(rect(middle - 60.0 + bounce, floor - 2.0, 120.0 - 2.0 * bounce, 10.0), 5.0, shade(0.25)); // the shadow shrinks in the air
+        }
         let darker = Color { r: colour.r * 0.78, g: colour.g * 0.78, b: colour.b * 0.78, a: 1.0 };
-        let asleep = matches!(act, Act::Sleep);
-        g.tilted(lean, middle, floor, || {
+        let asleep = matches!(act, Act::Sleep | Act::Dizzy);
+        // Leaning, the small cells would not meet the pixels and only blur. Turned all the way round about its middle they do meet them.
+        let (turn, pivot) = if tossed.is_some_and(|t| t.over || t.dizzy) { (180.0, top + rows * pixel / 2.0) } else { (if small { 0.0 } else { lean }, floor) };
+        g.tilted(turn, middle, pivot, || {
             for (y, line) in sprite.iter().enumerate() {
                 let foot = y + 2 >= sprite.len();
                 for (x, cell) in line.chars().enumerate() {
                     // Every other leg is lifted, and the claws take turns going up.
                     let lift = if foot && legs && x % 4 == 0 { -pixel / 2.0 } else { 0.0 };
                     let claw = if y == 2 && (x == 0 || x + 1 == line.len()) && claws == Some(x == 0) { -pixel } else { 0.0 };
-                    let at = rect(left + x as f32 * pixel, top + y as f32 * pixel + lift + claw, pixel + 0.5, pixel + 0.5);
+                    let at = rect(left + x as f32 * pixel, top + y as f32 * pixel + snap(lift) + claw, pixel + lap, pixel + lap);
                     match cell {
                         '#' => g.fill(at, 0.0, if foot { darker } else { colour }),
                         'e' if asleep => {
                             g.fill(at, 0.0, colour);
-                            g.fill(Rect { top: at.top + pixel * 0.55, bottom: at.top + pixel * 0.75, ..at }, 0.0, shade(0.9));
+                            // In the dock at least one whole pixel of the screen, or the shut eyes are a grey smudge.
+                            let (from, high) = if small { (snap(pixel * 0.55), snap(pixel * 0.2).max(1.0 / (PERCH * zoom))) } else { (pixel * 0.55, pixel * 0.2) };
+                            g.fill(Rect { top: at.top + from, bottom: at.top + from + high, ..at }, 0.0, shade(0.9));
                         }
                         'e' => {
                             g.fill(at, 0.0, colour);
-                            let dx = glance * pixel * 0.3;
+                            let dx = snap(glance * pixel * 0.3);
                             g.fill(Rect { left: at.left + dx, right: at.right + dx, ..at }, 0.0, shade(0.95));
                         }
                         'm' => g.fill(at, 0.0, if busy && wave(1.2) > 0.0 { colour } else { shade(0.85) }), // the cursor blinks
@@ -6321,6 +6413,15 @@ impl App {
             }
         });
         match act {
+            // Stars go round over its head.
+            Act::Dizzy => {
+                for i in 0..3 {
+                    let round = time * TAU * 0.8 + i as f32 * TAU / 3.0;
+                    g.fill(rect(snap(middle + round.cos() * 35.0 - pixel / 2.0), snap(top - 20.0 + round.sin() * 5.0 - STAGE) + STAGE, pixel, pixel), 0.0, Color { r: 1.0, g: 0.85, b: 0.3, a: 1.0 });
+                }
+            }
+            // Small, the letters and notes are only specks. One z is drawn large enough to read, see below.
+            _ if small => {}
             Act::Sleep => {
                 for (i, size) in [11.0_f32, 14.0, 17.0].iter().enumerate() {
                     let rise = (time * 0.3 + i as f32 / 3.0).fract();
@@ -6336,6 +6437,19 @@ impl App {
                 }
             }
             _ => {}
+        }
+        };
+        if !small {
+            figure();
+            return vec![];
+        }
+        g.smaller(0.0, -STAGE * PERCH, PERCH, figure);
+        // Only the figure as it stands takes the pointer. The rest of its window lets clicks through to the dock.
+        let across = columns * pixel * PERCH;
+        let (x, y) = (left * PERCH, (top - STAGE) * PERCH);
+        g.catch(rect(x, y, across, (floor - bounce - top) * PERCH));
+        if matches!(act, Act::Sleep) {
+            g.text("z", rect(x + across - 7.0, y - 9.0, 12.0, 12.0), 11.0, 700, Align::Center, self.look().ink(0.85));
         }
         vec![]
     }
@@ -7097,6 +7211,160 @@ mod tests {
     }
 
     #[test]
+    fn the_friend_has_a_place_of_its_own_in_the_dock() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.state.hidden.insert(Kind::Island.name().into());
+        app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe", "write.exe", "explorer.exe", "regedit.exe", "notepad.exe", "write.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
+        app.load_pins(&g, 1.0);
+        app.status.battery = Some((100, true));
+        app.state.dock_song = true;
+        app.set_song(&g, Some(Song { title: "En låt".into(), artist: "Någon".into(), playing: true, cover: vec![], source: "Chrome".into(), time: None }));
+        let (buddy, mut longer) = (Kind::Buddy.name(), 0);
+        for (i, look) in LOOKS.iter().enumerate() {
+            app.state.look = i;
+            for (edge, wide, long) in [(0, 0, 0), (0, 1, 0), (0, 2, 0), (1, 0, 0), (1, 2, 0), (2, 0, 0), (3, 0, 0), (0, 0, 60)] {
+                (app.state.place, app.state.wide, app.state.long) = (crate::logic::place_at(edge, 1), wide, long);
+                for room in [380.0, 460.0, 540.0, 720.0, 900.0, 1100.0, 1422.0] {
+                    app.room = room;
+                    app.state.perch = false;
+                    let without = app.size(Kind::Dock);
+                    let at = |r: Rect| if edge >= 2 { r.bottom } else { r.right };
+                    let last = |app: &App| {
+                        let (w, h) = app.size(Kind::Dock);
+                        let mut hits = vec![];
+                        g.canvas(w.ceil() as i32, h.ceil() as i32, 1.0, |g| hits = app.paint(g, Kind::Dock), |_, _| Ok(())).unwrap();
+                        (hits.iter().map(|hit| at(hit.0)).fold(0.0, f32::max), if edge >= 2 { h - 6.0 } else { w - SIDE - 6.0 })
+                    };
+                    // Some rooms hold less than the dock needs even without the friend.
+                    let fitted = { let (last, end) = last(&app); last <= end + 0.01 };
+                    (app.state.perch, _) = (true, app.state.hidden.insert(buddy.into()));
+                    assert_eq!(app.size(Kind::Dock), without, "a hidden friend takes no room");
+                    app.state.hidden.remove(buddy);
+                    let (w, h) = app.size(Kind::Dock);
+                    if edge < 2 && wide == 0 && long == 0 && app.field() == FIELD && app.shown_items().len() == app.items.len() {
+                        assert!((w - without.0 - STEP).abs() < 0.01 && h == without.1, "{} {room}: {w} {}", look.name, without.0);
+                        longer += 1;
+                    }
+                    let (last, end) = last(&app);
+                    // Narrower than any screen's dock, with one program and search as a button, nothing is left to give way:
+                    // the friend then stands on the last symbol, but still on the glass.
+                    let most = if room < 540.0 { end } else { end - STEP };
+                    assert!(!fitted || last <= most + 0.01, "{} at {edge} {wide} {long} {room}: {last} {end}", look.name);
+                    let (from, depth) = (if edge >= 2 { app.dock_left() } else { app.dock_top() }, look.depth());
+                    for zoom in [0.85, 1.0, 1.2, 1.5, 1.8] {
+                        let ((x, y), [left, top, right, bottom]) = (app.perch_at(), app.figure(zoom));
+                        let (left, top, right, bottom) = (x + left, y + top, x + right, y + bottom);
+                        let ((a, b), (c, d)) = if edge >= 2 { ((left, right), (top, bottom)) } else { ((top, bottom), (left, right)) };
+                        let slack = if edge >= 2 && look.shape == Shape::Slim { 0.51 } else { 0.01 };
+                        assert!(a >= from - slack && b <= from + depth + slack, "{} at {edge}, {zoom}: {a} {b} in {from} {depth}", look.name);
+                        assert!(c >= end - STEP - 0.01 && d <= end + 0.01, "{} at {edge}, {zoom}: {c} {d} at {end}", look.name);
+                    }
+                }
+            }
+        }
+        assert!(longer > 0);
+    }
+
+    /// The dock with the friend in it, as it is put together on the screen: glimt-docka-kompis-*.png, the far end of the dock.
+    #[test]
+    #[ignore = "only for looking at"]
+    fn the_friend_in_the_dock_pictures() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
+        app.load_pins(&g, 1.0);
+        app.status.battery = Some((80, false));
+        app.state.hidden.remove(Kind::Buddy.name());
+        app.state.perch = true;
+        app.room = 720.0;
+        let paint = |g: &Gfx, app: &App, kind: Kind, zoom: f32| {
+            let (w, h) = app.size(kind);
+            let size = ((w * zoom).ceil() as usize, (h * zoom).ceil() as usize);
+            (g.canvas(size.0 as i32, size.1 as i32, zoom, |g| _ = app.paint(g, kind), |_, pixels| Ok(pixels.to_vec())).unwrap(), size)
+        };
+        let over = |to: &mut [u8], wide: usize, from: &[u8], size: (usize, usize), at: (i32, i32), cut: (i32, i32)| {
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let (tx, ty) = (at.0 + x as i32 - cut.0, at.1 + y as i32 - cut.1);
+                    if tx < 0 || ty < 0 || tx as usize >= wide || ty as usize * wide + tx as usize >= to.len() / 4 {
+                        continue;
+                    }
+                    let (s, d) = (4 * (y * size.0 + x), 4 * (ty as usize * wide + tx as usize));
+                    let alpha = from[s + 3] as u32;
+                    for c in 0..4 {
+                        to[d + c] = (from[s + c] as u32 + to[d + c] as u32 * (255 - alpha) / 255).min(255) as u8;
+                    }
+                }
+            }
+        };
+        let looks = [(0, 0), (crate::look::named("Windows 95").unwrap(), 0), (crate::look::named("Squircle").unwrap(), 0), (crate::look::named("Slim").unwrap(), 0), (0, 2)];
+        // Asleep, typing, Codex running commands, thinking at the end of its walk, woken by the pointer.
+        let out = |over, dizzy| Some(Tossed { over, dizzy });
+        // And out of the dock: in the hand, upside down in the air and dizzy. The pictures show them where it stands.
+        let states: [(usize, usize, &str, u32, bool, Option<Tossed>); 9] = [(1, 0, "{} använder verktyg", 9, false, None), (0, 0, "", 0, false, None), (1, 0, "{} skriver kod", 3, false, None), (0, 1, "{} kör kommandon", 7, false, None), (1, 0, "{} tänker", 35, false, None), (0, 0, "", 8, true, None),
+            (1, 0, "{} skriver kod", 8, false, out(false, false)), (0, 0, "", 8, false, out(true, false)), (0, 0, "", 5, false, out(false, true))];
+        for zoom in [1.2_f32, 1.0] {
+            let (tile_w, tile_h) = ((150.0 * zoom) as usize, (100.0 * zoom) as usize);
+            let (wide, high) = (tile_w * states.len(), tile_h * looks.len());
+            let mut sheet = [90_u8, 70, 60, 255].repeat(wide * high);
+            for (row, (look, edge)) in looks.into_iter().enumerate() {
+                (app.state.look, app.state.place) = (look, crate::logic::place_at(edge, 1));
+                for (column, (claude, codex, doing, dance, woken, tossed)) in states.into_iter().enumerate() {
+                    (app.work, app.tossed) = (Work { claude, codex, doing }, tossed);
+                    (app.dance, app.pointer) = (dance, woken.then_some((Kind::Buddy, 30.0, 20.0)));
+                    let (dock, size) = paint(&g, &app, Kind::Dock, zoom);
+                    let (friend, small) = paint(&g, &app, Kind::Buddy, zoom);
+                    let at = ((app.perch_at().0 * zoom).round() as i32, (app.perch_at().1 * zoom).round() as i32);
+                    let cut = if edge >= 2 {
+                        (0, size.1 as i32 - tile_h as i32)
+                    } else {
+                        (size.0 as i32 - tile_w as i32 + (8.0 * zoom) as i32, size.1 as i32 - tile_h as i32 + (8.0 * zoom) as i32)
+                    };
+                    let mut tile = [90_u8, 70, 60, 255].repeat(tile_w * tile_h);
+                    over(&mut tile, tile_w, &dock, size, (0, 0), cut);
+                    over(&mut tile, tile_w, &friend, small, at, cut);
+                    over(&mut sheet, wide, &tile, (tile_w, tile_h), ((column * tile_w) as i32, (row * tile_h) as i32), (0, 0));
+                }
+            }
+            let name = (zoom * 10.0) as u32;
+            save_png(&g.images, &format!("glimt-docka-kompis-{name}.png"), wide as u32, high as u32, &sheet).unwrap();
+            // The same, four times as large with every pixel kept, to see how sharp it is.
+            let large: Vec<u8> = (0..high * 4).flat_map(|y| (0..wide * 4).map(move |x| (x / 4, y / 4))).flat_map(|(x, y)| sheet[4 * (y * wide + x)..][..4].to_vec()).collect();
+            save_png(&g.images, &format!("glimt-docka-kompis-{name}-stor.png"), wide as u32 * 4, high as u32 * 4, &large).unwrap();
+        }
+    }
+
+    /// The row in the settings in every language: glimt-ikoner-*.png.
+    #[test]
+    #[ignore = "only for looking at, it changes the language of every test"]
+    fn the_friends_row_in_every_language() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.light = WHITE;
+        g.load_wallpaper(&sys::wallpaper_path());
+        let mut app = App::new(State::new(), sys::now());
+        app.room = 1600.0;
+        app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
+        app.load_pins(&g, 1.0);
+        (app.state.perch, app.tab) = (true, page::ICONS);
+        app.state.hidden.remove(Kind::Buddy.name());
+        for language in 0..4 {
+            lang::choose(language);
+            let (w, h) = app.size(Kind::Settings);
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, &format!("glimt-ikoner-{language}.png"), w as u32, h as u32, pixels)).unwrap();
+        }
+        lang::choose(0);
+    }
+
+    #[test]
     fn dock_controls_fit_every_style() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut g = Gfx::new().unwrap();
@@ -7108,8 +7376,11 @@ mod tests {
         app.status.battery = Some((100, true));
         app.items[0].windows.push(HWND(1 as _));
         app.front = HWND(1 as _);
-        for (i, look) in LOOKS.iter().enumerate() {
+        for (i, look, friend) in LOOKS.iter().enumerate().flat_map(|(i, look)| [(i, look, false), (i, look, true)]) {
             app.state.look = i;
+            // With the friend in the dock as well, which has its place after the last symbol.
+            app.state.perch = friend;
+            app.state.hidden.remove(Kind::Buddy.name());
             for (edge, wide, room) in [(0, 0, 720.0), (0, 1, 1422.22), (0, 2, 550.0), (1, 2, 900.0), (2, 0, 540.0), (3, 0, 720.0)] {
                 app.state.place = crate::logic::place_at(edge, 1);
                 app.state.wide = wide;
@@ -7126,7 +7397,8 @@ mod tests {
                     let pixels = g.canvas(width, height, scale, |g| hits = app.paint(g, Kind::Dock), |_, bytes| Ok(bytes.to_vec())).unwrap();
                     assert!(hits.iter().any(|h| matches!(h.1, Action::Item(_))));
                     assert!(hits.windows(2).all(|p| at(p[0].0).1 <= at(p[1].0).0 + 0.01), "{} at {edge}", look.name);
-                    assert!(at(hits.last().unwrap().0).1 <= if edge < 2 { w - SIDE } else { h }, "{}", look.name);
+                    let place = if friend { STEP } else { 0.0 };
+                    assert!(at(hits.last().unwrap().0).1 <= if edge < 2 { w - SIDE - place } else { h - place }, "{}", look.name);
                     let alpha = |x: f32, y: f32| pixels[4 * ((y * scale) as usize * width as usize + (x * scale) as usize) + 3];
                     if edge == 0 && wide == 1 && (look.is_airy() || look.parts == Parts::Loose) {
                         for y in 1..22 {
