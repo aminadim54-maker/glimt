@@ -298,6 +298,8 @@ pub enum Setting {
     Gallery(usize),
     /// Which kind of wallpapers to look through, a place in `wallpaper::KINDS`.
     Kinds(usize),
+    /// A dot in `wallpaper::COLOURS`: only those wallpapers, or all again.
+    Hue(usize),
     /// One of the pictures in `wallpaper::stills`.
     StillPicture(usize),
     /// How often the wallpaper changes by itself, see `State::change`.
@@ -833,6 +835,11 @@ pub struct App {
     pub gallery: usize,
     /// See `Setting::Kinds`.
     pub kinds: usize,
+    /// The one of `wallpaper::COLOURS` that the wallpapers are chosen by, while the settings are open.
+    pub colour: Option<usize>,
+    /// What `wallpaper::hues` says about `scenes` and `stills`.
+    pub scene_hues: Vec<[f32; wallpaper::COLOURS.len()]>,
+    pub still_hues: Vec<[f32; wallpaper::COLOURS.len()]>,
     /// Small pictures of the stills, and the one that Windows shows.
     pub stills: Vec<ID2D1Bitmap>,
     pub still_now: Option<usize>,
@@ -1348,6 +1355,9 @@ impl App {
             picture_now: None,
             gallery: 0,
             kinds: 0,
+            colour: None,
+            scene_hues: vec![],
+            still_hues: vec![],
             stills: vec![],
             still_now: None,
             own_ready: false,
@@ -1801,17 +1811,64 @@ impl App {
         match (self.tab, self.gallery) {
             (page::WALLPAPER, 0) => {
                 let (wide, room) = self.motifs_wide();
-                (wallpaper::motifs(self.kinds).len().div_ceil(wide), room)
+                (self.motifs_shown().len().div_ceil(wide), room)
             }
             (page::WALLPAPER, _) => ((self.pictures.len() + self.picture_before.is_some() as usize).div_ceil(PICTURES_WIDE), PICTURE_ROWS),
             _ => (0, 0),
         }
     }
 
+    // ---------- wallpapers by colour ----------
+
+    /// The small pictures of the live wallpapers and of the stills, with their colours, unless they are here already.
+    pub fn load_scenes(&mut self, g: &Gfx) {
+        if self.scenes.is_empty() {
+            (self.scenes, self.scene_hues) = wallpaper::PICTURES.iter().filter_map(|data| { let picture = g.picture_from_bytes(data, 376, 212).ok()?; Some((g.bitmap(&picture).ok()?, wallpaper::hues(&picture.pixels))) }).unzip();
+        }
+    }
+
+    pub fn load_stills(&mut self, g: &Gfx) {
+        let Ok(sheet) = g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1) else { return };
+        (self.stills, self.still_hues) = (0..wallpaper::stills().len()).filter_map(|i| { let picture = sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135); Some((g.bitmap(&picture).ok()?, wallpaper::hues(&picture.pixels))) }).unzip();
+    }
+
+    /// The pictures of a wallpaper: one for a live one, one for each colour of a family.
+    fn hues_of(&self, motif: Motif) -> Vec<(usize, [f32; wallpaper::COLOURS.len()])> {
+        match motif {
+            Motif::Live(scene) => self.scene_hues.get(scene).map(|h| (scene, *h)).into_iter().collect(),
+            Motif::Still(family) => wallpaper::stills().iter().enumerate().filter(|(_, still)| still.0 == family).filter_map(|(i, _)| Some((i, *self.still_hues.get(i)?))).collect(),
+        }
+    }
+
+    /// The wallpapers on the page: of the chosen kind, and of the chosen colour if there is one. The nearest few rather than none.
+    fn motifs_shown(&self) -> Vec<Motif> {
+        let mut all = wallpaper::motifs(self.kinds);
+        let Some(colour) = self.colour else { return all };
+        let is = |motif: Motif| self.hues_of(motif).iter().any(|(_, h)| wallpaper::main_hue(h) == colour);
+        if all.iter().any(|motif| is(*motif)) {
+            all.retain(|motif| is(*motif));
+        } else {
+            let much = |motif: Motif| self.hues_of(motif).iter().map(|(_, h)| h[colour]).fold(0.0, f32::max);
+            all.sort_by(|a, b| much(*b).total_cmp(&much(*a)));
+            all.truncate(6);
+        }
+        all
+    }
+
+    /// The still on a family's card: with a colour chosen, one that has it.
+    fn card_still(&self, family: usize) -> usize {
+        let used = self.still_of(family);
+        let Some(colour) = self.colour else { return used };
+        let all = self.hues_of(Motif::Still(family));
+        let is = |h: &[f32; wallpaper::COLOURS.len()]| wallpaper::main_hue(h) == colour;
+        let found = all.iter().find(|(i, h)| *i == used && is(h)).or_else(|| all.iter().find(|(_, h)| is(h)));
+        found.or_else(|| all.iter().max_by(|a, b| a.1[colour].total_cmp(&b.1[colour]))).map_or(used, |(i, _)| *i)
+    }
+
     /// Opens a page where what is chosen can be seen.
     pub fn show_chosen(&mut self) {
         let (chosen, wide) = match (self.tab, self.gallery) {
-            (page::WALLPAPER, 0) => (self.motif_now().and_then(|now| wallpaper::motifs(self.kinds).iter().position(|motif| *motif == now)), self.motifs_wide().0),
+            (page::WALLPAPER, 0) => (self.motif_now().and_then(|now| self.motifs_shown().iter().position(|motif| *motif == now)), self.motifs_wide().0),
             (page::WALLPAPER, _) => (self.picture_now.map(|i| i + self.picture_before.is_some() as usize), PICTURES_WIDE),
             _ => (None, 1),
         };
@@ -1821,7 +1878,7 @@ impl App {
 
     /// How many wallpapers stand beside and below each other: all of them small, or a few of them larger.
     fn motifs_wide(&self) -> (usize, usize) {
-        if wallpaper::motifs(self.kinds).len() > 30 { (9, 8) } else { (6, 5) }
+        if self.motifs_shown().len() > 30 { (9, 8) } else { (6, 5) }
     }
 
     /// The wallpaper that is on, if it is one of those that Glimt has.
@@ -3522,19 +3579,23 @@ impl App {
             }
             page::WALLPAPER if self.gallery == 0 => {
                 // One wallpaper large, the one that is pointed at or else the one that is on, and all of them small below it.
-                let (motifs, (columns, room), now) = (wallpaper::motifs(self.kinds), self.motifs_wide(), self.motif_now());
+                let (motifs, (columns, room), now) = (self.motifs_shown(), self.motifs_wide(), self.motif_now());
                 let large = rect(left, top.get() + 2.0, 256.0, 144.0);
                 let kinds = large.bottom + 14.0;
                 let (gap, wide) = (7.0, (r.right - left - (columns - 1) as f32 * 7.0) / columns as f32);
                 let high = (wide * 9.0 / 16.0).floor();
-                let place = |n: usize| rect(left + (n % columns) as f32 * (wide + gap), kinds + 40.0 + (n / columns) as f32 * (high + gap), wide, high);
+                let place = |n: usize| rect(left + (n % columns) as f32 * (wide + gap), kinds + 62.0 + (n / columns) as f32 * (high + gap), wide, high);
                 let adjusting = self.adjusting && matches!(now, Some(Motif::Live(_)));
                 let seen = || motifs.iter().copied().skip(self.row * columns).take(if adjusting { 0 } else { room * columns }).enumerate();
-                let shown = seen().find(|(n, _)| self.pointed(Kind::Settings, &place(*n))).map(|(_, motif)| motif).or(now);
+                let pointed = seen().find(|(n, _)| self.pointed(Kind::Settings, &place(*n))).map(|(_, motif)| motif);
+                let shown = pointed.or(now);
 
                 // Beside the large one: what it is, and what can be done with it.
                 let x = large.right + 18.0;
-                let mut bitmap = shown.map_or_else(|| self.picture_now.and_then(|i| self.pictures.get(i)).and_then(|p| p.1.as_ref()), |motif| self.motif_picture(motif));
+                let mut bitmap = shown.map_or_else(|| self.picture_now.and_then(|i| self.pictures.get(i)).and_then(|p| p.1.as_ref()), |motif| match pointed {
+                    Some(Motif::Still(family)) => self.stills.get(self.card_still(family)),
+                    _ => self.motif_picture(motif),
+                });
                 g.text(shown.map_or(t("Din egen bild"), |motif| t(motif.name())), rect(x, large.top, r.right - x, 28.0), 20.0, 600, Align::Left, white(1.0));
                 let detail = match shown {
                     Some(Motif::Live(_)) if shown == now && self.other_wallpaper => t("Väntar, ett annat program är igång"),
@@ -3624,17 +3685,33 @@ impl App {
                     g.text(t("Levande"), rect(r.right - about - 2.0, kinds, about + 2.0, 28.0), 11.5, 500, Align::Left, white(0.65));
                     sign(rect(r.right - about - 22.0, kinds + 7.0, 14.0, 14.0));
                 }
-                top.set(kinds + 37.0);
+                // The colours, on a row of their own: beside the kinds there is not room in every language.
+                let mut said = self.colour;
+                for (colour, (_, dot)) in wallpaper::COLOURS.into_iter().enumerate() {
+                    let area = rect(left + colour as f32 * 24.0, kinds + 33.0, 22.0, 22.0);
+                    let near = self.pointed(Kind::Settings, &area);
+                    g.fill(rect(area.left + 4.0, area.top + 4.0, 14.0, 14.0), 7.0, hex(dot));
+                    g.outline(rect(area.left + 4.0, area.top + 4.0, 14.0, 14.0), 7.0, white(0.35), 1.0);
+                    if near || self.colour == Some(colour) {
+                        g.outline(area, 11.0, white(if self.colour == Some(colour) { 1.0 } else { 0.4 }), 2.0);
+                    }
+                    said = if near { Some(colour) } else { said };
+                    hits.push((area, Action::Set(Setting::Hue(colour))));
+                }
+                if let Some(colour) = said {
+                    g.text(t(wallpaper::COLOURS[colour].0), rect(left + 24.0 * wallpaper::COLOURS.len() as f32 + 8.0, kinds + 33.0, 200.0, 22.0), 12.0, 500, Align::Left, white(0.80));
+                }
+                top.set(kinds + 59.0);
                 scroll(&mut hits, high + gap);
                 for (n, motif) in seen() {
                     let card = place(n);
-                    small(card, self.motif_picture(motif), now == Some(motif));
+                    small(card, match motif { Motif::Still(family) => self.stills.get(self.card_still(family)), Motif::Live(_) => self.motif_picture(motif) }, now == Some(motif));
                     if let Motif::Live(_) = motif {
                         sign(rect(card.right - 18.0, card.bottom - 18.0, 14.0, 14.0));
                     }
                     hits.push((card, Action::Set(match motif {
                         Motif::Live(scene) => Setting::Wallpaper(scene + 1),
-                        Motif::Still(family) => Setting::StillPicture(self.still_of(family)),
+                        Motif::Still(family) => Setting::StillPicture(self.card_still(family)),
                     })));
                 }
             }
@@ -7021,7 +7098,14 @@ mod tests {
         let sheet = g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).unwrap();
         assert_eq!(wallpaper::stills().len().div_ceil(wallpaper::SHEET) as u32 * 135, wallpaper::SHEET_SIZE.1, "draw the sheet again with GLIMT_LOOK empty");
         assert!(wallpaper::STILLS.iter().all(|many| *many <= 8), "stills() shows at most eight of a family");
-        app.stills = (0..wallpaper::stills().len() as u32).map(|i| g.bitmap(&sheet.part(i % 8 * 240, i / 8 * 135, 240, 135)).unwrap()).collect();
+        app.load_stills(&g);
+        app.scenes.clear();
+        app.load_scenes(&g);
+        assert!(app.stills.len() == wallpaper::stills().len() && app.scene_hues.len() == SCENES.len() && sheet.width == wallpaper::SHEET_SIZE.0);
+        for (scene, colour) in [("Röd skog", "Röda"), ("Lava", "Orange och gula"), ("Bladverk", "Gröna"), ("Rymden", "Blå"), ("Sakura", "Lila och rosa"), ("Flytande guld", "Orange och gula"), ("Djungel", "Gröna"), ("Hajen", "Blå")] {
+            let found = wallpaper::main_hue(&app.scene_hues[SCENES.iter().position(|s| *s == scene).unwrap()]);
+            assert_eq!(wallpaper::COLOURS[found].0, colour, "{scene}");
+        }
         // All of them fit at once, the stills as one for each family, and the one that is on shows its other colours.
         (app.gallery, app.still_now, app.row) = (0, Some(3), 0);
         let family = wallpaper::stills()[3].0;
@@ -7036,6 +7120,28 @@ mod tests {
             app.pointer = Some((Kind::Settings, 500.0, 330.0));
             draw(&app, &g, Kind::Settings, &format!("glimt-installningar-slag-{kind}.png"));
         }
+        // By colour: only those, in every kind something, and a family shows the picture that has it.
+        for (kind, colour) in (0..wallpaper::KINDS.len()).flat_map(|k| (0..wallpaper::COLOURS.len()).map(move |c| (k, c))) {
+            (app.kinds, app.colour) = (kind, Some(colour));
+            assert!(!app.motifs_shown().is_empty(), "{kind} {colour}");
+        }
+        (app.kinds, app.colour, app.row, app.pointer) = (0, Some(0), 0, None);
+        let red = app.motifs_shown();
+        assert!(red.len() < wallpaper::motifs(0).len() && red.iter().all(|m| app.hues_of(*m).iter().any(|(_, h)| wallpaper::main_hue(h) == 0)));
+        let hits = draw(&app, &g, Kind::Settings, "glimt-farg.png");
+        assert!((0..wallpaper::COLOURS.len()).all(|c| hits.contains(&Action::Set(Setting::Hue(c)))));
+        for motif in red {
+            let Motif::Still(family) = motif else { continue };
+            assert!(wallpaper::main_hue(&app.still_hues[app.card_still(family)]) == 0 && hits.contains(&Action::Set(Setting::StillPicture(app.card_still(family)))));
+        }
+        for (name, look, language, colour) in [("95", LOOKS.iter().position(|l| l.name == "Windows 95").unwrap(), 0, 3), ("tyska", 0, 2, 1)] {
+            (app.state.look, app.state.language, app.colour) = (look, language, Some(colour));
+            crate::lang::choose(language);
+            app.pointer = Some((Kind::Settings, 500.0, 330.0));
+            draw(&app, &g, Kind::Settings, &format!("glimt-farg-{name}.png"));
+        }
+        (app.state.look, app.state.language, app.colour, app.pointer) = (0, 0, None, None);
+        crate::lang::choose(0);
         (app.kinds, app.pointer) = (0, None);
         assert!(App::still_named(":4-0").is_some() && App::still_named("4-0").is_none() && App::still_named(":99-0").is_none());
         let worn = app.worn();

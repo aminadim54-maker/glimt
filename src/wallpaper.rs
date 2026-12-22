@@ -79,6 +79,36 @@ impl Motif {
     }
 }
 
+/// The colours to choose wallpapers by: what they are called, and the dot.
+pub const COLOURS: [(&str, u32); 7] = [("Röda", 0xe5484d), ("Orange och gula", 0xf5a623), ("Gröna", 0x46a758), ("Blå", 0x3b82f6), ("Lila och rosa", 0xc061cb), ("Mörka", 0x15161a), ("Ljusa", 0xf2f2f2)];
+const DARKEST: usize = 5;
+
+/// How much of each of `COLOURS` a small BGRA picture has. A hue counts with how strong it is (saturation times lightness),
+/// so a clear blue light in the dark is more than the dark around it.
+pub fn hues(pixels: &[u8]) -> [f32; COLOURS.len()] {
+    let mut all = [0.0; COLOURS.len()];
+    let each = 4.0 / pixels.len().max(4) as f32;
+    for p in pixels.chunks_exact(4) {
+        let [b, g, r] = [p[0], p[1], p[2]].map(|c| c as f32 / 255.0);
+        let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+        let strong = high - low;
+        if strong > 0.0 {
+            let turn = 60.0 * if high == r { (g - b) / strong } else if high == g { 2.0 + (b - r) / strong } else { 4.0 + (r - g) / strong };
+            let hue = match turn.rem_euclid(360.0) { h if h < 15.0 || h >= 340.0 => 0, h if h < 68.0 => 1, h if h < 170.0 => 2, h if h < 255.0 => 3, _ => 4 };
+            all[hue] += strong * each;
+        }
+        all[DARKEST + (high + low > 1.0) as usize] += each;
+    }
+    all
+}
+
+/// The one of `COLOURS` that a picture is. Only one without a clear hue is dark or light.
+pub fn main_hue(all: &[f32; COLOURS.len()]) -> usize {
+    const CLEAR: f32 = 0.05;
+    let hue = (0..DARKEST).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap_or(0);
+    if all[hue] >= CLEAR { hue } else if all[DARKEST] >= all[DARKEST + 1] { DARKEST } else { DARKEST + 1 }
+}
+
 /// Every wallpaper of one kind, or all of them, with those that belong together beside each other.
 pub fn motifs(kind: usize) -> Vec<Motif> {
     let mut all: Vec<Motif> = (0..SCENES.len()).map(Motif::Live).chain((0..STILLS.len()).map(Motif::Still)).filter(|motif| kind == 0 || motif.kind() == kind).collect();

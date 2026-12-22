@@ -96,7 +96,7 @@ mod tests {
                 }
             }
         }
-        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::wallpaper::FAMILIES).chain(crate::wallpaper::KINDS).chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
+        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::wallpaper::FAMILIES).chain(crate::wallpaper::KINDS).chain(crate::wallpaper::COLOURS.map(|c| c.0)).chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
         missing.extend(tables.filter(|text| !words().contains_key(text) && !["Ö", "Fråga", "Öppnar", "Glimt", "Windows", "Meny"].contains(text)).map(String::from));
         assert!(missing.is_empty(), "{missing:#?}");
     }

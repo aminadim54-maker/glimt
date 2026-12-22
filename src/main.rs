@@ -1633,6 +1633,7 @@ impl Glimt {
             Kind::Settings => {
                 let app = &mut self.app;
                 (app.scenes, app.stills, app.pictures, app.picture_before) = Default::default();
+                app.colour = None;
             }
             _ => {}
         }
@@ -2161,9 +2162,7 @@ impl Glimt {
         self.close(Kind::Menu);
         desktop::TURNS.store(!cfg!(test), Ordering::Relaxed);
         self.start_moving(); // follows the pointer
-        if self.app.scenes.is_empty() {
-            self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
-        }
+        self.app.load_scenes(&self.g);
         // Every slice starts at the wallpaper of today if it is of its kind.
         let now = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
         let shown = std::array::from_fn(|slice| now.and_then(|scene| view::ring_scenes(slice).iter().position(|s| *s == scene)).unwrap_or(0));
@@ -3877,11 +3876,9 @@ impl Glimt {
             self.load_pictures();
             let app = &mut self.app;
             app.gallery = (app.state.wallpaper.is_empty() && app.still_now.is_none() && app.picture_now.is_some()) as usize;
-            app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
+            app.load_stills(&self.g);
+            app.load_scenes(&self.g);
             app.show_chosen();
-            if self.app.scenes.is_empty() {
-                self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
-            }
         }
     }
 
@@ -4117,6 +4114,10 @@ impl Glimt {
             }
             Setting::Kinds(kinds) => {
                 (self.app.kinds, self.app.adjusting) = (kinds, false);
+                self.app.show_chosen();
+            }
+            Setting::Hue(colour) => {
+                (self.app.colour, self.app.adjusting) = ((self.app.colour != Some(colour)).then_some(colour), false);
                 self.app.show_chosen();
             }
             Setting::Scroll(down) => _ = self.app.scroll_page(if down { 4 } else { -4 }),
