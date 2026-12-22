@@ -150,6 +150,11 @@ pub enum Action {
     /// The menu of folders that a program can be moved to, from this place among them, and a choice in it: a place in `menu_folders`.
     MoveMenu(usize),
     MoveTo(usize),
+    /// The field where a folder is being named.
+    NameField,
+    NewFolder,
+    RenameFolder,
+    RemoveFolder,
     /// One of the programs in `App::often`.
     Often(usize),
     /// A file in one of the boxes on the desktop: the box and the file.
@@ -562,6 +567,15 @@ pub struct Shown {
     pub members: Vec<usize>,
 }
 
+pub struct Naming {
+    pub text: String,
+    /// The folder that gets another name, or None for a new one with these programs in it.
+    pub of: Option<String>,
+    pub programs: Vec<String>,
+    /// Enter was pressed on a name that is not taken.
+    pub bad: bool,
+}
+
 /// One line under the pinned programs in Start: folders or programs beside each other, or a heading.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Line {
@@ -596,6 +610,8 @@ pub struct Search {
     /// The folder that is on its way back into its tile, and how far the sheet is out.
     pub closing: Option<String>,
     pub unfold: Spring,
+    /// The name of a folder that is being typed, in the field that otherwise searches.
+    pub naming: Option<Naming>,
     /// The address of a program that is being carried to a folder.
     pub carried: Option<String>,
     /// The folder that something was just dropped on, and how much its square is still swollen.
@@ -720,6 +736,15 @@ fn shelves(state: &State, programs: &[&Program]) -> Vec<Shown> {
         own_work |= own;
         sorted += (members.len() >= 3 && folder != Folder::Windows) as usize;
         shown.push(Shown { id: folder.id().into(), name: folder.name().into(), members });
+    }
+    // Those of the user's own stand before Windows, in the order they were made, from one program.
+    let mut before = shown.len() - shown.last().is_some_and(|f| f.id == Folder::Windows.id()) as usize;
+    for (id, name) in &state.folders {
+        let Some((mut members, _)) = placed.remove(id.as_str()) else { continue };
+        members.sort_by_key(|i| std::cmp::Reverse(times[*i]));
+        own_work = true;
+        shown.insert(before, Shown { id: id.clone(), name: name.clone(), members });
+        before += 1;
     }
     if sorted < 2 && !own_work {
         shown.clear();
@@ -2946,20 +2971,29 @@ impl App {
         }
         g.fill(field, 19.0, white(0.10));
         g.outline(rect(field.left + 0.75, field.top + 0.75, field.right - field.left - 1.5, 36.5), 18.25, tone(g.light, 0.85), 1.5);
-        g.symbol("\u{E721}", rect(field.left + 10.0, field.top, 26.0, 38.0), 14.0, tone(g.light, 1.0));
+        // While a folder is named the field is for that, and a name that is not taken is said by its edge.
+        if search.naming.as_ref().is_some_and(|n| n.bad) {
+            g.outline(rect(field.left + 0.75, field.top + 0.75, field.right - field.left - 1.5, 36.5), 18.25, Color { r: 1.0, g: 0.5, b: 0.45, a: 1.0 }, 2.0);
+        }
+        g.symbol(if search.naming.is_some() { "\u{E8B7}" } else { "\u{E721}" }, rect(field.left + 10.0, field.top, 26.0, 38.0), 14.0, tone(g.light, 1.0));
+        if search.naming.is_some() {
+            hits.push((field, Action::NameField));
+        }
         let text = rect(field.left + 44.0, field.top, field.right - field.left - 62.0, 38.0);
-        if search.query.is_empty() && self.state.clips {
+        if search.query.is_empty() && self.state.clips && search.naming.is_none() {
             let place = rect(field.right - 42.0, field.top, 34.0, 38.0);
             g.symbol("\u{E77F}", place, 14.0, if self.pointed(Kind::Search, &place) { tone(g.light, 1.0) } else { white(0.8) });
             hits.push((place, Action::Clips));
         }
-        if search.query.is_empty() {
-            g.text(t("Sök program, filer och webben"), text, 14.5, 400, Align::Left, white(0.55));
+        let typed = search.naming.as_ref().map_or(&search.query, |naming| &naming.text);
+        if typed.is_empty() {
+            let asks = if search.naming.is_some() { t("Namnet på mappen") } else { t("Sök program, filer och webben") };
+            g.text(asks, text, 14.5, 400, Align::Left, white(0.55));
             if self.caret {
                 g.fill(rect(text.left - 3.0, text.top + 10.0, 2.0, 18.0), 1.0, tone(g.light, 1.0));
             }
         } else {
-            g.text(&format!("{}{}", search.query, if self.caret { "|" } else { "" }), text, 14.5, 400, Align::Left, white(1.0));
+            g.text(&format!("{typed}{}", if self.caret { "|" } else { "" }), text, 14.5, 400, Align::Left, white(1.0));
         }
         if self.is_grid() {
             let area = Rect { top: field.bottom, left: r.left - 4.0, right: r.right + 4.0, ..r };
@@ -3041,7 +3075,7 @@ impl App {
         let members = &folder.members;
         // It grows out of its square, and what is in it comes when there is room.
         let out = search.unfold.at.clamp(0.0, 1.05);
-        let fade = ((out - 0.5) * 2.0).clamp(0.0, 1.0);
+        let fade = ((out - 0.7) / 0.3).clamp(0.0, 1.0);
         let veil = rect(r.left, field.bottom + 4.0, r.right - r.left, r.bottom - field.bottom - 4.0);
         g.fill(veil, self.corner(14.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.30 * out.min(1.0) });
         let rows = members.len().div_ceil(COLUMNS);
@@ -3055,10 +3089,6 @@ impl App {
         let shape = Rect { left: grown(from.left, sheet.left), top: grown(from.top, sheet.top), right: grown(from.right, sheet.right), bottom: grown(from.bottom, sheet.bottom) };
         g.fill(shape, self.corner(14.0), back);
         g.outline(shape, self.corner(14.0), tone(g.light, 0.45), 1.0);
-        if fade <= 0.0 {
-            hits.push((veil, Action::CloseFolder));
-            return;
-        }
         g.text(&folder.name, rect(sheet.left + 16.0, sheet.top + 10.0, 320.0, 26.0), 15.0, 600, Align::Left, white(0.97 * fade));
         let wide = (sheet.right - sheet.left - 12.0) / COLUMNS as f32;
         for (n, i) in members.iter().enumerate().skip(search.inner * COLUMNS).take(FOLDER_ROWS * COLUMNS) {
@@ -3155,7 +3185,7 @@ impl App {
         let here = letters.iter().rposition(|l| l.0 <= search.scroll).unwrap_or(0);
         for (n, (line, letter)) in letters.iter().enumerate() {
             let place = rect(r.right - INDEX, top + (all - high * letters.len() as f32) / 2.0 + n as f32 * high, INDEX, high);
-            let on = self.pointed(Kind::Search, &place);
+            let on = !modal && self.pointed(Kind::Search, &place);
             if on {
                 g.fill(rect(place.left + 1.0, place.top, INDEX - 2.0, high), 5.0, white(0.14));
             }
@@ -3178,14 +3208,13 @@ impl App {
                 continue;
             }
             if line.high == TILE {
-                for (i, found) in search.results.iter().enumerate().skip(line.first).take(line.count) {
-                    let Some(folder) = search.folders.get(i - search.pins) else { break };
+                for i in line.first..line.first + line.count {
+                    let folder = &search.folders[i - search.pins];
                     let tile = rect(r.left + (i - line.first) as f32 * tiles + 1.0, y + 1.0, tiles - 2.0, TILE - 2.0);
                     if search.open.as_ref().is_some_and(|open| *open == folder.id) {
                         opened = Some(tile);
                     }
                     behind(tile, i, self.corner(12.0));
-                    debug_assert!(found.target.starts_with(FOLDER));
                     self.folder_tile(g, folder, tile);
                     hits.push((tile, Action::Result(i)));
                 }
@@ -7858,6 +7887,12 @@ mod tests {
             hits
         };
         let programs = sorted_programs(&SORTED);
+        let said = std::cell::RefCell::new(vec![]);
+        let draw_menu = |app: &App, g: &Gfx, file: &str| {
+            let (w, h) = app.size(Kind::Menu);
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Menu), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            said.borrow_mut().extend(g.bad_texts.take().into_iter().map(|text| format!("{file} {text}")));
+        };
         for (i, look) in LOOKS.iter().enumerate() {
             app.state.look = i;
             app.find(&g, &programs);
@@ -7911,6 +7946,41 @@ mod tests {
         app.scroll(2);
         draw(&app, &g, "glimt-mappar-rullad.png");
 
+        // A program carried over a folder, a folder of the user's own, and the field where one is named, also with a name that is not taken.
+        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
+            lang::choose(language);
+            app.state.folders = vec![("u1".into(), "Skola och jobb".into())];
+            app.state.put("comfy", "Comfy", Some("u1"), true);
+            app.find(&g, &programs);
+            app.search.scroll = 0;
+            assert_eq!(app.search.folders.iter().map(|f| f.id.as_str()).rev().take(2).collect::<Vec<_>>(), ["windows", "u1"], "the user's own stand before Windows");
+            app.pointer = None;
+            let tile = draw(&app, &g, &format!("glimt-mappar-egen-{name}.png")).iter().find(|h| matches!(h.1, Action::Result(n) if app.search.results[n].target == "glimt-folder:games")).unwrap().0;
+            app.search.carried = Some(r"shell:AppsFolder\3uTools".into());
+            app.pointer = Some((Kind::Search, (tile.left + tile.right) / 2.0 + 8.0, tile.top + 26.0));
+            draw(&app, &g, &format!("glimt-mappar-dras-{name}.png"));
+            (app.search.carried, app.pointer) = (None, None);
+            for (text, bad, file) in [("", false, "namn"), ("Windows", true, "namn-fel")] {
+                app.search.naming = Some(Naming { text: text.into(), of: None, programs: vec!["a".into()], bad });
+                draw(&app, &g, &format!("glimt-mapp-{file}-{name}.png"));
+            }
+            app.search.naming = None;
+            // The longest menu of folders, with the longest name a folder of the user's own can have.
+            let mut menu: Vec<(&'static str, String, Action)> = Folder::ALL.iter().map(|f| ("\u{E8B7}", f.name().to_string(), Action::MoveTo(0))).collect();
+            menu.push(("\u{E8B7}", "Skolarbete och projekt".into(), Action::MoveTo(0)));
+            menu.push(("\u{E712}", t("Fler mappar…").into(), Action::MoveMenu(10)));
+            menu.push(("\u{E8F4}", t("Ny mapp…").into(), Action::NewFolder));
+            menu.push(("\u{E711}", t("Ingen mapp").into(), Action::MoveTo(0)));
+            menu.push(("\u{E72C}", t("Låt den sortera sig själv").into(), Action::MoveTo(0)));
+            app.menu = menu;
+            draw_menu(&app, &g, &format!("glimt-mapp-meny-{name}.png"));
+            app.menu = vec![("\u{E8AC}", t("Byt namn…").into(), Action::RenameFolder), ("\u{E74D}", t("Ta bort mappen").into(), Action::RemoveFolder), ("\u{E8DE}", t("Flytta till mapp…").into(), Action::MoveMenu(0))];
+            draw_menu(&app, &g, &format!("glimt-mapp-meny-egen-{name}.png"));
+        }
+        lang::choose(0);
+        app.state.folders.clear();
+        app.state.own.clear();
+
         // With almost no programs Start is the list, and so it is before they are read.
         app.find(&g, &sorted_programs(&SORTED[..5]));
         app.search.scroll = 0; // as when Start opens
@@ -7918,7 +7988,41 @@ mod tests {
         draw(&app, &g, "glimt-mappar-fa.png");
         app.find(&g, &[]);
         draw(&app, &g, "glimt-mappar-inte-lasta.png");
+        bad.extend(said.take());
         assert_eq!(bad, [""; 0]);
+    }
+
+    /// What painting Start costs, in thousandths of a second: the list alone, with folders, and with one on its way out of its tile.
+    #[test]
+    #[ignore = "only measures"]
+    fn what_a_folder_costs() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        let mut app = App::new(State::new(), sys::now());
+        let programs = sorted_programs(&SORTED);
+        for (name, list, open) in [("the list alone", true, None), ("with folders", false, None), ("a folder half out", false, Some(0.5)), ("a folder open", false, Some(1.0))] {
+            app.state.start_list = list;
+            app.find(&g, &programs);
+            if let Some(out) = open {
+                app.open_folder(Some("web".into()));
+                app.search.unfold = Spring::resting(out);
+            }
+            let (w, h) = app.size(Kind::Search);
+            let mut times: Vec<f32> = (0..40).map(|_| {
+                let mut took = 0.0;
+                g.canvas(w as i32, h as i32, 1.0, |g| {
+                    let began = std::time::Instant::now();
+                    _ = app.paint(g, Kind::Search);
+                    took = began.elapsed().as_secs_f32() * 1000.0;
+                }, |_, _| Ok(())).unwrap();
+                took
+            }).collect();
+            times.sort_by(f32::total_cmp);
+            println!("{name}: {:.2} ms, at most {:.2} ms", times[20], times[39]);
+            app.open_folder(None);
+        }
     }
 
     #[test]

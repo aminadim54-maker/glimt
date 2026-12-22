@@ -1985,7 +1985,7 @@ impl Glimt {
                 if self.lift.take().is_some() {
                     _ = unsafe { ReleaseCapture() };
                 }
-                self.app.search.carried = None;
+                (self.app.search.carried, self.app.search.naming) = (None, None);
             }
             Kind::Switch => self.switch_forget(),
             Kind::Mixer => {
@@ -2335,9 +2335,22 @@ impl Glimt {
             return After::Nothing;
         }
         if self.kind_of(window) == Some(Kind::Search) {
+            if self.lift.is_some() {
+                return After::Nothing; // one thing at a time
+            }
             let zoom = self.zoom(Kind::Search);
             let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
             let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
+            self.stop_naming();
+            // A folder of the user's own can be renamed and taken away.
+            if target.strip_prefix(view::FOLDER).is_some_and(|id| self.app.state.folders.iter().any(|f| f.0 == id)) {
+                self.app.menu = vec![("\u{E8AC}", t("Byt namn…").into(), Action::RenameFolder), ("\u{E74D}", t("Ta bort mappen").into(), Action::RemoveFolder)];
+                self.menu_program = target;
+                let at = self.surface(Kind::Search).at;
+                self.menu_at = (at.0 + x, at.1 + y);
+                self.stale(Kind::Menu);
+                return self.open_panel(Kind::Menu, true);
+            }
             if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) || target.starts_with(commands::DO) || target.starts_with(view::FOLDER) {
                 return After::Nothing; // the answer to a sum, what has been copied, or a command
             }
@@ -3549,16 +3562,79 @@ impl Glimt {
     /// A carried program is let go: on a folder it moves there, and one that came out of a folder is otherwise out of it.
     fn drop_program(&mut self, target: &str, out: bool) {
         let under = self.app.pointer.filter(|p| p.0 == Kind::Search).and_then(|(kind, x, y)| self.hit(kind, x, y)).map(|hit| hit.1);
-        let on = match under {
-            Some(Action::Result(i)) => self.app.search.results.get(i).and_then(|r| r.target.strip_prefix(view::FOLDER)).map(String::from),
+        let place = match under {
+            Some(Action::Result(i)) => Some(i),
             _ => None,
         };
+        let on = place.and_then(|i| self.app.search.results.get(i)).and_then(|r| r.target.strip_prefix(view::FOLDER)).map(String::from);
+        // One program let go on another in the list makes a folder of the two, when it has been named.
+        let other = place.filter(|i| *i >= self.app.search.pins).and_then(|i| self.app.search.results.get(i)).map(|r| r.target.clone());
+        // Something typed while it was carried has put a list of results there, which makes and takes nothing.
+        if !self.app.is_grid() {
+            return;
+        }
         // Let go on the open folder itself, it stays where it is.
         let kept = self.app.search.open.is_some();
         match on {
             Some(folder) if !kept => self.move_program(target, Some(&folder)),
             None if out && !kept => self.move_program(target, Some(logic::NO_FOLDER)),
+            None if !kept && self.app.state.folders.len() < logic::MOST_FOLDERS => {
+                let listed = |wanted: &str| self.programs.lock().unwrap().iter().any(|p| p.target == wanted);
+                if let Some(other) = other.filter(|other| other != target && listed(other) && listed(target)) {
+                    self.start_naming(None, vec![target.into(), other]);
+                }
+            }
             _ => {}
+        }
+        self.stale(Kind::Search);
+        self.draw();
+    }
+
+    /// Turns the search field into the field for the name of a folder.
+    fn start_naming(&mut self, of: Option<String>, programs: Vec<String>) {
+        let text = of.as_ref().and_then(|id| self.app.state.folders.iter().find(|f| f.0 == *id)).map_or_else(String::new, |f| f.1.clone());
+        (self.app.search.open, self.app.search.closing) = (None, None);
+        self.app.search.naming = Some(view::Naming { text, of, programs, bad: false });
+        self.app.caret = true;
+        self.stale(Kind::Search);
+        self.draw();
+    }
+
+    fn stop_naming(&mut self) {
+        if self.app.search.naming.take().is_some() {
+            self.stale(Kind::Search);
+            self.draw();
+        }
+    }
+
+    /// Enter in the field with the name of a folder: makes it or renames it, unless the name is not taken.
+    fn name_folder(&mut self) {
+        let Some(mut naming) = self.app.search.naming.take() else { return };
+        let done = match &naming.of {
+            Some(id) => {
+                let free = self.app.state.name_free(&naming.text, Some(id));
+                if let Some(folder) = self.app.state.folders.iter_mut().find(|f| f.0 == *id).filter(|_| free) {
+                    folder.1 = naming.text.trim().into();
+                }
+                free
+            }
+            None => match self.app.state.new_folder(&naming.text) {
+                Some(id) => {
+                    for target in &naming.programs {
+                        self.move_program(target, Some(&id));
+                    }
+                    true
+                }
+                None => false,
+            },
+        };
+        if done {
+            self.unsaved = true;
+            self.save();
+            self.refind();
+        } else {
+            naming.bad = true;
+            self.app.search.naming = Some(naming);
         }
         self.stale(Kind::Search);
         self.draw();
@@ -3605,7 +3681,8 @@ impl Glimt {
     /// The menu of the folders that a program can be moved to.
     fn move_menu(&mut self, from: usize) -> After {
         const PAGE: usize = 10;
-        let folders: Vec<(&'static str, String, String)> = folders::Folder::ALL.iter().map(|f| ("\u{E8B7}", f.name().to_string(), f.id().to_string())).collect();
+        let own = self.app.state.folders.iter().map(|f| ("\u{E8B7}", f.1.clone(), f.0.clone()));
+        let folders: Vec<(&'static str, String, String)> = folders::Folder::ALL.iter().map(|f| ("\u{E8B7}", f.name().to_string(), f.id().to_string())).chain(own).collect();
         let from = if from < folders.len() { from } else { 0 };
         let shown = if folders.len() <= PAGE + 1 { folders.len() } else { PAGE };
         let mut entries: Vec<_> = folders.iter().skip(from).take(shown).cloned().collect();
@@ -3620,6 +3697,9 @@ impl Glimt {
         self.app.menu = entries.into_iter().enumerate().map(|(i, (symbol, text, _))| (symbol, text, Action::MoveTo(i))).collect();
         if let Some(more) = more {
             self.app.menu.insert(after_folders, ("\u{E712}", t("Fler mappar…").into(), Action::MoveMenu(more)));
+        }
+        if self.app.state.folders.len() < logic::MOST_FOLDERS {
+            self.app.menu.insert(after_folders + more.is_some() as usize, ("\u{E8F4}", t("Ny mapp…").into(), Action::NewFolder));
         }
         self.stale(Kind::Menu);
         self.open_panel(Kind::Menu, true)
@@ -3809,8 +3889,9 @@ impl Glimt {
         const PASTE: u32 = 22;
         const CLEAR: u32 = 127; // Ctrl+Backspace
         let kind = self.kind_of(window);
+        let folder = self.app.search.naming.is_some() && kind == Some(Kind::Search);
         let query = match (kind, &mut self.app.joining) {
-            (Some(Kind::Search), _) => &mut self.app.search.query,
+            (Some(Kind::Search), _) => self.app.search.naming.as_mut().map_or(&mut self.app.search.query, |naming| &mut naming.text),
             // A space presses the button that the keyboard has reached.
             (Some(Kind::Mixer), Some(_)) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
             (Some(Kind::Mixer), Some((_, password))) => password,
@@ -3834,7 +3915,14 @@ impl Glimt {
                 _ => return After::Nothing,
             },
         }
-        *query = query.chars().take(if kind == Some(Kind::Settings) { 18 } else { 200 }).collect();
+        *query = query.chars().take(if kind == Some(Kind::Settings) { 18 } else if folder { logic::FOLDER_NAME } else { 200 }).collect();
+        if let Some(naming) = self.app.search.naming.as_mut().filter(|_| folder) {
+            naming.bad = false;
+            self.app.caret = true;
+            self.stale(Kind::Search);
+            self.draw();
+            return After::Nothing;
+        }
         if kind == Some(Kind::Settings) {
             self.unsaved = true;
             self.stale(Kind::Settings);
@@ -6303,6 +6391,9 @@ impl Glimt {
         (self.holding, self.app.carried, self.pulling) = (None, None, None); // a new press, so an old hold is over
         (self.lift, self.app.search.carried) = (None, None);
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
+        if kind == Kind::Search && self.app.search.naming.is_some() && !matches!(self.hit(kind, at.0, at.1), Some((_, Action::NameField))) {
+            self.stop_naming();
+        }
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
             self.pulling = matches!(action, Action::Set(Setting::Volume(_) | Setting::Long(_))).then_some(self.app.undo.len());
             if matches!(action, Action::Level(_) | Action::Bright | Action::Seek) {
@@ -6784,6 +6875,24 @@ impl Glimt {
             }
             Action::CloseFolder => self.open_folder(None),
             Action::MoveMenu(from) => return self.move_menu(from),
+            Action::NameField => {}
+            Action::NewFolder => {
+                self.start_naming(None, vec![self.menu_program.clone()]);
+                return self.resume_search();
+            }
+            Action::RenameFolder => {
+                let id = self.menu_program.strip_prefix(view::FOLDER).map(String::from);
+                self.start_naming(id, vec![]);
+                return self.resume_search();
+            }
+            Action::RemoveFolder => {
+                if let Some(id) = self.menu_program.strip_prefix(view::FOLDER).map(String::from) {
+                    self.app.state.remove_folder(&id);
+                    self.unsaved = true;
+                    self.save();
+                }
+                return self.resume_search();
+            }
             Action::MoveTo(i) => {
                 if let Some(folder) = self.menu_folders.get(i).cloned() {
                     self.move_program(&self.menu_program.clone(), Some(&folder).map(String::as_str).filter(|f| !f.is_empty()));
@@ -7062,6 +7171,15 @@ impl Glimt {
             let app = &mut self.app;
             let grid = app.is_grid();
             let open = app.search.open.is_some();
+            // Nothing else moves while a name is typed.
+            if app.search.naming.is_some() {
+                match key {
+                    VK_RETURN => self.name_folder(),
+                    VK_ESCAPE => self.stop_naming(),
+                    _ => {}
+                }
+                return After::Nothing;
+            }
             match key {
                 // What is carried is put back first.
                 VK_ESCAPE if self.lift.is_some() => {
@@ -7476,7 +7594,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
         }
     }
@@ -8079,6 +8197,58 @@ mod tests {
             let sort = row(&g, t("Låt den sortera sig själv")).unwrap();
             g.act(sort);
             assert!(own(&g).is_empty());
+
+            // One program on another makes a folder of the two, when it has a name. Typing names it and searches nothing.
+            open(&mut g);
+            let (from, to) = (place(&mut g, "Comfy"), place(&mut g, "Discord"));
+            carry(&mut g, window, from, to);
+            assert!(g.app.search.naming.is_some() && g.app.state.folders.is_empty());
+            let write = |g: &mut Glimt, text: &str| text.chars().for_each(|c| _ = g.typed(window, c as u32));
+            g.key(window, VK_RETURN);
+            assert!(g.app.search.naming.as_ref().is_some_and(|n| n.bad), "an empty name is not taken");
+            write(&mut g, "windowsx\u{8}");
+            g.key(window, VK_RETURN);
+            assert!(g.app.search.naming.as_ref().is_some_and(|n| n.bad && n.text == "windows") && g.app.search.query.is_empty(), "nor the name of another");
+            g.key(window, VK_ESCAPE);
+            assert!(g.app.search.naming.is_none() && g.app.state.folders.is_empty() && g.surface(Kind::Search).visible);
+            let (from, to) = (place(&mut g, "Comfy"), place(&mut g, "Discord"));
+            carry(&mut g, window, from, to);
+            write(&mut g, "Mina saker");
+            g.key(window, VK_RETURN);
+            let ids = |g: &Glimt| g.app.search.folders.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+            assert_eq!((inside(&g, "u1"), ids(&g).last().cloned()), (2, Some("u1".into())));
+            assert!(std::fs::read_to_string(folder.join("state.txt")).unwrap().contains("folder u1\tMina saker\n"));
+            // Its menu renames it, and a press elsewhere leaves the name as it was.
+            let at = place(&mut g, "Mina saker");
+            g.open_menu(window, at);
+            g.act(Action::RenameFolder);
+            assert!(g.app.search.naming.as_ref().is_some_and(|n| n.text == "Mina saker"));
+            write(&mut g, "!");
+            let at = place(&mut g, "Excel");
+            g.pressed(window, at);
+            g.lift = None;
+            assert!(g.app.search.naming.is_none() && g.app.state.folders[0].1 == "Mina saker");
+            let at = place(&mut g, "Mina saker");
+            g.open_menu(window, at);
+            g.act(Action::RenameFolder);
+            write(&mut g, " 2");
+            g.key(window, VK_RETURN);
+            assert_eq!(g.app.state.folders[0].1, "Mina saker 2");
+            // A program moved out of the open folder leaves it open with the other, and the last one takes the folder with it.
+            g.act(Action::Result(g.app.search.results.iter().position(|r| r.target == "glimt-folder:u1").unwrap()));
+            let at = place(&mut g, "Comfy");
+            g.open_menu(window, at);
+            g.act(Action::MoveMenu(0));
+            let web = row(&g, folders::Folder::Web.name()).unwrap();
+            g.act(web);
+            assert_eq!((inside(&g, "u1"), g.app.search.open.as_deref()), (1, Some("u1")));
+            assert_eq!(g.app.search.results[g.app.search.chosen].name, "Discord");
+            g.open_folder(None);
+            let at = place(&mut g, "Mina saker 2");
+            g.open_menu(window, at);
+            g.act(Action::RemoveFolder);
+            assert!(g.app.state.folders.is_empty() && !ids(&g).contains(&"u1".to_string()));
+            assert_eq!(own(&g), ["web comfy"]);
 
             // With the list alone a press starts the program at once.
             g.app.state.start_list = true;

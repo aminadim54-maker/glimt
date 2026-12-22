@@ -737,6 +737,8 @@ pub fn free_place(wanted: Area, taken: &[Area], screen: Area, gap: i32) -> Area 
 pub const NO_FOLDER: &str = "none";
 /// Only so that a damaged file cannot grow without end: nobody moves this many programs.
 const MOST_OWN: usize = 500;
+pub const MOST_FOLDERS: usize = 24;
+pub const FOLDER_NAME: usize = 24;
 
 pub struct State {
     pub positions: BTreeMap<String, (i32, i32)>,
@@ -901,11 +903,13 @@ pub struct State {
     pub start_list: bool,
     /// Where the user has put programs in Start: the folder's id or "none", what `folders::key` makes of the program, and its name.
     pub own: Vec<(String, String, String)>,
+    /// The folders of Start that the user has made: id and name, in the order they were made.
+    pub folders: Vec<(String, String)>,
 }
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, start_list: false, own: vec![] }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, start_list: false, own: vec![], folders: vec![] }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -1019,6 +1023,16 @@ impl State {
                 }
                 "square" => state.square = true,
                 "start_list" => state.start_list = true,
+                "folder" => {
+                    // A name with a TAB in it is a damaged line, like every other control character.
+                    if let Some((id, name)) = rest.split_once('\t')
+                        && id.strip_prefix('u').is_some_and(|n| n.parse::<u32>().is_ok())
+                        && !state.folders.iter().any(|f| f.0 == id) && state.folders.len() < MOST_FOLDERS
+                        && !name.trim().is_empty() && name.chars().count() <= FOLDER_NAME && !name.contains(char::is_control)
+                    {
+                        state.folders.push((id.into(), name.into()));
+                    }
+                }
                 "own" => {
                     let mut parts = rest.splitn(3, '\t');
                     if let (Some(folder), Some(key), Some(name)) = (parts.next(), parts.next(), parts.next())
@@ -1073,7 +1087,8 @@ impl State {
         if no_sheet && crate::look::LOOKS[state.look].parts != crate::look::Parts::Loose {
             state.look = crate::look::BARE;
         }
-        state.own.retain(|own| own.0 == NO_FOLDER || Folder::ALL.iter().any(|f| f.id() == own.0));
+        state.own.retain(|own| own.0 == NO_FOLDER || Folder::ALL.iter().any(|f| f.id() == own.0) || state.folders.iter().any(|f| f.0 == own.0));
+        state.drop_empty_folders();
         let known = state.trail.apps.len() as u16;
         state.trail.minutes.iter_mut().filter(|m| **m > known).for_each(|m| *m = 0);
         state
@@ -1174,6 +1189,38 @@ impl State {
         {
             self.own.push((folder.into(), key.into(), name.replace(char::is_control, " ")));
         }
+        self.drop_empty_folders();
+    }
+
+    /// A folder of the user's that nothing is in goes away.
+    fn drop_empty_folders(&mut self) {
+        let own = &self.own;
+        self.folders.retain(|folder| own.iter().any(|o| o.0 == folder.0));
+    }
+
+    /// Whether a folder can be called this: something, not too long, and not what another is called. `id` is the folder that is renamed.
+    pub fn name_free(&self, name: &str, id: Option<&str>) -> bool {
+        let lower = name.trim().to_lowercase();
+        !lower.is_empty() && name.chars().count() <= FOLDER_NAME && !name.contains(char::is_control)
+            && !Folder::ALL.iter().any(|f| f.name().to_lowercase() == lower)
+            && !self.folders.iter().any(|f| Some(f.0.as_str()) != id && f.1.to_lowercase() == lower)
+    }
+
+    /// Makes a folder and answers its id, if there is room. It goes away again unless something is put in it.
+    pub fn new_folder(&mut self, name: &str) -> Option<String> {
+        if self.folders.len() >= MOST_FOLDERS || !self.name_free(name, None) {
+            return None;
+        }
+        let last = self.folders.iter().filter_map(|f| f.0[1..].parse::<u32>().ok()).max().unwrap_or(0);
+        let id = format!("u{}", last.wrapping_add(1));
+        self.folders.push((id.clone(), name.trim().into()));
+        Some(id)
+    }
+
+    /// Takes a folder away. What was in it sorts itself again.
+    pub fn remove_folder(&mut self, id: &str) {
+        self.folders.retain(|f| f.0 != id);
+        self.own.retain(|own| own.0 != id);
     }
 
     /// A program came to the front, or was started from Start.
@@ -1219,6 +1266,9 @@ impl State {
         }
         if self.icon_look > 1 {
             text += &format!("icon_look {}\n", self.icon_look);
+        }
+        for (id, name) in &self.folders {
+            text += &format!("folder {id}\t{name}\n");
         }
         for (folder, key, name) in &self.own {
             text += &format!("own {folder}\t{key}\t{name}\n");
@@ -1506,6 +1556,38 @@ pub fn is_newer(tag: &str, this: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_of_the_users_own_are_made_renamed_and_removed() {
+        let mut state = State::new();
+        let first = state.new_folder(" Skola ").unwrap();
+        state.put("word", "Word", Some(&first), true);
+        assert_eq!((first.as_str(), state.folders[0].1.as_str()), ("u1", "Skola"));
+        for name in ["", "  ", "skola", "Windows", "a\tb", "tjugofem bokstäver långt!"] {
+            assert!(state.new_folder(name).is_none(), "{name:?} is not taken");
+        }
+        assert!(state.name_free("SKOLA", Some("u1")) && !state.name_free("SKOLA", None), "a folder may change the case of its own name");
+        let second = state.new_folder("Jobb").unwrap();
+        state.put("excel", "Excel", Some(&second), true);
+        state.folders[1].1 = "Arbete".into();
+        let text = state.to_text();
+        assert!(text.contains("folder u1\tSkola\nfolder u2\tArbete\n"), "{text}");
+        assert_eq!(State::parse(&text).to_text(), text);
+        // The last program out, and the folder is gone.
+        state.put("excel", "Excel", Some("web"), true);
+        assert_eq!(state.folders.len(), 1);
+        state.put("word", "Word", None, true);
+        assert!(state.folders.is_empty() && state.own.len() == 1);
+        for n in 0..MOST_FOLDERS {
+            let id = state.new_folder(&format!("Mapp {n}")).unwrap();
+            state.put(&format!("p{n}"), &format!("P{n}"), Some(&id), true);
+        }
+        assert!(state.new_folder("En till").is_none(), "24 are enough");
+        state.remove_folder("u1");
+        assert!(state.folders.len() == 23 && !state.own.iter().any(|o| o.0 == "u1"));
+        let damaged = State::parse("folder u1\ta\tb\nfolder x\tc\nfolder u2\t\nfolder u3\tFin\nfolder u3\tDubbel\nfolder u4\tTom\nown u3\ta\tb\nown u1\tc\td\n");
+        assert_eq!((damaged.folders, damaged.own.len()), (vec![("u3".to_string(), "Fin".to_string())], 1));
+    }
 
     #[test]
     fn what_was_moved_in_start_is_kept() {
