@@ -541,6 +541,17 @@ pub fn animations_on() -> bool {
 /// True when `window` is a borderless one that, such as a game or a film, covers the whole main screen.
 /// Windows' own SHQueryUserNotificationState also says yes to some windows that are only maximised.
 pub fn fills_screen(window: HWND) -> bool {
+    let (right, bottom) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    fills(window, RECT { left: 0, top: 0, right, bottom })
+}
+
+/// The same for the screen that the window is on.
+pub fn fills_its_screen(window: HWND) -> bool {
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen) }.as_bool() && fills(window, screen.rcMonitor)
+}
+
+pub fn fills(window: HWND, screen: RECT) -> bool {
     unsafe {
         let mut name = [0u16; 32];
         let length = GetClassNameW(window, &mut name) as usize;
@@ -559,7 +570,7 @@ pub fn fills_screen(window: HWND) -> bool {
         let overlay = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
         let mut r = RECT::default();
         !desktop && !framed && !overlay && IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut r).is_ok()
-            && r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN) && here()
+            && r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom && here()
     }
 }
 

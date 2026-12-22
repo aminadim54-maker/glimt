@@ -813,8 +813,8 @@ fn main() -> Result<()> {
         // Not when it crashes as soon as it starts, which would go on for ever.
         if shell::crashed(code) && began.elapsed() > Duration::from_secs(60) {
             _ = std::process::Command::new(std::env::current_exe()?).spawn();
-        } else if code != 0 {
-            calls::give_back(&data_folder()); // ended in the Task Manager, for example. By itself Glimt has done it, or the new one after an update does
+        } else if shell::crashed(code) || code == 1 {
+            calls::give_back(&data_folder()); // 1 is the Task Manager. By itself Glimt has done it, and after an update or a log-off it comes back
         }
         return Ok(());
     }
@@ -1405,9 +1405,9 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             g.app.watch_busy = false;
             g.app.watch_on = watch::on();
             if g.app.watch_on && wparam.0 == 0 {
-                let now = watch::now(); // from now on
-                _ = std::fs::write(g.folder.join(WATCH_SEEN), &now);
-                g.watch_since = Some(now);
+                let (file, now) = (g.folder.join(WATCH_SEEN), watch::now()); // from now on
+                g.watch_since = Some(now.clone());
+                _ = g.disk.send(Box::new(move || _ = sys::write_whole(&file, &now)));
             }
             if !g.app.watch_on {
                 g.app.readers.clear();
@@ -1438,7 +1438,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             // Kept only when it is told here: a Glimt that is closing hears nothing more, and then the next one tells it.
             if g.watch_since.as_ref() != Some(&since) {
                 let (file, since) = (g.folder.join(WATCH_SEEN), since.clone());
-                _ = g.disk.send(Box::new(move || _ = std::fs::write(file, since)));
+                _ = g.disk.send(Box::new(move || _ = sys::write_whole(&file, &since)));
             }
             (g.app.readers, g.watch_since) = (readers, Some(since));
             g.stale(Kind::Settings);
@@ -1624,9 +1624,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_ENDSESSION => with(|g| {
             g.stop_skipping_ads();
             g.save();
-            // Glimt does not come back by itself, or somebody else logs in without it, so nothing would say that a microphone is off.
-            if wparam.0 != 0 && (lparam.0 as u32 & ENDSESSION_LOGOFF != 0 || !settings::starts()) {
-                g.leave_mic(false);
+            if wparam.0 != 0 && !settings::starts() {
+                g.leave_mic(false); // Glimt does not come back by itself, so nothing would say that a microphone is off
+            } else if wparam.0 != 0 && lparam.0 as u32 & ENDSESSION_LOGOFF != 0 {
+                g.hush.lend();
             }
             if wparam.0 != 0 && g.app.state.no_boxes {
                 // Glimt may not start with the computer next time. If nothing ends after all, they are hidden again in half a minute.
@@ -1649,7 +1650,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | WATCH_READ | FILES_READ | TOOL_READ | TOOL_COPIED);
+    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | SNIP_DONE | WATCH_READ | FILES_READ | TITLE_READ | TOOL_READ | TOOL_COPIED);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -3065,9 +3066,9 @@ impl Glimt {
         }
         // All that was drawn went with the drawing, so Glimt starts again as after an update, when there is memory for a new one.
         // Not while words in a note are not saved: the question about them could not be drawn. A new drawing is made and painted on first,
-        // for a Glimt that cannot draw at its start ends at once, and nothing would start it again.
+        // for a Glimt that cannot draw at its start ends at once, and nothing would start it again. An update that is on its way starts it by itself.
         let draws = || Gfx::new().and_then(|new| new.canvas(64, 64, 1.0, |_| {}, |_, _| Ok(()))).is_ok();
-        if self.g.lost() && !self.full_screen && self.began.elapsed() > Duration::from_secs(60) && note::unsaved().is_none() && draws() {
+        if self.g.lost() && !self.full_screen && self.began.elapsed() > Duration::from_secs(60) && note::unsaved().is_none() && !self.app.newer.as_ref().is_some_and(|n| n.1) && draws() {
             RENEWED.store(true, Ordering::Relaxed);
             return After::Quit(false);
         }
@@ -3657,7 +3658,6 @@ impl Glimt {
         let panel = sys::is_shell_panel(front);
         self.own_front = self.kind_of(front).is_some() || panel;
         self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) || snip::is(front) { self.last_front } else { front });
-        self.take_volume_keys();
         mark();
         if !self.own_front || panel {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
@@ -3676,6 +3676,7 @@ impl Glimt {
             }
             mark();
         }
+        self.take_volume_keys();
         self.end_splash(front);
         mark();
         if std::mem::replace(&mut self.app.game, self.full_screen) != self.full_screen {
@@ -4081,9 +4082,12 @@ impl Glimt {
         self.start_moving();
     }
 
-    /// A carried program is let go: on a folder it moves there, and one that came out of a folder is otherwise out of it.
+    /// A carried program is let go: on a folder it moves there, and one that came out of a folder is otherwise out of it. Beside Start nothing changes.
     fn drop_program(&mut self, target: &str, out: bool) {
-        let under = self.app.pointer.filter(|p| p.0 == Kind::Search).and_then(|(kind, x, y)| self.hit(kind, x, y)).map(|hit| hit.1);
+        let at = self.app.pointer.filter(|p| p.0 == Kind::Search);
+        let (wide, high) = self.app.size(Kind::Search);
+        let inside = at.is_some_and(|(_, x, y)| (0.0..wide).contains(&x) && (0.0..high).contains(&y));
+        let under = at.and_then(|(kind, x, y)| self.hit(kind, x, y)).map(|hit| hit.1);
         let place = match under {
             Some(Action::Result(i)) => Some(i),
             _ => None,
@@ -4099,8 +4103,8 @@ impl Glimt {
         let kept = self.app.search.open.is_some();
         match on {
             Some(folder) if !kept => self.move_program(target, Some(&folder)),
-            None if out && !kept => self.move_program(target, Some(logic::NO_FOLDER)),
-            None if !kept && self.app.state.folders.len() < logic::MOST_FOLDERS => {
+            None if out && !kept && inside => self.move_program(target, Some(logic::NO_FOLDER)),
+            None if !out && !kept && self.app.state.folders.len() < logic::MOST_FOLDERS => {
                 let listed = |wanted: &str| self.programs.lock().unwrap().iter().any(|p| p.target == wanted);
                 if let Some(other) = other.filter(|other| other != target && listed(other) && listed(target)) {
                     self.start_naming(None, vec![target.into(), other]);
@@ -4140,7 +4144,8 @@ impl Glimt {
                 }
                 free
             }
-            None => match self.app.state.new_folder(&naming.text) {
+            // The name of one that is there already means that one. It can be without a program, and so not be shown.
+            None => match self.app.state.own_folder(&naming.text).or_else(|| self.app.state.new_folder(&naming.text)) {
                 Some(id) => {
                     for target in &naming.programs {
                         self.move_program(target, Some(&id));
@@ -4378,7 +4383,8 @@ impl Glimt {
     /// The keys go to Glimt only while the island can show what they do.
     fn take_volume_keys(&mut self) {
         let shows = self.surface(Kind::Island).visible && !self.full_screen;
-        switch::FULL.store(self.full_screen, Ordering::Relaxed); // a game keeps Windows' own Alt+Tab
+        // A game keeps Windows' own Alt+Tab and Print Screen, on another screen too.
+        switch::FULL.store(self.full_screen || sys::fills_its_screen(self.last_front), Ordering::Relaxed);
         shell::VOLUME_TO.store(if shows { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
     }
 
@@ -5384,6 +5390,7 @@ impl Glimt {
                     if !new.is_empty() {
                         self.hush.noted.extend(new);
                         _ = self.hush.write(&self.folder);
+                        self.flush_hush();
                     }
                     self.order_mics(on, true);
                     if !heard.refused.is_empty() {
@@ -5441,6 +5448,14 @@ impl Glimt {
         _ = self.mic_orders.send((ids, muted));
     }
 
+    /// The note lies on the disk in a moment. A power cut could else leave an empty one, and microphones that are off with nothing to say so.
+    fn flush_hush(&self) {
+        let file = calls::note_file(&self.folder);
+        _ = self.disk.send(Box::new(move || if let Ok(note) = std::fs::File::options().write(true).open(file) {
+            _ = note.sync_all();
+        }));
+    }
+
     /// Turns every microphone off or on, for all programs: only a program itself could do it for its call alone. `for_call`: an "off"
     /// that ends with the call, or the "on" that ends it.
     fn mic_switch(&mut self, off: bool, for_call: bool) {
@@ -5465,6 +5480,7 @@ impl Glimt {
                     return self.mic_said(t("Mikrofonen gick inte att stänga av")); // it could stay off after a crash
                 }
                 (self.hush, self.mic_asked) = (hush, true);
+                self.flush_hush();
                 self.order_mics(ids, true);
             }
         } else {
@@ -5525,14 +5541,17 @@ impl Glimt {
     }
 
     /// What a Glimt that is started in the place of this one has to know: a computer that is kept awake must not go to sleep in the
-    /// middle of its work, and a timer goes on.
+    /// middle of its work, a timer goes on, and a still piece on top has its picture nowhere else.
     fn carried(&self, now: u64) -> Vec<String> {
         let awake = self.app.awake.as_ref().map(|(until, _)| format!("--awake={}", until.map_or(0, |until| until.saturating_sub(now).div_ceil(60).max(1))));
         let timer = self.app.timer.as_ref().map(|t| format!("--timer={},{},{},{}", t.until.saturating_duration_since(Instant::now()).as_secs(), t.total.as_secs(), t.work, t.pause));
-        awake.into_iter().chain(timer).collect()
+        awake.into_iter().chain(timer).chain(pin::leave_stills(&self.folder)).collect()
     }
 
     fn take_over(&mut self, arguments: &[String]) {
+        for (picture, at) in pin::take_stills(&self.folder, arguments) {
+            pin::open_still(picture, at, true);
+        }
         for argument in arguments {
             if let Some(minutes) = argument.strip_prefix("--awake=").and_then(|minutes| minutes.parse().ok()) {
                 self.keep_awake(Some(minutes));
@@ -9481,6 +9500,11 @@ mod tests {
                 let veil = g.surface(Kind::Search).hits.iter().find(|h| h.1 == Action::CloseFolder).unwrap().0;
                 (((veil.left + 3.0) * zoom) as i32, ((veil.bottom - 3.0) * zoom) as i32)
             };
+            // Beside Start it is let go of, and nothing changes.
+            carry(&mut g, window, from, (beside.0, -200));
+            assert_eq!((own(&g), inside(&g, "games"), g.app.search.open.clone()), (vec!["games comfy".into()], 4, None));
+            g.act(Action::Result(g.app.search.results.iter().position(|r| r.target == "glimt-folder:games").unwrap()));
+            let from = place(&mut g, "Comfy");
             carry(&mut g, window, from, beside);
             assert_eq!((own(&g), inside(&g, "games"), g.app.search.open.clone()), (vec!["none comfy".into()], 3, None));
 
@@ -9550,6 +9574,13 @@ mod tests {
             write(&mut g, " 2");
             g.key(window, VK_RETURN);
             assert_eq!(g.app.state.folders[0].1, "Mina saker 2");
+            // Its name means that folder again. It would not be shown if its programs were gone, and then nothing else could have the name.
+            g.start_naming(None, vec![r"shell:AppsFolder\Excel".into()]);
+            write(&mut g, "mina SAKER 2");
+            g.key(window, VK_RETURN);
+            assert_eq!((inside(&g, "u1"), g.app.state.folders.len()), (3, 1));
+            g.move_program(r"shell:AppsFolder\Excel", None);
+            assert_eq!(inside(&g, "u1"), 2);
             // A program moved out of the open folder leaves it open with the other, and the last one takes the folder with it.
             g.act(Action::Result(g.app.search.results.iter().position(|r| r.target == "glimt-folder:u1").unwrap()));
             let at = place(&mut g, "Comfy");
@@ -11287,6 +11318,9 @@ mod tests {
             (make(WS_POPUP, (0, 0, screen.0, screen.1)), make(WS_OVERLAPPEDWINDOW, (100, 100, 500, 400)))
         };
         assert!(sys::fills_screen(game) && !sys::fills_screen(small));
+        let film = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 100, 100, 500, 400, None, None, None, None).unwrap() };
+        assert!(sys::fills_its_screen(game) && !sys::fills_its_screen(film) && sys::fills(film, RECT { left: 100, top: 100, right: 600, bottom: 500 }), "one on another screen");
+        _ = unsafe { DestroyWindow(film) };
         let hidden = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
         _ = unsafe { windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hidden, windows::Win32::Graphics::Dwm::DWMWA_CLOAK, &windows::core::BOOL(1) as *const _ as *const std::ffi::c_void, 4) };
         assert!(!sys::fills_screen(hidden), "a hidden window over the whole screen, such as the touch keyboard of Windows, is no game");

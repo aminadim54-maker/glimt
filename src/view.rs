@@ -1760,7 +1760,10 @@ impl App {
             _ = send.send((place, file, picture));
         });
         match &self.icon_loader {
-            Some(loader) => _ = loader.send((!matches!(place, Late::Cached(..)), job)),
+            // The thread ends at once when it cannot draw, for want of memory. Then it is made here.
+            Some(loader) => if let Err(back) = loader.send((!matches!(place, Late::Cached(..)), job)) {
+                (back.0.1)(g);
+            },
             None => job(g),
         }
     }
@@ -1794,7 +1797,11 @@ impl App {
                 changed.extend([Kind::Island, Kind::Buddy, Kind::Splash, Kind::Mixer]);
                 continue;
             }
-            let Some(picture) = picture.and_then(|p| g.bitmap(&p).ok()) else {
+            let made = picture.map(|p| g.bitmap(&p));
+            if matches!((place, &made), (Late::Small, Some(Err(_)))) {
+                self.small_icons.remove(&file); // there was no memory for it, so it is asked for again
+            }
+            let Some(picture) = made.and_then(Result::ok) else {
                 // The symbol stays where it is. Only a frame loses the picture that has gone.
                 if matches!(place, Late::Photo) && file != self.photo_of {
                     (self.photo_of, self.photo) = (file, None);
@@ -7672,6 +7679,15 @@ mod tests {
             save_png(&g.images, &format!("glimt-visa-{file}.png"), SIZE.0 as u32, SIZE.1 as u32, &picture).unwrap();
             _ = std::fs::remove_file(path);
         }
+        // The pages of the settings, on the last wallpaper, with every small picture in them.
+        app.load_scenes(&g);
+        g.light = COLOURS[5];
+        (app.state.look, app.state.clock) = (0, 1);
+        for (tab, file) in [(page::HOME, "settings"), (page::WALLPAPER, "backgrounds"), (page::CLOCK, "clocks"), (page::LOOK, "styles")] {
+            app.tab = tab;
+            let (w, h) = app.size(Kind::Settings);
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, &format!("glimt-visa-{file}.png"), w as u32, h as u32, pixels)).unwrap();
+        }
     }
 
     fn path_of(file: &str) -> String {
@@ -7802,6 +7818,24 @@ mod tests {
         let before = app.load_pins(&g, 2.0);
         app.keep_icons(before);
         assert!(app.items[0].pending.is_some() && app.items[0].icon.is_some());
+    }
+
+    #[test]
+    fn an_icon_comes_though_its_thread_or_the_memory_was_gone() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (g, mut app) = (Gfx::new().unwrap(), App::new(State::new(), sys::now()));
+        app.icon_loader = Some(std::sync::mpsc::channel().0);
+        let file = r"C:\Windows\explorer.exe";
+        app.small_icons.insert(file.into(), None);
+        app.late_icon(&g, Late::Small, file, 18.0);
+        assert!(app.take_late(&g).contains(&Kind::Hogs) && app.small_icons[file].is_some(), "the thread is gone");
+        // A picture that is not whole is refused, as one is that there is no memory for.
+        app.small_icons.insert(file.into(), None);
+        app.late.0.send((Late::Small, file.into(), Some(Picture { width: 9, height: 9, pixels: vec![] }))).unwrap();
+        app.late.0.send((Late::Small, "none.exe".into(), None)).unwrap();
+        app.small_icons.insert("none.exe".into(), None);
+        app.take_late(&g);
+        assert!(!app.small_icons.contains_key(file) && app.small_icons.contains_key("none.exe"), "only one that has an icon is asked for again");
     }
 
     /// Every way to move lies still at rest, the old ones as before, and the new ones move.

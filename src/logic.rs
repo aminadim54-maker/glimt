@@ -1207,6 +1207,12 @@ impl State {
         self.folders.retain(|folder| own.iter().any(|o| o.0 == folder.0));
     }
 
+    /// The one of the user's own folders that has this name.
+    pub fn own_folder(&self, name: &str) -> Option<String> {
+        let lower = name.trim().to_lowercase();
+        self.folders.iter().find(|f| f.1.to_lowercase() == lower).map(|f| f.0.clone())
+    }
+
     /// Whether a folder can be called this: something, not too long, and not what another is called. `id` is the folder that is renamed.
     pub fn name_free(&self, name: &str, id: Option<&str>) -> bool {
         let lower = name.trim().to_lowercase();

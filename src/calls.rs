@@ -305,6 +305,11 @@ impl Hush {
         there
     }
 
+    /// Somebody else may log in now, without a Glimt that says that the microphone is off. The note stays, so the next start turns them off again.
+    pub fn lend(&self) {
+        self.noted.iter().filter(|_| !cfg!(test)).for_each(|id| _ = mute(id, false));
+    }
+
     /// Glimt ends: all that can be reached are on again. The others are turned on when Glimt sees them the next time.
     pub fn leave(&mut self, folder: &Path) {
         _ = self.let_go(&[]);

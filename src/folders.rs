@@ -30,7 +30,7 @@ impl Folder {
             Folder::Office => t("Kontor"),
             Folder::Web => t("Webb och chatt"),
             Folder::Media => t("Musik och film"),
-            Folder::Tools => t("Verktyg"),
+            Folder::Tools => t("Hjälpprogram"),
             Folder::Code => t("Kod"),
             Folder::Windows => "Windows",
         }

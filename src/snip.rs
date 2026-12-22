@@ -182,6 +182,14 @@ fn pick(layers: &[Layer], at: (i32, i32)) -> Option<usize> {
     layers.iter().position(|l| inside(&l.place, at)).filter(|&i| !layers[i].own)
 }
 
+/// Whether some of a window that is black in the picture is seen in this piece, and not only covered by others.
+fn black_in(layers: &[Layer], piece: RECT) -> bool {
+    layers.iter().enumerate().filter(|(_, layer)| layer.hidden).any(|(i, layer)| {
+        let part: Vec<RECT> = common(layer.place, piece).into_iter().collect();
+        !layers[..i].iter().fold(part, |left, above| left.into_iter().flat_map(|r| around(r, Some(above.place))).collect()).is_empty()
+    })
+}
+
 /// The piece as the clipboard wants it: a header, then the rows from the bottom up.
 fn dib(out: &mut [u8], pixels: &[u8], wide: i32, piece: RECT) {
     let (w, h) = (piece.right - piece.left, piece.bottom - piece.top);
@@ -527,7 +535,7 @@ impl Shot {
         if self.tool == Tool::Colour {
             return None;
         }
-        self.bright().map(|r| (r, false)).or_else(|| {
+        self.bright().map(|r| (r, black_in(&self.layers, r))).or_else(|| {
             if self.over_bar() && self.stage == Stage::Pointing {
                 return None;
             }
@@ -914,7 +922,7 @@ fn take(piece: RECT) {
                 let part = |side: u32| (side * MOST_PINNED as u32 / longest as u32).max(1);
                 crate::with(|glimt| glimt.g.resized(&picture, part(picture.width), part(picture.height)).ok()).flatten()
             });
-            pin::open_still(smaller.flatten().unwrap_or(picture), cut);
+            pin::open_still(smaller.flatten().unwrap_or(picture), cut, false);
         }
         return;
     }
@@ -1484,6 +1492,12 @@ mod tests {
         keep(&g, &mut shot, "glimt-klipp.png");
         shot.change(&g, |s| (s.at, s.stage) = ((800, 500), Stage::Pulling { from: (240, 130), pulled: true }));
         keep(&g, &mut shot, "glimt-klipp-drar.png");
+        // A protected window in the frame is told of, but not one beside it or behind another.
+        assert_eq!(shot.outlined(), Some((r(240, 130, 800, 500), true)));
+        assert!(!black_in(&shot.layers, r(240, 130, 510, 500)));
+        let above = [r(400, 100, 700, 600), r(700, 100, 960, 600)].map(|place| Layer { place, own: false, hidden: false });
+        let pile = |n: usize| above[..n].iter().chain(&shot.layers).copied().collect::<Vec<_>>();
+        assert!(black_in(&pile(1), r(240, 130, 800, 500)) && !black_in(&pile(2), r(240, 130, 800, 500)));
         shot.change(&g, |s| (s.at, s.stage) = ((700, 300), Stage::Pointing));
         keep(&g, &mut shot, "glimt-klipp-skyddat.png");
         // The pointer and the frame against every edge and corner.

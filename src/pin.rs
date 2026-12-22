@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -220,8 +221,8 @@ fn beside(cut: RECT, area: RECT, step: i32) -> Option<RECT> {
     Some(RECT { left, top, right: left + wide, bottom: top + high })
 }
 
-/// Puts a piece of the screen on top, where `cut` says that it was taken. A test opens nothing.
-pub fn open_still(picture: Picture, cut: RECT) {
+/// Puts a piece of the screen on top, beside `cut`, where it was taken. One that was there `before` stands there again. A test opens nothing.
+pub fn open_still(picture: Picture, cut: RECT, before: bool) {
     if cfg!(test) {
         return;
     }
@@ -232,10 +233,48 @@ pub fn open_still(picture: Picture, cut: RECT) {
         _ = unsafe { DestroyWindow(window) };
         return;
     };
-    let at = beside(cut, area, scaled(window, 12)).unwrap_or_else(|| in_a_corner(window, area, size));
+    let at = if before { cut } else { beside(cut, area, scaled(window, 12)).unwrap_or_else(|| in_a_corner(window, area, size)) };
     let pin = Pin { window, source: HWND::default(), cross, picture: 0, still: still.0 as isize, size, zoom: 1.0, centre: (0.5, 0.5), pull: None };
     put_up(pin, at);
     show_cross(pin, true); // or it looks like a part of the screen that eats clicks
+}
+
+fn left_file(folder: &Path, n: usize) -> PathBuf {
+    folder.join(format!("pin-{n}.raw"))
+}
+
+/// The pictures of the still pieces are nowhere else, so a Glimt that is started in the place of this one gets them: the pixels in
+/// files, and where they stand in the arguments that this gives.
+pub fn leave_stills(folder: &Path) -> Vec<String> {
+    let mut said = vec![];
+    for (n, pin) in pins().iter().filter(|pin| pin.still != 0).enumerate() {
+        let mut about = BITMAP::default();
+        unsafe { GetObjectW(HGDIOBJ(pin.still as *mut c_void), size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut c_void)) };
+        if about.bmBits.is_null() {
+            continue;
+        }
+        // SAFETY: `still_bitmap` made it this large, and it goes with its pin.
+        let pixels = unsafe { std::slice::from_raw_parts(about.bmBits as *const u8, pin.size.0 as usize * pin.size.1 as usize * 4) };
+        if std::fs::write(left_file(folder, n), pixels).is_ok() {
+            let at = bounds(pin.window);
+            said.push(format!("--pin={n},{},{},{},{},{},{}", pin.size.0, pin.size.1, at.left, at.top, at.right, at.bottom));
+        }
+    }
+    said
+}
+
+/// What the Glimt before this one left, and where each piece stood. No file stays behind, not even one that nobody asked for.
+pub fn take_stills(folder: &Path, arguments: &[String]) -> Vec<(Picture, RECT)> {
+    (0..MOST).filter_map(|n| {
+        let pixels = std::fs::read(left_file(folder, n)).ok()?;
+        _ = std::fs::remove_file(left_file(folder, n));
+        let said = arguments.iter().find_map(|a| a.strip_prefix(&format!("--pin={n},")))?;
+        let numbers: Vec<i32> = said.split(',').filter_map(|number| number.parse().ok()).collect();
+        let [width, height, left, top, right, bottom] = numbers[..] else { return None };
+        let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+        let whole = !pixels.is_empty() && pixels.len() == width as usize * height as usize * 4;
+        whole.then_some((Picture { width, height, pixels }, RECT { left, top, right, bottom }))
+    }).collect()
 }
 
 fn still_bitmap(picture: &Picture) -> Option<HBITMAP> {
@@ -499,6 +538,29 @@ mod tests {
         assert_eq!(corner(area, (400, 200), 10, &[]), (590, 590));
         assert_eq!(corner(area, (400, 200), 10, &[r(590, 590, 990, 790)]), (590, 10));
         assert_eq!(corner(area, (400, 200), 10, &[area]), (590, 590));
+    }
+
+    /// An update starts Glimt again, and the picture of a still piece is nowhere else.
+    #[test]
+    fn a_still_goes_to_the_next_glimt() {
+        let folder = std::env::temp_dir().join(format!("glimt-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture = Picture { width: 200, height: 120, pixels: (0..200 * 120 * 4).map(|n| (n % 251) as u8).collect() };
+        let at = r(60, 40, 460, 280);
+        let (window, cross, _) = windows(at).unwrap();
+        _ = unsafe { SetWindowPos(window, None, at.left, at.top, at.right - at.left, at.bottom - at.top, SWP_NOACTIVATE | SWP_NOZORDER) };
+        let still = still_bitmap(&picture).unwrap().0 as isize;
+        PINS.with_borrow_mut(|pins| pins.push(Pin { window, source: HWND::default(), cross, picture: 0, still, size: (200, 120), zoom: 1.0, centre: (0.5, 0.5), pull: None }));
+        let said = leave_stills(&folder);
+        _ = unsafe { DestroyWindow(window) };
+        assert!(pins().is_empty() && said == ["--pin=0,200,120,60,40,460,280"], "{said:?}");
+        // One that nobody asks for, or that is not whole, is thrown away.
+        std::fs::write(left_file(&folder, 1), [0; 4]).unwrap();
+        std::fs::write(left_file(&folder, 2), [0; 4]).unwrap();
+        let taken = take_stills(&folder, &[&["glimt.exe".into(), "--awake=5".into(), "--pin=2,2,2,0,0,9,9".into()], &said[..]].concat());
+        assert!(taken.len() == 1 && taken[0].1 == at && taken[0].0.pixels == picture.pixels && (taken[0].0.width, taken[0].0.height) == (200, 120));
+        assert!(leave_stills(&folder).is_empty() && take_stills(&folder, &said).is_empty());
+        std::fs::remove_dir(&folder).unwrap(); // only when it is empty
     }
 
     #[test]
