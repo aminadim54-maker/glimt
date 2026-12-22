@@ -1022,6 +1022,19 @@ pub fn clipboard_text() -> Option<String> {
     }
 }
 
+/// What `ask_paste` has read.
+pub static PASTED: Mutex<String> = Mutex::new(String::new());
+
+/// Reads the copied text away from the thread that draws, for the program it was copied in can take its time to hand it over. `message` says that it lies in `PASTED`.
+pub fn ask_paste(window: HWND, message: u32) {
+    let window = window.0 as isize;
+    with_clips(move || {
+        let text = (0..10).find_map(|_| clipboard_text().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(20)); None }));
+        *PASTED.lock().unwrap() = text.unwrap_or_default();
+        _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+    });
+}
+
 /// The text in the clipboard, which has to be open.
 unsafe fn open_text() -> Option<String> {
     const UNICODE_TEXT: u32 = 13;

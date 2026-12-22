@@ -107,6 +107,10 @@ const WATCH_READ: u32 = WM_APP + 42;
 const FILES_READ: u32 = WM_APP + 43;
 /// A thread has read something for the page that the panel of the tools shows.
 const TOOL_READ: u32 = WM_APP + 34;
+/// What was copied has been read, for the field where Ctrl+V was pressed.
+const PASTE_READ: u32 = WM_APP + 45;
+/// Ctrl+V, as a letter that is typed.
+const PASTE: u32 = 22;
 /// What was chosen under the tools could not be copied again.
 const TOOL_COPIED: u32 = WM_APP + 35;
 /// The window behind the island has told what it has there, or the window manager how thick the frame of a window is.
@@ -1170,7 +1174,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             grown: [0; GROWS.len()],
             graphics: None,
             load_wanted: Default::default(),
-            load_read: Default::default(),
+            load_read: Arc::new(AtomicU32::new(u32::MAX)), // nothing for the first two seconds, and nothing ever without a counter
             tiled: vec![],
             before_tiles: HashMap::new(),
             fixed: HashSet::new(),
@@ -1352,7 +1356,16 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         // In the dock it is a part of the dock, and a click on it takes the keyboard from nobody.
         WM_MOUSEACTIVATE if with(|g| g.app.state.perch && g.kind_of(window) == Some(Kind::Buddy)) == Some(true) => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
+        WM_CHAR if wparam.0 == PASTE as usize => {
+            shell::ask_paste(window, PASTE_READ);
+            Some(After::Nothing)
+        }
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
+        PASTE_READ => with(|g| {
+            let after = g.typed(window, PASTE);
+            shell::PASTED.lock().unwrap().clear(); // there may have been no field for it
+            after
+        }),
         WM_SYSCHAR => return LRESULT(0), // Windows looks for a menu to every key with Alt, and makes its sound because there is none
         WM_HOTKEY if matches!(wparam.0 as i32, SEARCH | START) => with(|g| g.toggle(Kind::Search)),
         WM_HOTKEY => {
@@ -1650,7 +1663,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | SNIP_DONE | WATCH_READ | FILES_READ | TITLE_READ | TOOL_READ | TOOL_COPIED);
+    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | SNIP_DONE | WATCH_READ | FILES_READ | TITLE_READ | TOOL_READ | TOOL_COPIED | PASTE_READ);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -3284,11 +3297,6 @@ impl Glimt {
         }
         // One that has not yet seen that it was not wanted goes on, so there are never two.
         if starts {
-            // Nothing is read for two seconds, and nothing ever without a counter.
-            if self.graphics.is_none() {
-                self.load_read.store(u32::MAX, Ordering::Relaxed);
-                self.app.tools.no_gpu = true;
-            }
             let (wanted, read) = (self.load_wanted.clone(), self.load_read.clone());
             self.graphics = std::thread::Builder::new().name("load".into()).spawn(move || {
                 let Some(graphics) = sys::Graphics::new() else { return };
@@ -4401,7 +4409,7 @@ impl Glimt {
         match code {
             8 => _ = finding.pop(),
             127 => finding.clear(),
-            22 => finding.extend(shell::clipboard_text().unwrap_or_default().chars().filter(|c| !c.is_control())),
+            PASTE => finding.extend(std::mem::take(&mut *shell::PASTED.lock().unwrap()).chars().filter(|c| !c.is_control())),
             _ => finding.extend(char::from_u32(code).filter(|c| !c.is_control())),
         }
         if was_empty && !self.app.finding.is_empty() {
@@ -4418,9 +4426,9 @@ impl Glimt {
         After::Nothing
     }
 
+    /// A letter for the field of this window, or `PASTE` when what was copied lies in `shell::PASTED`.
     fn typed(&mut self, window: HWND, code: u32) -> After {
         const BACKSPACE: u32 = 8;
-        const PASTE: u32 = 22;
         const CLEAR: u32 = 127; // Ctrl+Backspace
         let kind = self.kind_of(window);
         let folder = self.app.search.naming.is_some() && kind == Some(Kind::Search);
@@ -4448,7 +4456,7 @@ impl Glimt {
         match code {
             BACKSPACE => _ = query.pop(),
             CLEAR => query.clear(),
-            PASTE => query.extend(shell::clipboard_text().unwrap_or_default().chars().filter(|c| !c.is_control())),
+            PASTE => query.extend(std::mem::take(&mut *shell::PASTED.lock().unwrap()).chars().filter(|c| !c.is_control())),
             _ => match char::from_u32(code) {
                 Some(letter) if !letter.is_control() => query.push(letter),
                 _ => return After::Nothing,
@@ -7780,9 +7788,9 @@ impl Glimt {
                     self.open_folder(Some(id.into()));
                     return After::Nothing;
                 }
-                if let Some(answer) = target.strip_prefix(view::COPY) {
+                if let Some(answer) = target.strip_prefix(view::COPY).map(String::from) {
                     if !cfg!(test) {
-                        _ = ocr::set_clipboard_text(answer); // a test leaves what the user has copied alone
+                        shell::with_clips(move || _ = snip::copy_text(&answer)); // a test leaves what the user has copied alone
                     }
                     return self.dismiss(Kind::Search);
                 }
@@ -8552,6 +8560,11 @@ mod tests {
             let window = g.surface(Kind::Toolbox).window;
             "Köp mjölk".chars().for_each(|letter| _ = g.typed(window, letter as u32));
             assert_eq!((g.app.tools.entry.as_str(), g.app.search.query.as_str()), ("Köp mjölk", ""));
+            // What was copied goes to the same field, on one line, and is not kept.
+            *shell::PASTED.lock().unwrap() = " och bröd\r\n".into();
+            _ = g.typed(window, PASTE);
+            assert_eq!((g.app.tools.entry.as_str(), shell::PASTED.lock().unwrap().as_str()), ("Köp mjölk och bröd", ""));
+            g.app.tools.entry.truncate("Köp mjölk".len());
             _ = g.key(window, VK_RETURN);
             _ = g.key(window, VK_RETURN);
             _ = g.key(window, VK_DELETE);
@@ -8591,6 +8604,19 @@ mod tests {
             g.save();
             answered(&mut g);
             assert!(!g.app.tools.unsaved && file() == "[ ] kvar\n");
+            // With a slow disk an answer from before a change does not undo it, and nothing is read before what was written has been answered.
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            g.disk_done();
+            let (go, hold) = std::sync::mpsc::channel::<()>();
+            _ = g.disk.send(Box::new(move || _ = hold.recv()));
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            _ = g.tool_read();
+            _ = g.act(Action::Todo(0));
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            assert!(g.app.tools.todo_file == toolbox::File::Ready && g.app.tools.writing == 1);
+            _ = go.send(());
+            answered(&mut g);
+            assert_eq!((file().as_str(), g.app.tools.todo.clone(), g.app.tools.writing), ("[x] kvar\n", vec![(true, "kvar".into())], 0));
             // More lines than can be added here, written by hand: all of them are read, and all are written back.
             std::fs::write(folder.join("todo.txt"), (1..=200).map(|i| format!("Sak {i}\n")).collect::<String>()).unwrap();
             _ = g.act(Action::Tool(toolbox::Tab::Todo));

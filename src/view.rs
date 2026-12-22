@@ -9889,8 +9889,9 @@ mod tests {
             page(&mut app, toolbox::Tab::Todo, "-sist");
             // A list of 200 written by hand is shown whole, though no more can be added here.
             let hand = std::mem::replace(&mut app.tools.todo, (1..=200).map(|i| (i > 196, format!("Sak {i}"))).collect());
-            (app.tools.unsaved, app.tools.scroll) = (false, 192);
+            (app.tools.unsaved, app.tools.scroll, app.tools.entry) = (false, 192, "Köp bröd".into());
             assert!(page(&mut app, toolbox::Tab::Todo, "-tvahundra").contains(&Action::Todo(199)));
+            app.tools.entry.clear();
             app.tools.todo = hand;
             app.tools.todo_file = toolbox::File::Broken;
             assert!(page(&mut app, toolbox::Tab::Todo, "-trasig").contains(&Action::TodoFile));
@@ -9898,7 +9899,10 @@ mod tests {
             assert!(page(&mut app, toolbox::Tab::Timer, "").contains(&Action::Timer(POMODORO)));
             app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(35_999), total: Duration::from_secs(36_000), work: false, pause: false });
             assert!(page(&mut app, toolbox::Tab::Timer, "-gar").contains(&Action::Timer(0)));
+            app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(272), total: Duration::from_secs(300), work: false, pause: true });
+            page(&mut app, toolbox::Tab::Timer, "-paus");
             app.timer = None;
+            app.tools.noted = true;
             assert!(page(&mut app, toolbox::Tab::Note, "-tom").contains(&Action::OpenNote));
             app.note = "En lång text som står på lappen.\nMjölk, bröd och ägg.\n".repeat(30);
             page(&mut app, toolbox::Tab::Note, "");

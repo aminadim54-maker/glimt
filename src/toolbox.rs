@@ -1,7 +1,7 @@
 //! "Verktyg": one panel beside the dock for the small tools, with a tab for each. What a page shows is only read while it is the one shown.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{GlobalFree, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
@@ -12,8 +12,7 @@ use crate::draw::*;
 use crate::lang::{self, fill, t};
 use crate::logic;
 use crate::shell::{self, Clip, Shot};
-use crate::sys;
-use crate::ocr;
+use crate::{snip, sys};
 use crate::view::{self, Action, App, Kind};
 use crate::{After, CARET, Glimt, Setting, TOOL_COPIED, TOOL_READ};
 
@@ -96,6 +95,8 @@ pub struct Tools {
     pub todo_file: File,
     /// The last change is not on the disk.
     pub unsaved: bool,
+    /// Writes that the disk has not answered. Until then what is here is newer than any reading of the file.
+    pub writing: usize,
     /// What is written in the field of the page.
     pub entry: String,
     /// The row that the arrows are on. None until one is pressed, so that Enter and Delete never act on a row nobody chose.
@@ -111,6 +112,8 @@ pub struct Tools {
     pub up: u64,
     /// There is no reading of the graphics card: none yet, or the computer has no counter for it.
     pub no_gpu: bool,
+    /// The note has been read, so an empty one is empty.
+    pub noted: bool,
 }
 
 /// One row of what has been copied.
@@ -209,7 +212,8 @@ fn todo_read(path: &Path) -> Option<Vec<(bool, String)>> {
         return None;
     }
     match std::fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes).ok().map(|text| logic::todo_from(&text)),
+        // Plain letters in UTF-16 are UTF-8 too, with a zero after each.
+        Ok(bytes) => String::from_utf8(bytes).ok().filter(|text| !text.contains('\0')).map(|text| logic::todo_from(&text)),
         Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
     }
 }
@@ -254,11 +258,6 @@ impl App {
             Clip::Shot(shot) => (matches!(kind, ALL_KINDS | PICTURES) && words.is_empty()).then(|| Listed::Picture(shot)),
         });
         pinned.chain(others).filter(|row| !matches!(row, Listed::Text(_, text) if !text.to_lowercase().contains(&words))).collect()
-    }
-
-    /// Whether there is something that "Glöm allt" would forget.
-    fn forgettable(&self) -> bool {
-        self.clips.iter().any(|clip| !matches!(clip, Clip::Text(text) if self.pinned_clips.contains(text)))
     }
 
     /// The rows of the list on the page that is shown, and how many of them are seen at once.
@@ -422,7 +421,8 @@ impl App {
         if !shown.is_empty() {
             g.text(t("Klicka för att kopiera igen"), rect(page.left, foot, 230.0, 32.0), 11.5, 400, Align::Left, white(0.55));
         }
-        if self.forgettable() {
+        // Not under a list where nothing would go away.
+        if shown.iter().any(|row| !matches!(row, Listed::Text(true, _))) {
             let words = t("Glöm allt");
             let button = g.width(words, 13.0, 600) + 24.0;
             self.button(g, kind, hits, rect(page.right - button, foot, button, 32.0), words, false, Some(Action::ForgetClips));
@@ -440,10 +440,10 @@ impl App {
         let full = tools.todo.len() >= TODO_MOST;
         self.tool_field(g, page, "\u{E710}", if full { t("Listan är full") } else { t("Lägg till och tryck Enter") }, &tools.entry);
         let top = page.top + 44.0;
-        if tools.todo.is_empty() {
+        let ready = tools.todo_file == File::Ready;
+        if ready && tools.todo.is_empty() {
             self.tool_empty(g, page, top + 100.0, t("Skriv något du ska göra, till exempel Köp mjölk"));
         }
-        let ready = tools.todo_file == File::Ready;
         for (i, (done, text)) in tools.todo.iter().enumerate().skip(tools.scroll).take(TODO_ROWS) {
             let row = rect(page.left - 4.0, top + (i - tools.scroll) as f32 * TODO_HIGH, page.right - page.left + 8.0, TODO_HIGH);
             let (chosen, pointed) = (tools.chosen == Some(i), self.pointed(kind, &row));
@@ -477,6 +477,8 @@ impl App {
         let left = tools.todo.iter().filter(|task| !task.0).count();
         if tools.unsaved {
             g.text(t("Kunde inte spara"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, white(0.95)); // ink, not a warning colour: orange cannot be read on the light styles
+        } else if full && !tools.entry.is_empty() {
+            g.text(t("Listan är full"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, white(0.95)); // the field has no room for it now
         } else if !tools.todo.is_empty() {
             g.text(&fill("{} kvar", left), rect(page.left, foot, 180.0, 32.0), 12.0, 400, Align::Left, white(0.65));
         }
@@ -493,7 +495,7 @@ impl App {
         let left = self.timer.as_ref().map(|timer| (timer, timer.until.saturating_duration_since(Instant::now())));
         g.ring(x, y, 78.0, left.map_or(0.0, |(timer, left)| left.as_secs_f32() / timer.total.as_secs_f32().max(1.0)));
         let time = left.map_or(0, |(_, left)| left.as_secs());
-        let color = left.map_or(white(0.5), |(timer, _)| if timer.pause { view::hex(0x7fd88f) } else { tone(g.light, 1.0) });
+        let color = if left.is_some() { tone(g.light, 1.0) } else { white(0.5) };
         g.text(&format!("{:02}:{:02}", time / 60, time % 60), rect(x - 70.0, y - 26.0, 140.0, 40.0), 32.0, 600, Align::Center, color);
         let under = match &self.timer {
             None => t("Välj en tid").to_string(),
@@ -534,13 +536,13 @@ impl App {
         let part = used as f32 / all.max(1) as f32;
         g.fill(rect(page.left, y + 24.0, wide, 6.0), 3.0, white(0.14));
         g.fill(rect(page.left, y + 24.0, (wide * part).clamp(6.0, wide), 6.0), 3.0, if part > 0.92 { view::hex(0xff6a5a) } else { tone(g.light, 1.0) });
-        let disks = &self.disks[..self.disks.len().min(3)];
-        for (i, disk) in disks.iter().enumerate() {
+        for (i, disk) in self.disks.iter().take(3).enumerate() {
             self.disk_row(g, page, page.top + 176.0 + i as f32 * 36.0, disk);
         }
-        let y = page.top + 188.0 + disks.len() as f32 * 36.0;
-        g.text(t("Igång"), rect(page.left, y, 120.0, 20.0), 13.0, 600, Align::Left, white(0.95));
-        g.text(&since(self.tools.up), rect(page.left + 120.0, y, wide - 120.0, 20.0), 12.0, 400, Align::Right, white(0.75));
+        // In the foot, where it stays when the disks have answered.
+        let foot = page.top + 372.0;
+        g.text(t("Igång"), rect(page.left, foot, 120.0, 32.0), 13.0, 600, Align::Left, white(0.95));
+        g.text(&since(self.tools.up), rect(page.left + 120.0, foot, wide - 120.0, 32.0), 12.0, 400, Align::Right, white(0.75));
     }
 
     /// The note in one plate. All of it opens the window that the note is written in.
@@ -548,7 +550,8 @@ impl App {
         g.fill(page, self.corner(13.0), white(if self.pointed(Kind::Toolbox, &page) { 0.10 } else { 0.06 }));
         let inside = rect(page.left + 14.0, page.top + 14.0, page.right - page.left - 28.0, page.bottom - page.top - 28.0);
         let empty = self.note.trim().is_empty();
-        g.clipped(inside, || g.text(if empty { t("Klicka för att skriva") } else { &self.note }, inside, 14.0, 400, Align::Page, white(if empty { 0.6 } else { 0.95 })));
+        let hint = if self.tools.noted { t("Klicka för att skriva") } else { "" };
+        g.clipped(inside, || g.text(if empty { hint } else { &self.note }, inside, 14.0, 400, Align::Page, white(if empty { 0.6 } else { 0.95 })));
         hits.push((page, Action::OpenNote));
     }
 }
@@ -595,6 +598,7 @@ impl Glimt {
             }
             // What could not be written is newer than the file.
             Tab::Todo if self.app.tools.unsaved => self.write_todo(),
+            Tab::Todo if self.app.tools.writing > 0 => {}
             Tab::Todo => {
                 if self.app.tools.todo_file == File::Ready {
                     self.app.tools.todo_file = File::Reading;
@@ -604,6 +608,11 @@ impl Glimt {
             }
             Tab::Timer => {}
             Tab::System => {
+                // What was read the last time is old: a dash until the thread has read again.
+                if self.graphics.as_ref().is_none_or(|thread| thread.is_finished()) {
+                    self.load_read.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+                    self.app.tools.no_gpu = true;
+                }
                 self.read_system();
                 // A sleeping disk wakes up to answer.
                 self.ask_thread(&self.files, || News::Disks(sys::disks()));
@@ -630,7 +639,8 @@ impl Glimt {
     }
 
     /// Written to the side first, so that a crash never leaves half a list behind.
-    pub(crate) fn write_todo(&self) {
+    pub(crate) fn write_todo(&mut self) {
+        self.app.tools.writing += 1;
         let (text, folder) = (logic::todo_text(&self.app.tools.todo), self.folder.clone());
         self.ask_disk(move || News::Saved(sys::write_whole(&folder.join("todo.txt"), &text).is_ok()));
     }
@@ -721,7 +731,7 @@ impl Glimt {
         let window = self.surfaces[0].window.0 as isize;
         shell::with_clips(move || {
             let copied = match &clip {
-                Clip::Text(text) => (0..10).any(|_| ocr::set_clipboard_text(text).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false }),
+                Clip::Text(text) => snip::copy_text(text),
                 Clip::Shot(shot) => block_of(&shot.dib).is_some_and(|block| shell::set_clipboard(block, shell::DIB)),
             };
             if !copied {
@@ -758,7 +768,7 @@ impl Glimt {
             match answer {
                 News::Todo(read) => match read {
                     // A change made since it was asked for is newer.
-                    _ if self.app.tools.unsaved => {}
+                    _ if self.app.tools.unsaved || self.app.tools.writing > 0 => self.app.tools.todo_file = File::Ready,
                     Some(mut todo) => {
                         todo.sort_by_key(|task| task.0);
                         (self.app.tools.todo, self.app.tools.todo_file) = (todo, File::Ready);
@@ -767,7 +777,7 @@ impl Glimt {
                     }
                     None => (self.app.tools.todo, self.app.tools.todo_file, self.app.tools.chosen, self.app.tools.scroll) = (vec![], File::Broken, None, 0),
                 },
-                News::Saved(written) => self.app.tools.unsaved = !written,
+                News::Saved(written) => (self.app.tools.unsaved, self.app.tools.writing) = (!written, self.app.tools.writing.saturating_sub(1)),
                 News::Disks(disks) => {
                     // The widget with the disks is as high as it has to be.
                     if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
@@ -776,6 +786,7 @@ impl Glimt {
                     self.stale(Kind::Disks);
                 }
                 News::Note(text) => {
+                    self.app.tools.noted = true;
                     if self.app.note != text {
                         self.app.note = text;
                         self.stale(Kind::Note);
@@ -937,6 +948,8 @@ mod tests {
         assert_eq!(todo_read(&file), Some(vec![]));
         std::fs::write(&file, b"[ ] K\xf6p").unwrap();
         assert_eq!(todo_read(&file), None, "another writing than UTF-8");
+        std::fs::write(&file, b"m\0j\0o\0l\0k\0").unwrap();
+        assert_eq!(todo_read(&file), None, "UTF-16 without a mark");
         assert_eq!(todo_read(&std::env::temp_dir()), None, "a folder");
         std::fs::remove_file(&file).unwrap();
     }

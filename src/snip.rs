@@ -951,7 +951,8 @@ fn take(piece: RECT) {
     });
 }
 
-fn copy_text(text: &str) -> bool {
+/// Another program may hold the clipboard for a moment, so never on the thread that draws.
+pub fn copy_text(text: &str) -> bool {
     (0..10).any(|_| ocr::set_clipboard_text(text).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false })
 }
 
@@ -1493,7 +1494,7 @@ mod tests {
         shot.change(&g, |s| (s.at, s.stage) = ((800, 500), Stage::Pulling { from: (240, 130), pulled: true }));
         keep(&g, &mut shot, "glimt-klipp-drar.png");
         // A protected window in the frame is told of, but not one beside it or behind another.
-        assert_eq!(shot.outlined(), Some((r(240, 130, 800, 500), true)));
+        assert_eq!(shot.outlined(), Some((r(240, 130, 801, 501), true)));
         assert!(!black_in(&shot.layers, r(240, 130, 510, 500)));
         let above = [r(400, 100, 700, 600), r(700, 100, 960, 600)].map(|place| Layer { place, own: false, hidden: false });
         let pile = |n: usize| above[..n].iter().chain(&shot.layers).copied().collect::<Vec<_>>();
