@@ -4853,21 +4853,26 @@ float coming(float age, float far, out float past) {
     return smoothstep(0, 0.09, past);
 }
 
-/// The season at a place: x counts winter, spring, summer, autumn, winter ...; y and z are how near an edge is that brings the next one or the old one back.
+/// The season at a place: x counts winter, spring, summer, autumn, winter ...; y is how near an edge is, and z the season that edge brings.
 float3 yearAt(float2 at) {
-    float h = hour / 6, v = floor(h) + smoothstep(0.34, 0.66, frac(h)), here = 0, gone = 0;
+    float h = hour / 6, v = floor(h) + smoothstep(0.34, 0.66, frac(h));
+    float band = 0, part = 0, turn = 0; // the nearest edge, what it has added here, and whether it goes on or back
     [branch] if (marks[0].z < 98) {
         float uneven = (clouds(at * 5.3, 3) - 0.44) * 0.24;
+        // shortcut: only the 16 latest presses are kept, so a seventeenth within a minute takes the first one's season back at once
         [loop] for (int k = 0; k < 16; k++) {
             float age = marks[k].z;
             if (age > 98 || marks[k].w > 1.5) continue;
             float far = max(distance(at, marks[k].xy) + uneven, 0.001), ahead, back;
-            v += coming(age, far, ahead) - coming(age - 60, far, back);
-            here = max(here, exp(-ahead * ahead * 260) * smoothstep(0, 0.12, age) * smoothstep(5.5, 3.5, age));
-            gone = max(gone, exp(-back * back * 260) * smoothstep(60, 60.12, age) * smoothstep(65.5, 63.5, age));
+            float on = coming(age, far, ahead), off = coming(age - 60, far, back);
+            v += on - off;
+            float near_ = exp(-ahead * ahead * 170) * smoothstep(0, 0.12, age) * smoothstep(5.5, 3.5, age);
+            if (near_ > band) { band = near_; part = on; turn = 1; }
+            near_ = exp(-back * back * 170) * smoothstep(60, 60.12, age) * smoothstep(65.5, 63.5, age);
+            if (near_ > band) { band = near_; part = 1 - off; turn = -1; }
         }
     }
-    return float3(v, here, gone);
+    return float3(v, band, round(turn > 0 ? v - part + 1 : v + 1 - part - 1));
 }
 
 /// How much of winter, spring, summer and autumn there is in a season: together one.
@@ -4911,8 +4916,8 @@ float3 cottage(float3 color, float2 p, float wide, float4 w, float px) {
     float up = h.y - 0.093;
     [branch] if (up > 0 && w.x > 0.01) {
         float off = h.x - 0.022 - 0.007 * sin(up * 38 - time * 0.9) * saturate(up * 6) - 0.004 * sin(up * 90 - time * 1.7);
-        float thick = 0.0028 + up * 0.035;
-        color = lerp(color, hex(0xaab4cc), w.x * exp(-off * off / (thick * thick)) * exp(-up * 9) * (0.45 + 0.75 * noise(float2(off * 300, up * 60 - time * 1.2))));
+        float thick = 0.0034 + up * 0.035;
+        color = lerp(color, hex(0x8e90b4), w.x * exp(-off * off / (thick * thick)) * exp(-up * 6) * (0.75 + 0.6 * noise(float2(off * 300, up * 60 - time * 1.2))));
     }
     float chimney = max(abs(h.x - 0.022) - 0.0065, abs(h.y - 0.072) - 0.018);
     color = lerp(color, hex(0x74352c), saturate(0.5 - chimney / px));
@@ -5301,14 +5306,13 @@ float3 adrift(float3 color, float2 p, float wide) {
 
 /// Along an edge, what belongs to the season that comes is stirred up.
 float3 flurry(float3 color, float2 p, float3 year) {
-    float band = max(year.y, year.z);
+    float band = year.y;
     [branch] if (band < 0.03) return color;
-    float next = year.y >= year.z ? ceil(year.x - 0.02) : floor(year.x + 0.02);
-    float4 w = parts(next);
-    color = lerp(color, blend4(w, 0xf4f4ff, 0xffe4ee, 0xffe9a0, 0xffbe58), band * band * 0.22);
+    float4 w = parts(year.z);
+    color = lerp(color, blend4(w, 0xf4f4ff, 0xffe4ee, 0xffe9a0, 0xffbe58), band * band * 0.10);
     [loop] for (int k = 0; k < 3; k++) {
         float many = 34 - 9 * k;
-        float2 q = p * many + float2(sin(p.y * 17 + time * 3.1 + k), cos(p.x * 14 - time * 2.6 + k * 2)) * 1.1 + float2(time * 1.3, -time * 0.7) * (1 + 0.3 * k);
+        float2 q = p * many + float2(sin(p.y * 13 + time * 3.1 + k), cos(p.x * 11 - time * 2.6 + k * 2)) * 0.6 + float2(time * 1.3, -time * 0.7) * (1 + 0.3 * k);
         float2 id = floor(q), at = frac(q) - 0.5;
         float seed = hash(id + k * 17);
         at -= 0.24 * float2(cos(time * (4 + 3 * seed) + seed * 40), sin(time * (4 + 3 * seed) + seed * 40));
