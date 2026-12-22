@@ -2554,9 +2554,27 @@ float3 shadow_(float2 p, float wide) {
     float2 q = p - float2(wide * 0.5, 0.50 + 0.004 * sin(time * 0.8));
     float breath = 1 + 0.006 * sin(time * 0.8);
     q /= 1.12 * breath;
+    // A press: its eyes go out, it draws back and smoke wells up over it. Then it comes out again, the eyes last.
+    float back = 0, shut = 0, veil = 0, away = 0;
+    [branch] if (marks[0].z < 4) {
+        [loop] for (int m = 0; m < 16; m++) {
+            float age = marks[m].z;
+            [branch] if (age < 4) {
+                float far = (1 - (1 + 7 * age) * exp(-7 * age)) * (1 - smoothstep(1.2, 3.1, age));
+                back = max(back, far);
+                away += far * clamp((wide * 0.5 - marks[m].x) * 2, -1, 1);
+                shut = max(shut, smoothstep(0.0, 0.12, age) * (1 - smoothstep(2.3, 3.0, age)));
+                // A billow from below the press, which rolls in over the figure.
+                float2 at = float2(lerp(marks[m].x, wide * 0.5, 0.75 * smoothstep(0.0, 1.2, age)), -0.12 + 0.72 * (1 - exp(-age * 2.0)) + 0.07 * age);
+                float2 off = (p - at) / ((0.20 + 0.16 * age) * float2(1.25, 1));
+                veil += exp(-dot(off, off) * 1.4) * smoothstep(0.0, 0.18, age) * (1 - smoothstep(1.3, 3.4, age)) * 1.5;
+            }
+        }
+        q = q * (1 + 0.30 * back) + float2(-0.05 * clamp(away, -1, 1) * saturate(q.y + 0.4), 0.13 * back);
+    }
     float drift = clouds(p * 1.7 + float2(time * 0.018, -time * 0.028), 4);
     float smoke = clouds(p * float2(2.1, 1.6) + 1.9 * drift + float2(0, -time * 0.045), 6);
-    float glow_ = 0.85 + 0.15 * sin(time * 0.5) + 0.8 * alive * exp(-since * 1.6);
+    float glow_ = 0.85 + 0.15 * sin(time * 0.5);
     float2 b = q - float2(0, 0.10);
     float3 color = float3(0.0035, 0.0012, 0.0025) + float3(0.62, 0.016, 0.020) * exp(-dot(b, b) * 4.2) * (0.12 + 1.25 * smoothstep(0.35, 0.80, smoke)) * glow_;
     color += float3(0.95, 0.10, 0.06) * pow(saturate(smoke * 1.25 - 0.28), 4) * exp(-dot(b, b) * 3) * 1.1;
@@ -2576,14 +2594,20 @@ float3 shadow_(float2 p, float wide) {
     cloth = lerp(cloth, float3(0.0008, 0.0004, 0.0008), in_);
     cloth += float3(1.5, 0.085, 0.06) * exp(-abs(h.y) * 210) * saturate(0.45 - q.x * 5) * smoothstep(-0.10, -0.025, q.y) * 0.65 * glow_;
     // Two lights that follow the pointer, and go out for a moment now and then.
-    float2 gaze = alive > 0 ? clamp((pointer - p + q) * 0.0, -0.01, 0.01) + clamp((pointer - float2(wide * 0.5, 0.6)) * 0.035, -0.014, 0.014) : 0;
-    float blink = smoothstep(0.0, 0.015, abs(frac(time * 0.13) - 0.5));
+    float2 gaze = alive > 0 ? clamp((pointer - float2(wide * 0.5, 0.6)) * 0.035, -0.014, 0.014) : 0;
+    float blink = smoothstep(0.0, 0.015, abs(frac(time * 0.13) - 0.5)) * (1 - shut);
     float2 a = q - float2(0, 0.105) - gaze;
     a.x = abs(a.x) - 0.036;
     a = turned(a, 0.22);
-    float lamp = length(a * float2(1, 3.2 / max(blink, 0.08)));
+    float lamp = length(a * float2(1, 3.2 / max(blink, 0.08))) + 0.02 * shut;
     cloth += (float3(3.2, 0.45, 0.28) * smoothstep(0.0125, 0.0070, lamp) + float3(1.5, 0.06, 0.04) * exp(-length(a) * 62) * blink * 0.75) * glow_;
     color = lerp(color, cloth, inside);
+    [branch] if (veil > 0.003) {
+        float roll = clouds(p * 5 + drift * 3.5 + float2(0, -time * 0.22), 5), thick = saturate(veil * (2.6 * roll - 0.35));
+        float3 murk = float3(0.012, 0.001, 0.002) + float3(0.55, 0.020, 0.018) * pow(saturate(roll * 1.7 - 0.45), 2);
+        murk += float3(0.75, 0.055, 0.03) * thick * (1 - thick) * 1.3; // lit where it is thin
+        color = lerp(color, murk, thick * 0.96);
+    }
     // Smoke in front, at the bottom.
     color += float3(0.42, 0.016, 0.018) * smoothstep(0.42, 0.85, clouds(p * float2(1.5, 2.4) + float2(-time * 0.03, drift * 2), 5)) * smoothstep(0.42, 0.0, p.y) * 0.8;
     for (int k = 0; k < 2; k++) {
