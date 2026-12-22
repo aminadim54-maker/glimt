@@ -630,5 +630,7 @@ mod tests {
             }
         }
         println!("loudest: band {} ({:.0} Hz), {:.0} dB", best.1, band_edge(best.1), best.0);
+        let own = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
+        println!("among the programs with sound: {}", crate::shell::sounds().iter().any(|s| s.program.to_lowercase() == own));
     }
 }
