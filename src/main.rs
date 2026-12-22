@@ -37,6 +37,7 @@ mod watch;
 mod web;
 mod ads;
 mod pin;
+mod snip;
 mod hills;
 
 use std::cell::RefCell;
@@ -138,7 +139,8 @@ const PICTURES_DONE: u32 = WM_APP + 13;
 const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const CAPTURED: u32 = WM_APP + 15;
-const TEXT_READ: u32 = WM_APP + 18;
+/// A piece of the screen has been taken, see `snip::DONE`.
+const SNIP_DONE: u32 = WM_APP + 18;
 const NEARBY_DONE: u32 = WM_APP + 10;
 const TRAY_CHANGED: u32 = WM_APP + 11;
 const ARRIVED: u32 = WM_APP + 9;
@@ -562,6 +564,8 @@ enum After {
     LaunchAll(Vec<String>),
     /// A small picture of the window on top, and the window to give the keyboard back to.
     Pin(HWND, Option<HWND>),
+    /// The still screen, with the tool that is lit. True when a panel has just been hidden from it.
+    Snip(snip::Tool, bool),
     JumpTo(String),
     ShowParts,
     Focus(HWND),
@@ -890,6 +894,7 @@ fn main() -> Result<()> {
             }
         });
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
+        shell::SNIP_TO.store(if glimt.app.state.snip_key { main_window.0 as isize } else { 0 }, Ordering::Relaxed);
         switch::TO.store(main_window.0 as isize, Ordering::Relaxed);
         switch::ON.store(glimt.app.state.alt_tab, Ordering::Relaxed);
         if glimt.app.state.alt_tab && glimt.app.state.alt_look > 0 {
@@ -1540,7 +1545,16 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         UPDATE_DONE => with(|g| g.renewed(wparam.0 == 1)),
         OUTSIDE_DONE => with(|g| g.outside_done()),
-        TEXT_READ => with(|g| g.text_read()),
+        SNIP_DONE => with(|g| g.snip_done()),
+        // Pressed again, it takes the whole screen. Else everything is taken as it is, open panels included.
+        shell::SNIP_KEY => {
+            if snip::is_open() {
+                snip::whole();
+                Some(After::Nothing)
+            } else {
+                Some(After::Snip(snip::Tool::Copy, false))
+            }
+        }
         ARRIVED => with(|g| g.device_arrived()),
         shell::VOLUME_KEY => with(|g| g.volume_key(wparam.0 as u16)),
         volume::HEARD => with(|g| g.volume_heard(wparam.0 as u8)),
@@ -1604,6 +1618,11 @@ fn run(after: Option<After>) {
         Some(After::Launch(path)) => sys::launch(&path),
         Some(After::LaunchAll(paths)) => paths.iter().for_each(|path| sys::launch(path)),
         Some(After::Pin(window, back)) => commands::pin(window, back),
+        Some(After::Snip(tool, waited)) => {
+            if let Some((home, back)) = with(|g| (g.surfaces[0].window, g.last_front)) {
+                snip::open(tool, waited, home, back);
+            }
+        }
         Some(After::EmptyBin(owner)) => {
             // A large bin takes minutes, and Glimt would look as if it hung.
             let owner = owner.0 as isize;
@@ -2743,7 +2762,7 @@ impl Glimt {
                 menu.push(("\u{E916}", fill("Timer {} min", &minutes.to_string()), Action::Timer(minutes)));
             }
             menu.push(("\u{E823}", t("Pomodoro 25 + 5").into(), Action::Timer(view::POMODORO)));
-            menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::ReadScreen));
+            menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::Snip(snip::Tool::Text)));
         }
         let zoom = self.zoom(kind);
         if kind == Kind::Dock && matches!(self.hit(kind, x as f32 / zoom, y as f32 / zoom), Some((_, Action::Bin))) {
@@ -2785,7 +2804,8 @@ impl Glimt {
         if !settings::hides_icons() {
             menu.push(if state.no_desktop_icons { ("\u{E7B3}", t("Visa skrivbordets ikoner").into(), Action::Set(Setting::DesktopIcons)) } else { ("\u{ED1A}", t("Dölj skrivbordets ikoner").into(), Action::Set(Setting::DesktopIcons)) });
         }
-        menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::ReadScreen));
+        menu.push(("\u{E8C6}", t("Skärmklipp…").into(), Action::Snip(snip::Tool::Copy)));
+        menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::Snip(snip::Tool::Text)));
         menu.push(("\u{E7F4}", t("Bildskärmens inställningar").into(), Action::Screen));
         menu.push(("\u{E712}", t("Fler val från Windows…").into(), Action::WindowsMenu));
         self.app.menu = menu;
@@ -3458,7 +3478,7 @@ impl Glimt {
         // A game is still there while Start is open on top of it, Glimt's or that of Windows, and the dock comes as the taskbar would.
         let panel = sys::is_shell_panel(front);
         self.own_front = self.kind_of(front).is_some() || panel;
-        self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) { self.last_front } else { front });
+        self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) || snip::is(front) { self.last_front } else { front });
         self.take_volume_keys();
         mark();
         if !self.own_front || panel {
@@ -3468,7 +3488,7 @@ impl Glimt {
             }
         }
         if !self.own_front {
-            if !pin::is(front) {
+            if !pin::is(front) && !snip::is(front) {
                 self.last_front = front; // a clicked pin is not the window that a command means
             }
             // Games are left alone completely. A look at their size now and then tells when they leave the full screen.
@@ -3540,7 +3560,7 @@ impl Glimt {
                 mark();
             }
         }
-        if self.full_screen && self.app.state.full_dock {
+        if self.full_screen && self.app.state.full_dock && !snip::is_open() {
             let dock = self.surface(Kind::Dock).window; // the program in full screen may have put itself on top
             _ = unsafe { SetWindowPos(dock, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
@@ -4338,16 +4358,29 @@ impl Glimt {
         After::Nothing
     }
 
-    /// The snipping tool is done, or a minute has gone.
-    fn text_read(&mut self) -> After {
-        let found = ocr::FOUND.lock().unwrap().take();
-        let notice = match found {
-            Some(Some(words)) => {
-                let mut notice = settings::Notice::own("Glimt", t("Texten är kopierad").into());
-                notice.text = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+    fn snip_done(&mut self) -> After {
+        let Some(done) = snip::DONE.lock().unwrap().take() else { return After::Nothing };
+        let own = |title: &str| settings::Notice::own("Glimt", title.into());
+        let said = |title: &str, text: String| {
+            let mut notice = own(title);
+            notice.text = text;
+            notice
+        };
+        let notice = match done {
+            snip::Done::Copied(true, wide, high) => said(t("Bilden är kopierad"), format!("{wide} × {high}")),
+            snip::Done::Copied(..) => own(t("Det gick inte att kopiera")),
+            // A click on the notice opens the file.
+            snip::Done::Saved(Some(file)) => {
+                let mut notice = said(t("Bilden är sparad"), file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
+                notice.target = file.to_string_lossy().into_owned();
                 notice
             }
-            _ => settings::Notice::own("Glimt", t("Ingen text hittades i bilden").into()),
+            snip::Done::Saved(None) => own(t("Det gick inte att spara bilden")),
+            snip::Done::Colour(Some(hex)) => said(t("Färgen är kopierad"), hex),
+            snip::Done::Colour(None) => own(t("Det gick inte att kopiera")),
+            snip::Done::Text(Ok(Some(words))) => said(t("Texten är kopierad"), words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect()),
+            snip::Done::Text(Ok(None)) => own(t("Ingen text hittades i bilden")),
+            snip::Done::Text(Err(())) => own(t("Windows kan inte läsa text på ditt språk")),
         };
         self.peek(Some(notice));
         After::Nothing
@@ -5962,6 +5995,10 @@ impl Glimt {
                 state.windows_start ^= true;
                 shell::OWN_START.store(!state.windows_start, Ordering::Relaxed);
             }
+            Setting::SnipKey => {
+                state.snip_key ^= true;
+                shell::SNIP_TO.store(if state.snip_key { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
+            }
             Setting::AltTab => {
                 state.alt_tab ^= true;
                 switch::ON.store(state.alt_tab, Ordering::Relaxed);
@@ -6506,7 +6543,7 @@ impl Glimt {
         let island_top = if edge == 1 && !(dock_up && meets) { whole.top } else { area.top };
         let layer = if replaces { HWND_TOPMOST } else { HWND_NOTOPMOST };
         // The stage of Alt+Tab lies over the dock, also when a window closes under it.
-        if !search_only && !self.switching.as_ref().is_some_and(|s| s.look > 0 && s.shown) {
+        if !search_only && !snip::is_open() && !self.switching.as_ref().is_some_and(|s| s.look > 0 && s.shown) {
             _ = unsafe { SetWindowPos(self.surfaces[0].window, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
         let (mut right, mut top) = (area.right, area.top);
@@ -7181,13 +7218,21 @@ impl Glimt {
             Action::RingPick => return self.pick_ring(),
             Action::StripTo(place) => self.turn_strip(place),
             Action::StripKeep => return self.keep_strip(),
-            Action::ReadScreen => {
-                self.close(Kind::Mixer); // or it would be in the picture
-                if cfg!(test) {
-                    return After::Nothing;
+            Action::Snip(tool) => {
+                // A panel would be in the picture, so it goes at once and without its movement.
+                let mut waited = false;
+                for i in 0..self.surfaces.len() {
+                    let kind = self.surfaces[i].kind;
+                    if kind.is_popup() && (self.surfaces[i].visible || self.surfaces[i].shown) {
+                        self.close(kind);
+                        let surface = &mut self.surfaces[i];
+                        waited |= surface.shown;
+                        (surface.shown, surface.wanted, surface.progress, surface.snapshot) = (false, false, Spring::default(), None);
+                        _ = unsafe { ShowWindow(surface.window, SW_HIDE) };
+                        self.forget(kind);
+                    }
                 }
-                ocr::start(self.surfaces[0].window, TEXT_READ);
-                return After::Launch("ms-screenclip:".into());
+                return if cfg!(test) { After::Nothing } else { After::Snip(tool, waited) };
             }
             Action::WindowsMenu => desktop::windows_menu(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::Clean => return self.toggle(Kind::Clean),
@@ -8189,7 +8234,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
             Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
         }

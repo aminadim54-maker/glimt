@@ -378,6 +378,17 @@ impl Gfx {
         }
     }
 
+    /// Paints on top of what `dc` already holds in `piece`: nothing is cleared. 0, 0 is the corner of the piece.
+    pub fn onto(&self, dc: HDC, piece: RECT, paint: impl FnOnce(&Self)) -> Result<()> {
+        let (wide, high) = (piece.right - piece.left, piece.bottom - piece.top);
+        let step = |v: i32| (v as u32).next_multiple_of(64) as i32; // or each size of a frame that is pulled would get a canvas of its own
+        self.canvas(step(wide), step(high), 1.0, paint, |from, _| unsafe {
+            GdiAlphaBlend(dc, piece.left, piece.top, wide, high, from, 0, 0, wide, high, blend(1.0)).ok()?;
+            _ = GdiFlush(); // the pixels of `dc` are read straight after
+            Ok(())
+        })
+    }
+
     /// Gives back the memory of the large canvases that are not painted on any more: Start, the settings, Alt+Tab. For when nothing moves.
     pub fn rest(&self) {
         self.give_back(LATELY);
@@ -1507,6 +1518,33 @@ mod tests {
     }
 
     use super::*;
+
+    /// The snip paints its frame straight onto the still picture, and Microsoft's pages do not say that this keeps what was there.
+    #[test]
+    fn what_a_dc_holds_stays_under_what_is_painted_onto_it() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        for alpha in [0u8, 255] {
+            unsafe {
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let dc = CreateCompatibleDC(None);
+                let bitmap = CreateDIBSection(Some(dc), &top_down_bitmap(64, 64), DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                let old = SelectObject(dc, bitmap.into());
+                let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, 64 * 64 * 4);
+                pixels.chunks_mut(4).for_each(|p| p.copy_from_slice(&[10, 200, 30, alpha]));
+                g.onto(dc, RECT { left: 16, top: 16, right: 48, bottom: 48 }, |g| g.fill(rect(0.0, 0.0, 16.0, 32.0), 0.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })).unwrap();
+                let at = |x: usize, y: usize| [pixels[(y * 64 + x) * 4], pixels[(y * 64 + x) * 4 + 1], pixels[(y * 64 + x) * 4 + 2]];
+                for (x, y) in [(8, 8), (15, 32), (48, 32), (32, 15), (40, 32)] {
+                    assert_eq!(at(x, y), [10, 200, 30], "alpha {alpha}: changed at {x}, {y}");
+                }
+                let dimmed = at(24, 32);
+                assert!([5u8, 110, 16].iter().zip(dimmed).all(|(a, b)| a.abs_diff(b) <= 2), "alpha {alpha}: {dimmed:?}");
+                SelectObject(dc, old);
+                _ = DeleteObject(bitmap.into());
+                _ = DeleteDC(dc);
+            }
+        }
+    }
 
     #[test]
     fn what_is_kept_looks_the_same_and_is_painted_once() {

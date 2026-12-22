@@ -50,6 +50,8 @@ const COMMANDS: &[(&str, &str, &str, &str, bool)] = &[
     ("previous", "previous song|förra låten|vorheriges lied|canción anterior|previous|förra|föregående|vorheriges|anterior", "Förra låten", "\u{E892}", false),
     ("play", "play|spela|abspielen|reproducir|pause|pausa|paus", "Spela eller pausa", "\u{E768}", false),
     ("text", "text from screen|text från skärmen|text vom bildschirm|texto de la pantalla|read text|läs text", "Text från skärmen…", "\u{E8C8}", false),
+    ("snip", "snip|skärmklipp|ausschnitt|recorte|screenshot|skärmbild|captura", "Skärmklipp…", "\u{E8C6}", false),
+    ("snipkey", "snip key|klipptangent|ausschnitt-taste|tecla de recorte|print screen|prtsc|druck|impr pant", "Print Screen öppnar Glimts skärmklipp", "\u{E8C6}", false),
     ("surprise", "surprise me|överraska mig|überrasch mich|sorpréndeme", "Överraska mig", "\u{E8B1}", false),
     ("pin", "pin window|fäst fönster|fenster anheften|fijar ventana|pin|håll överst", "Håll överst i litet format", "\u{E718}", false),
     ("altab", "alt tab|alt tab|alt tab|alt tab|alt+tab|alttab", "Glimts Alt+Tab", "\u{E7C4}", false),
@@ -250,7 +252,8 @@ impl Glimt {
                     self.carry_out(Action::Media(command));
                 }
             }
-            "text" => return self.carry_out(Action::ReadScreen),
+            "text" => return self.carry_out(Action::Snip(crate::snip::Tool::Text)),
+            "snip" => return self.carry_out(Action::Snip(crate::snip::Tool::Copy)),
             "surprise" | "theme" | "desktop" => {
                 // Only while the settings are open is it known which pictures there are, and both the look and the way back from it need that.
                 let closed = self.app.stills.is_empty();
@@ -265,6 +268,13 @@ impl Glimt {
             "altab" => {
                 _ = self.set(Setting::AltTab);
                 self.peek(Some(settings::Notice::own("Alt+Tab", crate::switch::state_line(self.app.state.alt_tab).into())));
+                self.stale(Kind::Island);
+                self.draw();
+            }
+            "snipkey" => {
+                _ = self.set(Setting::SnipKey);
+                let now = if self.app.state.snip_key { t("Print Screen öppnar Glimts skärmklipp") } else { t("Print Screen öppnar Windows eget") };
+                self.peek(Some(settings::Notice::own("Glimt", now.into())));
                 self.stale(Kind::Island);
                 self.draw();
             }
@@ -368,6 +378,15 @@ mod tests {
         let full: Vec<Mode> = (0..MODES).map(|i| Mode { name: i.to_string(), volume: None, programs: vec![] }).collect();
         assert_eq!(targets("save mode ny", &Known { modes: &full, ..known })[0].1, "do:type:");
         assert_eq!(targets("save mode 3", &Known { modes: &full, ..known })[0].1, "do:save:3");
+    }
+
+    #[test]
+    fn the_snip_and_its_key_are_found() {
+        let known = Known { language: 0, modes: &[], desktops: &[], open: 0 };
+        for query in ["snip", "skärmklipp", "ausschnitt", "recorte"] {
+            assert!(find(query, &known).iter().any(|hit| hit.target.ends_with("do:snip")), "{query}");
+        }
+        assert!(find("print screen", &known).iter().any(|hit| hit.target.ends_with("do:snipkey")));
     }
 
     #[test]

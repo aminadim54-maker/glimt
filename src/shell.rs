@@ -1873,6 +1873,10 @@ pub static VOLUME_TO: AtomicIsize = AtomicIsize::new(0);
 /// Posted to it with the key in WPARAM.
 pub const VOLUME_KEY: u32 = WM_APP + 23;
 
+/// The window that answers Print Screen, while the user has given it to Glimt. 0 leaves it to Windows.
+pub static SNIP_TO: AtomicIsize = AtomicIsize::new(0);
+pub const SNIP_KEY: u32 = WM_APP + 32;
+
 /// Turns the Windows key, pressed on its own, into Glimt's shortcut. The hook goes away together with the process.
 pub fn watch_windows_key() {
     if cfg!(test) {
@@ -1917,6 +1921,14 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         }
         // Real keys only: Glimt's own presses come back here.
         let flags = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags };
+        static SNIPPED: AtomicBool = AtomicBool::new(false);
+        // Alt+Print Screen and Win+Print Screen stay Windows' own, and so does the key in a game in full screen.
+        let plain = || !flags.contains(LLKHF_INJECTED) && !flags.contains(LLKHF_ALTDOWN) && !crate::switch::FULL.load(Ordering::Relaxed)
+            && [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|held| unsafe { GetAsyncKeyState(held.0 as i32) } >= 0);
+        let window = SNIP_TO.load(Ordering::Relaxed);
+        if takes_snip(key, down, plain, window, &SNIPPED, || unsafe { PostMessageW(Some(HWND(window as _)), SNIP_KEY, WPARAM(0), LPARAM(0)) }.is_ok()) {
+            return LRESULT(1);
+        }
         if !flags.contains(LLKHF_INJECTED) && crate::switch::hook_key(key, down, flags.contains(LLKHF_ALTDOWN)) {
             return LRESULT(1);
         }
@@ -1930,6 +1942,22 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Print Screen alone, taken only when Glimt answers. The release goes the way of its press.
+fn takes_snip(key: u32, down: bool, plain: impl FnOnce() -> bool, window: isize, taken: &AtomicBool, post: impl FnOnce() -> bool) -> bool {
+    if key != VK_SNAPSHOT.0 as u32 {
+        return false;
+    }
+    if !down {
+        return taken.swap(false, Ordering::Relaxed);
+    }
+    if taken.load(Ordering::Relaxed) {
+        return true; // the key repeats while it is held
+    }
+    let take = window != 0 && plain() && post();
+    taken.store(take, Ordering::Relaxed);
+    take
 }
 
 /// Whether the key is taken from Windows, so that its box does not come up too.
@@ -2136,6 +2164,20 @@ mod tests {
         assert!(!takes_volume(up, true, 0) && !takes_volume(up, false, 0), "Windows keeps them");
         assert!(takes_volume(up, false, 1) && !takes_volume(VK_A.0 as u32, false, 1));
         assert!(!takes_volume(up, true, 1), "that window does not exist, so the key goes on to Windows");
+    }
+
+    #[test]
+    fn print_screen_is_only_taken_when_it_is_glimts_and_answered() {
+        let (key, taken) = (VK_SNAPSHOT.0 as u32, AtomicBool::new(false));
+        let press = |down, plain: bool, window, posted: bool| takes_snip(key, down, || plain, window, &taken, || posted);
+        assert!(!press(true, true, 0, true) && !press(false, true, 0, true), "off: Windows keeps both");
+        assert!(!press(true, false, 1, true) && !press(false, true, 1, true), "with Alt or in a game");
+        assert!(!press(true, true, 1, false) && !press(false, true, 1, true), "Glimt does not answer");
+        assert!(press(true, true, 1, true));
+        assert!(press(true, false, 1, false), "it repeats while held, and is not sent again");
+        assert!(press(false, false, 0, false), "the release goes the way of its press");
+        assert!(!press(false, true, 1, true));
+        assert!(!takes_snip(VK_A.0 as u32, true, || true, 1, &taken, || true));
     }
 
     #[test]
