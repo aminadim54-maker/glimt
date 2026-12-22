@@ -3646,6 +3646,7 @@ float3 fireflies(float2 p, float wide) {
         scares[k] = marks[k].xyz;
         if (k == 0 && let_go) scares[k] = float3(freed_at, freed);
         if (k == 0 && held > 0.5) scares[k].z = 99;
+        if (k == 1 && held > 0.5 && freed < marks[1].z) scares[k] = float3(freed_at, freed); // the one before, still known by its release
         calm = min(calm, 1 - 0.85 * smoothstep(0, 0.3, scares[k].z) * exp(-scares[k].z * 0.7) * step(scares[k].z, 14));
     }
     for (int b = 0; b < 40; b++) {
