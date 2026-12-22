@@ -1339,6 +1339,20 @@ mod tests {
         }
         let (sand, sea) = (around(&day, WHOLE, 10.0, 23.0), around(&day, WHOLE, -150.0, 0.0));
         assert!(sand[0] > sand[2] && sea[2] > sea[0], "the Sahara is {sand:?} and the Pacific {sea:?}");
+        // Coasts of Africa and the Mediterranean, which a mirrored or a moved map does not have there.
+        for (lon, lat, land) in [(-20.0, 23.0, false), (-13.0, 23.0, true), (18.0, 34.0, false), (18.0, 28.0, true)] {
+            let there = around(&day, WHOLE, lon, lat);
+            assert_eq!(there[0] > there[2], land, "{lon} {lat} is {there:?}");
+        }
+        // Mars: the high ground of Tharsis is much brighter than the dark land in the south of the other side.
+        let mars = read(5);
+        let (high, low) = (around(&mars, WHOLE, -90.0, 30.0)[0], around(&mars, WHOLE, 90.0, -20.0)[0]);
+        assert!(high > low + 60.0, "Tharsis is {high} and the dark land {low}");
+        // The moon, in sixteenths of its picture from the lower left: highland below and right of the middle, a sea above and left of it.
+        let toppar = SCENES.iter().position(|name| *name == "Toppar").unwrap();
+        let moon = decoded(&images, maps(toppar)[0].1).unwrap();
+        let (bright, sea) = (around(&moon, (0.0, 16.0, 16.0, 0.0), 11.0, 6.0)[0], around(&moon, (0.0, 16.0, 16.0, 0.0), 7.0, 9.0)[0]);
+        assert!(bright > sea + 40.0, "the highland is {bright} and the sea {sea}");
         let near_ = |lon, lat| around(&near, NEAR, lon, lat)[0];
         for (town, lon, lat) in [("Cairo", 31.25, 30.05), ("London", -0.12, 51.5), ("Moscow", 37.6, 55.75)] {
             let (close, whole) = (near_(lon, lat), light(lon, lat));

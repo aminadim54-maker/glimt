@@ -776,6 +776,7 @@ fn main() -> Result<()> {
         glimt.cpu.read(); // the first reading is the average since start-up, so it is thrown away
         glimt.set_light();
         glimt.second();
+        glimt.paint_old_pictures();
         let pins = glimt.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect();
         trust::start(main_window, TRUST_DONE, glimt.trust.clone(), pins);
         // The copies that Windows uses follow along when Glimt has been replaced or moved. The disk and the registry are slow at a login, so nothing waits.
@@ -4994,6 +4995,20 @@ impl Glimt {
     fn load_icons(&mut self) {
         self.reload = true;
         self.place_everything();
+    }
+
+    /// What lies painted on disk stays as it was drawn, so a newer Glimt paints it anew: the still that Windows shows, and the lock screen.
+    fn paint_old_pictures(&mut self) {
+        if let Some(still) = pictures::still_now(&self.folder).filter(|_| pictures::outdated(Path::new(&sys::wallpaper_path()))) {
+            self.dressing = true; // the same picture, so the style stays as it has been chosen
+            self.work_with_pictures(pictures::Job::Still(still));
+        }
+        if self.folder.join(settings::LOCK_BEFORE).exists()
+            && pictures::outdated(&self.folder.join("lock.png"))
+            && let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper)
+        {
+            self.change_lock_picture(&scene.to_string());
+        }
     }
 
     /// Draws and sets the picture in a process of its own. `scene` is a number, or "back" for the earlier picture.

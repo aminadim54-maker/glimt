@@ -42,7 +42,7 @@ static const float GLOBE_LAMPS = 1.5;                 // gain of the lights on t
 static const float SUNRISE_LAMPS = 1.1;               // gain of the lights in the blue still
 static const float AURORA_LAMPS = 0.5;                // gain of the lights under the northern lights
 static const float DISC_LAMPS = 0.35;                 // gain of the lights on the earth seen from the moon
-static const float SEA_FROM = 0.02, SEA_FULL = 0.09;  // how much bluer than red and green the day map is over sea
+static const float SEA_FROM = 0.12, SEA_FULL = 0.40;  // the part of its blue by which the day map is bluer than red and green over sea
 static const float SEA_CALM = 0.85;                   // how far the drawn sea floor of the day map is evened out
 static const float CLOUD_FROM = 0.04, CLOUD_FULL = 0.85; // the cloud map from clear sky to white
 static const float CLOUD_SHIFT_GLOBE = 0.0;           // turns the clouds eastward over the globe, 1 is all the way round
@@ -3162,7 +3162,7 @@ float3 earth(float2 d, float r, float2 turn) {
     float4 g;
     float2 uv = mapped(m, spun(float3(px, 0, -n.x / deep * px), s, c, turn, r), spun(float3(0, -px, n.y / deep * px), s, c, turn, r), g);
     float3 day = dayMap.SampleGrad(round_, uv, g.xy, g.zw).rgb;
-    float water = smoothstep(SEA_FROM, SEA_FULL, day.b - max(day.r, day.g));
+    float water = smoothstep(SEA_FROM, SEA_FULL, (day.b - max(day.r, day.g)) / max(day.b, 0.03)); // by its share: the deep sea is too dark for a difference
     day = lerp(day, float3(0.012, 0.036, 0.066), SEA_CALM * water);
     float2 drift = float2(time * 0.00003 - CLOUD_SHIFT_GLOBE, 0);
     float cloud = smoothstep(CLOUD_FROM, CLOUD_FULL, cloudMap.SampleGrad(round_, uv + drift, g.xy, g.zw).r);
@@ -3172,7 +3172,7 @@ float3 earth(float2 d, float r, float2 turn) {
     float2 toSun = float2(dot(sunm, east) / max(sqrt(saturate(1 - m.y * m.y)), 0.2) / (2 * PI), -dot(sunm, north) / PI);
     float shade = smoothstep(CLOUD_FROM, CLOUD_FULL, cloudMap.SampleGrad(round_, uv + drift + toSun * min(0.0016 / max(mu, 0.08), 0.012), g.xy, g.zw).r);
     float lit = smoothstep(-0.06, 0.28, mu) * (0.5 + 0.5 * saturate(mu));
-    float3 sunc = lerp(float3(1.0, 0.42, 0.20), 1, smoothstep(0.0, 0.10, mu)); // red light at the terminator
+    float3 sunc = lerp(float3(1.0, 0.74, 0.56), 1, smoothstep(0.0, 0.10, mu)); // warm at the terminator: seen from space, clouds there are grey, not brick
     float3 color = lerp(ungrade(day) * (1 - 0.45 * shade * (1 - cloud)), 0.92, cloud) * sunc * lit * 1.25;
     float nh = saturate(dot(n, normalize(sun + float3(0, 0, 1))));
     color += float3(1.0, 0.93, 0.80) * (0.35 * pow(nh, 120) + 0.07 * pow(nh, 14)) * water * (1 - cloud) * lit; // the sun in the sea
@@ -4045,9 +4045,10 @@ float3 orbitGround(float3 q, float3 qx, float3 qy, float3 sun, float shift, floa
         l = lerp(l, near_, edge.x * edge.y);
     }
     float3 day = dayMap.SampleGrad(round_, uv, g.xy, g.zw).rgb;
-    float water = smoothstep(SEA_FROM, SEA_FULL, day.b - max(day.r, day.g));
+    float water = smoothstep(SEA_FROM, SEA_FULL, (day.b - max(day.r, day.g)) / max(day.b, 0.03)); // by its share: the deep sea is too dark for a difference
     float cover = cloudMap.SampleGrad(round_, uv - float2(shift, 0), g.xy, g.zw).r;
-    cover += (clouds(uv * float2(900, 450), 4) - 0.47) * 4 * cover * (1 - cover); // the map is much enlarged here: noise breaks up its edges
+    float2 fine = normalize(q).xz * 150; // from the ball: noise laid on the map is drawn out east and west up north
+    cover += ((clouds(fine, 4) - 0.47) * 4 + (clouds(fine * 9 + 3, 4) - 0.47) * 1.6 * saturate(size.y / 700)) * cover * (1 - cover); // the map is much enlarged: noise breaks up its edges
     float cloud = smoothstep(CLOUD_FROM, CLOUD_FULL, cover);
     float mu = dot(q, sun), under = max(-degrees(asin(clamp(mu, -1, 1))), 0); // how far the sun is below the horizon there
     float albedo = lerp(lerp(0.5 * dot(day, float3(0.3, 0.59, 0.11)), 0.07, water), 0.62, cloud);
@@ -4135,7 +4136,17 @@ float3 eclipse(float2 p, float wide) {
     color += float3(0.25, 0.55, 0.75) * 0.5 * exp(-pow((r - 1.0060) / (1.5 * px), 2)) * exp(-sep * 3); // the ozone's blue seam
     // The moon under it, in the red light. Its field is only a few degrees high, so the horizon is nearly straight.
     float hill = p.y - 0.14 - (p.x - wide / 2) * 0.035 - 0.012 * (clouds(float2(p.x * 3, 1), 3) - 0.45) - 0.004 * (clouds(float2(p.x * 17, 4), 3) - 0.45);
-    float3 dustc = float3(0.11, 0.030, 0.018) * (0.4 + 1.2 * clouds(float2(p.x * 14, p.y * 22 / (0.2 - min(hill, 0) * 9)), 4)) * smoothstep(-0.35, 0.0, hill);
+    // The ground as it lies: a place on it from how far below the horizon it is seen, with craters that the low view flattens.
+    float down = max(-hill, 0.0004), far_ = 0.02 / down;
+    float2 lies = float2((p.x - wide / 2) * far_ * 4, far_);
+    float pits = 0;
+    for (int k = 0; k < 3; k++) {
+        float2 q = lies * (1.5 + 2.2 * k) + k * 7.3, cell = floor(q), in_ = frac(q) - 0.5 - 0.3 * (float2(hash(cell + 2.1), hash(cell + 5.7)) - 0.5);
+        float rr = length(in_) / (0.10 + 0.22 * hash(cell + 9.3));
+        pits += step(0.45, hash(cell)) * (smoothstep(1.25, 0.95, rr) * smoothstep(0.55, 0.95, rr) * 0.5 - smoothstep(0.9, 0.3, rr) * 0.35) / (1 + k);
+    }
+    pits *= smoothstep(0.0, 0.012, down) * smoothstep(0.075, 0.035, down); // too fine at the horizon, and near by they look like ripples in mud
+    float3 dustc = float3(0.085, 0.024, 0.015) * (0.75 + 0.25 * clouds(lies * 3, 4) + 0.6 * pits + 0.06 * (hash(p * size.y) - 0.5)) * smoothstep(-0.45, 0.0, hill);
     return lerp(color, dustc, smoothstep(0.0015, -0.0015, hill));
 }
 
@@ -4221,7 +4232,9 @@ float3 limb(float2 p, float wide, int n) {
             float3 at = mul(q, m);
             float4 g;
             float2 uv = mapped(at, mul(qx - q, m), mul(qy - q, m), g);
-            color = ungrade(marsMap.SampleGrad(round_, uv, g.xy, g.zw).rgb) * day * MARS_GAIN;
+            float3 rock = marsMap.SampleGrad(round_, uv, g.xy, g.zw).rgb;
+            rock += 0.6 * (rock - marsMap.SampleLevel(round_, uv, 2.5).rgb); // the map is enlarged here: what is fine in it is drawn stronger
+            color = ungrade(saturate(rock)) * day * MARS_GAIN;
         } else if (n == 2) {
             // the pole is tipped 28 degrees, and thin white streaks lie along southern latitudes
             float lat = degrees(asin(clamp(dot(q, float3(-0.47, -0.883, 0)), -1, 1))), lon = atan2(q.x, -q.z);
