@@ -29,7 +29,7 @@ static float4 flow = 0;
 static const float PI = 3.14159265;
 
 // Every scene answers the hand in a way of its own. In these few the whole picture is also pulled along with it.
-#define PULLS (SCENE == 2 || SCENE == 17 || SCENE == 29 || SCENE == 33 || SCENE == 38)
+#define PULLS (SCENE == 2 || SCENE == 17 || SCENE == 29 || SCENE == 38)
 
 float4 corners(uint i : SV_VertexID) : SV_Position {
     return float4(float2((i << 1) & 2, i & 2) * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -1386,21 +1386,67 @@ float3 chrome(float2 p, float wide) {
 
 // ---------- Pastell ----------
 
+/// How far the other colour of a press has soaked, and how far its own has come back after it.
+float soaked(float2 p, float4 m, float grain) {
+    float far = distance(p, m.xy) + grain;
+    float out_ = 2.4 * (1 - exp(-m.z * 1.05)), back = 2.4 * (1 - exp(-max(m.z - 5.5, 0) * 0.5));
+    return smoothstep(out_, out_ - 0.16, far) * smoothstep(back - 0.22, back, far) * smoothstep(10.0, 9.0, m.z);
+}
+
+/// A press gives the sheet under it a little push, and another pastel colour soaks out through that sheet from the finger.
+/// After a while its own colour comes back the same way.
 float3 pastel(float2 p, float wide) {
     const float3 tints[6] = { float3(0.62, 0.98, 1.90), float3(0.86, 0.66, 1.75), float3(1.70, 0.66, 1.15), float3(2.00, 0.88, 0.72), float3(2.10, 1.35, 0.70), float3(0.66, 1.60, 1.30) };
     float2 to = p - pointer;
     float lift = alive * 0.035 * exp(-dot(to, to) * 9);
     float3 color = lerp(float3(1.5, 1.4, 2.1), float3(0.80, 1.05, 2.0), p.y) + float3(0.8, 0.5, 0.3) * exp(-length(p - float2(wide * 0.78, 0.92)) * 2.6);
+    // What the presses have done to the four back sheets (a) and the three in front (b): how far dye covers this pixel, which of the colours, and the push.
+    float4 dyedA = 0, colourA = 0, pushA = 0;
+    float3 dyedB = 0, colourB = 0, pushB = 0;
+    float grain = 0.09 * (noise(p * 6) - 0.5); // dye does not soak evenly
+    [branch] if (marks[0].z < 10) [loop] for (int k = 15; k >= 0; k--) {
+        float4 m = marks[k];
+        if (m.z >= 10) continue;
+        float amount = soaked(p, m, grain), across = (p.x - m.x) / 0.14;
+        float push = 0.045 * smoothstep(0.0, 0.05, m.z) * exp(-m.z * 2.6) * cos(m.z * 11) * smoothstep(2.5, 1.5, m.z) * exp(-across * across);
+        // Most pixels are nowhere near, and need not ask which sheet the finger is on: the front one that reaches it.
+        [branch] if (amount > 0 || abs(push) > 0.0005) {
+            float2 from = m.xy - pointer;
+            float up = m.y - alive * 0.035 * exp(-dot(from, from) * 9);
+            float4 ja = float4(0, 1, 2, 3), ta = time * (0.030 + 0.006 * ja), xa = m.x * (1.05 + 0.10 * ja);
+            float3 jb = float3(4, 5, 6), tb = time * (0.030 + 0.006 * jb), xb = m.x * (1.05 + 0.10 * jb);
+            float4 onA = step(up, 0.93 - 0.150 * ja + 0.115 * sin(xa * 1.35 + ja * 1.75 + ta) + 0.050 * sin(xa * 2.9 - ja * 2.3 - ta * 1.4));
+            float3 onB = step(up, 0.93 - 0.150 * jb + 0.115 * sin(xb * 1.35 + jb * 1.75 + tb) + 0.050 * sin(xb * 2.9 - jb * 2.3 - tb * 1.4));
+            // Only the front one of those.
+            float any_ = max(onB.x, max(onB.y, onB.z));
+            onA *= float4(1 - max(onA.y, max(onA.z, onA.w)), 1 - max(onA.z, onA.w), 1 - onA.w, 1) * (1 - any_);
+            onB *= float3(1 - max(onB.y, onB.z), 1 - onB.z, 1);
+            float other = 2 + (int)(frac(m.x * 7.3 + m.y * 13.7) * 3); // another colour of the six
+            colourA = lerp(colourA, other, onA * (dyedA > 0.001 ? amount : 1)); dyedA = lerp(dyedA, 1, onA * amount); pushA += onA * push;
+            colourB = lerp(colourB, other, onB * (dyedB > 0.001 ? amount : 1)); dyedB = lerp(dyedB, 1, onB * amount); pushB += onB * push;
+            if (onA.x + onA.y + onA.z + onA.w + any_ == 0) color = lerp(color, color.zxy * float3(1.05, 0.92, 0.95), amount); // the sky
+        }
+    }
     for (int i = 0; i < 7; i++) {
         float t = time * (0.030 + 0.006 * i), x = p.x * (1.05 + 0.10 * i);
         float edge = 0.93 - 0.150 * i + 0.115 * sin(x * 1.35 + i * 1.75 + t) + 0.050 * sin(x * 2.9 - i * 2.3 - t * 1.4) + lift;
         float slope = 0.155 * cos(x * 1.35 + i * 1.75 + t) + 0.145 * cos(x * 2.9 - i * 2.3 - t * 1.4);
+        float4 pickA = float4(i == 0, i == 1, i == 2, i == 3);
+        float3 pickB = float3(i == 4, i == 5, i == 6);
+        edge -= dot(pushA, pickA) + dot(pushB, pickB);
         float below = clamp((edge - p.y) / sqrt(1 + slope * slope), -0.5, 1);
         color *= 1 - 0.30 * exp(-max(-below, 0) * 16) * step(below, 0); // the shadow on the sheet behind
         float turn = frac(i / 6.0 + 0.10 * sin(p.x * 1.2 + i + t)) * 6;
         float3 tint = lerp(tints[(int)turn % 6], tints[((int)turn + 1) % 6], smoothstep(0, 1, frac(turn)));
         float3 next = lerp(tints[((int)turn + 2) % 6], tints[((int)turn + 3) % 6], smoothstep(0, 1, frac(turn)));
         float3 sheet = lerp(tint * 1.10, next * 0.86, smoothstep(0.0, 0.42, below + 0.10 * slope));
+        float dyed = dot(dyedA, pickA) + dot(dyedB, pickB);
+        [branch] if (dyed > 0) {
+            float other = turn + dot(colourA, pickA) + dot(colourB, pickB);
+            float3 one = lerp(tints[(int)other % 6], tints[((int)other + 1) % 6], smoothstep(0, 1, frac(other)));
+            float3 two = lerp(tints[((int)other + 2) % 6], tints[((int)other + 3) % 6], smoothstep(0, 1, frac(other)));
+            sheet = lerp(sheet, lerp(one * 1.10, two * 0.86, smoothstep(0.0, 0.42, below + 0.10 * slope)), dyed);
+        }
         sheet *= 0.94 + 0.16 * saturate(0.5 - slope * 1.6);
         sheet += 1.0 * exp(-max(below, 0) * 260) + 0.32 * exp(-max(below, 0) * 20); // light along the edge
         color = lerp(color, sheet, smoothstep(-0.0011, 0.0011, below));
@@ -3226,20 +3272,42 @@ float3 dreamland(float2 p, float wide) {
 // ---------- Band ----------
 
 /// Broad ribbons that twist: each lies between two waves, and shows its back where they have changed places.
-float3 ribbons(float2 p, float wide, float3 low, float3 mid_, float3 high, float3 back, float seed, float moves) {
-    float2 c = p - float2(wide / 2, 0.5);
-    c = turned(c, 0.35 * sin(seed * 2.3) + 0.12);
-    float3 color = back * (0.5 + 0.9 * exp(-dot(c, c) * 1.6));
-    float pull = alive * 0.05 * exp(-dot(p - pointer, p - pointer) * 14);
+/// Where the middle line of ribbon `i` runs, `across` the slanted picture (as in `ribbons`, for places other than the pixel).
+float ribbonMid(int i, float across, float seed, float moves) {
+    float t = moves * (0.045 + 0.008 * i), x = across * (1.15 + 0.12 * sin(i * 1.7 + seed)) + i * 0.37 + seed * 3.1;
+    return (i - 4) * 0.115 + 0.11 * sin(x * 1.4 + i * 0.8 + t * 2) + 0.05 * sin(x * 2.7 - t * 3);
+}
+
+/// The ribbons over the ground colour. `plucked` is a constant, so the picture that nobody has pressed on is worked out as it always was.
+float3 ribbonStack(float3 color, float2 p, float2 c, float wide, float pull, float3 low, float3 mid_, float3 high, float seed, float moves, bool plucked) {
     for (int i = 0; i < 9; i++) {
         float t = moves * (0.045 + 0.008 * i), x = c.x * (1.15 + 0.12 * sin(i * 1.7 + seed)) + i * 0.37 + seed * 3.1;
         float mid = (i - 4) * 0.115 + 0.11 * sin(x * 1.4 + i * 0.8 + t * 2) + 0.05 * sin(x * 2.7 - t * 3);
         float turn = x * 2.1 + i * 1.05 + t * 4 + seed;
+        float shift = 0, hum = 0;
+        [branch] if (plucked) {
+        // A press plucks the ribbons under it like strings. The shaking runs out both ways from the finger and dies.
+        // (Only where ribbon `i` can be and where the shaking has come, which saves most of the work.)
+        [branch] if (abs(c.y - (i - 4) * 0.115) < 0.45) [loop] for (int k = 0; k < 16 && marks[k].z < 3.5; k++) {
+            float2 at = turned(marks[k].xy - float2(wide / 2, 0.5), 0.35 * sin(seed * 2.3) + 0.12);
+            float age = marks[k].z, along = abs(c.x - at.x);
+            [branch] if (abs(at.y - (i - 4) * 0.115) < 0.35 && along < age * 2.2 + 0.12) {
+                float miss = at.y - ribbonMid(i, at.x, seed, moves);
+                float strength = exp(-miss * miss / 0.016) * smoothstep(0.0, 0.05, age) * exp(-age * 0.9) * smoothstep(3.5, 2.0, age)
+                    * exp(-along * 1.3) * smoothstep(0.12, -0.05, along - age * 2.2);
+                shift += 0.080 * strength * cos(20 * age - along * 5);
+                hum += strength;
+            }
+        }
+        turn += shift * 3;
+        mid += shift;
+        }
         float half_ = 0.155 * cos(turn), face = sign(half_), slope = sin(turn);
         float off = c.y - mid - pull, d = abs(off) - abs(half_);
         color *= 1 - 0.55 * exp(-max(d, 0) * 22) * step(0, d);
         float v = off / max(abs(half_), 0.004); // -1 to 1 over the ribbon
         float light_ = 0.5 + 0.5 * slope * face * (0.75 + 0.25 * v);
+        [branch] if (hum > 0) light_ += 0.40 * saturate(hum); // what shakes catches the light
         float3 tint = lerp(low, mid_, smoothstep(0.05, 0.6, light_));
         tint = lerp(tint, high, smoothstep(0.62, 1.0, light_));
         tint *= face > 0 ? 1.0 : 0.50;
@@ -3247,8 +3315,24 @@ float3 ribbons(float2 p, float wide, float3 low, float3 mid_, float3 high, float
         tint *= 0.80 + 0.28 * lines * smoothstep(0.02, 0.10, abs(half_));
         tint += high * exp(-abs(abs(v) - 0.97) * 40) * 0.45 * light_ + high * pow(saturate(light_), 18) * 0.5;
         color = lerp(color, tint, smoothstep(0.0012, -0.0012, d));
+        // Too quick for the eye: its edges also show faintly where it has just been.
+        [branch] if (hum > 0.001) {
+            float ghost = abs(abs(off + 2 * shift) - abs(half_));
+            color += high * (exp(-ghost * 300) * 0.28 + exp(-abs(d) * 200) * 0.40) * saturate(hum);
+        }
     }
     return color;
+}
+
+float3 ribbons(float2 p, float wide, float3 low, float3 mid_, float3 high, float3 back, float seed, float moves) {
+    float2 c = p - float2(wide / 2, 0.5);
+    c = turned(c, 0.35 * sin(seed * 2.3) + 0.12);
+    float3 color = back * (0.5 + 0.9 * exp(-dot(c, c) * 1.6));
+    float pull = alive * 0.05 * exp(-dot(p - pointer, p - pointer) * 14);
+#if SCENE == 28
+    [branch] if (marks[0].z < 3.5) return ribbonStack(color, p, c, wide, pull, low, mid_, high, seed, moves, true);
+#endif
+    return ribbonStack(color, p, c, wide, pull, low, mid_, high, seed, moves, false);
 }
 
 // ---------- Flytande guld ----------
@@ -3485,23 +3569,48 @@ float3 shadow_(float2 p, float wide) {
 // ---------- Veck ----------
 
 /// Sheets of dark cloth lying over each other, each with a thin light on its edge.
+/// Where the edges of the four sheets are at the height `height`.
+float4 foldEdges(float height, float wide) {
+    float4 i = float4(0, 1, 2, 3), seed = float4(hash(float2(0, 3)), hash(float2(1, 3)), hash(float2(2, 3)), hash(float2(3, 3)));
+    float4 slow = time * 0.035 + i * 1.3, y = height + 0.04 * sin(slow);
+    return wide * (0.05 + 0.30 * i) - 0.75 + (0.9 + 0.5 * seed) * y + (0.20 + 0.18 * seed) * sin(y * (2.2 + 1.6 * seed) + i * 1.9 + 0.25 * sin(slow * 0.7));
+}
+
 float3 folds(float2 p, float wide) {
     float3 color = float3(0.016, 0.015, 0.034);
+    // A press takes hold of the nearest edge and lifts it, and it falls back. Held, it stays up and follows the hand.
+    float4 lifts = 0;
+    [branch] if (marks[0].z < 6) [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+        float4 m = marks[k];
+        float2 at = m.xy;
+        float falling = max(m.z - 0.35, 0);
+        if (k == 0 && held > 0.5) { at = pointer; falling = 0; }
+        else if (k == 0 && freed <= m.z) { at = freed_at; falling = min(freed, falling + 0.35 * step(m.w, 1.5)); }
+        float up = smoothstep(0.0, 0.16, m.z) * exp(-falling * 1.3) * smoothstep(6.0, 4.0, m.z) * (1 + 0.16 * sin(falling * 11) * exp(-falling * 2));
+        float4 away = abs(m.x - foldEdges(m.y, wide));
+        float dy = p.y - at.y;
+        lifts += step(away, min(min(away.x, away.y), min(away.z, away.w))) * up * exp(-dy * dy * 24);
+    }
+    lifts = min(lifts, 1.25);
     for (int i = 0; i < 4; i++) {
         float k = i / 3.0, slow = time * 0.035 + i * 1.3, seed = hash(float2(i, 3));
         // The edge goes from the top to the bottom in a long S, each its own, and breathes slowly.
         float y = p.y + 0.04 * sin(slow);
         float edge = wide * (0.05 + 0.30 * i) - 0.75 + (0.9 + 0.5 * seed) * y + (0.20 + 0.18 * seed) * sin(y * (2.2 + 1.6 * seed) + i * 1.9 + 0.25 * sin(slow * 0.7));
-        float d = p.x - edge;
+        float lift = dot(lifts, float4(i == 0, i == 1, i == 2, i == 3));
+        float d = p.x - edge - 0.11 * lift;
         color *= 1 - 0.55 * exp(min(d, 0) * 9) * step(d, 0); // the sheet casts a shadow on the one under it
         float3 tint = lerp(float3(0.075, 0.066, 0.16), float3(0.17, 0.15, 0.36), k);
         float light = smoothstep(-0.3, 1.3, y * 0.7 + p.x / wide * 0.6); // from the upper right
         float3 sheet = tint * (0.18 + 0.82 * exp(-d * 3.2)) * (0.35 + 0.85 * light) + float3(0.10, 0.10, 0.22) * exp(-d * 18) * 0.5;
+        // Light from under the lifted edge, on the sheet below and along the curl of this one.
+        float under = min(d, 0), over = max(d, 0);
+        color += lift * step(d, 0) * (float3(1.35, 0.75, 1.15) * exp(under * 38) + float3(0.30, 0.20, 0.80) * exp(under * 9));
+        sheet += lift * float3(0.30, 0.24, 0.62) * exp(-over * 13);
         color = lerp(color, sheet, smoothstep(-0.0012, 0.0012, d));
-        color += float3(0.40, 0.40, 0.95) * (exp(-abs(d) * 1100) * 0.75 + exp(-abs(d) * 160) * 0.06) * (0.55 + 0.45 * y);
+        color += float3(0.40, 0.40, 0.95) * (exp(-abs(d) * 1100) * 0.75 + exp(-abs(d) * 160) * 0.06) * (0.55 + 0.45 * y) * (1 + 2.2 * lift);
     }
-    // The cloth shines where a hand has stroked it.
-    return color * (1 + saturate(flow.z) * 1.4) + float3(0.10, 0.10, 0.26) * saturate(flow.z) * 0.5;
+    return color;
 }
 
 // ---------- Dalen ----------
@@ -3932,18 +4041,40 @@ float3 surge(float2 p, float wide, int n) {
 // ---------- more moving scenes, after the stills because they use `hex` ----------
 
 /// Paper cut in waves, layer on layer, each throwing a soft shadow on the one behind it.
+/// How much of the front sheet is cut away at `q`: along a drag, which closes by itself, and where a press has stuck the knife in.
+float slit(float2 q, float wide) {
+    float cut = smoothstep(0.21, 0.25, stirred.SampleLevel(smooth_, float2(q.x / wide, 1 - q.y), 0).w * alive);
+    [branch] if (marks[0].z < 4) [loop] for (int k = 0; k < 16 && marks[k].z < 4; k++) {
+        float4 m = marks[k];
+        float open = smoothstep(0.0, 0.09, m.z) * smoothstep(4.0, 2.2, m.z);
+        float2 d = turned(q - m.xy, (hash(m.xy * 31) - 0.5) * 0.9);
+        float along = d.x / (0.05 + 0.10 * smoothstep(0.0, 0.12, m.z) * smoothstep(4.0, 2.8, m.z));
+        cut = max(cut, smoothstep(-0.0012, 0.0012, 0.040 * open * (1 - along * along) - abs(d.y) - 0.0012));
+    }
+    return cut;
+}
+
+/// Layers of cut paper. The hand is a knife: the front sheet opens and the one behind shows.
 float3 paperWaves(float2 p, float wide) {
     const uint c[7] = { 0xf6e7cc, 0xf7b267, 0xf4845f, 0xe05a47, 0x2a9d8f, 0x1d5f74, 0x0c2a3e };
-    float3 color = hex(c[0]);
+    float3 color = hex(c[0]), behind = color; // what is behind the front sheet at this pixel
     for (int i = 1; i < 7; i++) {
-        float k = i / 6.0;
         float edge = 0.98 - 0.135 * i + 0.055 * sin(p.x * (2.6 + 0.6 * i) + time * (0.10 + 0.025 * i) + i * 1.9)
-            + 0.025 * sin(p.x * (7.1 - 0.5 * i) - time * 0.07 * i + i) + saturate(flow.z) * 0.035 * k; // a hand lifts the near ones
+            + 0.025 * sin(p.x * (7.1 - 0.5 * i) - time * 0.07 * i + i);
         float below = edge - p.y;
+        behind = lerp(behind, color, smoothstep(-0.0012, 0.0012, below));
         color *= 1 - (0.30 * exp(-max(-below, 0) * 60) + 0.34 * exp(-max(-below, 0) * 11)) * step(below, 0);
         float3 paper = hex(c[i]) * (0.80 + 0.26 * exp(-max(below, 0) * 4.5)) * (1 + 0.30 * exp(-max(below, 0) * 260)) * (1.08 - 0.22 * p.x / wide);
         paper *= 0.97 + 0.03 * noise(p * 420 + i); // the grain of the paper
         color = lerp(color, paper, smoothstep(-0.0012, 0.0012, below));
+    }
+    [branch] if (flow.w > 0.2 || (alive > 0 && marks[0].z < 4)) {
+        float cut = slit(p, wide);
+        // The sheet behind, in the shadow of the upper lip, and the pale thickness of the paper along the lower one.
+        float shade = 1 - (slit(p + float2(-0.002, 0.005), wide) + slit(p + float2(-0.005, 0.012), wide) + slit(p + float2(-0.008, 0.021), wide)) / 3;
+        float3 seen = behind * (1 - 0.60 * shade);
+        seen = lerp(seen, color * 0.35 + 0.75, (1 - slit(p - float2(0, 0.0045), wide)) * 0.6);
+        color = lerp(color, seen, cut);
     }
     return color;
 }
@@ -4482,6 +4613,7 @@ float3 glowAt(float2 p, float wide) {
 }
 
 /// Balls of clear glass in front of soft light, which they turn upside down. The largest leans towards the pointer.
+/// A press knocks those near it away, and they swing back.
 float3 glassOrbs(float2 p, float wide) {
     float3 color = glowAt(p, wide);
     for (int i = 0; i < 7; i++) {
@@ -4489,6 +4621,20 @@ float3 glassOrbs(float2 p, float wide) {
         float2 at = i == 6 ? float2(wide * 0.47, 0.50) : float2(wide * (0.09 + 0.145 * i + 0.02 * sin(i * 4.0)), i % 2 ? 0.24 + 0.10 * h : 0.76 - 0.12 * h);
         at += 0.016 * float2(sin(time * 0.21 + i * 2.3), cos(time * 0.26 + i * 1.7));
         if (i == 6) at += (pointer - at) * 0.10 * alive;
+        float2 knock = 0, speed = 0;
+        float away = 0; // how far a ball that was pressed right on has gone into the distance
+        float beat = 9 - 14 * r; // the heavy ones swing slower, and less far
+        // (Only where the ball or its shadow can reach, which saves most of the work.)
+        [branch] if (marks[0].z < 6 && distance(p, at) < r + 0.4) [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+            float2 from = at - marks[k].xy;
+            float age = marks[k].z, near_ = exp(-dot(from, from) * 7), fade = exp(-1.1 * age) * smoothstep(6.0, 4.5, age);
+            float2 way = from / (length(from) + 0.035) * near_ * fade * 0.060 / sqrt(r);
+            knock += way * sin(beat * age);
+            speed += way * cos(beat * age);
+            away += exp(-dot(from, from) / (r * r)) * fade * sin(beat * age);
+        }
+        at += knock * min(1, 0.2 / max(length(knock), 1e-5));
+        r *= 1 - 0.24 * clamp(away, -0.7, 1);
         float2 q = (p - at) / r;
         float off = dot(q, q);
         color *= 1 - 0.30 * exp(-max(length(p - at + float2(-0.02, 0.05)) - r, 0) * 20) * step(1, off); // its shadow
@@ -4498,13 +4644,13 @@ float3 glassOrbs(float2 p, float wide) {
             float3 seen = glowAt(bent, wide) * float3(1.05, 1.08, 1.12) + 0.02;
             seen = lerp(seen, glowAt(at + q * 0.9, wide) * 1.6 + 0.12, edge_ * 0.75);
             seen *= 1 - 0.35 * smoothstep(0.55, 0.95, length(q)) * (0.5 - 0.5 * q.y);
-            float2 lamp = q - float2(-0.42, 0.52);
+            float2 lamp = q - float2(-0.42, 0.52) + clamp(speed * 1.6, -0.3, 0.3); // the glint lags behind
             seen += exp(-dot(lamp, lamp) * 30) * 1.1 + exp(-pow(length(q - float2(0.10, -0.14)) - 0.80, 2) * 260) * saturate(dot(q, float2(0.55, -0.75))) * 0.9;
             seen += smoothstep(0.90, 1.0, length(q)) * (0.16 + 0.34 * saturate(q.y));
             color = lerp(color, seen, crisp((1 - length(q)) * r));
         }
     }
-    return color + hex(0xbfc8ff) * saturate(flow.z) * 0.18;
+    return color;
 }
 
 // ---------- scenes painted again from photographs of the real thing ----------
@@ -5763,7 +5909,7 @@ float3 pixelFall(float2 p, float wide) {
 
 // ---------- Räfflat ljus ----------
 
-/// Soft light that moves slowly behind ribbed glass. The pointer carries a light of its own behind the glass, and a click spreads through it.
+/// Soft light that moves slowly behind ribbed glass. The pointer carries a light of its own behind the glass, and a press leaves a warm lamp there.
 float3 flutedLight(float2 p, float wide) {
     const float many = 19;
     float x = p.x * many, cell = floor(x), in_ = frac(x) - 0.5;
@@ -5780,6 +5926,16 @@ float3 flutedLight(float2 p, float wide) {
     light_ = saturate(light_ + alive * 0.85 * exp(-dot(to, to) * 16) + saturate(flow.z) * 0.3);
     float3 color = lerp(hex(0x0a0b0e), hex(0x7c7f8c), smoothstep(0.04, 0.55, light_));
     color = lerp(color, hex(0xf3f4f8), smoothstep(0.52, 0.96, light_));
+    // The lamps that were left: each drifts away from the glass, so it spreads and weakens, and cools from white to ember as it goes.
+    [branch] if (marks[0].z < 7) [loop] for (int k = 0; k < 16 && marks[k].z < 7; k++) {
+        float age = marks[k].z;
+        float2 d = (q - marks[k].xy + float2(0, 0.012 * age)) * float2(1.0, 0.75);
+        float power = smoothstep(0.0, 0.09, age) * (exp(-age / 2.6) + 0.45 * exp(-age * 6)) * smoothstep(7.0, 5.0, age);
+        float r = dot(d, d) / (0.0050 + 0.0035 * age);
+        float3 warm = lerp(hex(0xff9a2e), hex(0xb83a1c), smoothstep(0.3, 4.5, age));
+        color = lerp(color, warm, saturate(1.7 * power * exp(-r * 0.62)));
+        color = lerp(color, hex(0xffe9bc), saturate(1.2 * power * exp(-r * 3.6)));
+    }
     // The rib is round: lighter in its middle and darker at its sides, with a thin bright edge and a dark groove between it and the next.
     float round_ = sqrt(saturate(1 - 4 * in_ * in_));
     color *= 0.70 + 0.40 * round_ + 0.06 * in_;
