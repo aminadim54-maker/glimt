@@ -1189,6 +1189,11 @@ pub struct Speaker {
     pub used: bool,
 }
 
+/// The name that people know it by.
+fn friendly_name(device: &IMMDevice) -> Option<String> {
+    unsafe { Some(device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()?.to_string()) }
+}
+
 /// The name that Windows knows it by.
 pub fn speaker_id(device: &IMMDevice) -> Result<String> {
     unsafe { device.GetId().map(|text| { let id = text.to_string().unwrap_or_default(); CoTaskMemFree(Some(text.0 as *const c_void)); id }) }
@@ -1201,8 +1206,7 @@ pub fn speakers() -> Vec<Speaker> {
             let (all, used) = (devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?, speaker_id(&devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?)?);
             Ok((0..all.GetCount()?).filter_map(|i| {
                 let (device, id) = (all.Item(i).ok()?, speaker_id(&all.Item(i).ok()?).ok()?);
-                let name = device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()?.to_string();
-                Some(Speaker { name, used: id == used, id })
+                Some(Speaker { name: friendly_name(&device)?, used: id == used, id })
             }).collect())
         }
     };
@@ -1302,6 +1306,8 @@ pub struct Route {
     pub program: String,
     /// As `Speaker::id`.
     pub id: String,
+    /// What the loudspeaker is called, also while it is away. Empty if Windows does not say.
+    pub name: String,
 }
 
 /// The choice of every program that has sound, or None where Windows has no such choice.
@@ -1313,8 +1319,26 @@ pub fn routes() -> Option<Vec<Route>> {
             return None;
         }
         asked.push(session.program.clone());
-        Some(Route { id: chosen(&policy, session.process)?, program: session.program })
+        let id = chosen(&policy, session.process)?;
+        let name = unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).and_then(|all| all.GetDevice(&HSTRING::from(&id))) };
+        Some(Route { name: name.ok().and_then(|device| friendly_name(&device)).unwrap_or_default(), program: session.program, id })
     }).collect())
+}
+
+fn choose(policy: &IAudioPolicyConfig, process: u32, long: &HSTRING) -> Result<()> {
+    // Calls keep their own device, as in `use_speaker`.
+    [eConsole, eMultimedia].into_iter().try_for_each(|role| unsafe { policy.set_persisted(process, eRender, role, std::mem::transmute_copy(long)).ok() })
+}
+
+/// Gives a program a loudspeaker of its own, or with None the computer's again. Windows remembers it, as if it were chosen in its own volume mixer.
+pub fn route(program: &str, device: Option<&str>) -> Result<()> {
+    let policy = policy()?;
+    let mut processes: Vec<u32> = sessions()?.into_iter().filter(|s| s.program.eq_ignore_ascii_case(program)).map(|s| s.process).collect();
+    processes.sort_unstable();
+    processes.dedup();
+    // An empty HSTRING is the null that means the computer's.
+    let long = device.map_or_else(HSTRING::new, |id| HSTRING::from(long_id(id)));
+    processes.into_iter().try_for_each(|process| choose(&policy, process, &long))
 }
 
 /// What a program has opened on a sound device.
@@ -1857,6 +1881,40 @@ fn takes_volume(key: u32, down: bool, window: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run it by hand: `--ignored the_sound_of_a_program_moves_for_real --nocapture`. It moves the sound of this test alone, and prints no names.
+    #[test]
+    #[ignore = "asks Windows to move the sound of this test"]
+    fn the_sound_of_a_program_moves_for_real() {
+        use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, IAudioClient};
+        unsafe {
+            _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).unwrap();
+            // A stream that is never started: that makes this program one with sound, and nothing is heard.
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            let format = client.GetMixFormat().unwrap();
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, None).unwrap();
+            CoTaskMemFree(Some(format as _));
+            let (policy, me, id) = (policy().unwrap(), std::process::id(), speaker_id(&device).unwrap());
+            println!("before: {:?}", chosen(&policy, me).is_some());
+            println!("set: {:?}", choose(&policy, me, &HSTRING::from(long_id(&id))));
+            let now = chosen(&policy, me);
+            println!("read back the same: {}", now.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(&id)));
+            println!("set to the computer's: {:?}", choose(&policy, me, &HSTRING::new()));
+            println!("then chosen: {}", chosen(&policy, me).is_some());
+            let mut answers = HashMap::new();
+            for session in sessions().unwrap().into_iter().filter(|s| s.program != SYSTEM_SOUNDS) {
+                let mut raw = std::ptr::null_mut();
+                let code = policy.get_persisted(session.process, eRender, eMultimedia, &mut raw);
+                let long = std::mem::transmute::<*mut c_void, HSTRING>(raw).to_string_lossy();
+                *answers.entry((code.0 as u32, !long.is_empty(), short_id(&long).is_some())).or_insert(0) += 1;
+            }
+            for ((code, something, understood), sessions) in answers {
+                println!("{sessions} sessions: Get answers {code:#010x}, a text: {something}, understood: {understood}");
+            }
+        }
+    }
 
     #[test]
     fn a_loudspeaker_has_a_long_name_too() {

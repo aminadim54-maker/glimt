@@ -197,6 +197,10 @@ pub enum Action {
     Close(Kind),
     /// Lets the sound come out there.
     Speaker(usize),
+    /// Opens or closes the list of loudspeakers for the program on this row of the sound panel.
+    Route(usize),
+    /// Gives that program the loudspeaker of this number in the list, 0 the computer's own.
+    RouteTo(usize),
     Media(Command),
     /// Opens the player in the island, or closes it.
     Player,
@@ -804,6 +808,11 @@ pub struct App {
     pub speakers: Vec<Speaker>,
     /// The programs with a loudspeaker of their own. None where Windows has no such choice.
     pub routes: Option<Vec<Route>>,
+    /// The program that is being given a loudspeaker.
+    pub routing: Option<String>,
+    /// How high the sound panel may be where it stands, and how many rows of programs are above the first one that shows.
+    pub mixer_room: f32,
+    pub mixer_scroll: usize,
     /// Radios and notifications. None until Windows has answered.
     pub outside: Option<Report>,
     /// The keyboard languages of Windows, see `sys::keyboard_layouts`, and the one in use.
@@ -1380,6 +1389,9 @@ impl App {
             mixer: vec![],
             speakers: vec![],
             routes: None,
+            routing: None,
+            mixer_room: f32::MAX,
+            mixer_scroll: 0,
             outside: None,
             layouts: vec![],
             layout: 0,
@@ -2024,6 +2036,7 @@ impl App {
                 }
             })
             .collect();
+        self.routing.take_if(|program| !mixer.iter().any(|c| c.sound.program == *program));
         // The loudspeaker first, Windows' own sounds last and the programs by name between them.
         mixer.sort_by_key(|c| (c.sound.program != MASTER, c.sound.program == SYSTEM_SOUNDS, c.name.to_lowercase()));
         self.mixer = mixer;
@@ -2048,7 +2061,7 @@ impl App {
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 610.0 + self.clean_more() + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
-            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
+            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.channels_shown().1.max(1) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings if self.guide.is_some() => (SETTINGS.0 + 2.0 * SIDE, TOP + 590.0 + SIDE),
@@ -4979,9 +4992,50 @@ impl App {
         self.routes.as_ref()?.iter().find(|r| r.program.eq_ignore_ascii_case(program))
     }
 
+    /// Windows can give it a loudspeaker of its own, and there is more than one to choose from.
+    fn can_route(&self, program: &str) -> bool {
+        self.routes.is_some() && self.speakers.len() >= 2 && program != MASTER && program != SYSTEM_SOUNDS
+    }
+
+    /// The row of the program whose list of loudspeakers is open.
+    fn routing_row(&self) -> Option<&Channel> {
+        let program = self.routing.as_ref().filter(|p| self.can_route(p))?;
+        self.mixer.iter().find(|c| c.sound.program == *program)
+    }
+
+    fn away(&self, route: &Route) -> bool {
+        !self.speakers.iter().any(|s| s.id.eq_ignore_ascii_case(&route.id))
+    }
+
+    /// The list under the programs: its symbols, names, which one is ticked and what a press does. A loudspeaker that is away cannot be pressed.
+    fn speaker_list(&self) -> Vec<(&'static str, &str, bool, Option<Action>)> {
+        let Some(row) = self.routing_row() else {
+            return self.speakers.iter().enumerate().take(SPEAKERS).map(|(i, s)| ("\u{E7F5}", s.name.as_str(), s.used, Some(Action::Speaker(i)))).collect();
+        };
+        let own = self.route_of(&row.sound.program);
+        let away = own.filter(|route| self.away(route));
+        let mut list = vec![("\u{E7F4}", t("Samma som datorn"), own.is_none(), Some(Action::RouteTo(0)))];
+        list.extend(self.speakers.iter().enumerate().take(SPEAKERS - away.is_some() as usize).map(|(i, s)| ("\u{E7F5}", s.name.as_str(), own.is_some_and(|route| s.id.eq_ignore_ascii_case(&route.id)), Some(Action::RouteTo(i + 1)))));
+        list.extend(away.map(|route| ("\u{E7F5}", if route.name.is_empty() { t("Inte ansluten") } else { route.name.as_str() }, true, None)));
+        list
+    }
+
     /// With a single one there is nothing to choose.
     fn speakers_high(&self) -> f32 {
-        if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speakers.len().min(SPEAKERS) as f32 * SPEAKER }
+        if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speaker_list().len() as f32 * SPEAKER }
+    }
+
+    /// The first row of programs that shows, and how many do: no more than there is room for. The wheel reaches the others.
+    pub fn channels_shown(&self) -> (usize, usize) {
+        let room = ((self.mixer_room - TOP - 56.0 - self.speakers_high() - SIDE) / CHANNEL).floor().max(1.0) as usize;
+        let shown = self.mixer.len().min(CHANNELS).min(room);
+        (self.mixer_scroll.min(self.mixer.len() - shown), shown)
+    }
+
+    pub fn scroll_mixer(&mut self, lines: isize) -> bool {
+        let (first, shown) = self.channels_shown();
+        self.mixer_scroll = first.saturating_add_signed(lines).min(self.mixer.len() - shown);
+        self.mixer_scroll != first
     }
 
     fn mixer_panel(&self, g: &Gfx) -> Hits {
@@ -5005,10 +5059,21 @@ impl App {
         if self.mixer.is_empty() {
             g.text(t("Ingen ljudenhet hittades"), rect(r.left, r.top + 26.0, r.right - r.left, CHANNEL), 14.0, 400, Align::Center, white(0.6));
         }
-        for (i, channel) in self.mixer.iter().enumerate().take(CHANNELS) {
+        let (first, shown) = self.channels_shown();
+        if self.mixer.len() > shown {
+            let (high, all) = (shown as f32 * CHANNEL, self.mixer.len() as f32);
+            g.fill(rect(r.right + 7.0, r.top + 28.0 + high * first as f32 / all, 3.0, high * shown as f32 / all), 1.5, white(0.3));
+        }
+        let routing = self.routing_row().map(|c| c.sound.program.as_str());
+        for (i, channel) in self.mixer.iter().enumerate().skip(first).take(shown) {
             let Sound { level, muted, .. } = channel.sound;
-            let top = r.top + 28.0 + i as f32 * CHANNEL;
+            let top = r.top + 28.0 + (i - first) as f32 * CHANNEL;
             let alpha = if muted { 0.4 } else { 1.0 };
+            let program = channel.sound.program.as_str();
+            let choosing = routing == Some(program);
+            if choosing {
+                g.fill(rect(r.left - 4.0, top + 1.0, r.right - r.left + 8.0, CHANNEL - 2.0), 9.0, white(0.07));
+            }
             let mute = rect(r.left - 4.0, top + 6.0, 36.0, 36.0);
             if self.pointed(Kind::Mixer, &mute) {
                 g.fill(mute, 9.0, white(0.10));
@@ -5019,13 +5084,24 @@ impl App {
                 Some(icon) => g.picture(icon, place, 0.0, 1.0),
                 None => g.symbol(if i == 0 { "\u{E995}" } else { "\u{E7F4}" }, place, 16.0, white(0.9)),
             }
-            // One with a loudspeaker of its own has the sign of one before its number, grey while that is away.
-            let own = self.route_of(&channel.sound.program);
-            if let Some(route) = own {
-                let here = self.speakers.iter().any(|s| s.id.eq_ignore_ascii_case(&route.id));
-                g.symbol("\u{E7F5}", rect(r.right - 64.0, top + 4.0, 14.0, 18.0), 12.0, if here { tone(g.light, alpha) } else { white(0.45 * alpha) });
+            // A press on the name opens the list of loudspeakers. Before the number stands an arrow for that, or the sign of a
+            // loudspeaker when the program has one of its own, grey while that is away.
+            let (own, can) = (self.route_of(program), self.can_route(program));
+            let way = rect(r.left + 38.0, top + 2.0, r.right - r.left - 88.0, 20.0);
+            let pointed = can && self.pointed(Kind::Mixer, &way);
+            if pointed {
+                g.fill(way, 9.0, white(0.07));
             }
-            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - if own.is_some() { 114.0 } else { 92.0 }, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
+            if can {
+                hits.push((way, Action::Route(i)));
+            }
+            let sign = rect(r.right - 64.0, top + 4.0, 14.0, 18.0);
+            if let Some(route) = own {
+                g.symbol("\u{E7F5}", sign, 12.0, if self.away(route) { white(0.45 * alpha) } else { tone(g.light, alpha) });
+            } else if can {
+                g.symbol(if choosing { "\u{E70E}" } else { "\u{E70D}" }, sign, 9.0, white(if pointed || choosing { 0.9 } else { 0.45 }));
+            }
+            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - if can || own.is_some() { 114.0 } else { 92.0 }, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
             g.text(&format!("{:.0}", level * 100.0), rect(r.right - 44.0, top + 4.0, 44.0, 18.0), 12.0, 500, Align::Right, white(0.75 * alpha));
             let slider = rect(r.left + 42.0, top + 22.0, r.right - r.left - 42.0, 22.0);
             let (middle, wide) = (slider.top + 11.0, slider.right - slider.left);
@@ -5037,18 +5113,21 @@ impl App {
         }
         if self.speakers_high() > 0.0 {
             let top = r.bottom - self.speakers_high() + 10.0;
-            g.text(t("Spela upp i"), rect(r.left, top, r.right - r.left, 18.0), 12.5, 600, Align::Left, white(0.75));
-            for (i, speaker) in self.speakers.iter().enumerate().take(SPEAKERS) {
+            // While a program is being given one, the heading says which, in the accent colour.
+            let (heading, color) = self.routing_row().map_or((t("Spela upp i").to_string(), white(0.75)), |c| (fill("Ljud från {}", &c.name), tone(g.light, 1.0)));
+            g.text(&heading, rect(r.left, top, r.right - r.left, 18.0), 12.5, 600, Align::Left, color);
+            for (i, (symbol, name, ticked, action)) in self.speaker_list().into_iter().enumerate() {
                 let row = rect(r.left - 4.0, top + 24.0 + i as f32 * SPEAKER, r.right - r.left + 8.0, SPEAKER - 2.0);
-                if speaker.used || self.pointed(Kind::Mixer, &row) {
-                    g.fill(row, 9.0, white(if speaker.used { 0.12 } else { 0.07 }));
+                if ticked || action.is_some() && self.pointed(Kind::Mixer, &row) {
+                    g.fill(row, 9.0, white(if ticked { 0.12 } else { 0.07 }));
                 }
-                g.symbol("\u{E7F5}", rect(row.left + 6.0, row.top, 28.0, row.bottom - row.top), 15.0, white(0.9));
-                g.text(&speaker.name, rect(row.left + 42.0, row.top, row.right - row.left - 78.0, row.bottom - row.top), 13.0, if speaker.used { 600 } else { 500 }, Align::Left, white(0.95));
-                if speaker.used {
+                let strength = if action.is_some() { 1.0 } else { 0.5 };
+                g.symbol(symbol, rect(row.left + 6.0, row.top, 28.0, row.bottom - row.top), 15.0, white(0.9 * strength));
+                g.text(name, rect(row.left + 42.0, row.top, row.right - row.left - 78.0, row.bottom - row.top), 13.0, if ticked { 600 } else { 500 }, Align::Left, white(0.95 * strength));
+                if ticked {
                     g.symbol("\u{E73E}", rect(row.right - 34.0, row.top, 28.0, row.bottom - row.top), 13.0, tone(g.light, 1.0));
                 }
-                hits.push((row, Action::Speaker(i)));
+                hits.extend(action.map(|action| (row, action)));
             }
         }
         hits
@@ -7420,6 +7499,19 @@ mod tests {
     }
 
     /// No text is cut or lies on another one in any language, where the words are not the same.
+    fn made_up_sounds() -> Vec<Sound> {
+        [MASTER, r"C:\x\Spotify.exe", r"C:\x\Counter-Strike 2.exe", r"C:\x\Discord.exe", SYSTEM_SOUNDS].into_iter().map(|p| Sound { program: p.into(), level: 0.6, muted: p.ends_with("Discord.exe") }).collect()
+    }
+
+    fn made_up_speakers() -> Vec<Speaker> {
+        ["Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4 Stereo)"].into_iter().enumerate().map(|(i, name)| Speaker { name: name.into(), id: name.into(), used: i == 0 }).collect()
+    }
+
+    /// One has the headphones, one has something that is away.
+    fn made_up_routes() -> Vec<Route> {
+        [(r"C:\x\Spotify.exe", "gone", "LG ULTRAGEAR (NVIDIA)"), (r"C:\x\Counter-Strike 2.exe", "Headphones (WH-1000XM4 Stereo)", "Headphones")].into_iter().map(|(program, id, name)| Route { program: program.into(), id: id.into(), name: name.into() }).collect()
+    }
+
     #[test]
     fn every_language_has_room() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -7460,6 +7552,16 @@ mod tests {
                 draw(&app, &g, Kind::Mixer, &format!("glimt-{page:?}-{name}.png"));
             }
             app.page = None;
+            // The sound panel: programs with a loudspeaker of their own, one of them away, and the list of one.
+            {
+                (app.quick, app.speakers, app.routes) = (false, made_up_speakers(), Some(made_up_routes()));
+                app.set_sounds(&g, 1.0, made_up_sounds());
+                draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-{name}.png"));
+                app.routing = Some(r"C:\x\Spotify.exe".into());
+                draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-{name}-valj.png"));
+                (app.quick, app.speakers, app.routes, app.routing) = (true, vec![], None, None);
+                app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.9, muted: false }]);
+            }
             for kind in Kind::ASKED_FOR {
                 draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
             }
@@ -7967,6 +8069,23 @@ mod tests {
         assert!(page(&mut app, Page::Networks, "glimt-internet-dolt.png").contains(&Action::AllowPlace));
         app.page = None;
 
+        // The sound panel with programs that have a loudspeaker of their own, and the list of one, in the usual style and in others.
+        {
+            app.quick = false;
+            let before = (std::mem::take(&mut app.mixer), app.state.look, app.state.square);
+            (app.speakers, app.routes) = (made_up_speakers(), Some(made_up_routes()));
+            app.set_sounds(&g, 1.0, made_up_sounds());
+            for (style, look, square) in [("", before.1, false), ("-95", look::named("Windows 95").unwrap(), false), ("-kant", before.1, true)] {
+                (app.state.look, app.state.square) = (look, square);
+                for (file, routing) in [("", None), ("-valj", Some(r"C:\x\Spotify.exe".to_string()))] {
+                    app.routing = routing;
+                    draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-prog{file}{style}.png"));
+                }
+            }
+            (app.mixer, app.state.look, app.state.square) = before;
+            (app.speakers, app.routes, app.routing) = (vec![], None, None);
+        }
+
         app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
         draw(&app, &g, Kind::Splash, "glimt-oppnar.png");
         app.state.opening = 2;
@@ -8452,8 +8571,48 @@ mod tests {
         g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud.png", w as u32, h as u32, pixels)).unwrap();
         assert!(hits.iter().any(|h| h.1 == Action::Speaker(0)) && hits.iter().any(|h| h.1 == Action::Speaker(1)));
         // One with a loudspeaker of its own, and one whose own is away.
-        app.routes = Some(vec![Route { program: r"C:\Windows\regedit.exe".into(), id: "LG Monitor (HDMI)".into() }, Route { program: r"C:\Windows\explorer.exe".into(), id: "gone".into() }]);
-        g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud-egen.png", w as u32, h as u32, pixels)).unwrap();
+        let draw = |app: &App, g: &Gfx, file: &str| {
+            let (w, h) = app.size(Kind::Mixer);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+        assert!(!hits.iter().any(|h| matches!(h.1, Action::Route(_))), "a Windows without such a choice shows none");
+        let route = |program: &str, id: &str, name: &str| Route { program: program.into(), id: id.into(), name: name.into() };
+        app.routes = Some(vec![route(r"C:\Windows\regedit.exe", "LG Monitor (HDMI)", "LG Monitor (HDMI)"), route(r"C:\Windows\explorer.exe", "gone", "Headphones (WH-1000XM4 Hands-Free AG Audio)")]);
+        let explorer = app.mixer.iter().position(|c| c.sound.program.ends_with("explorer.exe")).unwrap();
+        let pressed = draw(&app, &g, "glimt-ljud-egen.png");
+        assert_eq!(pressed.iter().filter(|h| matches!(h, Action::Route(_))).count(), 2, "not all sound and not Windows' own");
+        let closed = app.size(Kind::Mixer).1;
+        app.routing = Some(app.mixer[explorer].sound.program.clone());
+        assert_eq!(app.size(Kind::Mixer).1, closed + 2.0 * SPEAKER, "the computer's own and the one that is away");
+        let pressed = draw(&app, &g, "glimt-ljud-valj.png");
+        assert!([Action::RouteTo(0), Action::RouteTo(1), Action::RouteTo(2), Action::Route(explorer)].iter().all(|a| pressed.contains(a)));
+        assert!(!pressed.iter().any(|h| matches!(h, Action::Speaker(_) | Action::RouteTo(3))), "the one that is away cannot be pressed");
+        app.speakers.truncate(1);
+        assert!(!draw(&app, &g, "glimt-ljud-en-hogtalare.png").iter().any(|h| matches!(h, Action::Route(_) | Action::RouteTo(_))), "with one there is nothing to choose");
+
+        // Nine programs and five loudspeakers on a screen of 1280 x 720: the panel stays on it, and the wheel reaches every row.
+        app.speakers = (0..5).map(|i| speaker(["Speakers (Realtek(R) Audio)", "LG Monitor (HDMI)", "Headphones (WH-1000XM4 Stereo)", "Buds (Stereo)", "Digital Output"][i], i == 0)).collect();
+        let nine: Vec<Sound> = [MASTER.to_string(), SYSTEM_SOUNDS.into()].into_iter().chain((1..=8).map(|i| format!(r"C:\x\Program {i}.exe"))).map(|p| sound(&p, 0.5, false)).collect();
+        app.set_sounds(&g, 1.0, nine);
+        assert!(app.routing.is_none(), "a program that is gone takes its list with it");
+        for (room, routing) in [(630.0, false), (630.0, true), (678.0, false)] {
+            app.mixer_room = room;
+            app.routing = routing.then(|| r"C:\x\Program 1.exe".into());
+            app.mixer_scroll = 0;
+            let mut reached = BTreeSet::new();
+            loop {
+                assert!(app.size(Kind::Mixer).1 <= room, "{} in {room}", app.size(Kind::Mixer).1);
+                reached.extend(draw(&app, &g, "glimt-ljud-lag.png").into_iter().filter_map(|a| if let Action::Level(i) = a { Some(i) } else { None }));
+                if !app.scroll_mixer(2) {
+                    break;
+                }
+            }
+            assert_eq!(reached.len(), 10, "{room}");
+        }
+        (app.mixer_room, app.mixer_scroll) = (f32::MAX, 0);
+        assert_eq!(app.channels_shown(), (0, CHANNELS));
         let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
         assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
     }

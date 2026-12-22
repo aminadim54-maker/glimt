@@ -462,6 +462,8 @@ enum SoundOrder {
     Volume(u8),
     /// Silent or not, or the other way round.
     Mute(Option<bool>),
+    /// A loudspeaker of its own for a program, or the computer's again.
+    Route(String, Option<String>),
 }
 
 /// What Windows has not yet been told about the sound.
@@ -505,6 +507,9 @@ fn add_order(waiting: &mut Vec<SoundOrder>, order: SoundOrder) {
         (_, order) => {
             if let SoundOrder::Set(new) = &order {
                 waiting.retain(|o| !matches!(o, SoundOrder::Set(old) if old.program == new.program));
+            }
+            if let SoundOrder::Route(new, _) = &order {
+                waiting.retain(|o| !matches!(o, SoundOrder::Route(old, _) if old == new));
             }
             waiting.push(order);
         }
@@ -1979,6 +1984,7 @@ impl Glimt {
             Kind::Mixer => {
                 self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
                 (self.app.page, self.app.joining) = (None, None);
+                (self.app.routing, self.app.mixer_scroll) = (None, 0);
             }
             Kind::Ask => (self.question, self.pinning) = (None, None),
             Kind::Settings => {
@@ -3569,6 +3575,8 @@ impl Glimt {
             self.app.scroll(-2 * rows as isize).then_some(Kind::Search)
         } else if self.surface(Kind::Clean).visible && self.kind_of(front_window()) != Some(Kind::Settings) {
             self.app.scroll_clean(-2 * rows as isize).then_some(Kind::Clean)
+        } else if self.surface(Kind::Mixer).visible && !self.app.quick && self.app.page.is_none() {
+            self.app.scroll_mixer(-rows as isize).then_some(Kind::Mixer)
         } else {
             (self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize)).then_some(Kind::Settings)
         };
@@ -3964,6 +3972,10 @@ impl Glimt {
                     None => return,
                     Some(SoundOrder::Set(sound)) => {
                         _ = shell::set_sound(&sound); // a program that just ended disappears at the next second
+                        continue;
+                    }
+                    Some(SoundOrder::Route(program, device)) => {
+                        _ = shell::route(&program, device.as_deref()); // the next look shows where it stands
                         continue;
                     }
                     Some(SoundOrder::Turn(by)) => shell::turn_volume(by),
@@ -5744,9 +5756,6 @@ impl Glimt {
         let middle = |width: i32| (whole.left + whole.right - width) / 2;
         let (replaces, zoom) = (self.replaces_taskbar(), self.zoom(Kind::Dock));
         let (stands, edge, along) = (self.app.stands(), self.app.state.edge(), self.app.state.along());
-        if !search_only {
-            self.grown = GROWS.map(|kind| self.pixels(kind).1);
-        }
         // The hidden taskbar still keeps its strip of the screen free, and the dock stands there.
         let floor = if replaces { unsafe { GetSystemMetrics(SM_CYSCREEN) } } else { area.bottom };
         let (dock_wide, dock_high) = self.pixels(Kind::Dock);
@@ -5774,6 +5783,12 @@ impl Glimt {
         let first = if stands { area.left } else { left } + away - shadow;
         let last = if stands { area.right } else { end } - away + shadow;
         let below_dock = area.top + (2.0 * self.scale) as i32;
+        // The sound panel shows as many programs as there is room for between the dock and the other end of the screen.
+        let room = if edge == 1 && !stands { floor - below_dock } else { above_dock - area.top };
+        self.app.mixer_room = room as f32 / self.zoom(Kind::Mixer);
+        if !search_only {
+            self.grown = GROWS.map(|kind| self.pixels(kind).1);
+        }
         // At the top of the screen the dock goes first, and the island hangs below it.
         let dock_up = self.surface(Kind::Dock).wanted;
         let island = self.pixels(Kind::Island).0;
@@ -6718,6 +6733,29 @@ impl Glimt {
                 let Some(speaker) = self.app.speakers.get(i) else { return After::Nothing };
                 self.ask_sounds(Some(speaker.id.clone())); // the new one has a volume of its own
             }
+            Action::Route(i) => {
+                let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
+                self.app.routing = (self.app.routing.as_ref() != Some(&program)).then_some(program);
+                self.stale(Kind::Mixer);
+                self.arrange();
+                self.draw();
+            }
+            Action::RouteTo(k) => {
+                let speaker = k.checked_sub(1).and_then(|k| self.app.speakers.get(k)).cloned();
+                if (k > 0) != speaker.is_some() {
+                    return After::Nothing;
+                }
+                let Some(program) = self.app.routing.take() else { return After::Nothing };
+                // Shown at once, and Windows is told on the side.
+                if let Some(routes) = &mut self.app.routes {
+                    routes.retain(|r| !r.program.eq_ignore_ascii_case(&program));
+                    routes.extend(speaker.as_ref().map(|s| shell::Route { program: program.clone(), id: s.id.clone(), name: s.name.clone() }));
+                }
+                self.order_sound(SoundOrder::Route(program, speaker.map(|s| s.id)));
+                self.stale(Kind::Mixer);
+                self.arrange();
+                self.draw();
+            }
             Action::Level(_) | Action::Bright => {} // dragged, or changed with the arrow keys
             Action::Tick(i) => {
                 let ticked = &mut self.app.clean.ticked;
@@ -6966,6 +7004,11 @@ impl Glimt {
             VK_PRIOR | VK_NEXT if self.surface(Kind::Clean).visible => {
                 if self.app.scroll_clean(if key == VK_PRIOR { -10 } else { 10 }) {
                     self.stale(Kind::Clean);
+                }
+            }
+            VK_PRIOR | VK_NEXT if self.surface(Kind::Mixer).visible => {
+                if self.app.scroll_mixer(if key == VK_PRIOR { -3 } else { 3 }) {
+                    self.stale(Kind::Mixer);
                 }
             }
             VK_LEFT | VK_RIGHT if let Some(Action::Set(Setting::Long(long))) = action => {
@@ -7281,7 +7324,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }
     }
@@ -8498,6 +8541,18 @@ mod tests {
         assert_eq!(answer(g, 0.3), 0.9, "the line is held");
         g.sliding = None;
         assert_eq!(answer(g, 0.4), 0.4);
+
+        // A program is given a loudspeaker, which shows at once, and the computer's again. Only the last choice waits for Windows.
+        g.app.set_sounds(&g.g, g.scale, vec![sound(shell::MASTER, 0.5), sound(r"C:\x\a.exe", 0.5)]);
+        g.app.speakers = ["one", "two"].map(|id| shell::Speaker { name: id.into(), id: id.into(), used: id == "one" }).into();
+        g.app.routes = Some(vec![]);
+        _ = g.act(Action::Route(1));
+        _ = g.act(Action::RouteTo(2));
+        assert!(g.app.routing.is_none() && g.app.routes.as_ref().is_some_and(|r| r.len() == 1 && r[0].id == "two"));
+        _ = g.act(Action::Route(1));
+        _ = g.act(Action::RouteTo(0));
+        assert_eq!(g.app.routes, Some(vec![]));
+        assert_eq!(g.sound_orders.lock().unwrap().waiting, [SoundOrder::Route(r"C:\x\a.exe".into(), None)]);
 
         *g.heard_status.lock().unwrap() = None;
         (g.app.status, g.volume_set, g.app.mixer, g.app.peek) = kept;
