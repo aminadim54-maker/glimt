@@ -34,6 +34,7 @@ mod watch;
 mod web;
 mod ads;
 mod pin;
+mod hills;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -333,6 +334,8 @@ struct Glimt {
     dancing: bool,
     /// The sound wave moves while something plays.
     waving: bool,
+    /// The thread of the hills, while it listens.
+    hills: Option<hills::Hills>,
     heard: calls::Shared,
     calls: calls::Calls,
     recorders: calls::Others,
@@ -761,6 +764,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     Kind::Splash => WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                     Kind::Windows | Kind::Switch => WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                     popup if popup.is_popup() => WS_EX_TOPMOST,
+                    Kind::Hills => WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, // clicks and the files on the desktop work through it
                     Kind::Dock => WS_EX_TOPMOST | WS_EX_NOACTIVATE, // a click on the dock must not take over from the user's window
                     _ => Default::default(),
                 };
@@ -906,6 +910,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             beating: false,
             dancing: false,
             waving: false,
+            hills: None,
             heard,
             calls: Default::default(),
             recorders: Default::default(),
@@ -1370,7 +1375,7 @@ fn focus(window: HWND) {
 }
 
 fn show_parts() {
-    let Some(windows) = with(|g| g.surfaces.iter().filter(|s| s.shown).map(|s| s.window).collect::<Vec<_>>()) else { return };
+    let Some(windows) = with(|g| g.surfaces.iter().filter(|s| s.shown && s.kind != Kind::Hills).map(|s| s.window).collect::<Vec<_>>()) else { return };
     if windows.is_empty() {
         return;
     }
@@ -1424,7 +1429,9 @@ impl Glimt {
 
     /// Pixels per unit. The user can make the dock smaller or larger.
     fn zoom(&self, kind: Kind) -> f32 {
-        self.scale * if kind == Kind::Dock {
+        self.scale * if kind == Kind::Hills {
+            1.0
+        } else if kind == Kind::Dock {
             view::DOCK_SIZES[self.app.state.dock]
         } else if Kind::WIDGETS.contains(&kind) {
             view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1)]
@@ -1437,6 +1444,9 @@ impl Glimt {
 
     fn pixels(&self, kind: Kind) -> (i32, i32) {
         let ((w, h), zoom) = (self.app.size(kind), self.zoom(kind));
+        if kind == Kind::Hills {
+            return (self.screen.0, (h * zoom).ceil() as i32);
+        }
         ((w * zoom).ceil() as i32, (h * zoom).ceil() as i32)
     }
 
@@ -1487,6 +1497,10 @@ impl Glimt {
         for i in order {
             let Surface { kind, window, at, shown, wanted, stale, progress, moved, .. } = self.surfaces[i];
             if !shown || !stale && !moved {
+                continue;
+            }
+            if kind == Kind::Hills {
+                (self.surfaces[i].stale, self.surfaces[i].moved) = (false, false); // a thread of its own paints it
                 continue;
             }
             if !moved && wanted && progress.at == 1.0 && Kind::WIDGETS.contains(&kind) && Some(kind) != pointed && began.elapsed() > self.patience {
@@ -1612,7 +1626,7 @@ impl Glimt {
             self.app.searching = searching;
             self.stale(Kind::Dock);
         }
-        let (mut gone, mut panels) = (vec![], false);
+        let (mut gone, mut panels, mut sunk) = (vec![], false, false);
         let dock_was_up = self.surface(Kind::Dock).wanted;
         for surface in &mut self.surfaces {
             let show = surface.visible && (!game || surface.kind == Kind::Island && island || surface.kind == Kind::Dock && full_dock || (surface.kind.is_panel() || surface.kind == Kind::Dock) && own_front) && !(surface.kind == Kind::Dock && tucked) && !(surface.kind == Kind::Island && aside);
@@ -1625,17 +1639,23 @@ impl Glimt {
             if show && !surface.shown {
                 (surface.shown, surface.stale, surface.progress) = (true, true, Spring::resting(if animated { 0.0 } else { 1.0 }));
                 if Kind::WIDGETS.contains(&surface.kind) {
+                    sunk = true;
                     // They belong to the desktop, so they must not come up on top of what is open.
                     _ = unsafe { SetWindowPos(surface.window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
                 }
                 _ = unsafe { ShowWindowAsync(surface.window, SW_SHOWNOACTIVATE) };
-            } else if !show && surface.shown && (game || !animated) {
+            } else if !show && surface.shown && (game || !animated || surface.kind == Kind::Hills) {
                 (surface.shown, surface.progress, surface.snapshot) = (false, Spring::default(), None);
                 gone.push(surface.kind);
                 _ = unsafe { ShowWindowAsync(surface.window, SW_HIDE) };
             }
         }
         gone.into_iter().for_each(|kind| self.forget(kind));
+        // The hills lie under the other widgets.
+        if sunk && self.surface(Kind::Hills).shown {
+            _ = unsafe { SetWindowPos(self.surface(Kind::Hills).window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        }
+        self.update_hills(); // nothing of them goes on in a game
         if panels {
             self.stale(Kind::Dock); // a name in it may be in their way
         }
@@ -2313,6 +2333,7 @@ impl Glimt {
         self.update_dance(); // the friend may have been shown, hidden or covered
         mark();
         self.update_wave();
+        self.update_hills();
         self.tick_timer();
         mark();
         // Windows changes the wallpaper a moment after it has been asked to, so the still that is marked can be an old one.
@@ -2945,7 +2966,9 @@ impl Glimt {
         unsafe {
             let above = GetWindow(desktop, GW_HWNDPREV).unwrap_or_default();
             let on_top = above.is_invalid() || GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            for surface in self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)) {
+            let mut widgets: Vec<_> = self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)).collect();
+            widgets.sort_by_key(|s| s.kind != Kind::Hills); // lowest of them
+            for surface in widgets {
                 _ = SetWindowPos(surface.window, Some(if on_top { HWND_TOP } else { above }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
@@ -3676,18 +3699,42 @@ impl Glimt {
         [Kind::Wave, Kind::Clock].into_iter().zip(shown).filter_map(|(kind, shown)| shown.then_some(kind))
     }
 
+    /// How loud the speaker is right now.
+    fn peak(&mut self) -> f32 {
+        if self.meter.is_none() {
+            self.meter = shell::meter();
+        }
+        let level = self.meter.as_ref().map(|m| unsafe { m.GetPeakValue() });
+        if level.as_ref().is_some_and(|l| l.is_err()) {
+            self.meter = None; // another speaker, found again next second
+        }
+        level.and_then(|l| l.ok()).unwrap_or(0.0)
+    }
+
+    /// Starts the hills when something plays and they can be seen. They end by themselves after a silence.
+    fn update_hills(&mut self) {
+        let surface = self.surface(Kind::Hills);
+        let (wanted, window) = (surface.wanted, surface.window);
+        let shown = wanted && !cfg!(test) && self.animated() && !wallpaper::covered();
+        let size = self.pixels(Kind::Hills);
+        // Not where the surface is, which `arrange` may not have said yet when the widget is turned on.
+        let place = ((0, self.screen.1 - size.1), size, self.scale);
+        if let Some(hills) = &self.hills {
+            if !shown || hills.place != place { hills.stop() } else { hills.set_light(self.g.light) }
+            if hills.ended() {
+                self.hills = None;
+            }
+        }
+        if self.hills.is_none() && shown && self.peak() > 0.001 {
+            self.hills = Some(hills::Hills::start(window, place, self.g.light));
+        }
+    }
+
     /// Starts the wave when something plays and the wave can be seen.
     fn update_wave(&mut self) {
         let shown = self.waves().next().is_some() && self.animated() && !cfg!(test);
         if shown && !self.waving {
-            if self.meter.is_none() {
-                self.meter = shell::meter();
-            }
-            let level = self.meter.as_ref().map(|m| unsafe { m.GetPeakValue() });
-            if level.as_ref().is_some_and(|l| l.is_err()) {
-                self.meter = None; // another speaker, found again next second
-            }
-            if level.and_then(|l| l.ok()).is_some_and(|l| l > 0.001) {
+            if self.peak() > 0.001 {
                 (self.waving, self.quiet) = (true, 0);
                 unsafe { SetTimer(Some(self.surfaces[0].window), WAVE, view::WAVE_STEP, None) };
             }
@@ -5032,6 +5079,7 @@ impl Glimt {
             let saved = self.app.state.positions.get(kind.name()).copied();
             let at = match (kind, saved) {
                 (Kind::Dock, _) => (dock_left, dock_top),
+                (Kind::Hills, _) => (0, self.screen.1 - h), // the edge of the screen, whatever is saved
                 (Kind::Island, _) => (middle(w), island_top),
                 (Kind::Search, _) if stands => (if edge == 2 { first } else { last - w }, area.top),
                 (Kind::Search, _) => ([first, middle(w), last - w][if self.app.wide() { self.app.state.wide - 1 } else { along }], if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
@@ -5068,7 +5116,7 @@ impl Glimt {
                 }
             };
             let mut at = at;
-            if Kind::WIDGETS.contains(&kind) {
+            if Kind::WIDGETS.contains(&kind) && kind != Kind::Hills {
                 // Compared by their glass, without the shadow around it.
                 let head = (view::TOP * self.scale) as i32;
                 let glass = [at.0 + shadow, at.1 + head, at.0 + w - shadow, at.1 + h - shadow];
@@ -5426,7 +5474,7 @@ impl Glimt {
             }
             return self.act(action);
         }
-        if Kind::WIDGETS.contains(&kind) && !self.app.state.locked.contains(kind.name()) || !self.full_screen && (kind == Kind::Settings || kind == Kind::Dock && !self.app.wide()) {
+        if Kind::WIDGETS.contains(&kind) && kind != Kind::Hills && !self.app.state.locked.contains(kind.name()) || !self.full_screen && (kind == Kind::Settings || kind == Kind::Dock && !self.app.wide()) {
             self.drag = Some((kind, x, y));
             unsafe { SetCapture(window) };
         }
@@ -6066,7 +6114,9 @@ impl Glimt {
     fn keyboard_moved(&mut self) {
         // `show_parts` laid the widgets over the windows for the keyboard. They belong to the desktop.
         if self.app.keyboard.is_none() {
-            for surface in self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)) {
+            let mut widgets: Vec<_> = self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)).collect();
+            widgets.sort_by_key(|s| s.kind == Kind::Hills); // lowest of them
+            for surface in widgets {
                 _ = unsafe { SetWindowPos(surface.window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
             }
         }
@@ -7405,7 +7455,7 @@ mod tests {
         g.patience = Duration::ZERO;
         let waiting = |g: &Glimt| g.surfaces.iter().filter(|s| s.shown && s.stale).count();
         let all = waiting(g);
-        let last = g.surfaces.iter().rev().find(|s| s.shown && Kind::WIDGETS.contains(&s.kind)).unwrap().kind;
+        let last = g.surfaces.iter().rev().find(|s| s.shown && s.kind != Kind::Hills && Kind::WIDGETS.contains(&s.kind)).unwrap().kind;
         let pointer = g.app.pointer.replace((last, 1.0, 1.0));
         g.draw();
         assert!(waiting(g) < all && waiting(g) > 0 && !g.surface(last).stale, "{all} parts, {} wait", waiting(g));
