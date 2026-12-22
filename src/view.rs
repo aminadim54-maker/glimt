@@ -4938,13 +4938,13 @@ impl App {
         move |a| Color { r, g, b, a }
     }
 
-    /// What is behind the island: the same as behind the dock.
     /// Whether the plate of the island has an edge of its own. Glass has not, and two styles have no plate at all.
     fn island_has_edge(&self) -> bool {
         let look = &LOOKS[self.state.look];
         self.state.look != 0 && (!look.is_airy() || look.shape == Shape::Shelf)
     }
 
+    /// What is behind the island: the same as behind the dock.
     fn island_plate(&self, g: &Gfx, r: Rect, radius: f32) {
         if self.state.look == 0 { g.glass(r, radius) } else { LOOKS[self.state.look].plate(g, r) }
     }
@@ -5293,7 +5293,9 @@ impl App {
             }
         });
         if !self.island_has_edge() {
-            g.outline(pill, LOOKS[0].radius + 5.0 * self.grow, tone(g.light, 0.75 * alpha), 1.8);
+            // The style that is a line has it along the lower edge, and a round ring would leave its ends outside.
+            let radius = if LOOKS[self.state.look].shape == Shape::Line { 1.0 } else { LOOKS[0].radius + 5.0 * self.grow };
+            g.outline(pill, radius, tone(g.light, 0.75 * alpha), 1.8);
         }
         hits.push((pill, if notice.target.is_empty() { Action::PeekAway } else { Action::Peek }));
         hits
