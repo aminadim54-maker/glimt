@@ -1,5 +1,6 @@
 //! Gives the program its icon and version, and compiles every wallpaper while Glimt is built. Some take four seconds, and nobody should wait for that when they choose one.
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D::{D3D_SHADER_MACRO, Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile}, ID3DBlob};
 use windows::core::{PCSTR, s};
 
@@ -94,10 +95,13 @@ fn main() {
     std::fs::write(format!("{out}/icon.res"), icon(&std::fs::read("bilder/glimt.ico").unwrap())).unwrap();
     println!("cargo:rustc-link-arg-bins={out}/icon.res");
     let scenes = (0..).take_while(|n| source.lines().any(|line| line.trim_end().ends_with(&format!("if SCENE == {n}")))).count();
-    std::thread::scope(|all| (0..scenes).for_each(|scene| {
-        let (source, out) = (&source, &out);
-        all.spawn(move || for (name, entry, target) in [("corners", s!("corners"), s!("vs_4_0")), ("picture", s!("picture"), s!("ps_4_0")), ("stir", s!("stir"), s!("ps_4_0"))] {
-            std::fs::write(format!("{out}/{name}-{scene}"), compile(source, scene, entry, target)).unwrap();
+    // Six at a time, for all at once took 3 GB of memory. The last ones first: the stills stand there and take the longest.
+    let taken = AtomicUsize::new(0);
+    std::thread::scope(|all| (0..6).for_each(|_| {
+        all.spawn(|| while let Some(scene) = scenes.checked_sub(1 + taken.fetch_add(1, Relaxed)) {
+            for (name, entry, target) in [("corners", s!("corners"), s!("vs_4_0")), ("picture", s!("picture"), s!("ps_4_0")), ("stir", s!("stir"), s!("ps_4_0"))] {
+                std::fs::write(format!("{out}/{name}-{scene}"), compile(&source, scene, entry, target)).unwrap();
+            }
         });
     }));
     println!("cargo:rerun-if-changed=src/stage.hlsl");

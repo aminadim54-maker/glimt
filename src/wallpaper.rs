@@ -332,7 +332,7 @@ fn maps(scene: usize) -> &'static [(u32, &'static [u8])] {
     match name {
         "Rymdfönster" => &[DAY, NIGHT, CLOUDS],
         "Planetens kant" => &[DAY, NIGHT, CLOUDS, NEAR, MARS],
-        "Toppar" | "Bergssjö" | "Ovan molnen" => &[MOON],
+        "Horisont" | "Eldflugor" | "Snöstuga" | "Röd skog" | "Drömträdet" | "Toppar" | "Bergskedjor" | "Dyner" | "Bergssjö" | "Ovan molnen" => &[MOON],
         _ => &[],
     }
 }
