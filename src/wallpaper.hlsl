@@ -3183,11 +3183,47 @@ float paintHeight(float2 q) {
     return h + 0.05 * sin((r.x + r.y * 0.6) * 36 + h * 9); // the ridges the brush leaves
 }
 
+/// Where a knife has gone: a short bowed stroke `along` the blade's way, as far as it has come. Below 0 is scraped.
+float scrape(float2 v, float2 way, float bow, float come) {
+    float a = dot(v, way), b = dot(v, float2(-way.y, way.x)) - bow * a * a;
+    float2 out_ = float2(max(-0.19 - a, a - come), abs(b) - 0.078 * (1 - 10 * a * a));
+    return length(max(out_, 0)) + min(max(out_.x, out_.y), 0);
+}
+
 /// Thick oil paint in swirls, with light on every ridge of the brush. The pointer smears it.
 float3 impasto(float2 p, float wide) {
     float2 q = p * 3.2;
     float e = 0.004, h = paintHeight(q), hx = paintHeight(q + float2(e, 0)), hy = paintHeight(q + float2(0, e));
-    float3 normal = normalize(float3(-(hx - h) / e * 0.035, -(hy - h) / e * 0.035, 1));
+    float2 slope = float2(hx - h, hy - h) / e * 0.035;
+    // A press scrapes the paint down to the canvas, leaving it heaped along the knife. Then it creeps back.
+    float2 place = p + flow.xy, way = float2(1, 0);
+    float bare = 0, shade = 0;
+    [branch] if (marks[0].z < 8) {
+        [loop] for (int k = 15; k >= 0; k--) {
+            float age = marks[k].z;
+            float2 v = place - marks[k].xy;
+            [branch] if (age < 8 && dot(v, v) < 0.1) {
+                float seed = hash(marks[k].xy), turn = 0.35 + (seed - 0.5) * 1.3, bow = (hash(marks[k].xy + 5) - 0.5) * 5;
+                float2 w = float2(cos(turn), sin(turn));
+                float come = lerp(-0.12, 0.18, smoothstep(0, 0.3, age)), back = smoothstep(1.2, 7.2, age);
+                // The edge is ragged, most where the blade was set down.
+                float torn = (clouds(v * 60 + seed * 30, 4) - 0.45) * (0.02 + 0.05 * smoothstep(0.0, -0.19, dot(v, w)) + 0.035 * back) + back * 0.095;
+                float d = scrape(v, w, bow, come) + torn;
+                float2 grad = float2(scrape(v + float2(0.002, 0), w, bow, come), scrape(v + float2(0, 0.002), w, bow, come)) + torn - d;
+                grad /= max(length(grad), 1e-5);
+                float here = smoothstep(0.002, -0.002, d);
+                // The heap: a lip along both sides, and a thick roll where the knife stopped.
+                float heap = (1 - back) * smoothstep(0, 0.08, age), end_ = exp(-pow((dot(v, w) - come - 0.012) * 34, 2));
+                float x = (d - 0.008 - 0.012 * end_) / (0.008 + 0.011 * end_);
+                float tall = (1.1 + 2.6 * end_) * heap * exp(-x * x);
+                slope = slope * (1 - here) + grad * tall * -2 * x * 0.9;
+                shade = shade * (1 - here) + here * (1 - back) * smoothstep(-0.022, 0, d) * saturate(dot(grad, float2(-0.64, 0.77)) * 1.4); // the paint's wall throws a shadow
+                bare = max(bare, here);
+                [flatten] if (here > 0.5) way = w;
+            }
+        }
+    }
+    float3 normal = normalize(float3(-slope, 1));
     float2 warp = float2(clouds(q * 0.7 + 3, 3), clouds(q * 0.7 + 8, 3));
     float3 a = lerp(hex(0x1b2f8a), hex(0x3fa0c8), smoothstep(0.3, 0.6, warp.x));
     float3 b = lerp(hex(0xf2c64a), hex(0xf07ca0), smoothstep(0.35, 0.65, warp.y));
@@ -3195,6 +3231,22 @@ float3 impasto(float2 p, float wide) {
     paint = lerp(paint, hex(0xf4efe4), smoothstep(0.68, 0.76, h) * 0.85);
     float3 sun_ = normalize(float3(-0.5, 0.6, 0.65));
     float shine = pow(saturate(dot(reflect(-sun_, normal), float3(0, 0, 1))), 22);
+    [branch] if (bare > 0) {
+        // Linen: threads over and under each other, with what the knife left of the colour in streaks.
+        float2 g = place * 135, cell = floor(g), in_ = frac(g);
+        float over = fmod(abs(cell.x + cell.y), 2);
+        float2 bulge = sin(PI * in_);
+        float thread = over > 0.5 ? bulge.x * (0.75 + 0.25 * bulge.y) : bulge.y * (0.75 + 0.25 * bulge.x);
+        float2 tilt = over > 0.5 ? float2(-cos(PI * in_.x), -0.3 * cos(PI * in_.y)) : float2(-0.3 * cos(PI * in_.x), -cos(PI * in_.y));
+        float3 linen = hex(0xe6dabc) * (0.6 + 0.36 * thread + 0.2 * noise(over > 0.5 ? float2(cell.x * 7.3, g.y * 0.07) : float2(g.x * 0.07, cell.y * 7.3)));
+        linen *= 1 + 0.22 * dot(tilt, float2(-0.6, 0.7));
+        float2 knife = float2(dot(place, way), dot(place, float2(-way.y, way.x)));
+        float streak = smoothstep(0.50, 0.68, noise(knife * float2(14, 240)) * 0.7 + noise(knife * float2(5, 90)) * 0.5 - 0.1 * thread);
+        linen = lerp(linen, paint * (0.75 + 0.3 * thread), streak * 0.85);
+        float edge_ = 1 - 0.55 * shade;
+        float3 oil = paint * (0.45 + 0.75 * saturate(dot(normal, sun_))) * (1 + saturate(flow.z) * 0.3) + shine * 0.35;
+        return lerp(oil, linen * edge_, bare);
+    }
     return paint * (0.45 + 0.75 * saturate(dot(normal, sun_))) * (1 + saturate(flow.z) * 0.3) + shine * 0.35;
 }
 
