@@ -918,21 +918,67 @@ float3 chrome(float2 p, float wide) {
 
 // ---------- Pastell ----------
 
+/// How far the other colour of a press has soaked, and how far its own has come back after it.
+float soaked(float2 p, float4 m, float grain) {
+    float far = distance(p, m.xy) + grain;
+    float out_ = 2.4 * (1 - exp(-m.z * 1.05)), back = 2.4 * (1 - exp(-max(m.z - 5.5, 0) * 0.5));
+    return smoothstep(out_, out_ - 0.16, far) * smoothstep(back - 0.22, back, far) * smoothstep(10.0, 9.0, m.z);
+}
+
+/// A press gives the sheet under it a little push, and another pastel colour soaks out through that sheet from the finger.
+/// After a while its own colour comes back the same way.
 float3 pastel(float2 p, float wide) {
     const float3 tints[6] = { float3(0.62, 0.98, 1.90), float3(0.86, 0.66, 1.75), float3(1.70, 0.66, 1.15), float3(2.00, 0.88, 0.72), float3(2.10, 1.35, 0.70), float3(0.66, 1.60, 1.30) };
     float2 to = p - pointer;
     float lift = alive * 0.035 * exp(-dot(to, to) * 9);
     float3 color = lerp(float3(1.5, 1.4, 2.1), float3(0.80, 1.05, 2.0), p.y) + float3(0.8, 0.5, 0.3) * exp(-length(p - float2(wide * 0.78, 0.92)) * 2.6);
+    // What the presses have done to the four back sheets (a) and the three in front (b): how far dye covers this pixel, which of the colours, and the push.
+    float4 dyedA = 0, colourA = 0, pushA = 0;
+    float3 dyedB = 0, colourB = 0, pushB = 0;
+    float grain = 0.09 * (noise(p * 6) - 0.5); // dye does not soak evenly
+    [branch] if (marks[0].z < 10) [loop] for (int k = 15; k >= 0; k--) {
+        float4 m = marks[k];
+        if (m.z >= 10) continue;
+        float amount = soaked(p, m, grain), across = (p.x - m.x) / 0.14;
+        float push = 0.045 * smoothstep(0.0, 0.05, m.z) * exp(-m.z * 2.6) * cos(m.z * 11) * smoothstep(2.5, 1.5, m.z) * exp(-across * across);
+        // Most pixels are nowhere near, and need not ask which sheet the finger is on: the front one that reaches it.
+        [branch] if (amount > 0 || abs(push) > 0.0005) {
+            float2 from = m.xy - pointer;
+            float up = m.y - alive * 0.035 * exp(-dot(from, from) * 9);
+            float4 ja = float4(0, 1, 2, 3), ta = time * (0.030 + 0.006 * ja), xa = m.x * (1.05 + 0.10 * ja);
+            float3 jb = float3(4, 5, 6), tb = time * (0.030 + 0.006 * jb), xb = m.x * (1.05 + 0.10 * jb);
+            float4 onA = step(up, 0.93 - 0.150 * ja + 0.115 * sin(xa * 1.35 + ja * 1.75 + ta) + 0.050 * sin(xa * 2.9 - ja * 2.3 - ta * 1.4));
+            float3 onB = step(up, 0.93 - 0.150 * jb + 0.115 * sin(xb * 1.35 + jb * 1.75 + tb) + 0.050 * sin(xb * 2.9 - jb * 2.3 - tb * 1.4));
+            // Only the front one of those.
+            float any_ = max(onB.x, max(onB.y, onB.z));
+            onA *= float4(1 - max(onA.y, max(onA.z, onA.w)), 1 - max(onA.z, onA.w), 1 - onA.w, 1) * (1 - any_);
+            onB *= float3(1 - max(onB.y, onB.z), 1 - onB.z, 1);
+            float other = 2 + (int)(frac(m.x * 7.3 + m.y * 13.7) * 3); // another colour of the six
+            colourA = lerp(colourA, other, onA * (dyedA > 0.001 ? amount : 1)); dyedA = lerp(dyedA, 1, onA * amount); pushA += onA * push;
+            colourB = lerp(colourB, other, onB * (dyedB > 0.001 ? amount : 1)); dyedB = lerp(dyedB, 1, onB * amount); pushB += onB * push;
+            if (onA.x + onA.y + onA.z + onA.w + any_ == 0) color = lerp(color, color.zxy * float3(1.05, 0.92, 0.95), amount); // the sky
+        }
+    }
     for (int i = 0; i < 7; i++) {
         float t = time * (0.030 + 0.006 * i), x = p.x * (1.05 + 0.10 * i);
         float edge = 0.93 - 0.150 * i + 0.115 * sin(x * 1.35 + i * 1.75 + t) + 0.050 * sin(x * 2.9 - i * 2.3 - t * 1.4) + lift;
         float slope = 0.155 * cos(x * 1.35 + i * 1.75 + t) + 0.145 * cos(x * 2.9 - i * 2.3 - t * 1.4);
+        float4 pickA = float4(i == 0, i == 1, i == 2, i == 3);
+        float3 pickB = float3(i == 4, i == 5, i == 6);
+        edge -= dot(pushA, pickA) + dot(pushB, pickB);
         float below = clamp((edge - p.y) / sqrt(1 + slope * slope), -0.5, 1);
         color *= 1 - 0.30 * exp(-max(-below, 0) * 16) * step(below, 0); // the shadow on the sheet behind
         float turn = frac(i / 6.0 + 0.10 * sin(p.x * 1.2 + i + t)) * 6;
         float3 tint = lerp(tints[(int)turn % 6], tints[((int)turn + 1) % 6], smoothstep(0, 1, frac(turn)));
         float3 next = lerp(tints[((int)turn + 2) % 6], tints[((int)turn + 3) % 6], smoothstep(0, 1, frac(turn)));
         float3 sheet = lerp(tint * 1.10, next * 0.86, smoothstep(0.0, 0.42, below + 0.10 * slope));
+        float dyed = dot(dyedA, pickA) + dot(dyedB, pickB);
+        [branch] if (dyed > 0) {
+            float other = turn + dot(colourA, pickA) + dot(colourB, pickB);
+            float3 one = lerp(tints[(int)other % 6], tints[((int)other + 1) % 6], smoothstep(0, 1, frac(other)));
+            float3 two = lerp(tints[((int)other + 2) % 6], tints[((int)other + 3) % 6], smoothstep(0, 1, frac(other)));
+            sheet = lerp(sheet, lerp(one * 1.10, two * 0.86, smoothstep(0.0, 0.42, below + 0.10 * slope)), dyed);
+        }
         sheet *= 0.94 + 0.16 * saturate(0.5 - slope * 1.6);
         sheet += 1.0 * exp(-max(below, 0) * 260) + 0.32 * exp(-max(below, 0) * 20); // light along the edge
         color = lerp(color, sheet, smoothstep(-0.0011, 0.0011, below));
