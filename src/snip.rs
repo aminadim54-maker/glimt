@@ -18,11 +18,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
 
-use crate::draw::{Color, Gfx, tone};
+use crate::draw::{Align, Color, Gfx, bright, rect, tone, white};
+use crate::lang::t;
 use crate::{shell, sys, wallpaper};
 
 const PULL: f32 = 4.0; // units: less than this is a click
 const DIB: u32 = 8; // CF_DIB
+/// The magnifier, in units, and so many points of the screen across.
+const GLASS: (f32, f32) = (126.0, 166.0);
+const CELLS: usize = 11;
+/// The plates of the label and the magnifier are dark, whatever the style: they lie on any picture.
+const PLATE: Color = Color { r: 0.05, g: 0.055, b: 0.07, a: 0.88 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
@@ -117,6 +123,47 @@ fn dib(out: &mut [u8], pixels: &[u8], wide: i32, piece: RECT) {
         let from = ((piece.bottom - 1 - y as i32) * wide + piece.left) as usize * 4;
         to.copy_from_slice(&pixels[from..from + row]);
     }
+}
+
+/// Where the label of a piece stands: above its top left corner, else inside it, and never on what it must avoid.
+fn label_place(piece: RECT, (wide, high): (i32, i32), screen: RECT, gap: i32, avoid: &[RECT]) -> RECT {
+    let along = |x: i32| x.min(screen.right - wide).max(screen.left);
+    let at = |x: i32, y: i32| RECT { left: along(x), top: y, right: along(x) + wide, bottom: y + high };
+    let above = avoid.iter().map(|a| at(piece.left, a.top - gap - high));
+    let places: Vec<RECT> = [at(piece.left, piece.top - gap - high), at(piece.left + gap, piece.top + gap)].into_iter().chain(above).collect();
+    let fits = |r: &RECT| r.top >= screen.top && r.bottom <= screen.bottom && avoid.iter().all(|a| common(*a, *r).is_none());
+    places.iter().copied().find(fits).unwrap_or(places[1])
+}
+
+/// Where the magnifier stands: below and right of the pointer, else on another side of it, inside the screen and clear of the rest.
+fn glass_place(at: (i32, i32), (wide, high): (i32, i32), screen: RECT, gap: i32, avoid: &[RECT]) -> RECT {
+    let (right, left, below, above) = (at.0 + gap, at.0 - gap - wide, at.1 + gap, at.1 - gap - high);
+    // The four sides of the pointer, then past whatever is in the way.
+    let past = avoid.iter().flat_map(|a| [a.bottom + gap / 3, a.top - gap / 3 - high]);
+    let places: Vec<RECT> = [(right, below), (left, below), (right, above), (left, above)].into_iter().chain(past.flat_map(|y| [(right, y), (left, y)]))
+        .map(|(x, y)| RECT { left: x, top: y, right: x + wide, bottom: y + high })
+        .collect();
+    let on_screen = |r: &RECT| r.left >= screen.left && r.right <= screen.right && r.top >= screen.top && r.bottom <= screen.bottom;
+    let free = |r: &RECT| on_screen(r) && avoid.iter().all(|a| common(*a, *r).is_none());
+    places.iter().copied().find(free).or_else(|| places.iter().copied().find(on_screen)).unwrap_or(places[0])
+}
+
+/// The colour of a point as 0xRRGGBB, black outside the picture.
+fn colour(pixels: &[u8], (wide, high): (i32, i32), (x, y): (i32, i32)) -> u32 {
+    if x < 0 || y < 0 || x >= wide || y >= high {
+        return 0;
+    }
+    let i = (y * wide + x) as usize * 4;
+    u32::from_le_bytes([pixels[i], pixels[i + 1], pixels[i + 2], 0])
+}
+
+fn hex(colour: u32) -> String {
+    format!("#{colour:06X}")
+}
+
+fn shade(colour: u32) -> Color {
+    let part = |by: u32| (colour >> by & 255) as f32 / 255.0;
+    Color { r: part(16), g: part(8), b: part(0), a: 1.0 }
 }
 
 // ---------- the picture ----------
@@ -242,6 +289,8 @@ struct Shot {
     screens: Vec<(RECT, f32)>,
     layers: Vec<Layer>,
     tool: Tool,
+    /// How round the corners of the two plates are.
+    round: f32,
     stage: Stage,
     /// The pointer, in the places of the picture.
     at: (i32, i32),
@@ -250,16 +299,40 @@ struct Shot {
 impl Shot {
     fn new(still: Dib, screens: Vec<(RECT, f32)>, layers: Vec<Layer>, tool: Tool, at: (i32, i32)) -> Option<Shot> {
         let shown = Dib::new(still.wide, still.high)?;
-        Some(Shot { still, shown, screens, layers, tool, stage: Stage::Pointing, at })
+        Some(Shot { still, shown, screens, layers, tool, round: 7.0, stage: Stage::Pointing, at })
     }
 
     fn all(&self) -> RECT {
         RECT { left: 0, top: 0, right: self.still.wide, bottom: self.still.high }
     }
 
-    /// The scale of the screen under a point.
+    /// The screen under a point, with its scale.
+    fn screen(&self, at: (i32, i32)) -> (RECT, f32) {
+        self.screens.iter().find(|s| inside(&s.0, at)).or(self.screens.first()).copied().unwrap_or((self.all(), 1.0))
+    }
+
     fn scale(&self, at: (i32, i32)) -> f32 {
-        self.screens.iter().find(|s| inside(&s.0, at)).or(self.screens.first()).map_or(1.0, |s| s.1)
+        self.screen(at).1
+    }
+
+    /// The size of the framed piece and where that stands.
+    fn label(&self, g: &Gfx) -> Option<(String, RECT)> {
+        let (piece, protected) = self.outlined()?;
+        let (screen, scale) = self.screen((piece.left, piece.top));
+        let mut text = format!("{} × {}", piece.right - piece.left, piece.bottom - piece.top);
+        if protected {
+            text = format!("{text} · {}", t("Skyddat fönster"));
+        }
+        let size = ((g.width(&text, 12.0 * scale, 600) + 18.0 * scale).ceil() as i32, (24.0 * scale).round() as i32);
+        Some((text, label_place(piece, size, screen, (6.0 * scale).round() as i32, &[])))
+    }
+
+    /// Where the magnifier stands.
+    fn glass(&self, g: &Gfx) -> Option<RECT> {
+        let (screen, scale) = self.screen(self.at);
+        let size = ((GLASS.0 * scale).round() as i32, (GLASS.1 * scale).round() as i32);
+        let avoid: Vec<RECT> = self.label(g).map(|l| l.1).into_iter().collect();
+        Some(glass_place(self.at, size, screen, (18.0 * scale).round() as i32, &avoid))
     }
 
     fn bright(&self) -> Option<RECT> {
@@ -285,24 +358,54 @@ impl Shot {
     }
 
     /// Everything that is painted over the picture.
-    fn elements(&self) -> Vec<RECT> {
-        self.edges()
+    fn elements(&self, g: &Gfx) -> Vec<RECT> {
+        self.edges().into_iter().chain(self.label(g).map(|l| l.1)).chain(self.glass(g)).collect()
     }
 
     /// The overlay things, painted into the piece `r` of `shown`.
     fn overlay(&self, g: &Gfx, r: RECT) {
-        let Some((piece, _)) = self.outlined() else { return };
-        let scale = self.scale((piece.left, piece.top));
-        let line = scale.round().max(1.0);
         g.smaller(-r.left as f32, -r.top as f32, 1.0, || {
-            let ring = |from: f32, wide: f32, color: Color| {
-                let (l, t, right, b) = (piece.left as f32 + from, piece.top as f32 + from, piece.right as f32 - from, piece.bottom as f32 - from);
-                for side in [(l, t, right, t + wide), (l, b - wide, right, b), (l, t + wide, l + wide, b - wide), (right - wide, t + wide, right, b - wide)] {
-                    g.fill(crate::draw::rect(side.0, side.1, side.2 - side.0, side.3 - side.1), 0.0, color);
-                }
+            let area = |p: RECT| rect(p.left as f32, p.top as f32, (p.right - p.left) as f32, (p.bottom - p.top) as f32);
+            if let Some((piece, _)) = self.outlined() {
+                let line = self.scale((piece.left, piece.top)).round().max(1.0);
+                let ring = |from: f32, wide: f32, color: Color| {
+                    let (l, t, right, b) = (piece.left as f32 + from, piece.top as f32 + from, piece.right as f32 - from, piece.bottom as f32 - from);
+                    for side in [(l, t, right, t + wide), (l, b - wide, right, b), (l, t + wide, l + wide, b - wide), (right - wide, t + wide, right, b - wide)] {
+                        g.fill(rect(side.0, side.1, side.2 - side.0, side.3 - side.1), 0.0, color);
+                    }
+                };
+                ring(0.0, line, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 });
+                ring(line, 2.0 * line, tone(g.light, 1.0));
+            }
+            let plate = |p: RECT, scale: f32| {
+                g.fill(area(p), self.round * scale, PLATE);
+                let inner = rect(p.left as f32 + 0.5, p.top as f32 + 0.5, (p.right - p.left) as f32 - 1.0, (p.bottom - p.top) as f32 - 1.0);
+                g.outline(inner, self.round * scale, white(0.10), scale);
             };
-            ring(0.0, line, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 });
-            ring(line, 2.0 * line, tone(g.light, 1.0));
+            if let Some((text, place)) = self.label(g) {
+                let scale = self.scale((place.left, place.top));
+                plate(place, scale);
+                g.text(&text, area(place), 12.0 * scale, 600, Align::Center, bright(0.97));
+            }
+            if let Some(place) = self.glass(g) {
+                let (screen, scale) = self.screen(self.at);
+                plate(place, scale);
+                let part = |x: f32, y: f32, w: f32, h: f32| rect(place.left as f32 + x * scale, place.top as f32 + y * scale, w * scale, h * scale);
+                let size = (self.still.wide, self.still.high);
+                // Squares and not a picture made larger, which would blur.
+                let half = CELLS as i32 / 2;
+                for (row, column) in (0..CELLS).flat_map(|row| (0..CELLS).map(move |column| (row, column))) {
+                    let at = (self.at.0 + column as i32 - half, self.at.1 + row as i32 - half);
+                    g.fill(part(8.0 + 10.0 * column as f32, 8.0 + 10.0 * row as f32, 10.0, 10.0), 0.0, shade(colour(self.still.pixels(), size, at)));
+                }
+                let middle = 8.0 + 10.0 * half as f32;
+                g.outline(part(middle - 1.25, middle - 1.25, 12.5, 12.5), 0.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 }, scale);
+                g.outline(part(middle, middle, 10.0, 10.0), 0.0, bright(1.0), 1.5 * scale);
+                let here = colour(self.still.pixels(), size, self.at);
+                g.text(&format!("{}, {}", self.at.0 - screen.left, self.at.1 - screen.top), part(8.0, 124.0, 110.0, 18.0), 12.0 * scale, 600, Align::Left, bright(0.97));
+                g.fill(part(8.0, 145.0, 12.0, 12.0), 3.0 * scale, shade(here));
+                g.text(&hex(here), part(26.0, 142.0, 92.0, 18.0), 12.0 * scale, 600, Align::Left, bright(0.97));
+            }
         });
     }
 
@@ -330,7 +433,7 @@ impl Shot {
         for &piece in pieces {
             let Some(piece) = common(piece, self.all()) else { continue };
             self.restore(piece);
-            if self.elements().iter().any(|e| common(*e, piece).is_some()) {
+            if self.elements(g).iter().any(|e| common(*e, piece).is_some()) {
                 _ = g.onto(self.shown.dc, piece, |g| self.overlay(g, piece));
             }
         }
@@ -339,19 +442,20 @@ impl Shot {
     /// The first picture: all of it dimmed, then what lies on it.
     fn first(&mut self, g: &Gfx) {
         self.restore(self.all());
-        let elements = self.elements();
+        let elements = self.elements(g);
         self.paint(g, &elements);
     }
 
     /// Changes something, and says which pieces that painted anew.
     fn change(&mut self, g: &Gfx, edit: impl FnOnce(&mut Shot)) -> Vec<RECT> {
-        let (bright, mut pieces, outlined) = (self.bright(), self.elements(), self.outlined());
+        let before = (self.bright(), self.outlined(), self.at, self.tool);
+        let mut pieces = self.elements(g);
         edit(self);
-        if (bright, outlined) == (self.bright(), self.outlined()) {
+        if before == (self.bright(), self.outlined(), self.at, self.tool) {
             return vec![];
         }
-        pieces.extend(changed(bright, self.bright()));
-        pieces.extend(self.elements());
+        pieces.extend(changed(before.0, self.bright()));
+        pieces.extend(self.elements(g));
         self.paint(g, &pieces);
         pieces
     }
@@ -413,7 +517,13 @@ pub fn open(tool: Tool, waited: bool, home: HWND, back: HWND) {
         let mut at = POINT::default();
         _ = GetCursorPos(&mut at);
         let shot = take_screen(area).and_then(|still| Shot::new(still, screens((x, y)), layers((x, y)), tool, (at.x - x, at.y - y)));
-        let painted = shot.and_then(|mut shot| crate::with(|glimt| shot.first(&glimt.g)).map(|()| shot));
+        let painted = shot.and_then(|mut shot| {
+            crate::with(|glimt| {
+                shot.round = glimt.app.round().min(7.0);
+                shot.first(&glimt.g);
+            })
+            .map(|()| shot)
+        });
         let Some(shot) = painted else {
             return failed();
         };
@@ -638,6 +748,33 @@ mod tests {
         assert_eq!(out[40..].chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [7, 8, 4, 5]);
     }
 
+    #[test]
+    fn the_label_and_the_magnifier_stay_inside_and_clear_of_each_other() {
+        let screen = r(0, 0, 1000, 700);
+        for x in [0, 1, 500, 998, 999] {
+            for y in [0, 1, 350, 698, 699] {
+                for piece in [frame((0, 0), (x, y), (1000, 700)), frame((x, y), (999, 699), (1000, 700))] {
+                    let label = label_place(piece, (90, 24), screen, 6, &[]);
+                    let glass = glass_place((x, y), (126, 166), screen, 18, &[label]);
+                    for p in [label, glass] {
+                        assert!(p.left >= 0 && p.top >= 0 && p.right <= 1000 && p.bottom <= 700, "{piece:?} {x} {y}: {p:?}");
+                    }
+                    assert!(common(label, glass).is_none() && !inside(&glass, (x, y)), "{piece:?} {x} {y}: {label:?} {glass:?}");
+                }
+            }
+        }
+        assert_eq!(label_place(r(100, 100, 300, 200), (90, 24), screen, 6, &[]), r(100, 70, 190, 94));
+        assert_eq!(glass_place((100, 100), (126, 166), screen, 18, &[]), r(118, 118, 244, 284));
+    }
+
+    #[test]
+    fn a_colour_is_read_and_written() {
+        let pixels = [3, 2, 1, 255, 0x56, 0x34, 0x12, 255];
+        assert_eq!(hex(colour(&pixels, (2, 1), (1, 0))), "#123456");
+        assert_eq!(hex(colour(&pixels, (2, 1), (0, 0))), "#010203");
+        assert_eq!((colour(&pixels, (2, 1), (2, 0)), colour(&pixels, (2, 1), (0, -1))), (0, 0));
+    }
+
     /// A made-up still: a gradient.
     fn still(wide: i32, high: i32) -> Dib {
         let mut dib = Dib::new(wide, high).unwrap();
@@ -677,5 +814,55 @@ mod tests {
         let pieces = shot.shown.pixels().to_vec();
         shot.first(&g);
         assert!(pieces == shot.shown.pixels(), "painting only what changed gives the same picture as painting it all");
+    }
+
+    fn save(g: &Gfx, shot: &Shot, file: &str) {
+        crate::draw::save_png(&g.images, file, shot.shown.wide as u32, shot.shown.high as u32, shot.shown.pixels()).unwrap();
+    }
+
+    /// The pictures to look at, and the time that painting takes on a large screen.
+    #[test]
+    fn the_overlay_is_painted() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = [0.55, 0.78, 1.0];
+        g.hears.set(true);
+        let made = |wide: i32, high: i32, tool| {
+            let mut pic = still(wide, high);
+            // Two made-up windows, one white and one black.
+            for (area, shade) in [(r(wide / 12, high / 8, wide / 2, high * 3 / 4), 255u8), (r(wide / 2 + 30, high / 4, wide - 60, high - 90), 0)] {
+                for y in area.top..area.bottom {
+                    pic.pixels_mut()[(y * wide + area.left) as usize * 4..(y * wide + area.right) as usize * 4].chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[shade, shade, shade, 255]));
+                }
+            }
+            let layers = vec![Layer { place: r(wide / 12, high / 8, wide / 2, high * 3 / 4), own: false, hidden: false }, Layer { place: r(wide / 2 + 30, high / 4, wide - 60, high - 90), own: false, hidden: true }];
+            Shot::new(pic, vec![(r(0, 0, wide, high), 1.0)], layers, tool, (wide / 3, high / 2)).unwrap()
+        };
+        let mut shot = made(960, 600, Tool::Copy);
+        shot.first(&g);
+        save(&g, &shot, "glimt-klipp.png");
+        shot.change(&g, |s| (s.at, s.stage) = ((800, 500), Stage::Pulling { from: (240, 130), pulled: true }));
+        save(&g, &shot, "glimt-klipp-drar.png");
+        shot.change(&g, |s| (s.at, s.stage) = ((700, 300), Stage::Pointing));
+        save(&g, &shot, "glimt-klipp-skyddat.png");
+        // The pointer and the frame against every edge and corner.
+        for (name, x, y) in [("uppe-vanster", 0, 0), ("uppe-hoger", 959, 0), ("nere-vanster", 0, 599), ("nere-hoger", 959, 599), ("uppe", 480, 0), ("nere", 480, 599), ("vanster", 0, 300), ("hoger", 959, 300)] {
+            shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pulling { from: (480, 300), pulled: true }));
+            save(&g, &shot, &format!("glimt-klipp-kant-{name}.png"));
+            shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pointing));
+        }
+        assert_eq!(g.bad_texts.take(), Vec::<String>::new());
+        g.hears.set(false);
+        // The time on a large screen: the first picture and a move of the frame.
+        let mut large = made(2560, 1440, Tool::Copy);
+        let began = std::time::Instant::now();
+        large.first(&g);
+        let first = began.elapsed();
+        large.change(&g, |s| (s.at, s.stage) = ((600, 400), Stage::Pulling { from: (300, 200), pulled: true }));
+        let began = std::time::Instant::now();
+        for step in 1..=100 {
+            large.change(&g, |s| s.at = (600 + step * 12, 400 + step * 7));
+        }
+        println!("2560 x 1440: first picture {first:?}, a move of the frame {:?}", began.elapsed() / 100);
     }
 }
