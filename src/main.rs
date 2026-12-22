@@ -3427,6 +3427,7 @@ impl Glimt {
     fn show_volume(&mut self, volume: Result<u8>) {
         let Ok(volume) = volume else { return };
         self.app.status.volume = Some(volume);
+        self.found_status = Default::default(); // what was asked before this can only write to its own slot
         self.stale(Kind::Dock);
         // It does not push away something that is being read.
         if self.app.peek.as_ref().is_none_or(|p| p.notice.as_ref().is_none_or(|n| n.app == t("Ljud")) || p.until < Instant::now()) {
@@ -4692,9 +4693,15 @@ impl Glimt {
             Setting::ClearTrail => return self.ask(t("Rensa Ljusspåret?").into(), t("Dagens ljusspår tas bort. Det går inte att ångra.").into(), t("Rensa"), Some(Question::ClearTrail)),
             Setting::Apps => state.no_apps ^= true,
             Setting::App(i) => {
-                let Some(program) = self.app.items.get(i).map(|item| item.program.clone()) else { return After::Nothing };
-                if !state.away.remove(&program) {
-                    state.away.insert(program);
+                let Some(item) = self.app.items.get(i) else { return After::Nothing };
+                if item.hidden(&state.away) {
+                    state.away.remove(&item.program);
+                    state.away.remove(&item.launch);
+                } else {
+                    state.away.insert(item.program.clone());
+                    if item.from_start() {
+                        state.away.insert(item.launch.clone());
+                    }
                 }
             }
             Setting::DesktopIcons => {
@@ -5477,7 +5484,7 @@ impl Glimt {
     fn windows_of(&self, program: &str) -> Vec<(HWND, String)> {
         let mut windows = self.app.items.iter().find(|item| item.launch == program).map_or(vec![], |item| item.windows.clone());
         windows.sort_by_key(|window| window.0 as isize);
-        let room = (self.screen.0 as f32 / self.zoom(Kind::Windows) - 80.0) / (248.0 + 10.0);
+        let room = (self.screen.0 as f32 / self.zoom(Kind::Windows) - 80.0) / (208.0 + 10.0);
         windows.truncate((room as usize).clamp(1, view::PICTURES));
         windows.into_iter().map(|window| (window, media::title_of(window))).collect()
     }
@@ -5486,7 +5493,9 @@ impl Glimt {
         let windows = self.windows_of(&program);
         let icon = self.app.items.iter().position(|item| item.launch == program).and_then(|i| self.place_of(Kind::Dock, Action::Item(i)));
         let (Some(icon), false) = (icon, windows.is_empty()) else { return self.end_glance() };
-        self.app.windows_wide = windows.iter().map(|w| shell::shape_of(w.0).map_or(view::PICTURE.0, view::picture_wide)).collect();
+        // They share the room, so that as many are shown as in 0.11.1.
+        let most = ((self.screen.0 as f32 / self.zoom(Kind::Windows) - 80.0) / windows.len() as f32 - 10.0).floor();
+        self.app.windows_wide = windows.iter().map(|w| shell::shape_of(w.0).map_or(view::PICTURE.0, view::picture_wide).min(most)).collect();
         (self.app.windows, self.app.glancing) = (windows, true);
         let (dock, (w, h), zoom) = (self.dock_area(), self.pixels(Kind::Windows), self.zoom(Kind::Windows));
         // The icon that is pointed at grows out of the dock, and must not reach into the panel.
@@ -5515,7 +5524,7 @@ impl Glimt {
         self.update_shown();
         self.draw();
         self.glance.pictures = None; // the old ones go first
-        self.glance.pictures = shell::Pictures::new(&places).ok();
+        self.glance.pictures = shell::Pictures::new(&places, self.app.rounded()).ok();
         self.fade_pictures();
         self.start_moving();
     }

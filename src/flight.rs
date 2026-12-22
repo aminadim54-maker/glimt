@@ -86,6 +86,10 @@ pub fn rest(wanted: bool) {
             *gpu = None;
         }
     }
+    // A window that came back in another way than from the dock no longer looks as its picture. `FLYING` covers the moment between the picture and the minimising.
+    if crate::shell::FLYING.load(std::sync::atomic::Ordering::Relaxed) == 0 && let Ok(gpu) = GPU.try_lock() && let Some(gpu) = &*gpu {
+        gpu.kept.lock().unwrap().retain(|(w, _)| unsafe { IsIconic(HWND(*w as _)) }.as_bool());
+    }
 }
 
 /// Made once and then ready, because it takes longer than anybody waits for a click.
@@ -148,6 +152,11 @@ impl Gpu {
 
     /// What a window looks like right now. A browser needs up to a tenth of a second to answer.
     pub fn take(&self, window: HWND) -> Result<Taken> {
+        // A window that forbids pictures of itself would fly as an empty sheet.
+        let mut hidden = 0u32;
+        if unsafe { GetWindowDisplayAffinity(window, &mut hidden) }.is_ok() && hidden != 0 {
+            return Err(E_ACCESSDENIED.into());
+        }
         let covers = bounds(window)?;
         let (pool, session) = self.watch(window, 1)?;
         let since = Instant::now();

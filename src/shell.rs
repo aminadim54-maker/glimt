@@ -730,7 +730,7 @@ mod flight_tests {
                 g.show(window, (x, 60), (300, 200), 1.0, 1.0, |g| g.fill(crate::draw::rect(0.0, 0.0, 300.0, 200.0), 0.0, crate::draw::tone(colour, 1.0))).unwrap();
                 _ = ShowWindow(window, SW_SHOWNOACTIVATE);
             }
-            let pictures = Pictures::new(&[(from, RECT { left: 400, top: 90, right: 620, bottom: 230 })]).unwrap();
+            let pictures = Pictures::new(&[(from, RECT { left: 400, top: 90, right: 620, bottom: 230 })], true).unwrap();
             pictures.show(1.0);
             std::thread::sleep(std::time::Duration::from_millis(500));
             let dc = windows::Win32::Graphics::Gdi::GetDC(None);
@@ -1033,7 +1033,7 @@ fn inside(r: RECT, seen: RECT, size: (i32, i32)) -> Option<RECT> {
 
 impl Pictures {
     /// Each window is shown as large as fits in its place on the screen. Invisible until `show`.
-    pub fn new(windows: &[(HWND, RECT)]) -> Result<Self> {
+    pub fn new(windows: &[(HWND, RECT)], round: bool) -> Result<Self> {
         unsafe {
             let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
             let mut all = Pictures { pictures: vec![] };
@@ -1050,7 +1050,8 @@ impl Pictures {
                 let to = fitted((part.right - part.left, part.bottom - part.top), *place);
                 // The window is as large as the picture, so that the corners of both are the same.
                 _ = SetWindowPos(stage, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOACTIVATE | SWP_NOZORDER);
-                _ = DwmSetWindowAttribute(stage, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as *const c_void, 4);
+                let corners = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+                _ = DwmSetWindowAttribute(stage, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
                 _ = DwmSetWindowAttribute(stage, DWMWA_BORDER_COLOR, &0xFFFF_FFFEu32 as *const _ as *const c_void, 4); // none
                 let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: RECT { left: 0, top: 0, right: to.right - to.left, bottom: to.bottom - to.top }, rcSource: part, opacity: 0, fVisible: true.into(), ..Default::default() };
                 _ = DwmUpdateThumbnailProperties(picture, &look);
@@ -2243,7 +2244,7 @@ mod tests {
             wait(400);
             let (dark, light) = (seen(350, 500), seen(1000, 400));
             assert_ne!(dark, light);
-            let pictures = Pictures::new(&[(white, RECT { left: 250, top: 400, right: 450, bottom: 600 })]).unwrap();
+            let pictures = Pictures::new(&[(white, RECT { left: 250, top: 400, right: 450, bottom: 600 })], true).unwrap();
             wait(200);
             assert_eq!(seen(350, 500), dark, "nothing before it is shown");
             SetWindowPos(black, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap(); // the panel came last

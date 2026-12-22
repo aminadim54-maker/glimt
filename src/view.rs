@@ -510,6 +510,19 @@ pub struct Item {
     pub hop: f32,
 }
 
+impl Item {
+    /// Whether this is a pin from Start that 0.11.1 knew by its address, with a second icon for the open program.
+    pub fn from_start(&self) -> bool {
+        self.launch.strip_prefix(r"shell:AppsFolder\").is_some_and(|id| !id.contains('\\'))
+    }
+
+    /// Whether the user has hidden it. Each of those two icons could be hidden alone, and the dock shows what was shown then.
+    pub fn hidden(&self, away: &BTreeSet<String>) -> bool {
+        let own = away.contains(&self.program);
+        if self.from_start() { away.contains(&self.launch) && (own || self.windows.is_empty()) } else { own }
+    }
+}
+
 /// A program that has just left the dock, see `App::follow_row`.
 pub struct Ghost {
     program: String,
@@ -1280,7 +1293,7 @@ fn starts_other(own: &str, program: &str) -> bool {
     if file == "update.exe" || file == name {
         return other.strip_prefix(folder).is_some_and(|rest| rest.starts_with(r"\app-") && !rest[1..].contains('\\'));
     }
-    folder == other && ["-launcher.exe", "_launcher.exe", "_proxy.exe"].iter().any(|end| file.strip_suffix(end).is_some_and(|stem| name.strip_suffix(".exe") == Some(stem)))
+    folder == other && ["-launcher.exe", "_launcher.exe"].iter().any(|end| file.strip_suffix(end).is_some_and(|stem| name.strip_suffix(".exe") == Some(stem)))
 }
 
 /// Whether a window of `program` belongs to the item for `own`. An app from the Store is started by its name in Windows, and runs from its folder in WindowsApps, whose name begins with the same.
@@ -1669,7 +1682,7 @@ impl App {
             return vec![];
         }
         let others = self.fixed_width();
-        (0..self.items.len()).filter(|&i| !self.state.away.contains(&self.items[i].program)
+        (0..self.items.len()).filter(|&i| !self.items[i].hidden(&self.state.away)
             && !(self.state.mac() && mac::explorer(&self.items[i]))).take(((self.room - others) / STEP).max(1.0) as usize).collect()
     }
 
@@ -2181,6 +2194,11 @@ impl App {
 
     fn pointed(&self, kind: Kind, r: &Rect) -> bool {
         self.pointer.is_some_and(|(at, x, y)| at == kind && contains(r, x, y))
+    }
+
+    /// Whether the chosen style has round corners.
+    pub fn rounded(&self) -> bool {
+        [0.0, LOOKS[self.state.look].card.radius, 10.0][self.state.corners] > 0.0
     }
 
     /// How round the panels are.
@@ -2953,7 +2971,7 @@ impl App {
             let close = rect(place.right - 22.0, place.top - 27.0, 22.0, 22.0);
             let pointed = self.pointed(Kind::Windows, &whole);
             // One alone needs nothing to tell it from the others.
-            if self.windows.len() > 1 && (pointed || *window == self.front) {
+            if pointed || self.windows.len() > 1 && *window == self.front {
                 g.fill(whole, 12.0, white(if pointed { 0.14 } else { 0.06 }));
             }
             g.text(title, rect(place.left + 4.0, place.top - 28.0, wide - 32.0, 24.0), 12.0, 600, Align::Left, white(0.95));
@@ -4135,7 +4153,7 @@ impl App {
                     let step = ((area.right - area.left - 190.0) / self.items.len() as f32).min(38.0);
                     for (i, item) in self.items.iter().enumerate() {
                         let place = rect(area.right - (self.items.len() - i) as f32 * step, area.top + 8.0, step, SETTING - 16.0);
-                        let away = state.away.contains(&item.program);
+                        let away = item.hidden(&state.away);
                         if self.pointed(Kind::Settings, &place) {
                             g.fill(place, 9.0, white(0.12));
                         }
@@ -6749,6 +6767,7 @@ mod tests {
         assert_eq!(dock.open_window(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), None);
         let spotify = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
         assert!(same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2.3.0_x64__zpdnekdrzrea0\Spotify.exe"));
+        assert!(!same_program(r"C:\C\chrome_proxy.exe", r"C:\C\chrome.exe"), "a web app does not take the windows of its browser");
         assert!(!same_program(spotify, r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusicBeta_1.0.0.0_x64__zpdnekdrzrea0\Spotify.exe"));
         assert!(!same_program(spotify, r"C:\Program Files\Spotify\Spotify.exe"));
         assert!(same_program(r"C:\D\Discord.exe", r"C:\D\app-1.0.9275\Discord.exe") && !same_program(r"C:\D\Discord.exe", r"C:\Other\app-1\Discord.exe") && !same_program(r"C:\D\a.exe", r"C:\D\app-1\b.exe"));
