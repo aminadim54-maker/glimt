@@ -3089,23 +3089,26 @@ impl App {
         let shape = Rect { left: grown(from.left, sheet.left), top: grown(from.top, sheet.top), right: grown(from.right, sheet.right), bottom: grown(from.bottom, sheet.bottom) };
         g.fill(shape, self.corner(14.0), back);
         g.outline(shape, self.corner(14.0), tone(g.light, 0.45), 1.0);
-        g.text(&folder.name, rect(sheet.left + 16.0, sheet.top + 10.0, 320.0, 26.0), 15.0, 600, Align::Left, white(0.97 * fade));
-        let wide = (sheet.right - sheet.left - 12.0) / COLUMNS as f32;
-        for (n, i) in members.iter().enumerate().skip(search.inner * COLUMNS).take(FOLDER_ROWS * COLUMNS) {
-            let row = n / COLUMNS - search.inner;
-            let tile = rect(sheet.left + 6.0 + (n % COLUMNS) as f32 * wide + 1.0, sheet.top + 46.0 + row as f32 * TILE, wide - 2.0, TILE - 2.0);
-            if *i == search.chosen || self.pointed(Kind::Search, &tile) {
-                g.fill(tile, self.corner(12.0), white(if *i == search.chosen { 0.12 } else { 0.07 }));
+        // Nothing of it is seen outside the sheet while that is still on its way.
+        g.clipped(shape, || {
+            g.text(&folder.name, rect(sheet.left + 16.0, sheet.top + 10.0, 320.0, 26.0), 15.0, 600, Align::Left, white(0.97 * fade));
+            let wide = (sheet.right - sheet.left - 12.0) / COLUMNS as f32;
+            for (n, i) in members.iter().enumerate().skip(search.inner * COLUMNS).take(FOLDER_ROWS * COLUMNS) {
+                let row = n / COLUMNS - search.inner;
+                let tile = rect(sheet.left + 6.0 + (n % COLUMNS) as f32 * wide + 1.0, sheet.top + 46.0 + row as f32 * TILE, wide - 2.0, TILE - 2.0);
+                if *i == search.chosen || self.pointed(Kind::Search, &tile) {
+                    g.fill(tile, self.corner(12.0), white(if *i == search.chosen { 0.12 } else { 0.07 }));
+                }
+                self.program_tile(g, &search.results[*i], tile, fade);
+                hits.push((tile, Action::Result(*i)));
             }
-            self.program_tile(g, &search.results[*i], tile, fade);
-            hits.push((tile, Action::Result(*i)));
-        }
-        // How far down the folder has been scrolled.
-        if rows > FOLDER_ROWS {
-            let all = FOLDER_ROWS as f32 * TILE;
-            let from = sheet.top + 46.0 + all * search.inner as f32 / rows as f32;
-            g.fill(rect(sheet.right - 6.0, from, 3.0, all * FOLDER_ROWS as f32 / rows as f32), self.corner(1.5), white(0.3 * fade));
-        }
+            // How far down the folder has been scrolled.
+            if rows > FOLDER_ROWS {
+                let all = FOLDER_ROWS as f32 * TILE;
+                let from = sheet.top + 46.0 + all * search.inner as f32 / rows as f32;
+                g.fill(rect(sheet.right - 6.0, from, 3.0, all * FOLDER_ROWS as f32 / rows as f32), self.corner(1.5), white(0.3 * fade));
+            }
+        });
         hits.push((sheet, Action::Sheet));
         hits.push((veil, Action::CloseFolder));
     }
