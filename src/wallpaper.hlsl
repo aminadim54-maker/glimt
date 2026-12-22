@@ -3333,6 +3333,22 @@ float3 nightSky(float2 p, bool showStars) {
         float slow = time * 0.022, bend = clouds(float2(p.x * 0.95 + k * 7.3, slow + k), 3);
         float base = 0.40 + 0.13 * k + (0.13 - 0.03 * k) * sin(p.x * (1.9 - 0.3 * k) + k * 2.4 + slow * 1.3) + 0.50 * (bend - 0.45);
         float above = p.y - base, reach = 0.10 + 0.26 * noise(float2(p.x * 2.2 + k * 11, time * 0.05));
+        // A press: light climbs the curtain from its hem, its rays shoot higher, and the cloth of it swings.
+        float flare = 0;
+        [branch] if (marks[0].z < 8) {
+            float swing = 0;
+            [loop] for (int n = 0; n < 16; n++) {
+                float4 m = marks[n];
+                float dx = p.x - m.x;
+                if (m.z >= 8 || abs(dx) > 0.45) continue;
+                float near_ = exp(-dx * dx * 34), t = m.z - max(above, 0) * 1.5 - k * 0.14;
+                flare += near_ * (bump(t, 0.17, 0.30) + 0.55 * bump(t, 0.4, 1.1));
+                swing += near_ * sin(m.z * 8 - above * 9 + dx * 9) * exp(-m.z * 1.1) * smoothstep(0, 0.15, m.z);
+            }
+            flare = min(flare, 1.4);
+            reach *= 1 + 0.9 * flare;
+            bend += 0.015 * swing;
+        }
         float fold = noise(float2(p.x * 13 + bend * 26, slow * 3 + k * 5)), fine = noise(float2(p.x * 62 + bend * 70, time * 0.16 + k * 9));
         float body = above > 0 ? exp(-above / reach) * (1 - exp(-above * 60)) + 0.35 * exp(-above * 26) : 0.35 * exp(above / 0.020);
         float present = smoothstep(0.30, 0.80, noise(float2(p.x * 1.25 - time * 0.02 + k * 4.7, time * 0.028)));
@@ -3340,6 +3356,13 @@ float3 nightSky(float2 p, bool showStars) {
         float3 tint = lerp(float3(0.10, 1.05, 0.50), float3(0.08, 0.62, 0.70), smoothstep(0.02, 0.16, above));
         tint = lerp(tint, float3(0.62, 0.16, 0.72), smoothstep(0.10, 0.34, above));
         color += body * (0.22 + 0.60 * fold + 0.38 * fine * fold) * present * tint * (1.05 - 0.24 * k);
+        [branch] if (flare > 0.001) {
+            float ray = smoothstep(0.35, 0.85, fine) * (0.5 + fold);
+            float3 bright = lerp(float3(0.30, 1.15, 0.62), float3(0.75, 0.22, 0.85), smoothstep(0.08, 0.38, above));
+            color += flare * body * (0.16 + 1.15 * ray) * bright * (1.05 - 0.24 * k);
+            color += flare * exp(-pow((above - 0.006) / 0.011, 2)) * (0.4 + fine) * float3(0.75, 0.14, 0.40); // the rose fringe under a lively hem
+            present = saturate(present + flare);
+        }
         color += exp(-abs(above) * 4.5) * present * float3(0.012, 0.085, 0.060);
     }
     return color;
