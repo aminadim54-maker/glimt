@@ -2651,6 +2651,9 @@ impl Glimt {
         }
         if self.app.peek.as_ref().is_some_and(|p| p.until <= Instant::now()) {
             self.start_moving(); // it closes again
+            if self.app.state.mac() {
+                self.stale(Kind::Island); // the words leave the menu bar
+            }
         }
         self.windows_changed();
         mark();
@@ -2662,7 +2665,7 @@ impl Glimt {
     /// Windows leaves out its boxes only while the island can show the notifications instead. Programs that are new get it within half a minute.
     fn keep_boxes(&mut self) {
         let state = &self.app.state;
-        let hide = state.no_boxes && !state.no_news && !state.hidden.contains(Kind::Island.name()) && self.app.outside.as_ref().is_some_and(|o| o.allowed);
+        let hide = state.no_boxes && !state.no_news && !state.mac() && !state.hidden.contains(Kind::Island.name()) && self.app.outside.as_ref().is_some_and(|o| o.allowed);
         if cfg!(test) || self.boxes.is_some_and(|(hidden, at)| hidden == hide && (!hide || at.elapsed() < Duration::from_secs(30))) {
             return;
         }
@@ -3372,10 +3375,12 @@ impl Glimt {
 
     /// The texts that were copied last, in Start.
     fn show_clips(&mut self) -> After {
+        // From the menu bar there is no Start open yet.
+        let after = if self.surface(Kind::Search).visible { After::Nothing } else { self.carry_out(Action::Spotlight) };
         self.app.search.query = view::CLIP_WORDS[self.app.state.language].into();
         self.stale(Kind::Dock); // its field shows the same words
         self.search();
-        After::Nothing
+        after
     }
 
     fn wheel_turned(&mut self, turn: i32) -> After {
@@ -3446,7 +3451,7 @@ impl Glimt {
 
     /// The keys go to Glimt only while the island can show what they do.
     fn take_volume_keys(&mut self) {
-        let shows = self.surface(Kind::Island).visible && !self.full_screen;
+        let shows = self.surface(Kind::Island).visible && !self.full_screen && !self.app.state.mac(); // the menu bar has no bar for the volume
         shell::VOLUME_TO.store(if shows { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
     }
 

@@ -157,6 +157,13 @@ impl App {
         let shown = |n:u8| self.state.mac_status & (1<<n) != 0;
         let clock = if shown(5) {format!("{day} {month} {}  {}:{:02}",n.wDay,n.wHour,n.wMinute)}
             else {format!("{}:{:02}",n.wHour,n.wMinute)};
+        let clock = match &self.timer {
+            Some(timer) => {
+                let left = timer.until.saturating_duration_since(std::time::Instant::now()).as_secs();
+                format!("{}:{:02}  {clock}", left / 60, left % 60)
+            }
+            None => clock,
+        };
         let w = g.width(&clock,12.5,600)+20.;
         let mut right = width-w-5.;
         g.text(&clock,add(right,w,Action::Notices),12.5,600,Align::Center,white(1.));
@@ -201,9 +208,13 @@ impl App {
             g.text(name,add(x,w,Action::MacMenu(i+1)),13.,weight,Align::Center,white(1.));
             x+=w;
         }
+        // The menu bar has no island, so what Glimt has to say is written here.
+        if hint.is_empty() && let Some(n) = self.peek.as_ref().filter(|p| p.until > std::time::Instant::now()).and_then(|p| p.notice.as_ref()) {
+            hint = if n.text.is_empty() { n.title.clone() } else { format!("{}: {}", n.title, n.text) };
+        }
         if !hint.is_empty() {
-            let w = g.width(&hint,12.,600)+22.;
-            if right-x > w+10. {
+            let w = (g.width(&hint,12.,600)+22.).min(right-x-12.);
+            if w > 60. {
                 let r = rect(right-w-6.,3.,w,24.);
                 g.fill(r,12.,tone([0.05,0.07,0.12],0.58));
                 g.text(&hint,r,12.,600,Align::Center,white(1.));

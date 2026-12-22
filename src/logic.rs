@@ -960,7 +960,11 @@ impl State {
 
     /// The other way: the look in a state of its own, and the user's own wallpaper.
     pub fn from_worn(worn: &str) -> (State, Option<&str>) {
-        (State::parse(&worn.replace('\t', "\n")), worn.split('\t').find_map(|line| line.strip_prefix("picture ")))
+        let mut state = State::parse(&worn.replace('\t', "\n"));
+        if worn.split('\t').any(|line| line == "glass_dock") {
+            state.liquid_before.get_or_insert_default(); // `worn` writes the line again, so a shared desktop keeps its dock
+        }
+        (state, worn.split('\t').find_map(|line| line.strip_prefix("picture ")))
     }
 
     /// What a ready-made desktop changes: wallpaper, colour, glass, dock style and clock.
@@ -1534,6 +1538,10 @@ mod tests {
         let (name, back) = read_shared(&shared_desktop("Under vattnet", &worn)).unwrap();
         assert_eq!((name.as_str(), back.as_str()), ("Under vattnet", worn.as_str()));
         assert!(read_shared("not a desktop").is_none() && read_shared(&"x".repeat(70_000)).is_none());
+        state.wear_look(crate::look::named("Liquid Glass").unwrap());
+        state.bring_glass_dock();
+        let worn = state.worn(None);
+        assert!(worn.contains("glass_dock") && read_shared(&shared_desktop("x", &worn)).unwrap().1 == worn);
         // What Glimt does not know is left out.
         let (_, odd) = read_shared("Glimt desktop 1\nX\nshelf C:\\secret\ncolour 2\n").unwrap();
         assert!(!odd.contains("shelf") && odd.contains("colour 2"));
