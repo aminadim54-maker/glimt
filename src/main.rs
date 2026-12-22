@@ -6084,7 +6084,7 @@ impl Glimt {
     fn windows_of(&self, program: &str) -> Vec<(HWND, String)> {
         let mut windows = self.app.items.iter().find(|item| item.launch == program).map_or(vec![], |item| item.windows.clone());
         windows.sort_by_key(|window| window.0 as isize);
-        let room = (self.screen.0 as f32 / self.zoom(Kind::Windows) - 80.0) / (view::PICTURE.0 + 10.0);
+        let room = (self.screen.0 as f32 / self.zoom(Kind::Windows) - 80.0) / (view::PICTURE.0 + view::PICTURE_GAP);
         windows.truncate((room as usize).clamp(1, view::PICTURES));
         windows.into_iter().map(|window| (window, media::title_of(window))).collect()
     }

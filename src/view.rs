@@ -707,7 +707,7 @@ fn windows_settings(query: &str) -> Vec<(String, String)> {
 
 /// The size of the picture of a window over the dock.
 pub const PICTURE: (f32, f32) = (208.0, 124.0);
-const PICTURE_GAP: f32 = 10.0;
+pub const PICTURE_GAP: f32 = 14.0;
 /// More windows of one program than this are left to the program.
 pub const PICTURES: usize = 6;
 
@@ -2091,7 +2091,7 @@ impl App {
             Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
             Kind::Wave => card(120.0),
             Kind::Hills => (1280.0, crate::hills::HIGH), // as wide as the screen, see `Glimt::pixels`
-            Kind::Box(b) => (BOX_WIDTH + 2.0 * SIDE, TOP + 34.0 + self.boxes[b].len().clamp(1, BOXED).div_ceil(BOX_COLUMNS) as f32 * BOX_ROW + SIDE),
+            Kind::Box(b) => (BOX_WIDTH + 2.0 * SIDE, TOP + 46.0 + self.boxes[b].len().clamp(1, BOXED).div_ceil(BOX_COLUMNS) as f32 * BOX_ROW + SIDE),
         }
     }
 
@@ -2155,11 +2155,15 @@ impl App {
         // Windows can lie behind the dock and the panels, and then words would be lost in clear glass.
         g.windows.set(self.state.through && !Kind::WIDGETS.contains(&kind));
         g.clear.set(look.bends() && (kind == Kind::Dock && !self.covered || Kind::WIDGETS.contains(&kind) && self.state.style_all));
-        g.floating.set(on_dock && look.is_airy() || g.clear.get());
+        g.floating.set(on_dock && (look.is_airy() || look.made == look::Made::Gloss) || g.clear.get());
         g.typed.set(on_dock && look.typed);
         // The dock and the island write in the ink of their style themselves.
         let chosen = (self.state.colour > 0).then_some(g.light);
-        let theme = look.theme(if on_dock { look.ink } else if loose { [1.0; 3] } else { card }, chosen, g.light);
+        let ink = if on_dock { look.ink } else if loose { [1.0; 3] } else { card };
+        let mut theme = look.theme(ink, chosen, g.light);
+        if on_dock && look.hides(theme.accent) {
+            theme = look.theme(ink, Some(ink), g.light);
+        }
         g.theme.set(Some(if on_dock { Theme { ink: [1.0; 3], ..theme } } else { theme }));
         // The panel and sidebar have configurable corners. Controls keep their own geometry.
         g.corners.set(if on_dock && own && self.state.corners == 0 { 0.0 } else { 1.0 });
@@ -2275,6 +2279,11 @@ impl App {
     /// Buttons follow what they lie on: the panels, or the plate of the island, which has the corners of the style whatever is chosen for the panels.
     fn button_radius(&self, kind: Kind) -> f32 {
         if kind == Kind::Island && self.island_has_edge() { LOOKS[self.state.look].plate_radius() } else { self.round() }.min(9.0)
+    }
+
+    /// So do the plates in the settings. `most` is how round they are where nothing else is chosen.
+    fn corner(&self, most: f32) -> f32 {
+        self.round().min(most)
     }
 
     fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
@@ -2645,8 +2654,9 @@ impl App {
         x = system_at;
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
             let pad = if slim { 3.0 } else { 5.0 };
-            let high = depth - 2.0 * pad;
-            let all = rect(x, dock_top + pad, SONG + 68.0, high);
+            // On the shelf it stands behind the edge, where there is room for one line.
+            let (top, high) = if shelf { (dock_top + 2.0, 26.0) } else { (dock_top + pad, depth - 2.0 * pad) };
+            let all = rect(x, top, SONG + 68.0, high);
             g.fill(all, 10.0, Color { a: 0.34, ..self.cover_color.unwrap_or(tone(g.light, 1.0)) });
             g.outline(rect(all.left + 0.5, all.top + 0.5, SONG + 67.0, high - 1.0), 9.5, white(0.12), 1.0);
             let place = button(&mut x, SONG, Action::Source, None);
@@ -2656,7 +2666,7 @@ impl App {
                 None => g.symbol("\u{E8D6}", cover, 14.0, ink(0.9)),
             }
             let line = |y, h, size, weight, text: &str, alpha| g.text(text, rect(cover.right + 8.0, all.top + y, SONG - 42.0, h), size, weight, Align::Left, ink(alpha));
-            if slim || song.artist.is_empty() {
+            if slim || shelf || song.artist.is_empty() {
                 line(0.0, high, 12.0, 600, &song.title, 1.0);
             } else {
                 line(3.0, 15.0, 11.5, 600, &song.title, 1.0);
@@ -2664,7 +2674,7 @@ impl App {
             }
             for (symbol, command) in [(if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)] {
                 let place = button(&mut x, 34.0, Action::Media(command), None);
-                g.symbol(symbol, place, 13.0, ink(0.95));
+                g.symbol(symbol, Rect { top: all.top, bottom: all.bottom, ..place }, 13.0, ink(0.95));
             }
             x += 8.0;
         }
@@ -3005,7 +3015,7 @@ impl App {
             let angle = (slice as f32 * 360.0 / RING as f32).to_radians();
             let (sx, sy) = (x + angle.sin() * r * 0.64, y - angle.cos() * r * 0.64);
             let on = pointed == Some(slice);
-            let (w, h) = if on { (138.0, 78.0) } else { (112.0, 63.0) };
+            let (w, h) = if on { (126.0, 71.0) } else { (112.0, 63.0) }; // larger ones would meet at the top
             let place = rect(sx - w / 2.0, sy - h / 2.0, w, h);
             if on {
                 g.glow(sx, sy, 120.0, tone(g.light, 0.35));
@@ -3245,7 +3255,7 @@ impl App {
             self.button(g, Kind::Ask, &mut hits, rect(r.right - 142.0, foot, 142.0, 34.0), ask.yes, true, Some(Action::Yes));
         }
         if !ask.other.is_empty() {
-            self.button(g, Kind::Ask, &mut hits, rect(r.left, foot, 120.0, 34.0), ask.other, false, Some(Action::Other));
+            self.button(g, Kind::Ask, &mut hits, rect(r.left, foot, r.right - 272.0 - r.left, 34.0), ask.other, false, Some(Action::Other));
         }
         hits
     }
@@ -3398,13 +3408,15 @@ impl App {
             g.fill(row, radius, tone(g.light, 0.16));
             g.fill(rect(row.left, row.top + 15.0, 3.0, 22.0), 1.5, tone(g.light, 1.0));
         }
+        // One size for all six names, smaller where the longest of them needs it.
+        let size = if PARTS.iter().any(|part| g.width(t(part.1), 14.5, 600) > SIDEBAR - 68.0) { 13.5 } else { 14.5 };
         for (i, (symbol, name, detail, pages)) in PARTS.iter().enumerate() {
             let row = sidebar(i as f32);
             if (i != part || !self.finding.is_empty()) && self.pointed(Kind::Settings, &row) {
                 g.fill(row, radius, white(0.07));
             }
             g.symbol(symbol, rect(row.left + 8.0, row.top, 32.0, 52.0), 18.0, tone(g.light, 1.0));
-            g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 68.0, 20.0), 14.5, 600, Align::Left, white(0.97));
+            g.text(t(name), rect(row.left + 48.0, row.top + 8.0, SIDEBAR - 68.0, 20.0), size, 600, Align::Left, white(0.97));
             g.text(t(detail), rect(row.left + 48.0, row.top + 27.0, SIDEBAR - 66.0, 16.0), 11.0, 400, Align::Left, white(0.62));
             hits.push((row, Action::Set(opens(pages[0]))));
         }
@@ -3412,7 +3424,7 @@ impl App {
         for (i, (symbol, name, setting)) in [("\u{E7A7}", t("Ångra"), (!self.undo.is_empty()).then_some(Setting::Undo)), ("\u{E72C}", t("Återställ sidan"), (!self.changed_on_page().is_empty()).then_some(Setting::ResetPage))].into_iter().enumerate() {
             let place = rect(r.left - 4.0, r.bottom - 78.0 + i as f32 * 40.0, SIDEBAR - 16.0, 34.0);
             let on = setting.is_some();
-            g.fill(place, 9.0, white(if on && self.pointed(Kind::Settings, &place) { 0.15 } else if on { 0.08 } else { 0.03 }));
+            g.fill(place, self.corner(9.0), white(if on && self.pointed(Kind::Settings, &place) { 0.15 } else if on { 0.08 } else { 0.03 }));
             g.symbol(symbol, rect(place.left + 8.0, place.top, 28.0, 34.0), 13.0, if on { tone(g.light, 1.0) } else { white(0.3) });
             g.text(name, rect(place.left + 44.0, place.top, SIDEBAR - 64.0, 34.0), 13.0, 600, Align::Left, white(if on { 0.95 } else { 0.35 }));
             hits.extend(setting.map(|s| (place, Action::Set(s))));
@@ -3421,7 +3433,7 @@ impl App {
 
         let left = r.left + SIDEBAR;
         // Write anywhere in the settings to search them.
-        let field = rect(r.right - 290.0, r.top - 6.0, 250.0, 30.0);
+        let field = rect(r.right - 340.0, r.top - 6.0, 300.0, 30.0);
         g.fill(field, 15.0, white(if self.pointed(Kind::Settings, &field) { 0.11 } else { 0.07 }));
         g.symbol(if self.finding.is_empty() { "\u{E721}" } else { "\u{E711}" }, rect(field.left + 3.0, field.top, 24.0, 30.0), 11.0, white(0.75));
         let empty = self.finding.is_empty();
@@ -3435,7 +3447,7 @@ impl App {
             }
             for (i, (page, name, detail)) in found.iter().enumerate() {
                 let plate = rect(left, r.top + 54.0 + i as f32 * (SETTING + 5.0), r.right - left, SETTING);
-                g.fill(plate, 11.0, white(if self.pointed(Kind::Settings, &plate) { 0.11 } else { 0.05 }));
+                g.fill(plate, self.corner(11.0), white(if self.pointed(Kind::Settings, &plate) { 0.11 } else { 0.05 }));
                 let symbol = PARTS.iter().find(|part| part.3.iter().any(|p| p.0 == *page)).map_or("", |part| part.0);
                 g.symbol(symbol, rect(plate.left + 10.0, plate.top, 26.0, SETTING), 15.0, tone(g.light, 1.0));
                 g.text(name, rect(plate.left + 46.0, plate.top + 7.0, 520.0, 20.0), 14.0, 500, Align::Left, white(0.97));
@@ -3470,7 +3482,7 @@ impl App {
                 seen.push((self.tab, name.into(), detail.into()));
             }
             let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
-            g.fill(plate, 11.0, white(0.05));
+            g.fill(plate, self.corner(11.0), white(0.05));
             let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
             if detail.is_empty() {
                 g.text(name, rect(area.left, area.top, 400.0, SETTING), 14.0, 500, Align::Left, white(0.97));
@@ -3483,8 +3495,8 @@ impl App {
         // A picture to choose, with its name on it.
         let picture = |card: Rect, bitmap: Option<&ID2D1Bitmap>, name: &str, chosen: bool| {
             match bitmap {
-                Some(picture) => g.picture(picture, card, 12.0, 1.0),
-                None => g.fill(card, 12.0, white(0.08)),
+                Some(picture) => g.picture(picture, card, self.corner(12.0), 1.0),
+                None => g.fill(card, self.corner(12.0), white(0.08)),
             }
             if !name.is_empty() {
                 let label = rect(card.left + 6.0, card.top + 6.0, g.width(name, 11.5, 600) + 18.0, 19.0);
@@ -3492,18 +3504,18 @@ impl App {
                 g.text(name, label, 11.5, 600, Align::Center, bright(1.0));
             }
             if chosen || self.pointed(Kind::Settings, &card) {
-                g.outline(card, 12.0, if chosen { tone(g.light, 1.0) } else { white(0.5) }, if chosen { 3.0 } else { 1.5 });
+                g.outline(card, self.corner(12.0), if chosen { tone(g.light, 1.0) } else { white(0.5) }, if chosen { 3.0 } else { 1.5 });
             }
         };
         // A small one among many, without a name.
         let small = |card: Rect, bitmap: Option<&ID2D1Bitmap>, chosen: bool| {
             match bitmap {
-                Some(picture) => g.picture(picture, card, 7.0, 1.0),
-                None => g.fill(card, 7.0, white(0.08)),
+                Some(picture) => g.picture(picture, card, self.corner(7.0), 1.0),
+                None => g.fill(card, self.corner(7.0), white(0.08)),
             }
             if chosen || self.pointed(Kind::Settings, &card) {
                 let around = rect(card.left - 2.0, card.top - 2.0, card.right - card.left + 4.0, card.bottom - card.top + 4.0);
-                g.outline(around, 9.0, if chosen { tone(g.light, 1.0) } else { white(0.6) }, if chosen { 2.5 } else { 1.5 });
+                g.outline(around, self.corner(9.0), if chosen { tone(g.light, 1.0) } else { white(0.6) }, if chosen { 2.5 } else { 1.5 });
             }
         };
         let state = &self.state;
@@ -3533,7 +3545,7 @@ impl App {
                     if let Some((more, setting)) = more {
                         let place = rect(r.right - g.width(&more, 12.5, 600) - 34.0, y - 3.0, g.width(&more, 12.5, 600) + 34.0, 26.0);
                         if self.pointed(Kind::Settings, &place) {
-                            g.fill(place, 9.0, white(0.09));
+                            g.fill(place, self.corner(9.0), white(0.09));
                         }
                         g.text(&more, rect(place.left + 10.0, place.top, place.right - place.left - 30.0, 26.0), 12.5, 600, Align::Left, tone(g.light, 1.0));
                         g.symbol("\u{E76C}", rect(place.right - 22.0, place.top, 16.0, 26.0), 9.0, tone(g.light, 1.0));
@@ -3541,9 +3553,9 @@ impl App {
                     }
                 };
                 let card = |place: Rect, chosen: bool| {
-                    g.fill(place, 11.0, white(if chosen { 0.14 } else if self.pointed(Kind::Settings, &place) { 0.10 } else { 0.05 }));
+                    g.fill(place, self.corner(11.0), white(if chosen { 0.14 } else if self.pointed(Kind::Settings, &place) { 0.10 } else { 0.05 }));
                     if chosen {
-                        g.outline(rect(place.left + 1.0, place.top + 1.0, place.right - place.left - 2.0, place.bottom - place.top - 2.0), 10.0, tone(g.light, 1.0), 2.0);
+                        g.outline(rect(place.left + 1.0, place.top + 1.0, place.right - place.left - 2.0, place.bottom - place.top - 2.0), self.corner(10.0), tone(g.light, 1.0), 2.0);
                     }
                 };
                 heading(&mut hits, t("Dockans form"), Some((t("Mer om dockan").into(), Setting::Tab(page::DOCK))));
@@ -3606,8 +3618,8 @@ impl App {
                 let place = |i: usize| rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
                 // An empty place with something to do.
                 let offer = |hits: &mut Hits, card: Rect, symbol: &str, text: &str, setting: Setting| {
-                    g.fill(card, 12.0, white(if self.pointed(Kind::Settings, &card) { 0.12 } else { 0.05 }));
-                    g.outline(card, 12.0, white(0.16), 1.0);
+                    g.fill(card, self.corner(12.0), white(if self.pointed(Kind::Settings, &card) { 0.12 } else { 0.05 }));
+                    g.outline(card, self.corner(12.0), white(0.16), 1.0);
                     g.symbol(symbol, rect(card.left, card.top + 28.0, wide, 30.0), 20.0, tone(g.light, 1.0));
                     g.text(text, rect(card.left + 6.0, card.top + 66.0, wide - 12.0, 22.0), 13.0, 600, Align::Center, white(0.95));
                     hits.push((card, Action::Set(setting)));
@@ -3749,8 +3761,8 @@ impl App {
                     None => {}
                 }
                 match bitmap {
-                    Some(picture) => g.picture(picture, large, 12.0, 1.0),
-                    None => g.fill(large, 12.0, white(0.08)),
+                    Some(picture) => g.picture(picture, large, self.corner(12.0), 1.0),
+                    None => g.fill(large, self.corner(12.0), white(0.08)),
                 }
                 if adjusting && let Some(Motif::Live(scene)) = now {
                     top.set(kinds);
@@ -3871,9 +3883,9 @@ impl App {
                 for (i, name) in PICKERS.into_iter().enumerate() {
                     let plate = rect(left + i as f32 * (wide + GAP), top.get(), wide, HIGH);
                     let (on, pointed) = (state.picker == i, self.pointed(Kind::Settings, &plate));
-                    g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
+                    g.fill(plate, self.corner(11.0), if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
                     if on {
-                        g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(g.light, 0.9), 1.5);
+                        g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), self.corner(10.25), tone(g.light, 0.9), 1.5);
                     }
                     let light = g.light;
                     Self::picker_sketch(g, i, plate.left + wide / 2.0, plate.top + 30.0, |a| if on { tone(light, a) } else { white(0.8 * a) });
@@ -3921,12 +3933,12 @@ impl App {
                             seen.push((self.tab, name.into(), detail.into()));
                         }
                         let card = rect(left + i as f32 * (wide + 8.0), top.get() + 24.0, wide, HIGH);
-                        g.fill(card, 12.0, white(if i == chosen { 0.13 } else if self.pointed(Kind::Settings, &card) { 0.09 } else { 0.05 }));
+                        g.fill(card, self.corner(12.0), white(if i == chosen { 0.13 } else if self.pointed(Kind::Settings, &card) { 0.09 } else { 0.05 }));
                         paint(i, rect(card.left + 10.0, card.top + 10.0, wide - 20.0, 60.0));
                         g.text(name, rect(card.left + 12.0, card.top + 73.0, wide - 24.0, 19.0), 13.5, 600, Align::Left, white(0.97));
                         g.text(detail, rect(card.left + 12.0, card.top + 92.0, wide - 22.0, 17.0), 11.0, 400, Align::Left, white(0.65));
                         if i == chosen {
-                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - 2.0, HIGH - 2.0), 11.0, tone(g.light, 1.0), 2.0);
+                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - 2.0, HIGH - 2.0), self.corner(11.0), tone(g.light, 1.0), 2.0);
                         }
                         hits.push((card, Action::Set(setting(i))));
                     }
@@ -3970,7 +3982,7 @@ impl App {
                 for (group, _) in look::GROUPS.iter().enumerate() {
                     for (n, (i, _)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, row(group), wide - gap, high);
-                        g.fill(card, 10.0, white(if state.look == i { 0.15 } else if self.pointed(Kind::Settings, &card) { 0.10 } else { 0.05 }));
+                        g.fill(card, self.corner(10.0), white(if state.look == i { 0.15 } else if self.pointed(Kind::Settings, &card) { 0.10 } else { 0.05 }));
                     }
                 }
                 g.kept(Rect { left, top: row(0), right: r.right, bottom: row(look::GROUPS.len() - 1) + high }, samples);
@@ -3982,7 +3994,7 @@ impl App {
                         let chosen = state.look == i;
                         g.text(look.name, rect(card.left + 3.0, card.bottom - 20.0, wide - gap - 6.0, 18.0), 12.0, if chosen { 600 } else { 500 }, Align::Center, white(0.95));
                         if chosen {
-                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - gap - 2.0, high - 2.0), 9.0, tone(g.light, 1.0), 2.0);
+                            g.outline(rect(card.left + 1.0, card.top + 1.0, wide - gap - 2.0, high - 2.0), self.corner(9.0), tone(g.light, 1.0), 2.0);
                         }
                         hits.push((card, Action::Set(Setting::Look(i))));
                     }
@@ -4001,7 +4013,7 @@ impl App {
                         let place = rect(area.right - (self.items.len() - i) as f32 * step, area.top + 8.0, step, SETTING - 16.0);
                         let away = state.away.contains(&item.program);
                         if self.pointed(Kind::Settings, &place) {
-                            g.fill(place, 9.0, white(0.12));
+                            g.fill(place, self.corner(9.0), white(0.12));
                         }
                         let size = 26f32.min(step - 2.0);
                         let icon = rect((place.left + place.right - size) / 2.0, (place.top + place.bottom - size) / 2.0, size, size);
@@ -4027,11 +4039,12 @@ impl App {
                 let picker = |hits: &mut Hits, names: &[(usize, &str)], chosen: usize, setting: fn(usize) -> Setting, picture: &dyn Fn(Rect)| {
                     let high = (names.len().div_ceil(3) as f32 * 38.0 + 22.0).max(PICKER);
                     let plate = rect(left, top.replace(top.get() + high + GAP), r.right - left, high);
-                    g.fill(plate, 11.0, white(0.05));
+                    g.fill(plate, self.corner(11.0), white(0.05));
                     picture(rect(plate.left + 12.0, plate.top + (high - PICKER) / 2.0 + 12.0, PICKER - 24.0, PICKER - 24.0));
                     let (first, wide) = (plate.left + PICKER, (r.right - left - PICKER - 12.0) / 3.0);
+                    let above = (high - names.len().div_ceil(3) as f32 * 38.0 + 6.0) / 2.0;
                     for (n, (value, name)) in names.iter().enumerate() {
-                        let place = rect(first + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
+                        let place = rect(first + (n % 3) as f32 * wide, plate.top + above + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
                         self.button(g, Kind::Settings, hits, place, name, *value == chosen, Some(Action::Set(setting(*value))));
                     }
                 };
@@ -4072,7 +4085,7 @@ impl App {
                 self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), t(UNFOLD_NAMES[state.unfold]), self.list_open == MENU_UNFOLD, Setting::Menu(MENU_UNFOLD));
                 if self.list_open == MENU_UNFOLD {
                     let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
-                    g.fill(plate, 11.0, white(0.05));
+                    g.fill(plate, self.corner(11.0), white(0.05));
                     let wide = (PICKER - 24.0) * 16.0 / 9.0;
                     self.unfold_picture(g, rect(plate.left + 12.0, plate.top + 12.0, wide, PICKER - 24.0), self.preview.2);
                     let (names, wide) = (plate.left + wide + 24.0, (r.right - left - wide - 32.0) / 2.0);
@@ -4087,14 +4100,14 @@ impl App {
                 let (wide, high) = ((r.right - left - (across - 1) as f32 * gap) / across as f32, 96.0);
                 for (i, (name, (clock_wide, clock_high))) in CLOCK_NAMES.iter().zip(CLOCK_SIZES).enumerate() {
                     let card = rect(left + (i % across) as f32 * (wide + gap), top.get() + (i / across) as f32 * (high + gap), wide, high);
-                    g.fill(card, 12.0, Color { r: 0.09, g: 0.10, b: 0.15, a: if self.round() == 20.0 { 0.45 } else { 0.92 } });
+                    g.fill(card, self.corner(12.0), Color { r: 0.09, g: 0.10, b: 0.15, a: if self.round() == 20.0 { 0.45 } else { 0.92 } });
                     if i > 0 {
                         let size = ((wide - 16.0) / clock_wide).min((high - 30.0) / clock_high);
                         g.plain(None, 1.0, || g.smaller((card.left + card.right - clock_wide * size) / 2.0, card.top + 6.0 + (high - 30.0 - clock_high * size) / 2.0, size, || _ = self.clock(g, i)));
                     }
                     g.text(t(name), rect(card.left, card.bottom - 23.0, wide, 20.0), 11.5, 600, Align::Center, bright(0.9));
                     if state.clock == i || self.pointed(Kind::Settings, &card) {
-                        g.outline(card, 12.0, if state.clock == i { tone(g.light, 1.0) } else { white(0.5) }, if state.clock == i { 3.0 } else { 1.5 });
+                        g.outline(card, self.corner(12.0), if state.clock == i { tone(g.light, 1.0) } else { white(0.5) }, if state.clock == i { 3.0 } else { 1.5 });
                     }
                     hits.push((card, Action::Set(Setting::Clock(i))));
                 }
@@ -4110,9 +4123,9 @@ impl App {
                     for (i, (kind, symbol)) in kinds.iter().enumerate() {
                         let plate = rect(left + i as f32 * (wide + GAP), top.get() + 23.0, wide, HIGH);
                         let (on, pointed) = (on(*kind), self.pointed(Kind::Settings, &plate));
-                        g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
+                        g.fill(plate, self.corner(11.0), if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
                         if on {
-                            g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), 10.25, tone(g.light, 0.9), 1.5);
+                            g.outline(rect(plate.left + 0.75, plate.top + 0.75, wide - 1.5, HIGH - 1.5), self.corner(10.25), tone(g.light, 0.9), 1.5);
                         }
                         g.symbol(symbol, rect(plate.left, plate.top + 9.0, wide, 22.0), 17.0, if on { tone(g.light, 1.0) } else { white(0.75) });
                         let name = t(kind.name());
@@ -4173,7 +4186,7 @@ impl App {
                 self.switch(g, &mut hits, area, state.alt_tab, Setting::AltTab);
                 if self.list_open == MENU_ALT {
                     let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
-                    g.fill(plate, 11.0, white(0.05));
+                    g.fill(plate, self.corner(11.0), white(0.05));
                     let wide = (plate.right - plate.left - 12.0) / crate::stage::LOOKS as f32;
                     for (n, name) in crate::stage::NAMES.into_iter().enumerate() {
                         let card = rect(plate.left + 6.0 + n as f32 * wide, plate.top + 6.0, wide, PICKER - 12.0);
@@ -4199,9 +4212,6 @@ impl App {
                     return hits;
                 }
                 let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
-                let area = row(t("Onödiga appar"), t("Se vad som följde med Windows, eller alla i Windows egen lista"));
-                self.button(g, Kind::Settings, &mut hits, end(&area), t("Visa…"), false, Some(Action::Clean));
-                self.button(g, Kind::Settings, &mut hits, rect(area.right - 270.0, area.top + 10.0, 150.0, 32.0), t("Alla program"), false, Some(Action::Installed));
                 let area = row(t("Avsluta Glimt"), t("Aktivitetsfältet i Windows kommer tillbaka"));
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Avsluta"), false, Some(Action::Quit));
                 let area = row(t("Ta bort Glimt"), t("Allt i Windows blir som innan du började med Glimt"));
@@ -4216,12 +4226,12 @@ impl App {
                 // Not with `row`, so that the programs never turn up when the settings are searched.
                 for reader in self.readers.iter().take(8).filter(|_| self.watch_on) {
                     let plate = rect(left, top.replace(top.get() + SETTING + GAP), r.right - left, SETTING);
-                    g.fill(plate, 11.0, if reader.discord { white(0.05) } else { Color { r: 1.0, g: 0.3, b: 0.25, a: 0.16 } });
+                    g.fill(plate, self.corner(11.0), if reader.discord { white(0.05) } else { Color { r: 1.0, g: 0.3, b: 0.25, a: 0.16 } });
                     let who = if reader.discord { t("Discord själv") } else { t("Inte Discord") };
-                    g.text(&reader.name(), rect(plate.left + 14.0, plate.top + 7.0, 400.0, 20.0), 14.0, 500, Align::Left, white(0.97));
+                    g.text(&reader.name(), rect(plate.left + 14.0, plate.top + 7.0, 226.0, 20.0), 14.0, 500, Align::Left, white(0.97));
                     let detail = format!("{who} · {} · {}", reader.when(), if reader.count == 1 { t("en gång").to_string() } else { fill("{} gånger", reader.count) });
-                    g.text(&detail, rect(plate.left + 14.0, plate.top + 27.0, 440.0, 17.0), 11.5, 400, Align::Left, white(0.65));
-                    g.text(&reader.program, rect(plate.left + 460.0, plate.top, plate.right - plate.left - 474.0, SETTING), 11.0, 400, Align::Right, white(0.5));
+                    g.text(&detail, rect(plate.left + 14.0, plate.top + 27.0, 226.0, 17.0), 11.5, 400, Align::Left, white(0.65));
+                    g.text(&reader.program, rect(plate.left + 250.0, plate.top, plate.right - plate.left - 264.0, SETTING), 11.0, 400, Align::Right, white(0.5));
                 }
             }
             page::WINDOWS => {
@@ -4234,6 +4244,7 @@ impl App {
                 self.switch(g, &mut hits, area, state.throw, Setting::Throw);
                 let area = row(t("Rensa Windows"), t("Appar, reklam, spårning, AI och skräp på ett ställe"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Öppna"), false, Some(Action::Clean));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 270.0, area.top + 10.0, 150.0, 32.0), t("Alla program"), false, Some(Action::Installed));
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 152.0, area.top + 10.0, 96.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
                 self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
@@ -4262,7 +4273,7 @@ impl App {
                 self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), t(TUCK_NAMES[state.tuck]), self.list_open == MENU_TUCK, Setting::Menu(MENU_TUCK));
                 if self.list_open == MENU_TUCK {
                     let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
-                    g.fill(plate, 11.0, white(0.05));
+                    g.fill(plate, self.corner(11.0), white(0.05));
                     self.tuck_picture(g, rect(plate.left + 12.0, plate.top + 12.0, SMALL_DOCK.0, PICKER - 24.0), self.preview.0.at);
                     let (names, wide) = (plate.left + SMALL_DOCK.0 + 24.0, (r.right - left - SMALL_DOCK.0 - 32.0) / 3.0);
                     for (n, name) in TUCK_NAMES.into_iter().enumerate() {
@@ -4620,7 +4631,7 @@ impl App {
     /// Tells when two choices work against each other, with a button that helps.
     fn hint(&self, g: &Gfx, hits: &mut Hits, place: Rect) {
         let Some((text, button, setting)) = self.advice() else { return };
-        g.fill(place, 11.0, tone(g.light, 0.13));
+        g.fill(place, self.corner(11.0), tone(g.light, 0.13));
         g.symbol("\u{E946}", rect(place.left + 10.0, place.top, 26.0, place.bottom - place.top), 15.0, tone(g.light, 1.0));
         let wide = g.width(t(button), 13.0, 600) + 28.0;
         g.text(t(text), rect(place.left + 44.0, place.top, place.right - place.left - wide - 60.0, place.bottom - place.top), 12.5, 500, Align::Left, white(0.95));
@@ -4634,8 +4645,8 @@ impl App {
     /// A closed list: what is chosen, and an arrow that shows that more opens below.
     fn dropdown(&self, g: &Gfx, hits: &mut Hits, place: Rect, chosen: &str, open: bool, setting: Setting) {
         let pointed = self.pointed(Kind::Settings, &place);
-        g.fill(place, 9.0, white(if open { 0.10 } else if pointed { 0.09 } else { 0.06 }));
-        g.outline(place, 9.0, if open { tone(g.light, 0.85) } else { white(if pointed { 0.26 } else { 0.14 }) }, if open { 1.5 } else { 1.0 });
+        g.fill(place, self.corner(9.0), white(if open { 0.10 } else if pointed { 0.09 } else { 0.06 }));
+        g.outline(place, self.corner(9.0), if open { tone(g.light, 0.85) } else { white(if pointed { 0.26 } else { 0.14 }) }, if open { 1.5 } else { 1.0 });
         g.text(chosen, rect(place.left + 14.0, place.top, place.right - place.left - 44.0, place.bottom - place.top), 13.0, 600, Align::Left, white(0.95));
         g.symbol(if open { "\u{E70E}" } else { "\u{E70D}" }, rect(place.right - 30.0, place.top, 20.0, place.bottom - place.top), 10.0, white(0.8));
         hits.push((place, Action::Set(setting)));
@@ -4843,12 +4854,13 @@ impl App {
             let color = if on { INK } else { white(1.0) };
             // Some have a second line that tells how it is set.
             let (name, below) = name.split_once('\n').unwrap_or((name, ""));
-            let middle = (area.top + area.bottom) / 2.0 - if below.is_empty() { 0.0 } else { 5.0 };
-            g.text(below, rect(area.left + 2.0, middle + 16.0, area.right - area.left - 4.0, 14.0), 9.5, 400, Align::Center, color);
+            let middle = (area.top + area.bottom) / 2.0 - if below.is_empty() { 0.0 } else { 6.0 };
+            g.text(below, rect(area.left + 2.0, middle + 19.0, area.right - area.left - 4.0, 14.0), 9.5, 400, Align::Center, color);
             let sign = rect(area.left, middle - 24.0, area.right - area.left, 26.0);
             // The language of the keyboard is written out.
             if symbol.is_ascii() { g.text(symbol, sign, 13.5, 700, Align::Center, color) } else { g.symbol(symbol, sign, 17.0, color) }
-            g.text(name, rect(area.left + 2.0, middle + 3.0, area.right - area.left - 4.0, 16.0), 10.5, 500, Align::Center, color);
+            let wide = area.right - area.left - 4.0;
+            g.text(name, rect(area.left + 2.0, middle + 3.0, wide, 16.0), if g.width(name, 10.5, 500) > wide { 9.5 } else { 10.5 }, 500, Align::Center, color);
         };
         match row {
             Quick::Radios => {
@@ -4908,8 +4920,10 @@ impl App {
                 let sign = rect(bar.left, bar.top, END, END);
                 g.symbol(symbol, sign, 16.0, INK);
                 // Read on whichever of the two it lies.
-                let covered = slider.left + (slider.right - slider.left) * level > slider.right - 10.0;
-                g.text(&format!("{:.0}%", level * 100.0), rect(slider.right - 54.0, bar.top, 44.0, END), 12.0, 600, Align::Right, if covered { INK } else { white(0.9) });
+                let end = slider.left + (slider.right - slider.left) * level;
+                for (part, ink) in [(Rect { right: end, ..bar }, INK), (Rect { left: end, ..bar }, white(0.9))] {
+                    g.clipped(part, || g.text(&format!("{:.0}%", level * 100.0), rect(slider.right - 54.0, bar.top, 44.0, END), 12.0, 600, Align::Right, ink));
+                }
                 if row == Quick::Sound {
                     let more = rect(r.right - 36.0, r.top + 3.0, 36.0, 36.0);
                     back(&more);
@@ -5333,7 +5347,8 @@ impl App {
                 let color = if timer.pause { hex(0x7fd88f) } else { tone(g.light, 1.0) };
                 g.text(&format!("{:02}:{:02}", left / 60, left % 60), clock, 15.0, 700, Align::Center, color);
                 let gone = 1.0 - left as f32 / timer.total.as_secs_f32().max(1.0);
-                g.clipped(pill, || g.fill(rect(pill.left, pill.bottom - 3.0, (pill.right - pill.left) * gone, 3.0), 0.0, color));
+                let radius = if self.state.look == 0 { LOOKS[0].radius + 5.0 * self.grow } else { LOOKS[self.state.look].plate_radius() };
+                g.clipped_round(pill, radius, || g.fill(rect(pill.left, pill.bottom - 3.0, (pill.right - pill.left) * gone, 3.0), 0.0, color));
             }
             None => g.text(&format!("{:02}:{:02}", self.now.wHour, self.now.wMinute), clock, 15.0, 600, Align::Center, ink(1.0)),
         }
@@ -5352,8 +5367,8 @@ impl App {
             g.clipped(pill, || {
                 for (i, (name, value)) in [("CPU", self.cpu), ("GPU", self.gpu), ("RAM", self.ram)].into_iter().enumerate() {
                     let place = rect(edge + self.pill - self.mic_room() - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
-                    g.text(name, place, 10.5, 600, Align::Left, tone(g.light, 1.0 - shown));
-                    g.text(&format!("{value:.0}%"), rect(place.left + 26.0, pill.top, 36.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
+                    g.text(name, rect(place.left - 4.0, pill.top, 28.0, 38.0), 10.5, 600, Align::Right, tone(g.light, 1.0 - shown));
+                    g.text(&format!("{value:.0}%"), rect(place.left + 30.0, pill.top, 32.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
                 }
             });
         }
@@ -5518,7 +5533,7 @@ impl App {
                     }
                     None => g.symbol("\u{E7C3}", rect(middle - 26.0, place.top + 10.0, 52.0, 52.0), 34.0, ink(0.9 * alpha)),
                 }
-                g.text(&file.name, rect(place.left + 4.0, place.top + 72.0, wide - 8.0, 20.0), 11.0, 500, Align::Center, ink(0.9 * alpha));
+                g.text(&file.name, rect(place.left + 2.0, place.top + 72.0, wide - 4.0, 20.0), 11.0, 500, Align::Center, ink(0.9 * alpha));
                 hits.push((place, Action::ShelfItem(i)));
             }
             if self.shelf.len() > shown {
@@ -5753,7 +5768,7 @@ impl App {
         // A soft shadow, so that it can be read on light wallpapers too.
         let line = |text: &str, y: f32, size: f32, weight: i32, gap: f32, color: Color| {
             let far = (size / 60.0).clamp(0.4, 1.0);
-            let dark = Color { r: 0.04, g: 0.05, b: 0.10, a: 0.13 };
+            let dark = Color { r: 0.04, g: 0.05, b: 0.10, a: if size < 24.0 { 0.24 } else { 0.13 } }; // under small text most of it is hidden
             let mut colours = [(0.0, 1.0), (1.5, 1.5), (-1.5, 1.5), (0.0, 3.0), (2.5, 3.5), (-2.5, 3.5)].map(|(x, y)| (x * far, y * far, dark)).to_vec();
             colours.push((0.0, 0.0, color));
             _ = g.centred(text, rect(10.0, y, wide - 20.0, size * 1.5), size, weight, gap, &colours);
@@ -6270,7 +6285,7 @@ impl App {
             Act::Dance => (0.0, wave(1.1).abs() * 16.0, wave(2.2) > 0.0, Some(wave(1.1) > 0.0), 0.0, wave(0.55) * 9.0),
         };
         let (columns, rows) = (sprite[0].len() as f32, sprite.len() as f32);
-        let pixel = (130.0 / rows).min(14.0);
+        let pixel = (110.0 / rows).min(14.0);
         let (left, floor) = ((wide - columns * pixel) / 2.0 + walk, high - 16.0);
         let top = floor - rows * pixel - bounce;
         let middle = left + columns * pixel / 2.0;
@@ -6338,7 +6353,7 @@ impl App {
         }
         let most = totals.first().map_or(1, |t| t.1) as f32;
         for (i, (app, minutes)) in totals.iter().take(4).enumerate() {
-            let y = r.top + 26.0 + i as f32 * 29.0;
+            let y = r.top + 26.0 + i as f32 * 31.0;
             let path = &self.state.trail.apps[*app];
             let (name, color) = self.looks.get(path).map_or((file_name(path), white(0.7)), |l| (l.0.as_str(), l.1));
             if let Some(Some(icon)) = self.small_icons.get(path) {
@@ -6346,8 +6361,8 @@ impl App {
             }
             g.text(name, rect(r.left + 22.0, y, r.right - r.left - 102.0, 16.0), 12.0, 500, Align::Left, white(0.95));
             g.text(&time(*minutes), rect(r.right - 80.0, y, 80.0, 16.0), 11.5, 400, Align::Right, white(0.7));
-            g.fill(rect(r.left, y + 18.0, r.right - r.left, 5.0), 2.5, white(0.1));
-            g.fill(rect(r.left, y + 18.0, ((r.right - r.left) * *minutes as f32 / most).max(5.0), 5.0), 2.5, color);
+            g.fill(rect(r.left, y + 20.0, r.right - r.left, 5.0), 2.5, white(0.1));
+            g.fill(rect(r.left, y + 20.0, ((r.right - r.left) * *minutes as f32 / most).max(5.0), 5.0), 2.5, color);
         }
         vec![]
     }
@@ -6356,7 +6371,9 @@ impl App {
     fn hogs(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Hogs);
         self.heading(g, r, t("Toppappar"));
-        g.text(t("CPU   RAM"), rect(r.left, r.top, r.right - r.left - 26.0, 18.0), 11.0, 600, Align::Right, white(0.55));
+        for (name, right, wide) in [("CPU", 92.0, 52.0), ("RAM", 26.0, 66.0)] {
+            g.text(name, rect(r.right - right - wide, r.top, wide, 18.0), 11.0, 600, Align::Right, white(0.55));
+        }
         let mut hits = vec![];
         if self.hogs.is_empty() {
             g.text(t("Mäter…"), rect(r.left, r.top + 30.0, r.right - r.left, 40.0), 12.0, 400, Align::Center, white(0.6));
@@ -8134,7 +8151,7 @@ mod tests {
         }
         (app.state.place, app.state.wide) = (0, 0);
         (app.state.look, app.state.icon_look, app.pointer, app.room) = (0, 0, before.0, before.1);
-        (app.player, app.grow) = (true, 1.0);
+        (app.player, app.grow, app.open) = (true, 1.0, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare.png");
         // The played part is a wave while the song plays, here at two moments of it.
         for (name, ripple, look) in [("", 0.0, 0), ("-sen", 3.0, 0), ("-95", 0.0, LOOKS.iter().position(|l| l.name == "Windows 95").unwrap()), ("-ljus", 0.0, 5)] {

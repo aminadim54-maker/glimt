@@ -468,7 +468,7 @@ fn paint(g: &Gfx, width: f32, height: f32, look: &Look) {
             Button::Save => g.text(t("Spara"), area, 13.0, 600, Align::Center, color),
             Button::SaveAs => g.text(t("Spara som…"), area, 13.0, 600, Align::Center, color),
             Button::Larger => g.symbol(if look.large { "\u{E923}" } else { "\u{E922}" }, area, 11.0, color),
-            Button::Close => g.symbol("\u{E711}", area, 11.0, color),
+            Button::Close => g.symbol("\u{E8BB}", area, 11.0, color),
         }
     }
 }

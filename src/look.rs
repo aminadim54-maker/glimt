@@ -331,6 +331,12 @@ impl Look {
         (a.a.max(b.a) >= 0.1 && self.shape != Shape::Line).then_some([(a.r + b.r) / 2.0, (a.g + b.g) / 2.0, (a.b + b.b) / 2.0])
     }
 
+    /// Whether something in this colour is lost on the plate of the dock and the island. Through a clear one the wallpaper is seen, so nothing is known about that.
+    pub fn hides(&self, color: Rgb) -> bool {
+        let solid = if self.parts == Parts::Loose { self.tile.a } else { self.top.a.max(self.bottom.a) } >= 0.5;
+        solid && self.colour().is_some_and(|plate| (brightness(color) - brightness(plate)).abs() < 0.30)
+    }
+
     // ---------- sheets ----------
 
     pub fn back(&self, g: &Gfx, places: &Places) {
@@ -858,6 +864,12 @@ mod tests {
                 assert!(far(theme.accent, theme.on_accent) > 0.35, "{}: words on {:?}", look.name, theme.accent);
             }
         }
+    }
+
+    #[test]
+    fn the_colour_of_a_style_is_not_lost_on_its_plate() {
+        let lost: Vec<_> = LOOKS.iter().filter(|l| l.accent.is_some() && l.hides(l.theme(l.ink, None, WHITE).accent)).map(|l| l.name).collect();
+        assert_eq!(lost, ["Windows XP", "Frutiger Aero", "Aqua", "Aurora"], "these take the ink of their words instead");
     }
 
     #[test]

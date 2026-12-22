@@ -123,7 +123,6 @@ Appar kan inte följa dig med Windows reklamnummer	Apps cannot follow you with t
 Stoppa spelinspelning i bakgrunden	Stop recording games in the background	Spielaufnahme im Hintergrund stoppen	No grabar juegos en segundo plano
 Starta Glimt med datorn	Start Glimt with the computer	Glimt mit dem Computer starten	Iniciar Glimt con el equipo
 Glimt öppnas när du har loggat in	Glimt opens when you have signed in	Glimt öffnet sich nach der Anmeldung	Glimt se abre al iniciar sesión
-Onödiga appar	Unwanted apps	Unnötige Apps	Apps innecesarias
 Visa…	Show…	Anzeigen…	Mostrar…
 Öppna…	Open…	Öffnen…	Abrir…
 Allt i Windows blir som innan du började med Glimt	Everything in Windows goes back to how it was before Glimt	In Windows wird alles wie vor Glimt	Todo en Windows vuelve a como estaba antes
@@ -448,7 +447,6 @@ Ljudvåg	Sound wave	Klangwelle	Onda de sonido
 Ljudkullar	Sound hills	Klanghügel	Colinas de sonido
 Inget än idag	Nothing yet today	Heute noch nichts	Nada todavía hoy
 Mäter…	Measuring…	Misst…	Midiendo…
-CPU   RAM	CPU   RAM	CPU   RAM	CPU   RAM
 Papperskorg	Recycle bin	Papierkorb	Papelera
 Töm papperskorgen	Empty the recycle bin	Papierkorb leeren	Vaciar la papelera
 Öppna papperskorgen	Open the recycle bin	Papierkorb öffnen	Abrir la papelera
@@ -852,7 +850,6 @@ Små lampor längs dockans kant	Small lamps along the edge of the dock	Kleine La
 Uppdatera automatiskt	Update automatically	Automatisch aktualisieren	Actualizar automáticamente
 Nya Glimt hämtas från GitHub och startar när du tar en paus	New versions come from GitHub and start when you take a break	Neue Versionen kommen von GitHub und starten in einer Pause	Las versiones nuevas llegan de GitHub y se inician en una pausa
 Kommer av sig själv när du tar en paus	Comes by itself when you take a break	Kommt von selbst, wenn du Pause machst	Llega sola cuando hagas una pausa
-Se vad som följde med Windows, eller alla i Windows egen lista	See what came with Windows, or all of them in Windows' own list	Was mit Windows kam, oder alle in der Liste von Windows	Lo que vino con Windows, o todas en la lista de Windows
 Mörkt läge	Dark mode	Dunkler Modus	Modo oscuro
 Ljust läge	Light mode	Heller Modus	Modo claro
 Nästa låt	Next song	Nächstes Lied	Siguiente canción

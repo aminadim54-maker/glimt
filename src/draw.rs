@@ -353,6 +353,9 @@ impl Gfx {
 
     /// A place that is not seen but catches the pointer, to drag by.
     pub fn catch(&self, r: Rect) {
+        if self.small.get().2 < 1.0 {
+            return; // a small picture of it is nothing to drag
+        }
         self.fill(r, 0.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.006 });
         self.keep(r);
     }

@@ -243,7 +243,7 @@ pub fn hit(scene: &Scene, seats: &[Seat], point: (f32, f32)) -> Option<usize> {
 pub fn pill(look: usize, area: [i32; 4]) -> (i32, i32) {
     let (w, h) = inner(((area[2] - area[0]) as f32, (area[3] - area[1]) as f32));
     let aside = if look == CASCADE { -0.10 * w } else { 0.0 };
-    ((area[0] + area[2]) / 2 + aside as i32, (area[1] + area[3]) / 2 + (0.40 * h) as i32)
+    ((area[0] + area[2]) / 2 + aside as i32, (area[1] + area[3]) / 2 + (if look == ORBIT { 0.42 } else { 0.40 } * h) as i32)
 }
 
 // ---------- what the main thread says ----------
