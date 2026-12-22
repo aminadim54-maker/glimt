@@ -100,6 +100,11 @@ fn main() {
             std::fs::write(format!("{out}/{name}-{scene}"), compile(source, scene, entry, target)).unwrap();
         });
     }));
+    println!("cargo:rerun-if-changed=src/stage.hlsl");
+    let stage = std::fs::read_to_string("src/stage.hlsl").unwrap();
+    for (name, entry, target) in [("corners", s!("corners"), s!("vs_4_0")), ("picture", s!("picture"), s!("ps_4_0"))] {
+        std::fs::write(format!("{out}/stage-{name}"), compile(&stage, 0, entry, target)).unwrap();
+    }
     // [corners, picture, stir] of every scene
     let list: String = (0..scenes).map(|n| format!("[{}],", ["corners", "picture", "stir"].map(|name| format!("include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}-{n}\"))")).join(","))).collect();
     std::fs::write(format!("{out}/scenes.rs"), format!("[{list}]")).unwrap();
