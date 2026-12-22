@@ -460,7 +460,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
         }
-        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" | "Pixelfall" => {
+        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" | "Pixelfall" | "Årstider" => {
             hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
@@ -1151,6 +1151,39 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.pluck(anywhere(i + 600), hertz([52, 55, 57, 59, 62, 64][(some(i, 11) * 5.99) as usize]), 1.2, some(i, 12), 0.06);
             }
             m.room(0.85, 0.6);
+        }
+        // The year in forty seconds: birds, crickets, leaves that blow along the ground, and frost that rings.
+        "Årstider" => {
+            m.wide(171, (260.0, 3600.0), 0.35, 0.10);
+            for (season, chord) in [[43, 59, 62, 67], [48, 60, 64, 67], [45, 57, 60, 64], [40, 55, 59, 64]].into_iter().enumerate() {
+                for (k, note) in chord.into_iter().enumerate() {
+                    m.pad(season as f32 * 10.0, 12.5, hertz(note), 0.15 + 0.23 * k as f32, if k == 0 { 0.040 } else { 0.028 });
+                }
+            }
+            for i in 0..14 {
+                let (at, side, pitch) = (0.5 + 8.5 * some(i, 1), some(i, 2), 2900.0 + 1900.0 * some(i, 3));
+                for k in 0..2 + i % 3 {
+                    let mut phase = 0.0;
+                    m.add(at + 0.14 * k as f32, 0.09, side, |t| {
+                        let bow = (t / 0.09 * TAU / 2.0).sin();
+                        phase += TAU * pitch * (1.0 + 0.18 * bow) / RATE as f32;
+                        phase.sin() * bow * bow * 0.020
+                    });
+                }
+            }
+            for (who, (pitch, side)) in [(4300.0, 0.25), (4650.0, 0.75)].into_iter().enumerate() {
+                for n in 0..13 {
+                    m.add(10.4 + 0.72 * n as f32 + 0.1 * some(n, 20 + who), 0.128, side, |t| (TAU * pitch * t).sin() * ((t / 0.032).fract() * TAU / 2.0).sin().powi(2) * 0.024);
+                }
+            }
+            for i in 0..90 {
+                let mut filter = Filter::default();
+                m.add(20.0 + 9.5 * some(i, 30), 0.05 + 0.05 * some(i, 31), some(i, 32), |t| filter.pass(chance((t * RATE as f32) as usize, 700 + i) * 2.0 - 1.0, 1500.0 + 2600.0 * some(i, 33), 0.9).1 * (-t * 60.0).exp() * 0.16);
+            }
+            for i in 0..12 {
+                m.bell(30.4 + 9.0 * some(i, 40), hertz([88, 91, 95, 100, 103][(some(i, 41) * 4.99) as usize]), 1.1, some(i, 42), 0.022);
+            }
+            m.room(0.86, 0.6);
         }
         // A slow synth line under the setting sun.
         "Solnedgång" => {

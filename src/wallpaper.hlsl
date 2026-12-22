@@ -1278,7 +1278,7 @@ float3 cabin(float2 p, float wide) {
 // ---------- Krom ----------
 
 // The latest presses: a bead of the metal left there, and the small drops that are flung out of it (and whether they are still out).
-static float4 bead[3], flung[12];
+static float4 bead[3], splashed[12];
 static float4 spray[3]; // where the press was, whether drops are out, and how the bead quivers
 static int beads = 0;
 static float3 great[6]; // where the great drops are, worked out once for a ray that is marched past a bead
@@ -1304,7 +1304,7 @@ float metal(float3 p, uniform bool touched) {
             float3 v = p - bead[k].xyz;
             d = blend(d, length(v * float3(1 - spray[k].w, 1 + spray[k].w, 1)) - bead[k].w, 0.42);
             [branch] if (spray[k].z > 0 && length(p.xy - spray[k].xy) < d + 1.2) {
-                for (int n = 0; n < 4; n++) d = blend(d, length(p - flung[k * 4 + n].xyz) - flung[k * 4 + n].w, 0.22);
+                for (int n = 0; n < 4; n++) d = blend(d, length(p - splashed[k * 4 + n].xyz) - splashed[k * 4 + n].w, 0.22);
             }
         }
     }
@@ -1376,7 +1376,7 @@ float3 chrome(float2 p, float wide) {
             float turn = n * 1.5708 + seed + (one - 0.5) * 0.8, u = age / (0.85 + 0.45 * two);
             float fly = sin(PI * saturate(u));
             float3 drop = home + float3(cos(turn), sin(turn), -0.2) * (0.45 + 0.4 * one) * fly - float3(0, 0.22 * fly * fly, 0);
-            flung[beads * 4 + n] = float4(drop, lerp(-0.3, 0.07 + 0.07 * two, smoothstep(0, 0.07, age)) - 0.45 * smoothstep(0.85, 1.2, u));
+            splashed[beads * 4 + n] = float4(drop, lerp(-0.3, 0.07 + 0.07 * two, smoothstep(0, 0.07, age)) - 0.45 * smoothstep(0.85, 1.2, u));
         }
         beads++;
     }
@@ -1662,7 +1662,7 @@ float3 planet(float2 p, float wide) {
     float grit = clouds(turned(p, 0.6) * 185, 3);
     float3 ground = float3(0.088, 0.050, 0.122) * (0.28 + 1.6 * grit)
         + float3(0.22, 0.11, 0.14) * exp(-max(sand - p.y, 0) * 48) * (0.20 + 1.55 * grit);
-    for (int n = 0; n < 10; n++) {
+    for (int n = 0; n < 9; n++) {
         float seed = hash(float2(n, 3)), other = hash(float2(n, 17));
         float x0 = n < 5 ? wide * (0.80 + 0.030 * n) + 0.02 * seed : wide * (0.055 + 0.030 * (n - 5)) + 0.02 * seed;
         float foot = 0.085 + 0.060 * sin(x0 * 1.7 + 0.4) - 0.015, tall = (0.07 + 0.13 * other) * (n % 3 == 1 ? 1.35 : 1);
@@ -2799,7 +2799,7 @@ float3 leaves(float2 p, float wide) {
         float2 q = turned(m.xy - l.at, -(l.angle + sway_(i, l.a, then, 0.9))) / l.long_;
         q.y += bend_(l.b, saturate(q.x));
         float2 first = floor(q * 15 * l.long_ / 0.45 + i * 3.1) - 1;
-        for (int n = 0; n < 10; n++) {
+        for (int n = 0; n < 9; n++) {
             float2 cell = first + float2(n % 3, n / 3);
             float3 was = dropAt(i, l, cell, then);
             float seed = hash(cell + i), age = frac(then * 0.02 + seed * 9);
@@ -3404,7 +3404,7 @@ float3 gold(float2 p, float wide) {
 // ---------- Splittrad ring ----------
 
 /// How hard the splinters at u are thrown: most where the ring was struck. a, b and c are the presses summed, as waves round the ring.
-float thrown(float2 u, float a, float2 b, float2 c) {
+float splintered(float2 u, float a, float2 b, float2 c) {
     float near_ = 0.375 * a + 0.5 * dot(b, u) + 0.125 * dot(c, float2(u.x * u.x - u.y * u.y, 2 * u.x * u.y));
     return min(near_ * near_ / max(a, 1e-4), 1.3);
 }
@@ -3434,7 +3434,7 @@ float3 shattered(float2 p, float wide) {
     }
     float2 here; // the way to this dot, round the ring
     sincos(turn, here.y, here.x);
-    float struck = thrown(here, a_, b_, c_);
+    float struck = splintered(here, a_, b_, c_);
     float oval_ = 0.017 * dot(swing, float2(here.x * here.x - here.y * here.y, 2 * here.x * here.y));
     float3 cold = float3(0.55, 0.78, 1.35), color = float3(0.0015, 0.002, 0.005);
     color += stars(p * 0.9) * 0.35 + float3(0.020, 0.030, 0.065) * clouds(p * 2.4 + time * 0.01, 5) * smoothstep(0.9, 0.2, r);
@@ -3449,7 +3449,7 @@ float3 shattered(float2 p, float wide) {
             [branch] if (a_ > 0) {
                 float2 u;
                 sincos((id + k + 0.5 - l * 3.3) / many * 2 * PI, u.y, u.x);
-                kick = thrown(u, a_, b_, c_);
+                kick = splintered(u, a_, b_, c_);
             }
             float loose = still + kick * (0.025 + 0.17 * other * other);
             float at = 0.285 + (l - 1.2) * 0.013 + loose + 0.004 * sin(time * 0.6 + seed * 40);
@@ -4455,7 +4455,7 @@ static const float SKIP_HIGH[5] = { 0, 0.085, 0.052, 0.030, 0.015 }, SKIP_SIZE[5
 
 /// The stone skipped after drag `k`: where it first meets the water (xy), and the way it goes from there (zw), as long as it gets.
 /// `age` is the seconds since the hand let it go, -1 if it has not.
-float4 thrown(int k, out float age, out float high) {
+float4 skipped(int k, out float age, out float high) {
     float4 m = marks[k];
     float2 end = m.xy;
     age = 99;
@@ -4502,7 +4502,7 @@ float ripples(float2 p) {
         sum += ripple(p, fall.xy, m.z - fall.z, 1);
         if (m.w < 1.5) continue;
         float age, high;
-        float4 stone = thrown(k, age, high);
+        float4 stone = skipped(k, age, high);
         [loop] for (int h = 0; h < 5; h++) sum += ripple(p, stone.xy + stone.zw * SKIP_FAR[h], age - SKIP_AT[h], SKIP_SIZE[h]);
     }
     return sum;
@@ -4553,7 +4553,7 @@ float3 stones(float3 color, float2 p) {
         color = plunge(color, p, fall.xy, m.z - fall.z, 1, floor(m.x * 91) + 3);
         if (m.w < 1.5) continue;
         float age, high;
-        float4 stone = thrown(k, age, high);
+        float4 stone = skipped(k, age, high);
         if (age < 0) continue;
         [loop] for (int h = 0; h < 5; h++) {
             float2 to = stone.xy + stone.zw * SKIP_FAR[h];
@@ -7658,7 +7658,7 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 38
     float3 color = impasto(p, wide);
 #elif SCENE == 39
-    float3 color = seasons(p, wide);
+    float3 color = autumn(p, wide);
 #elif SCENE == 40
     float3 color = retroSun(p, wide);
 #elif SCENE == 41
@@ -7682,44 +7682,46 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 50
     float3 color = christmasTree(p, wide);
 #elif SCENE == 51
-    float3 color = stillRibbons(p, wide, (int)time);
+    float3 color = seasons(p, wide);
 #elif SCENE == 52
-    float3 color = mountains(p, wide, (int)time);
+    float3 color = stillRibbons(p, wide, (int)time);
 #elif SCENE == 53
-    float3 color = dunes(p, wide, (int)time);
+    float3 color = mountains(p, wide, (int)time);
 #elif SCENE == 54
-    float3 color = limb(p, wide, (int)time);
+    float3 color = dunes(p, wide, (int)time);
 #elif SCENE == 55
-    float3 color = fluted(p, wide, (int)time);
+    float3 color = limb(p, wide, (int)time);
 #elif SCENE == 56
-    float3 color = heights(p, wide, (int)time);
+    float3 color = fluted(p, wide, (int)time);
 #elif SCENE == 57
-    float3 color = cubes(p, wide, (int)time);
+    float3 color = heights(p, wide, (int)time);
 #elif SCENE == 58
-    float3 color = paper(p, wide, (int)time);
+    float3 color = cubes(p, wide, (int)time);
 #elif SCENE == 59
-    float3 color = balls(p, wide, (int)time);
+    float3 color = paper(p, wide, (int)time);
 #elif SCENE == 60
-    float3 color = meshGradient(p, wide, (int)time);
+    float3 color = balls(p, wide, (int)time);
 #elif SCENE == 61
-    float3 color = lake(p, wide, (int)time);
+    float3 color = meshGradient(p, wide, (int)time);
 #elif SCENE == 62
-    float3 color = aboveClouds(p, wide, (int)time);
+    float3 color = lake(p, wide, (int)time);
 #elif SCENE == 63
-    float3 color = drapes(p, wide, (int)time);
+    float3 color = aboveClouds(p, wide, (int)time);
 #elif SCENE == 64
-    float3 color = petals(p, wide, (int)time);
+    float3 color = drapes(p, wide, (int)time);
 #elif SCENE == 65
-    float3 color = rays(p, wide, (int)time);
+    float3 color = petals(p, wide, (int)time);
 #elif SCENE == 66
-    float3 color = rolling(p, wide, (int)time);
+    float3 color = rays(p, wide, (int)time);
 #elif SCENE == 67
-    float3 color = glassWave(p, wide, (int)time);
+    float3 color = rolling(p, wide, (int)time);
 #elif SCENE == 68
-    float3 color = surge(p, wide, (int)time);
+    float3 color = glassWave(p, wide, (int)time);
 #elif SCENE == 69
-    float3 color = pixelLand(p, wide, (int)time);
+    float3 color = surge(p, wide, (int)time);
 #elif SCENE == 70
+    float3 color = pixelLand(p, wide, (int)time);
+#elif SCENE == 71
     float3 color = coldLight(p, wide, (int)time);
 #endif
 #if SCENE == 4

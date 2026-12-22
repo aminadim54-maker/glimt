@@ -3059,7 +3059,7 @@ impl App {
             ("Välkommen till Glimt", "Några snabba val, så är skrivbordet ditt. Allt går att ändra sen."),
             ("Hur ska dockan ligga?", "Den ersätter aktivitetsfältet. Windows eget kommer tillbaka om du avslutar Glimt."),
             ("Välj en stil", "Du ser den på din riktiga docka direkt."),
-            ("Välj en bakgrund", "De rör sig och svarar när du klickar på skrivbordet."),
+            ("Välj en bakgrund", "De rör sig, och var och en svarar på sitt sätt när du klickar."),
             ("Klart!", "Fyra saker som är bra att veta."),
         ][step.min(GUIDE - 1)];
         g.text(t(title), rect(r.left, r.top + 34.0, wide, 40.0), 30.0, 700, Align::Center, white(1.0));

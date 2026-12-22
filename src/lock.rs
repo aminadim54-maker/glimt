@@ -113,9 +113,9 @@ fn show(folder: &Path) -> Result<()> {
         let front = window(WS_EX_LAYERED | WS_EX_TRANSPARENT, Some(sky), 0, 0, 1, 1)?;
         let zoom = GetDpiForWindow(sky).max(96) as f32 / 96.0 * (height as f32 / 1080.0).clamp(0.8, 1.5);
 
-        let hour = || { let now = sys::now(); now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0 };
+        let hour = || wallpaper::hour(scene, &sys::now());
         let mut g = Gfx::new()?;
-        g.set_hour(hour());
+        g.set_hour(wallpaper::hour(0, &sys::now()));
         if let Some(light) = crate::logic::colour(state.colour) {
             g.light = light;
         }

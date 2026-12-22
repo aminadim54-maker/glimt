@@ -28,7 +28,7 @@ use crate::logic::{light_color, Rgb};
 use crate::film::Film;
 use crate::{sound, sys};
 
-pub const SCENES: [&str; 51] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall", "Hajen", "Räfflat ljus", "Julgran"];
+pub const SCENES: [&str; 52] = ["Norrsken", "Horisont", "Silke", "Eldflugor", "Rymden", "Svart hål", "Neonstad", "Regn", "Sakura", "Paradis", "Lava", "Snöstuga", "Krom", "Pastell", "Kod", "Planeten", "Sommaräng", "Bläck", "Dimskog", "Ögat", "Blomman", "Glastangenter", "Regnväg", "Stad från ovan", "Bladverk", "Rymdfönster", "Röd skog", "Drömträdet", "Band", "Flytande guld", "Splittrad ring", "Svärdet", "Skuggan", "Veck", "Dalen", "Pappersvågor", "Pixelträdgård", "Djungel", "Impasto", "Höstdal", "Solnedgång", "Toppar", "Glaskulor", "Pixelstad", "Pixelhav", "Pixelrymd", "Pixelvinter", "Pixelfall", "Hajen", "Räfflat ljus", "Julgran", "Årstider"];
 /// Desktops saved with a wallpaper that Glimt no longer has get the first one instead.
 pub fn still_here(name: &str) -> &str {
     if matches!(name, "Manet" | "Fyren") { SCENES[0] } else { name }
@@ -92,7 +92,7 @@ pub const SHEET: usize = 8;
 /// The size of `STILL_SHEET`, half of what `tests::look` draws.
 pub const SHEET_SIZE: (u32, u32) = (1920, 1890);
 /// Small pictures of them for the settings.
-pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg"), include_bytes!("../bilder/veck.jpg"), include_bytes!("../bilder/dalen.jpg"), include_bytes!("../bilder/pappersvagor.jpg"), include_bytes!("../bilder/pixeltradgard.jpg"), include_bytes!("../bilder/djungel.jpg"), include_bytes!("../bilder/impasto.jpg"), include_bytes!("../bilder/hostdal.jpg"), include_bytes!("../bilder/solnedgang.jpg"), include_bytes!("../bilder/toppar.jpg"), include_bytes!("../bilder/glaskulor.jpg"), include_bytes!("../bilder/pixelstad.jpg"), include_bytes!("../bilder/pixelhav.jpg"), include_bytes!("../bilder/pixelrymd.jpg"), include_bytes!("../bilder/pixelvinter.jpg"), include_bytes!("../bilder/pixelfall.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/rafflat-ljus.jpg"), include_bytes!("../bilder/julgran.jpg")];
+pub const PICTURES: [&[u8]; SCENES.len()] = [include_bytes!("../bilder/norrsken.jpg"), include_bytes!("../bilder/horisont.jpg"), include_bytes!("../bilder/silke.jpg"), include_bytes!("../bilder/eldflugor.jpg"), include_bytes!("../bilder/rymden.jpg"), include_bytes!("../bilder/svart-hal.jpg"), include_bytes!("../bilder/neonstad.jpg"), include_bytes!("../bilder/regn.jpg"), include_bytes!("../bilder/sakura.jpg"), include_bytes!("../bilder/paradis.jpg"), include_bytes!("../bilder/lava.jpg"), include_bytes!("../bilder/snostuga.jpg"), include_bytes!("../bilder/krom.jpg"), include_bytes!("../bilder/pastell.jpg"), include_bytes!("../bilder/kod.jpg"), include_bytes!("../bilder/planeten.jpg"), include_bytes!("../bilder/sommarang.jpg"), include_bytes!("../bilder/black.jpg"), include_bytes!("../bilder/dimskog.jpg"), include_bytes!("../bilder/ogat.jpg"), include_bytes!("../bilder/blomman.jpg"), include_bytes!("../bilder/glastangenter.jpg"), include_bytes!("../bilder/regnvag.jpg"), include_bytes!("../bilder/stad-fran-ovan.jpg"), include_bytes!("../bilder/bladverk.jpg"), include_bytes!("../bilder/rymdfonster.jpg"), include_bytes!("../bilder/rod-skog.jpg"), include_bytes!("../bilder/dromtradet.jpg"), include_bytes!("../bilder/band.jpg"), include_bytes!("../bilder/flytande-guld.jpg"), include_bytes!("../bilder/splittrad-ring.jpg"), include_bytes!("../bilder/svardet.jpg"), include_bytes!("../bilder/skuggan.jpg"), include_bytes!("../bilder/veck.jpg"), include_bytes!("../bilder/dalen.jpg"), include_bytes!("../bilder/pappersvagor.jpg"), include_bytes!("../bilder/pixeltradgard.jpg"), include_bytes!("../bilder/djungel.jpg"), include_bytes!("../bilder/impasto.jpg"), include_bytes!("../bilder/hostdal.jpg"), include_bytes!("../bilder/solnedgang.jpg"), include_bytes!("../bilder/toppar.jpg"), include_bytes!("../bilder/glaskulor.jpg"), include_bytes!("../bilder/pixelstad.jpg"), include_bytes!("../bilder/pixelhav.jpg"), include_bytes!("../bilder/pixelrymd.jpg"), include_bytes!("../bilder/pixelvinter.jpg"), include_bytes!("../bilder/pixelfall.jpg"), include_bytes!("../bilder/hajen.jpg"), include_bytes!("../bilder/rafflat-ljus.jpg"), include_bytes!("../bilder/julgran.jpg"), include_bytes!("../bilder/arstider.jpg")];
 const FRAME: Duration = Duration::from_millis(33);
 /// While the pointer moves over the desktop.
 const QUICK: Duration = Duration::from_millis(16);
@@ -430,8 +430,17 @@ pub fn save_picture(scene: usize, file: &str) -> Result<()> {
     _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let (width, height) = screen();
     let size = (width as u32, height as u32);
-    let pixels = Painter::new(scene)?.still(size, 60.0, now.wHour as f32 + now.wMinute as f32 / 60.0)?;
+    let pixels = Painter::new(scene)?.still(size, 60.0, hour(scene, &now))?;
     save_png(&Gfx::new()?.images, file, size.0, size.1, &pixels)
+}
+
+/// The hour that a scene is painted at. For the seasons it is the time of the year: 0 is the middle of winter and 12 the middle of summer.
+/// shortcut: the seasons of the northern half of the world, add 12 for the southern when somebody there asks.
+pub fn hour(scene: usize, now: &SYSTEMTIME) -> f32 {
+    if SCENES[scene] == "Årstider" {
+        return ((now.wMonth as f32 - 1.0 + (now.wDay as f32 - 15.0) / 31.0) * 2.0).rem_euclid(24.0);
+    }
+    now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0
 }
 
 /// Family and number of every still, mixed so that neighbours differ.
@@ -725,8 +734,7 @@ pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
                     chain.Present(0, DXGI_PRESENT(0)).ok()?;
                 }
             } else if let Ok(painter) = &painter && (!hidden || frame <= THERE) {
-                let now = sys::now();
-                let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
+                let hour = if let Show::Scene(scene) = &show { hour(*scene, &sys::now()) } else { 12.0 };
                 let passed = last.elapsed().as_secs_f32().min(0.1);
                 let look = LOOK_NOW.load(Relaxed);
                 touch.pace = SPEEDS[look % 3];
@@ -1171,6 +1179,16 @@ mod tests {
         _ = std::fs::remove_file(file);
     }
 
+    #[test]
+    fn the_seasons_follow_the_calendar() {
+        let on = |month, day| hour(SCENES.len() - 1, &SYSTEMTIME { wMonth: month, wDay: day, wHour: 3, ..Default::default() });
+        for (month, season) in [(1, 0.0), (4, 6.0), (7, 12.0), (10, 18.0)] {
+            assert_eq!(on(month, 15), season);
+        }
+        assert!((22.0..24.0).contains(&on(12, 24)) && on(1, 1) > 23.0 && on(1, 31) < 1.5);
+        assert_eq!(hour(0, &SYSTEMTIME { wMonth: 7, wDay: 15, wHour: 3, wMinute: 30, ..Default::default() }), 3.5);
+    }
+
     /// Wide and tall screens, every time of the day, and a computer that has been on for weeks.
     #[test]
     fn every_picture_works_everywhere() {
@@ -1192,6 +1210,57 @@ mod tests {
                         wrong.push(format!("{scene} {size:?} at {time} {hour}: {mean:.1} {spread:.1}"));
                     }
                 }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Wherever somebody presses, something happens in the picture within three seconds, and after a while nothing of it is left. The same when the hand is pulled across.
+    #[test]
+    fn every_scene_answers_the_hand() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        const SMALL: (u32, u32) = (480, 270);
+        let mut wrong = vec![];
+        for (scene, name) in SCENES.iter().enumerate() {
+            let painter = match Painter::new(scene) {
+                Err(error) if error.code() == DXGI_ERROR_UNSUPPORTED => return, // a computer without a graphics card
+                painter => painter.unwrap(),
+            };
+            let canvas = canvas(&painter.device, SMALL).unwrap();
+            let paint = |touch: Touch, passed: f32| painter.paint(&canvas, SMALL, 60.0, 18.0, (touch, passed), PLAIN).unwrap();
+            let look = || read_back(&painter.device, &painter.context, &canvas, SMALL).unwrap();
+            // The same place without anything done there, and the trail of the pointer at rest.
+            let untouched = |touch: Touch| {
+                paint(Touch { held: 0.0, mass: 0.0, since: NEVER, freed: NEVER, marks: Touch::default().marks, ..touch }, CALM);
+                look()
+            };
+            // How many dots change at most, and how many still are another after a minute and a half.
+            let answer = |path: Vec<([f32; 2], bool)>| {
+                let mut finger = Finger::new(path[0].0);
+                let mut seen = vec![];
+                untouched(finger.touch);
+                for (i, (at, down)) in path.iter().enumerate() {
+                    paint(finger.go(*at, i == 0, *down), 1.0 / 30.0);
+                    if [4, 9, 18, 40, 89].contains(&i) {
+                        seen.push((look(), finger.touch));
+                    }
+                }
+                let most = seen.iter().map(|(picture, touch)| differing(picture, &untouched(*touch), 10)).max().unwrap();
+                let there = path[path.len() - 1].0;
+                (0..90 * 30).for_each(|_| _ = finger.go(there, false, false));
+                paint(finger.touch, CALM);
+                (most, differing(&look(), &untouched(finger.touch), 2))
+            };
+            let places = [[0.25, 0.3], [0.85, 0.3], [1.5, 0.3], [0.3, 0.75], [0.9, 0.7], [1.5, 0.75]];
+            let pressed = places.map(|at| answer((0..90).map(|i| (at, i < 3)).collect()));
+            let pulled = answer((0..41).map(|i| ([0.45 + 0.028 * i.min(30) as f32, 0.6 - 0.008 * i.min(30) as f32], i < 30)).collect());
+            println!("{scene:>2} {name:<18} pulled {pulled:?}, pressed {pressed:?}");
+            // A thousandth of the picture is something that one sees.
+            if pressed.iter().filter(|p| p.0 > 130).count() < 4 && pulled.0 < 1_300 {
+                wrong.push(format!("{scene} {name} does not answer: pulled {pulled:?}, pressed {pressed:?}"));
+            }
+            if pulled.1 > 0 || pressed.iter().any(|p| p.1 > 0) {
+                wrong.push(format!("{scene} {name} does not come to rest: pulled {pulled:?}, pressed {pressed:?}"));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1219,32 +1288,7 @@ mod tests {
             assert!(picture != painters[scene].still(size, 60.0, 13.0).unwrap(), "{file} answers the pointer");
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();
         }
-        // Pulling leaves its mark in every scene, and nothing of it is left after a while.
-        for (scene, painter) in painters.iter().enumerate() {
-            let (mut finger, mut last) = (Finger::new([0.45, 0.62]), [0.45, 0.62]);
-            let mut path: Vec<Touch> = (0..40).map(|i| {
-                let t = i as f32 / 39.0;
-                let goal = [0.45 + 0.85 * t, 0.62 + 0.16 * (t * 6.3).sin()];
-                // Without the soft pointer's lag, so that the other scenes are pulled as far as the hand goes.
-                let touch = finger.go(goal, i == 0, true);
-                let before = if i == 0 { goal } else { last };
-                last = goal;
-                Touch { pointer: goal, before, blob: goal, ..touch }
-            }).collect();
-            let touch = path[path.len() - 1];
-            let without = Touch { held: 0.0, mass: 0.0, freed: NEVER, marks: Touch::default().marks, ..touch };
-            let small = (480, 270);
-            let rest = painter.touched(small, 60.0, 18.0, without).unwrap();
-            let still = painter.touched(size, 60.0, 18.0, without).unwrap();
-            let picture = painter.pulled(size, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap();
-            save_png(&images, &format!("glimt-drag-{scene}.png"), size.0, size.1, &picture).unwrap();
-            let changed = differing(&picture, &still, 12);
-            // Scene 24 is not pulled along: one leaf follows, and drops burst.
-            assert!(changed > if scene == 24 { 2_000 } else { 12_000 }, "{} is not pulled along: {changed}", SCENES[scene]);
-            path = vec![without; 30 * 10];
-            assert!(painter.pulled(small, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap() == rest, "{} comes to rest", SCENES[scene]);
-        }
-        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("eldflugor", 3, 21.0), ("rymden", 4, 22.0), ("svart-hal", 5, 22.0), ("neonstad", 6, 22.0), ("regn", 7, 22.0), ("sakura", 8, 18.0), ("paradis", 9, 18.0), ("lava", 10, 18.0), ("snostuga", 11, 18.0), ("krom", 12, 18.0), ("pastell", 13, 18.0), ("kod", 14, 18.0), ("planeten", 15, 18.0), ("sommarang", 16, 18.0), ("black", 17, 18.0), ("dimskog", 18, 18.0), ("ogat", 19, 18.0), ("blomman", 20, 18.0), ("glastangenter", 21, 18.0), ("regnvag", 22, 18.0), ("stad-fran-ovan", 23, 18.0), ("bladverk", 24, 18.0), ("rymdfonster", 25, 18.0), ("rod-skog", 26, 18.0), ("dromtradet", 27, 18.0), ("band", 28, 18.0), ("flytande-guld", 29, 18.0), ("splittrad-ring", 30, 18.0), ("svardet", 31, 18.0), ("skuggan", 32, 18.0), ("dalen", 34, 18.0), ("pixeltradgard", 36, 18.0), ("djungel", 37, 18.0), ("hostdal", 39, 18.0), ("solnedgang", 40, 18.0), ("toppar", 41, 18.0), ("pixelstad", 43, 18.0), ("pixelhav", 44, 18.0), ("pixelrymd", 45, 18.0), ("pixelvinter", 46, 18.0), ("pixelfall", 47, 18.0), ("hajen", 48, 13.0), ("rafflat-ljus", 49, 18.0), ("julgran", 50, 21.0)] {
+        for (file, scene, hour) in [("norrsken", 0, 23.0), ("horisont", 1, 17.4), ("horisont-dag", 1, 11.0), ("horisont-natt", 1, 1.0), ("silke", 2, 17.0), ("eldflugor", 3, 21.0), ("rymden", 4, 22.0), ("svart-hal", 5, 22.0), ("neonstad", 6, 22.0), ("regn", 7, 22.0), ("sakura", 8, 18.0), ("paradis", 9, 18.0), ("lava", 10, 18.0), ("snostuga", 11, 18.0), ("krom", 12, 18.0), ("pastell", 13, 18.0), ("kod", 14, 18.0), ("planeten", 15, 18.0), ("sommarang", 16, 18.0), ("black", 17, 18.0), ("dimskog", 18, 18.0), ("ogat", 19, 18.0), ("blomman", 20, 18.0), ("glastangenter", 21, 18.0), ("regnvag", 22, 18.0), ("stad-fran-ovan", 23, 18.0), ("bladverk", 24, 18.0), ("rymdfonster", 25, 18.0), ("rod-skog", 26, 18.0), ("dromtradet", 27, 18.0), ("band", 28, 18.0), ("flytande-guld", 29, 18.0), ("splittrad-ring", 30, 18.0), ("svardet", 31, 18.0), ("skuggan", 32, 18.0), ("dalen", 34, 18.0), ("pixeltradgard", 36, 18.0), ("djungel", 37, 18.0), ("hostdal", 39, 18.0), ("solnedgang", 40, 18.0), ("toppar", 41, 18.0), ("pixelstad", 43, 18.0), ("pixelhav", 44, 18.0), ("pixelrymd", 45, 18.0), ("pixelvinter", 46, 18.0), ("pixelfall", 47, 18.0), ("hajen", 48, 13.0), ("rafflat-ljus", 49, 18.0), ("julgran", 50, 21.0), ("arstider", 51, 18.0), ("arstider-vinter", 51, 0.0), ("arstider-var", 51, 6.0), ("arstider-sommar", 51, 12.0)] {
             let shot = |time: f32| painters[scene].still(size, time, hour).unwrap();
             let picture = shot(60.0);
             save_png(&images, &format!("glimt-bakgrund-{file}.png"), size.0, size.1, &picture).unwrap();
