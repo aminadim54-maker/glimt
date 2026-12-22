@@ -3125,8 +3125,9 @@ impl Glimt {
             self.look_around(false);
             mark();
         }
-        // What comes during a game is counted when it is over.
-        if now.wSecond.is_multiple_of(2) && !self.app.state.no_news && self.surface(Kind::Island).shown && !self.quiet() {
+        // What comes during a game is counted when it is over. Each look costs Glimt and Windows 80 ms of the processor together,
+        // so it may wait some seconds when nobody is at the computer.
+        if now.wSecond.is_multiple_of(if sys::away() { 10 } else { 2 }) && !self.app.state.no_news && self.surface(Kind::Island).shown && !self.quiet() {
             self.ask_windows(Job::Listen);
         }
         self.keep_boxes();
