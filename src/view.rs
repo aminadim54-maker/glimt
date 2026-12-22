@@ -3204,7 +3204,8 @@ impl App {
         let all = LINES as f32 * LINE_HIGH;
         let high = (all / letters.len().max(1) as f32).min(17.0);
         let here = letters.iter().rposition(|l| l.0 <= search.scroll).unwrap_or(0);
-        for (n, (line, letter)) in letters.iter().enumerate() {
+        // Not beside an open folder, whose edge would run through one of them.
+        for (n, (line, letter)) in letters.iter().enumerate().filter(|_| search.open.is_none() && search.closing.is_none()) {
             let place = rect(r.right - INDEX, top + (all - high * letters.len() as f32) / 2.0 + n as f32 * high, INDEX, high);
             let on = !modal && self.pointed(Kind::Search, &place);
             if on {
