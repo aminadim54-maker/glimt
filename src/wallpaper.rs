@@ -285,8 +285,11 @@ const CALM: f32 = 9.0;
 
 impl Painter {
     pub fn new(scene: usize) -> Result<Self> {
+        Self::from_code(COMPILED[scene])
+    }
+
+    fn from_code(code: [&[u8]; 3]) -> Result<Self> {
         unsafe {
-            let code = COMPILED[scene];
             let (mut device, mut context) = (None, None);
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let (device, context): (ID3D11Device, ID3D11DeviceContext) = (device.unwrap(), context.unwrap());
@@ -779,8 +782,33 @@ pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../build.rs"]
+#[allow(dead_code)]
+mod build;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use windows::core::s;
+
+    const PLAIN: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
+    /// A scene as it stands in the file GLIMT_HLSL, to try it without building Glimt, or else the one that was built in.
+    fn compiled(scene: usize) -> [Vec<u8>; 3] {
+        let Ok(file) = std::env::var("GLIMT_HLSL") else { return COMPILED[scene].map(Vec::from) };
+        let source = std::fs::read_to_string(file).unwrap();
+        [(s!("corners"), s!("vs_4_0")), (s!("picture"), s!("ps_4_0")), (s!("stir"), s!("ps_4_0"))].map(|(entry, target)| build::compile(&source, scene, entry, target))
+    }
+
+    fn painter(scene: usize) -> Painter {
+        let code = compiled(scene);
+        Painter::from_code([&code[0], &code[1], &code[2]]).unwrap()
+    }
+
+    /// The scenes in GLIMT_LOOK, as in 24,25, or all the live ones.
+    fn wanted() -> Vec<usize> {
+        std::env::var("GLIMT_LOOK").map_or_else(|_| (0..SCENES.len()).collect(), |list| list.split(',').map(|n| n.parse().unwrap()).collect())
+    }
 
     #[test]
     fn it_hears_whether_the_screen_is_dark() {
@@ -948,115 +976,152 @@ mod tests {
         }
     }
 
-    /// GLIMT_LOOK=24 draws that scene while a finger taps at GLIMT_TAP, then takes hold at GLIMT_PLACE, pulls by GLIMT_PULL and lets go.
-    /// Writes glimt-touch-24.png with the pictures around the places, two in a row.
+    /// Draws the scenes in GLIMT_LOOK while a hand does what GLIMT_HAND says, and writes glimt-touch-<scene>.png with the pictures it took, two in a row.
+    /// Words: `0.8,0.5` go there (in a third of a second while the button is down), `p` press, `r` let go, `1.5` wait so many seconds, `s` take a picture.
+    /// The screen is 1.78 wide and 1 high, counted upwards. A picture shows GLIMT_ZOOM of its height around GLIMT_AT, at GLIMT_HOUR.
     #[test]
     #[ignore = "only for looking at"]
     fn touched_look() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let pair = |name: &str, or: [f32; 2]| {
-            std::env::var(name).ok().and_then(|text| {
-                let (x, y) = text.split_once(',')?;
-                Some([x.parse().ok()?, y.parse().ok()?])
-            }).unwrap_or(or)
-        };
-        let scene: usize = std::env::var("GLIMT_LOOK").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
-        let (tap, place, pull) = (pair("GLIMT_TAP", [0.651, 0.831]), pair("GLIMT_PLACE", [0.98, 0.62]), pair("GLIMT_PULL", [0.07, -0.16]));
-        // How much of the screen's height a picture shows.
-        let zoom: f32 = std::env::var("GLIMT_ZOOM").ok().and_then(|n| n.parse().ok()).unwrap_or(0.5);
-        let painter = Painter::new(scene).unwrap();
-        let size = ((960.0 / zoom) as u32, (540.0 / zoom) as u32);
-        let canvas = canvas(&painter.device, size).unwrap();
-        let (mut finger, mut time) = (Finger::new([-9.0, -9.0]), 60.0);
-        let mut shots: Vec<Vec<u8>> = vec![];
-        let mut play = |seconds: f32, goal: &dyn Fn(f32) -> [f32; 2], press: bool, down: bool, around: Option<[f32; 2]>| {
-            let frames = (seconds * 30.0).round().max(1.0) as usize;
-            for i in 0..frames {
-                time += 1.0 / 30.0;
-                let touch = finger.go(goal((i + 1) as f32 / frames as f32), press && i == 0, down);
-                painter.paint(&canvas, size, time, 18.0, (touch, 1.0 / 30.0), [1.0, 0.0, 0.0, 0.0]).unwrap();
-            }
-            if let Some(at) = around {
-                let pixels = read_back(&painter.device, &painter.context, &canvas, size).unwrap();
-                let left = ((at[0] * size.1 as f32 - 480.0).max(0.0) as usize).min(size.0 as usize - 960);
-                let top = (((1.0 - at[1]) * size.1 as f32 - 270.0).max(0.0) as usize).min(size.1 as usize - 540);
-                shots.push((top..top + 540).flat_map(|y| pixels[(y * size.0 as usize + left) * 4..][..960 * 4].to_vec()).collect());
-            }
-        };
-        let (tapped, held) = (move |_| tap, move |_| place);
-        let there = [place[0] + pull[0], place[1] + pull[1]];
-        // A tap on a drop: before, and on the way.
-        play(1.0 / 30.0, &tapped, false, false, Some(tap));
-        play(1.0 / 30.0, &tapped, true, true, None);
-        for wait in [0.07, 0.13, 0.27] {
-            play(wait, &tapped, false, false, Some(tap));
-        }
-        play(3.0, &tapped, false, false, Some(tap));
-        // A leaf is taken and pulled.
-        play(0.2, &held, true, true, Some(place));
-        for step in 1..=3 {
-            let from = (step - 1) as f32 / 3.0;
-            play(0.2, &move |t| { let s = from + t / 3.0; [place[0] + pull[0] * s, place[1] + pull[1] * s] }, false, true, Some(place));
-        }
-        play(0.8, &move |_| there, false, true, Some(place));
-        play(1.0 / 30.0, &move |_| there, false, false, None);
-        for wait in [0.1, 0.2, 0.3, 0.4, 0.6] {
-            play(wait, &move |_| there, false, false, Some(place));
-        }
-        let rows = shots.len().div_ceil(2);
-        let mut sheet = vec![0u8; 1920 * 4 * 540 * rows];
-        for (i, shot) in shots.iter().enumerate() {
-            for (y, row) in shot.chunks(960 * 4).enumerate() {
-                let at = ((i / 2 * 540 + y) * 1920 + i % 2 * 960) * 4;
-                sheet[at..at + row.len()].copy_from_slice(row);
-                if y < 3 {
-                    sheet[at..at + row.len()].fill(255);
+        let set = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into());
+        let place = |text: &str| text.split_once(',').map(|(x, y)| [x, y].map(|n| n.parse::<f32>().unwrap()));
+        let hand = set("GLIMT_HAND", "0.65,0.83 s p 0.1 r s 0.2 s 0.3 s 0.7 s 3 s 0.98,0.62 p 1.05,0.46 s 0.8 s r 0.1 s 0.3 s 1 s 5 s");
+        let (zoom, around, hour) = (set("GLIMT_ZOOM", "1").parse::<f32>().unwrap(), place(&set("GLIMT_AT", "0.889,0.5")).unwrap(), set("GLIMT_HOUR", "18").parse::<f32>().unwrap());
+        let (size, images) = (((960.0 / zoom) as u32, (540.0 / zoom) as u32), Gfx::new().unwrap().images.clone());
+        for scene in wanted() {
+            let painter = painter(scene);
+            let canvas = canvas(&painter.device, size).unwrap();
+            let (mut finger, mut goal, mut down, mut time) = (Finger::new([-9.0, -9.0]), [-9.0, -9.0], false, 60.0);
+            let mut shots: Vec<Vec<u8>> = vec![];
+            for word in hand.split_whitespace() {
+                if word == "s" {
+                    let pixels = read_back(&painter.device, &painter.context, &canvas, size).unwrap();
+                    let left = ((around[0] * size.1 as f32 - 480.0).max(0.0) as usize).min(size.0 as usize - 960);
+                    let top = (((1.0 - around[1]) * size.1 as f32 - 270.0).max(0.0) as usize).min(size.1 as usize - 540);
+                    shots.push((top..top + 540).flat_map(|y| &pixels[(y * size.0 as usize + left) * 4..][..960 * 4]).copied().collect());
+                    println!("{scene} picture {}: {:.2} s after the press, {:.2} s after it was let go", shots.len(), finger.touch.since, finger.touch.freed);
+                    continue;
+                }
+                let (from, press) = (goal, word == "p");
+                down = press || down && word != "r";
+                let (frames, to) = match place(word) {
+                    Some(to) => (if down { 10 } else { 1 }, to),
+                    None => (word.parse::<f32>().map_or(1, |wait| (wait * 30.0).round() as usize), goal),
+                };
+                for i in 1..=frames {
+                    let part = i as f32 / frames as f32;
+                    goal = [from[0] + (to[0] - from[0]) * part, from[1] + (to[1] - from[1]) * part];
+                    time += 1.0 / 30.0;
+                    painter.paint(&canvas, size, time, hour, (finger.go(goal, press, down), 1.0 / 30.0), PLAIN).unwrap();
                 }
             }
+            let rows = shots.len().div_ceil(2);
+            let mut sheet = vec![0u8; 1920 * 4 * 540 * rows];
+            for (i, shot) in shots.iter().enumerate() {
+                for (y, row) in shot.chunks(960 * 4).enumerate().skip(3) {
+                    sheet[((i / 2 * 540 + y) * 1920 + i % 2 * 960) * 4..][..row.len()].copy_from_slice(row);
+                }
+            }
+            save_png(&images, &format!("glimt-touch-{scene}.png"), 1920, 540 * rows as u32, &sheet).unwrap();
         }
-        save_png(&Gfx::new().unwrap().images, &format!("glimt-touch-{scene}.png"), 1920, 540 * rows as u32, &sheet).unwrap();
     }
 
-    /// How long the graphics card needs for a picture of every live wallpaper on a large screen.
+    /// What a scene does with a hand, in thousandths of the picture that change: after a press in each of `places` (across, down), at the end of a drag and when it
+    /// has just been let go. And how many dots are not as if nothing had happened after a minute and a half.
+    fn answers(code: &[Vec<u8>; 3], places: (usize, usize)) -> (Vec<f32>, [f32; 2], usize) {
+        const SMALL: (u32, u32) = (480, 270);
+        let hand = |to: &[([f32; 2], bool, bool)], looks: &[usize]| {
+            // One is touched, the other only pointed at.
+            let two = [true, false].map(|touches| {
+                let painter = Painter::from_code([&code[0], &code[1], &code[2]]).unwrap();
+                let canvas = canvas(&painter.device, SMALL).unwrap();
+                (touches, painter, canvas, Finger::new(to[0].0))
+            });
+            let mut shots = two.map(|(touches, painter, canvas, mut finger)| {
+                let mut shots = vec![];
+                for (i, (goal, press, down)) in to.iter().enumerate() {
+                    let touch = finger.go(*goal, *press && touches, *down && touches);
+                    painter.paint(&canvas, SMALL, 60.0 + i as f32 / 30.0, 18.0, (touch, 1.0 / 30.0), PLAIN).unwrap();
+                    if looks.contains(&i) {
+                        shots.push(read_back(&painter.device, &painter.context, &canvas, SMALL).unwrap());
+                    }
+                }
+                shots
+            });
+            let plain = std::mem::take(&mut shots[1]);
+            shots[0].iter().zip(plain).map(|(a, b)| (differing(a, &b, 10), differing(a, &b, 0))).collect::<Vec<_>>()
+        };
+        let part = |dots: usize| dots as f32 * 1000.0 / (SMALL.0 * SMALL.1) as f32;
+        let presses = (0..places.0 * places.1).map(|n| {
+            let at = [(n % places.0) as f32 + 0.5, places.1 as f32 - (n / places.0) as f32 - 0.5];
+            let at = [at[0] * 16.0 / 9.0 / places.0 as f32, at[1] / places.1 as f32];
+            let path: Vec<_> = (0..90).map(|i| (at, i == 0, i < 3)).collect();
+            part(hand(&path, &[4, 9, 18, 40, 89]).iter().map(|d| d.0).max().unwrap())
+        }).collect();
+        let drag: Vec<_> = (0..90 * 30).map(|i| ([0.45 + 0.8 * (i as f32 / 25.0).min(1.0), 0.6 - 0.25 * (i as f32 / 25.0).min(1.0)], i == 0, i < 30)).collect();
+        let after = hand(&drag, &[29, 38, 90 * 30 - 1]);
+        (presses, [part(after[0].0), part(after[1].0)], after[2].1)
+    }
+
+    /// The numbers for the scenes in GLIMT_LOOK: how many dots differ from the scene that was built in before anybody has touched it, and see `answers`.
+    #[test]
+    #[ignore = "only for looking at"]
+    fn touched_numbers() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        for scene in wanted() {
+            let code = compiled(scene);
+            let (new, old) = (Painter::from_code([&code[0], &code[1], &code[2]]).unwrap(), Painter::new(scene).unwrap());
+            let unlike = [(60.0, 18.0), (207.0, 12.0), (3000.0, 23.0)].map(|(time, hour)| differing(&new.still((480, 270), time, hour).unwrap(), &old.still((480, 270), time, hour).unwrap(), 0));
+            let (presses, drag, left) = answers(&code, (8, 4));
+            println!("{scene} {}: untouched {unlike:?} dots differ. Held {:.0}, let go {:.0} thousandths. After 90 s {left} dots differ. Presses, top row first:", SCENES[scene], drag[0], drag[1]);
+            presses.chunks(8).for_each(|row| println!("   {}", row.iter().map(|part| format!("{part:>5.0}")).collect::<String>()));
+        }
+    }
+
+    /// How long the graphics card needs for a picture of the scenes in GLIMT_LOOK on a large screen, and beside it for those that were built in.
     #[test]
     #[ignore = "only for looking at"]
     fn how_heavy() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        for scene in 0..SCENES.len() {
-            let painter = Painter::new(scene).unwrap();
-            let size = sharpness((2560, 1440), scene);
-            let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
-            let small = D3D11_TEXTURE2D_DESC { Width: 1, Height: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
-            let (mut onto, mut dot) = (None, None);
-            unsafe {
-                painter.device.CreateTexture2D(&about, None, Some(&mut onto)).unwrap();
-                painter.device.CreateTexture2D(&small, None, Some(&mut dot)).unwrap();
-            }
-            let (onto, dot): (ID3D11Texture2D, ID3D11Texture2D) = (onto.unwrap(), dot.unwrap());
-            // One dot is fetched at the end, so that every picture has to be ready.
-            let draw = |touch: Touch, many: usize| unsafe {
-                (0..many).for_each(|i| painter.paint(&onto, size, 60.0 + i as f32, 18.0, (touch, 0.03), [1.0, 0.0, 0.0, 0.0]).unwrap());
-                painter.context.CopySubresourceRegion(&dot, 0, 0, 0, 0, &onto, 0, Some(&D3D11_BOX { right: 1, bottom: 1, back: 1, ..Default::default() }));
-                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-                painter.context.Map(&dot, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
-                painter.context.Unmap(&dot, 0);
+        for scene in wanted() {
+            let costs = |painter: &Painter| {
+                let size = sharpness((2560, 1440), scene);
+                let about = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+                let small = D3D11_TEXTURE2D_DESC { Width: 1, Height: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..about };
+                let (mut onto, mut dot) = (None, None);
+                unsafe {
+                    painter.device.CreateTexture2D(&about, None, Some(&mut onto)).unwrap();
+                    painter.device.CreateTexture2D(&small, None, Some(&mut dot)).unwrap();
+                }
+                let (onto, dot): (ID3D11Texture2D, ID3D11Texture2D) = (onto.unwrap(), dot.unwrap());
+                // One dot is fetched at the end, so that every picture has to be ready.
+                let draw = |touch: Touch, many: usize| unsafe {
+                    (0..many).for_each(|i| painter.paint(&onto, size, 60.0 + i as f32, 18.0, (touch, 0.03), PLAIN).unwrap());
+                    painter.context.CopySubresourceRegion(&dot, 0, 0, 0, 0, &onto, 0, Some(&D3D11_BOX { right: 1, bottom: 1, back: 1, ..Default::default() }));
+                    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                    painter.context.Map(&dot, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+                    painter.context.Unmap(&dot, 0);
+                };
+                let time = |touch: Touch| {
+                    draw(touch, 5);
+                    let began = Instant::now();
+                    draw(touch, 40);
+                    began.elapsed().as_secs_f32() * 25.0
+                };
+                let idle = time(Touch { alive: 1.0, ..Default::default() });
+                // Pulled about, with every mark in use; just let go; and ten seconds later.
+                let mut finger = Finger::new([0.3, 0.3]);
+                finger.go([0.3, 0.3], true, true);
+                (0..120).for_each(|i| _ = finger.go([0.3 + i as f32 * 0.02, 0.3 + 0.4 * (i % 2) as f32 * 0.1], false, true));
+                finger.go([0.9, 0.55], true, true);
+                (0..9).for_each(|_| _ = finger.go([0.95, 0.4], false, true));
+                let held = time(finger.touch);
+                (0..6).for_each(|_| _ = finger.go([0.95, 0.4], false, false));
+                let let_go = time(finger.touch);
+                (0..300).for_each(|_| _ = finger.go([0.95, 0.4], false, false));
+                format!("{idle:>6.2} idle {held:>6.2} held {let_go:>6.2} let go {:>6.2} later", time(finger.touch))
             };
-            let time = |touch: Touch| {
-                draw(touch, 5);
-                let began = Instant::now();
-                draw(touch, 40);
-                began.elapsed().as_secs_f32() * 25.0
-            };
-            let idle = time(Touch { alive: 1.0, ..Default::default() });
-            // Pulled about, with every mark in use; and just let go, when the drops fall.
-            let mut finger = Finger::new([0.3, 0.3]);
-            finger.go([0.3, 0.3], true, true);
-            (0..120).for_each(|i| _ = finger.go([0.3 + i as f32 * 0.02, 0.3 + 0.4 * (i % 2) as f32 * 0.1], false, true));
-            finger.go([0.9, 0.55], true, true);
-            (0..9).for_each(|_| _ = finger.go([0.95, 0.4], false, true));
-            let held = time(finger.touch);
-            (0..6).for_each(|_| _ = finger.go([0.95, 0.4], false, false));
-            println!("{idle:>6.2} ms, held {held:>6.2}, let go {:>6.2} {scene} {}", time(finger.touch), SCENES[scene]);
+            println!("{scene:>2} {:<18} {} ms, built in {}", SCENES[scene], costs(&painter(scene)), costs(&Painter::new(scene).unwrap()));
         }
     }
 
