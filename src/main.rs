@@ -36,6 +36,7 @@ mod ads;
 mod pin;
 
 use std::cell::RefCell;
+use std::panic::Location;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::os::windows::process::CommandExt;
@@ -224,6 +225,8 @@ struct Glimt {
     moving: Arc<AtomicBool>,
     pacer: std::thread::Thread,
     last_frame: Instant,
+    /// The pictures of the movement that goes on: all of them, those that came late, and the longest wait.
+    gaps: (u32, u32, Duration),
     open: Spring,
     /// Width of the closed island, in hundreds.
     pill: Spring,
@@ -447,42 +450,57 @@ enum After {
 
 thread_local! {
     static GLIMT: RefCell<Option<Glimt>> = const { RefCell::new(None) };
-    /// When the latest step ended, and the line and the length of the longest one.
-    static STEP: std::cell::Cell<(Instant, u32, Duration)> = std::cell::Cell::new((Instant::now(), 0, Duration::ZERO));
+    /// When the latest step ended, and the place and the length of the longest one.
+    static STEP: std::cell::Cell<(Instant, &'static Location<'static>, Duration)> = std::cell::Cell::new((Instant::now(), Location::caller(), Duration::ZERO));
 }
 
 /// None while Glimt is already busy with another message.
 #[track_caller]
 fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
-    let (began, line) = (Instant::now(), std::panic::Location::caller().line());
+    let (began, used, from) = (Instant::now(), sys::used(), Location::caller());
     let result = GLIMT.with(|cell| {
         let mut cell = cell.try_borrow_mut().ok()?;
-        STEP.set((began, 0, Duration::ZERO));
+        STEP.set((began, from, Duration::ZERO));
         cell.as_mut().map(run)
     });
-    slow(line, began.elapsed());
+    let took = began.elapsed();
+    if took >= Duration::from_millis(40) {
+        let (now, (_, step, most)) = (sys::used(), STEP.get());
+        note_slow(format!("{} {} {} {} {} {}", from.line(), took.as_millis(), place(step), most.as_millis(), (now.0 - used.0) / 10_000, now.1.wrapping_sub(used.1)));
+    }
     result
+}
+
+fn place(at: &Location) -> String {
+    format!("{}:{}", at.file().rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(".rs"), at.line())
 }
 
 /// Put after what can take its time, see `slow`.
 #[track_caller]
 pub fn mark() {
-    let (last, line, most) = STEP.get();
+    let (last, step, most) = STEP.get();
     let took = last.elapsed();
-    STEP.set(if took > most { (Instant::now(), std::panic::Location::caller().line(), took) } else { (Instant::now(), line, most) });
+    STEP.set(if took > most { (Instant::now(), Location::caller(), took) } else { (Instant::now(), step, most) });
 }
 
-/// Every moment the dock could not answer, by the line in this file that asked and the line after the longest step, so that a lag can be found afterwards.
-fn slow(line: u32, took: Duration) {
-    const MOST: u64 = 64 * 1024;
-    if cfg!(test) || took < Duration::from_millis(40) {
+/// Every moment the dock could not answer, so that a lag can be found afterwards: the line in this file that asked, its milliseconds,
+/// the place after the longest step and its milliseconds, how many of them Glimt itself used the processor, and the pages of memory that had to be fetched.
+/// Little of the processor means that something was waited for.
+fn note_slow(text: String) {
+    if cfg!(test) {
         return;
     }
-    let file = data_folder().join("slow.txt");
-    if std::fs::metadata(&file).map_or(true, |m| m.len() < MOST) {
-        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {line} {} {} {}\n", took.as_millis(), STEP.get().1, STEP.get().2.as_millis()).as_bytes()));
-    }
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // The disk may be what is slow, so nobody waits for this.
+    std::thread::spawn(move || {
+        static TURN: Mutex<()> = Mutex::new(());
+        let _turn = TURN.lock();
+        let file = data_folder().join("slow.txt");
+        if std::fs::metadata(&file).is_ok_and(|m| m.len() > 256 * 1024) {
+            _ = std::fs::rename(&file, file.with_file_name("slow-old.txt"));
+        }
+        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {text}\n").as_bytes()));
+    });
 }
 
 fn end(mut process: std::process::Child) {
@@ -841,6 +859,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             moving,
             pacer: pacer.thread().clone(),
             last_frame: Instant::now(),
+            gaps: Default::default(),
             open: Spring::default(),
             pill: Spring::default(),
             tucked: false,
@@ -1546,6 +1565,7 @@ impl Glimt {
                     self.surfaces[i].stale = drawn.is_err(); // for example while the screen is locked: try again next time
                 } else if moved {
                     _ = Gfx::fade(window, place, opacity);
+                    mark();
                 }
                 continue;
             }
@@ -1927,15 +1947,21 @@ impl Glimt {
             Kind::Search => {
                 self.app.search = Default::default();
                 self.load_programs(true); // picks up newly installed programs as well
+                mark();
                 self.find();
+                mark();
             }
             Kind::Mixer => {
                 self.read_sounds();
+                mark();
                 self.read_brightness();
                 self.ask_windows(Job::Look);
             }
             Kind::Notices => self.ask_windows(Job::Look),
-            Kind::Settings => self.read_tweaks(),
+            Kind::Settings => {
+                self.read_tweaks();
+                mark();
+            }
             Kind::Clean if !self.app.clean.busy => {
                 self.app.clean = Default::default();
                 self.clean(vec![]);
@@ -2263,6 +2289,7 @@ impl Glimt {
         let Some(place) = place.filter(|_| self.animated() && !self.full_screen) else { return };
         let from = ((place.left + place.right) as f32 / 2.0, (place.top + place.bottom) as f32 / 2.0);
         let icon = self.app.dock_icon(&self.g, path, (96.0 * self.scale).round());
+        mark();
         self.app.splash = Some(Splash { icon, name, from, t: Spring::default(), since: Instant::now(), front: self.last_front });
         self.surface(Kind::Splash).visible = true;
         self.stale(Kind::Splash);
@@ -2389,6 +2416,7 @@ impl Glimt {
             self.app.state.use_program(&sys::display_name(&program), sys::seconds());
             self.in_use = program;
             self.unsaved = true;
+            mark();
         }
         self.app.look_up_programs();
         mark();
@@ -2440,6 +2468,7 @@ impl Glimt {
             self.start_moving();
         }
 
+        mark();
         self.read_note();
         mark();
 
@@ -2657,6 +2686,7 @@ impl Glimt {
             return;
         }
         let (own, other) = wallpaper::running();
+        mark();
         let hung = match (own, &self.wallpaper) {
             (Some(window), Some(process)) if unsafe { IsHungAppWindow(window) }.as_bool() => {
                 let mut owner = 0;
@@ -2673,6 +2703,7 @@ impl Glimt {
             self.wallpaper.take().into_iter().for_each(end);
         }
         let show = self.previewed.or(self.saved_scene()).map(Show::Scene).or_else(|| pictures::film_now(&self.folder).map(Show::Film));
+        mark();
         // Back from a look at another wallpaper, or on to another film. A new scene has already sent the one before it away.
         if matches!(show, Some(Show::Film(_))) && show != self.shows {
             self.leave_wallpaper();
@@ -3822,6 +3853,7 @@ impl Glimt {
             None => {
                 let until = Instant::now() + Duration::from_secs(if self.quiet() { 0 } else { 4 });
                 let icon = self.app.icon(&self.g, &call.program, (52.0 * self.scale).round());
+                mark();
                 // Whoever called has been answered.
                 self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)));
                 self.app.talk = Some(view::Talk { call, icon, muted, level: 0.0, until });
@@ -4691,6 +4723,7 @@ impl Glimt {
         // A game is not covered more than it has to be.
         let card = notice.as_ref().is_some_and(|n| !n.target.is_empty()) && !self.full_screen;
         let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round()));
+        mark();
         self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)) { 25 } else if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
         self.stale(Kind::Island);
         self.start_moving();
@@ -6395,13 +6428,16 @@ impl Glimt {
     fn start_moving(&mut self) {
         if !self.moving.swap(true, Ordering::AcqRel) {
             self.last_frame = Instant::now();
+            self.gaps = Default::default();
             self.pacer.unpark();
         }
     }
 
     fn frame(&mut self) -> After {
-        let time = self.last_frame.elapsed().as_secs_f32().min(0.034);
+        let gap = self.last_frame.elapsed();
+        let time = gap.as_secs_f32().min(0.034);
         self.last_frame = Instant::now();
+        self.gaps = (self.gaps.0 + 1, self.gaps.1 + (gap > Duration::from_millis(25)) as u32, self.gaps.2.max(gap));
         #[cfg(test)]
         std::thread::sleep(tests::SLOW.get());
         if !self.step(time) {
@@ -6410,6 +6446,10 @@ impl Glimt {
         self.draw();
         if !self.moving.load(Ordering::Acquire) {
             self.g.rest();
+            let (frames, late, worst) = self.gaps;
+            if late > 0 {
+                note_slow(format!("moved {frames} {late} {}", worst.as_millis())); // pictures in all, those that came too late, and the longest wait
+            }
             if self.late {
                 return self.second_now();
             }

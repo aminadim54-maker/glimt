@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::Win32::System::Performance::*;
+use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
@@ -119,6 +120,18 @@ pub fn disks() -> Vec<(char, f32, u64)> {
         unsafe { GetDiskFreeSpaceExW(&root, None, Some(&mut all), Some(&mut free)) }.ok()?;
         (all > 0).then(|| (letter, 1.0 - free as f32 / all as f32, free))
     }).collect()
+}
+
+/// What this thread has used of the processor in units of 100 nanoseconds, and how many pages of memory Glimt has had to fetch.
+pub fn used() -> (u64, u32) {
+    let number = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    let (mut a, mut b, mut kernel, mut user) = Default::default();
+    let mut memory = PROCESS_MEMORY_COUNTERS::default();
+    unsafe {
+        _ = GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut kernel, &mut user);
+        _ = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+    }
+    (number(kernel) + number(user), memory.PageFaultCount)
 }
 
 pub fn ram() -> f32 {
