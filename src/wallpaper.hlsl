@@ -3712,7 +3712,7 @@ float3 forest(float2 p, float wide) {
                 float2 way = normalize(float2((o.x - sun.x) * 0.55 + 0.10, -0.75)), rel = p - o.xy;
                 float along = dot(rel, way), across = way.x * rel.y - way.y * rel.x;
                 float wide_ = 0.050 + 0.035 * saturate(1 + along / 0.9);
-                [branch] if (abs(across) > wide_ * 2.2 || along > 0.12) continue;
+                [branch] if (abs(across) > wide_ * 1.6 || along > 0.12 || along < -1.15) continue;
                 float u = across / wide_, fall = smoothstep(-1.05 * smoothstep(0, 0.4, marks[m].z) - 0.01, -0.94 * smoothstep(0, 0.4, marks[m].z), along);
                 float rays = 0.55 + 0.75 * noise(float2(u * 3.1 + m * 7, time * 0.35)) * (0.5 + noise(float2(u * 8, time * 0.2 + m)));
                 float body = exp(-u * u * u * u * 0.8) * rays * smoothstep(0.10, -0.06, along) * smoothstep(-1.15, -0.35, along);
