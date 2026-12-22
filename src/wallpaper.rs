@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Interface, Result, w};
 
@@ -111,9 +111,22 @@ struct Now {
     look: [f32; 4],
 }
 
+// The graphics card takes it in pieces of 16 bytes.
+const _: () = assert!(size_of::<Now>().is_multiple_of(16));
+
+/// How many of the latest presses are kept, and how many marks in all.
+pub const PRESSES: usize = 16;
+pub const MARKS: usize = 64;
+/// How far the pointer moves before a drag leaves the next point, in heights.
+const STEP: f32 = 0.035;
+/// Seconds for a mark that is not there, or for a button that was never let go.
+const NEVER: f32 = 99.0;
+/// How long Windows may take to see a press that Glimt has already told about.
+const SEEN_WITHIN: f32 = 0.3;
+
 /// What the user does to the picture. Places are in heights of the screen, counted upwards.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Touch {
     pointer: [f32; 2],
     spot: [f32; 2],
@@ -123,7 +136,21 @@ pub struct Touch {
     /// Water that gathers under the pointer in the rain, and how much.
     blob: [f32; 2],
     mass: f32,
+    /// 1 while the button is down after a press on the empty desktop.
     held: f32,
+    /// Where it was let go, and how many seconds ago.
+    freed_at: [f32; 2],
+    freed: f32,
+    /// How many seconds of the scene pass in a second, so that a scene can tell what it looked like at a mark.
+    pace: f32,
+    /// x, y, age in seconds and what it is, newest first. The first `PRESSES` are presses (1, or 2 once it became a drag), the rest are points along drags (0).
+    marks: [[f32; 4]; MARKS],
+}
+
+impl Default for Touch {
+    fn default() -> Self {
+        Touch { pointer: [0.0; 2], spot: [0.0; 2], since: 0.0, alive: 0.0, before: [0.0; 2], blob: [0.0; 2], mass: 0.0, held: 0.0, freed_at: [0.0; 2], freed: NEVER, pace: 1.0, marks: [[0.0, 0.0, NEVER, 0.0]; MARKS] }
+    }
 }
 
 /// The speed, light and colour that the user has chosen for this wallpaper, see `look_of`.
@@ -147,32 +174,80 @@ impl Touch {
     /// The same, in a picture that is turned right to left. `wide` is the width in heights.
     fn mirrored(self, wide: f32) -> Touch {
         let flip = |[x, y]: [f32; 2]| [wide - x, y];
-        Touch { pointer: flip(self.pointer), spot: flip(self.spot), before: flip(self.before), blob: flip(self.blob), ..self }
+        let marks = self.marks.map(|[x, y, age, kind]| [wide - x, y, age, kind]);
+        Touch { pointer: flip(self.pointer), spot: flip(self.spot), before: flip(self.before), blob: flip(self.blob), freed_at: flip(self.freed_at), marks, ..self }
     }
 
     /// Follow the pointer and react once to a press, even if it becomes a selection drag.
-    fn follow(&mut self, size: (i32, i32), time: f32, was_down: &mut bool) -> bool {
+    fn follow(&mut self, size: (i32, i32), time: f32, hand: &mut Hand) -> bool {
         let mut at = POINT::default();
-        let (_, clicked, front) = unsafe { (GetCursorPos(&mut at), GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0, GetForegroundWindow()) };
+        // Windows reads the buttons as they sit on the mouse, also when the user has swapped them.
+        let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        let (_, down, front) = unsafe { (GetCursorPos(&mut at), GetAsyncKeyState(button.0 as i32) < 0, GetForegroundWindow()) };
         let goal = [at.x as f32 / size.1 as f32, 1.0 - at.y as f32 / size.1 as f32];
+        let side = |x: f32| x * size.1 as f32 / size.0 as f32;
+        let (press, pressed) = (CLICKED.swap(false, Relaxed), !std::mem::replace(&mut hand.was_down, down) && down);
+        let way = self.step(goal, press, down, time, &mut hand.waiting);
+        // Without Glimt's own mouse there is no word about presses, so the desktop in front has to do. That only rings.
+        let click = !press && pressed && self.since > 0.3 && is_desktop(front);
+        if click {
+            (self.spot, self.since) = (goal, 0.0);
+        }
+        if press || click {
+            sound::touched(side(goal[0]));
+        }
+        let speed = (way * (1.0 - (-time * 9.0).exp()) / time.max(0.001)).min(4.0);
+        sound::pulled(if self.held > 0.0 { speed } else { 0.0 }, side(self.pointer[0]));
+        way > 0.002 || self.since < 3.0 || self.held > 0.0 || self.mass > 0.0 || self.freed < 3.0
+    }
+
+    /// One picture's worth of time. `goal` is where the mouse is, `press` that it has just gone down on the empty desktop
+    /// and `down` that the button is down. `waiting` is what is left of the time to see a press. Returns how far behind the pointer was.
+    fn step(&mut self, goal: [f32; 2], press: bool, down: bool, time: f32, waiting: &mut f32) -> f32 {
         if self.alive == 0.0 {
-            *self = Touch { pointer: goal, since: 99.0, alive: 1.0, ..*self };
+            *self = Touch { pointer: goal, since: NEVER, alive: 1.0, ..*self };
+        }
+        // A press is where the mouse is, however far behind the soft pointer is, or it would pull what was only clicked.
+        if press {
+            self.pointer = goal;
         }
         let part = 1.0 - (-time * 9.0).exp();
         let way = [goal[0] - self.pointer[0], goal[1] - self.pointer[1]];
         self.before = self.pointer;
         self.pointer = [self.pointer[0] + way[0] * part, self.pointer[1] + way[1] * part];
         self.since += time;
-        let pressed = !std::mem::replace(was_down, clicked) && clicked;
-        if CLICKED.swap(false, Relaxed) || pressed && self.since > 0.3 && is_desktop(front) {
-            (self.spot, self.since) = (goal, 0.0);
-            sound::touched(goal[0] * size.1 as f32 / size.0 as f32);
+        self.freed = (self.freed + time).min(NEVER);
+        self.marks.iter_mut().for_each(|mark| mark[2] = (mark[2] + time).min(NEVER));
+        let was = self.held > 0.0;
+        if press {
+            (self.spot, self.since, *waiting) = (goal, 0.0, SEEN_WITHIN);
+            self.marks[..PRESSES].rotate_right(1);
+            self.marks[0] = [goal[0], goal[1], 0.0, 1.0];
         }
-        way[0].abs() + way[1].abs() > 0.002 || self.since < 3.0
+        let held = down && (was || *waiting > 0.0);
+        // The press may be told about before Windows has seen it, or the button may be up again already.
+        let tapped = *waiting > 0.0 && !held && *waiting <= time;
+        *waiting = if held { 0.0 } else { (*waiting - time).max(0.0) };
+        if held && !press {
+            let [x, y, age, _] = self.marks[PRESSES];
+            let last = if age < self.marks[0][2] { [x, y] } else { [self.marks[0][0], self.marks[0][1]] };
+            let far = [goal[0] - last[0], goal[1] - last[1]];
+            let long = far[0].hypot(far[1]);
+            for k in 1..=((long / STEP) as usize).min(MARKS - PRESSES) {
+                let along = k as f32 * STEP / long;
+                self.marks[PRESSES..].rotate_right(1);
+                self.marks[PRESSES] = [last[0] + far[0] * along, last[1] + far[1] * along, 0.0, 0.0];
+                self.marks[0][3] = 2.0;
+            }
+        }
+        if was && !held || tapped {
+            (self.freed_at, self.freed) = (self.pointer, 0.0);
+        }
+        self.hold(held, time);
+        way[0].abs() + way[1].abs()
     }
 
     /// Water gathers as long as the button is down. Let go, it runs down the glass and gets smaller on the way.
-    #[cfg(test)]
     fn hold(&mut self, held: bool, time: f32) {
         self.held = held as u8 as f32;
         if held {
@@ -182,6 +257,13 @@ impl Touch {
             self.mass = if self.blob[1] < -0.1 { 0.0 } else { (self.mass - time * 0.22).max(0.0) };
         }
     }
+}
+
+/// What the process remembers about the button from picture to picture.
+#[derive(Default)]
+struct Hand {
+    was_down: bool,
+    waiting: f32,
 }
 
 pub struct Painter {
@@ -615,7 +697,7 @@ pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
         _ = follow_screen(window);
         let mut message = MSG::default();
         let (mut frame, mut hidden, mut busy, mut battery) = (0u32, false, false, false);
-        let (mut touch, mut last, mut down) = (Touch::default(), Instant::now(), false);
+        let (mut touch, mut last, mut hand) = (Touch::default(), Instant::now(), Hand::default());
         // The wallpapers before this one lie below it until it covers them.
         let below = |message: u32| {
             let mut older = Some(window);
@@ -643,9 +725,10 @@ pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
                 let now = sys::now();
                 let hour = now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0;
                 let passed = last.elapsed().as_secs_f32().min(0.1);
-                busy = touch.follow(size, passed, &mut down);
-                last = Instant::now();
                 let look = LOOK_NOW.load(Relaxed);
+                touch.pace = SPEEDS[look % 3];
+                busy = touch.follow(size, passed, &mut hand);
+                last = Instant::now();
                 clock = (clock + passed * SPEEDS[look % 3]) % 36000.0;
                 let mirror = look / 54 % 2;
                 let look = [LIGHTS[look / 3 % 3], (look / 9 % 6) as f32 * std::f32::consts::TAU / 6.0, mirror as f32, (look / 108 % 2) as f32];
@@ -763,6 +846,177 @@ mod tests {
         }
     }
 
+    /// A hand in a test: the mouse as `follow` would have heard it, thirty pictures a second.
+    #[derive(Default)]
+    struct Finger {
+        touch: Touch,
+        waiting: f32,
+    }
+
+    impl Finger {
+        /// At rest, far from everything.
+        fn new(at: [f32; 2]) -> Self {
+            let mut finger = Finger::default();
+            finger.go(at, false, false);
+            finger
+        }
+
+        fn go(&mut self, goal: [f32; 2], press: bool, down: bool) -> Touch {
+            self.touch.step(goal, press, down, 1.0 / 30.0, &mut self.waiting);
+            self.touch
+        }
+    }
+
+    #[test]
+    fn held_only_after_a_press_on_the_desktop() {
+        let at = [0.5, 0.5];
+        let mut finger = Finger::new(at);
+        // A press on an icon or a window says nothing to the wallpaper, however long the button is down.
+        assert!(finger.go(at, false, true).held == 0.0 && finger.go(at, false, true).mass == 0.0);
+        finger.go(at, false, false);
+        assert!(finger.touch.freed == NEVER);
+        // Windows may see the button a little after Glimt has told about it.
+        assert!(finger.go(at, true, false).held == 0.0);
+        assert!(finger.go(at, false, true).held == 1.0 && finger.go(at, false, true).held == 1.0);
+        let let_go = finger.go(at, false, false);
+        assert!(let_go.held == 0.0 && let_go.freed == 0.0 && let_go.freed_at == let_go.pointer);
+        assert!((finger.go(at, false, false).freed - 1.0 / 30.0).abs() < 1e-5);
+        // Down again without a new word: nothing.
+        assert!(finger.go(at, false, true).held == 0.0);
+        // A tap that is over before anybody could see the button down is let go all the same.
+        finger.go(at, false, false);
+        finger.go(at, true, false);
+        let ages: Vec<f32> = (0..12).map(|_| finger.go(at, false, false).freed).collect();
+        assert!(ages.contains(&0.0), "{ages:?}");
+    }
+
+    #[test]
+    fn marks_are_newest_first_and_grow_old() {
+        let mut finger = Finger::new([0.2, 0.2]);
+        assert!(finger.touch.marks.iter().all(|m| m[2] == NEVER));
+        finger.go([0.2, 0.2], true, true);
+        assert_eq!(finger.touch.marks[0], [0.2, 0.2, 0.0, 1.0]);
+        // Less than a step leaves nothing, a long way leaves a point for every step.
+        finger.go([0.23, 0.2], false, true);
+        assert!(finger.touch.marks[PRESSES][2] == NEVER && finger.touch.marks[0][3] == 1.0);
+        finger.go([0.31, 0.2], false, true);
+        let m = finger.touch.marks;
+        assert!((m[PRESSES][0] - 0.305).abs() < 1e-4 && (m[PRESSES + 1][0] - 0.270).abs() < 1e-4 && (m[PRESSES + 2][0] - 0.235).abs() < 1e-4, "{m:?}");
+        assert!(m[PRESSES][3] == 0.0 && m[PRESSES + 3][2] == NEVER && m[0][3] == 2.0 && m[0][2] > m[PRESSES][2]);
+        finger.go([0.31, 0.2], false, false);
+        finger.go([0.6, 0.7], true, true);
+        let m = finger.touch.marks;
+        assert!(m[0] == [0.6, 0.7, 0.0, 1.0] && m[1][0] == 0.2 && m[1][2] > 0.09 && m[2][2] == NEVER);
+        // A very long drag pushes out old points and no presses.
+        for i in 0..100 {
+            finger.go([0.6 + i as f32 * 0.05, 0.7], false, true);
+        }
+        let m = finger.touch.marks;
+        assert!(m[1][0] == 0.2 && m[MARKS - 1][2] < 4.0 && m[PRESSES..].windows(2).all(|w| w[0][2] <= w[1][2]));
+        (0..4000).for_each(|_| _ = finger.go([0.6, 0.7], false, false));
+        assert!(finger.touch.marks.iter().all(|m| m[2] == NEVER) && finger.touch.freed == NEVER);
+        let turned = finger.touch.mirrored(2.0);
+        assert!(turned.marks[0][0] == 2.0 - finger.touch.marks[0][0] && turned.marks[0][1] == 0.7 && turned.freed_at[0] == 2.0 - finger.touch.freed_at[0]);
+    }
+
+    fn differing(a: &[u8], b: &[u8], by: u8) -> usize {
+        a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > by)).count()
+    }
+
+    /// Drops that have been burst are gone at once and back before long, and a picture that nobody has pressed on is as it always was.
+    #[test]
+    fn drops_burst_and_grow_back() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (painter, size) = (Painter::new(24).unwrap(), (960, 540));
+        let draw = |touch: Touch| painter.touched(size, 60.0, 18.0, touch).unwrap();
+        let still = painter.still(size, 60.0, 18.0).unwrap();
+        let alive = Finger::new([-9.0, -9.0]).touch;
+        assert!(draw(alive) == still, "untouched");
+        // Points of a drag all over the middle.
+        let dried = |age: f32| {
+            let mut touch = alive;
+            for (k, mark) in touch.marks[PRESSES..].iter_mut().enumerate() {
+                *mark = [0.7 + (k % 8) as f32 * 0.035, 0.4 + (k / 8) as f32 * 0.035, age, 0.0];
+            }
+            draw(touch)
+        };
+        let gone = differing(&dried(1.0), &still, 12);
+        assert!(gone > 200, "{gone} pixels of drops");
+        assert!(differing(&dried(19.0), &still, 12) > gone / 2, "still dry");
+        for age in [43.0, 45.0] {
+            assert!(differing(&dried(age), &still, 2) == 0, "back after {age} s");
+        }
+    }
+
+    /// GLIMT_LOOK=24 draws that scene while a finger taps at GLIMT_TAP, then takes hold at GLIMT_PLACE, pulls by GLIMT_PULL and lets go.
+    /// Writes glimt-touch-24.png with the pictures around the places, two in a row.
+    #[test]
+    #[ignore = "only for looking at"]
+    fn touched_look() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let pair = |name: &str, or: [f32; 2]| {
+            std::env::var(name).ok().and_then(|text| {
+                let (x, y) = text.split_once(',')?;
+                Some([x.parse().ok()?, y.parse().ok()?])
+            }).unwrap_or(or)
+        };
+        let scene: usize = std::env::var("GLIMT_LOOK").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+        let (tap, place, pull) = (pair("GLIMT_TAP", [0.651, 0.831]), pair("GLIMT_PLACE", [0.98, 0.62]), pair("GLIMT_PULL", [0.07, -0.16]));
+        // How much of the screen's height a picture shows.
+        let zoom: f32 = std::env::var("GLIMT_ZOOM").ok().and_then(|n| n.parse().ok()).unwrap_or(0.5);
+        let painter = Painter::new(scene).unwrap();
+        let size = ((960.0 / zoom) as u32, (540.0 / zoom) as u32);
+        let canvas = canvas(&painter.device, size).unwrap();
+        let (mut finger, mut time) = (Finger::new([-9.0, -9.0]), 60.0);
+        let mut shots: Vec<Vec<u8>> = vec![];
+        let mut play = |seconds: f32, goal: &dyn Fn(f32) -> [f32; 2], press: bool, down: bool, around: Option<[f32; 2]>| {
+            let frames = (seconds * 30.0).round().max(1.0) as usize;
+            for i in 0..frames {
+                time += 1.0 / 30.0;
+                let touch = finger.go(goal((i + 1) as f32 / frames as f32), press && i == 0, down);
+                painter.paint(&canvas, size, time, 18.0, (touch, 1.0 / 30.0), [1.0, 0.0, 0.0, 0.0]).unwrap();
+            }
+            if let Some(at) = around {
+                let pixels = read_back(&painter.device, &painter.context, &canvas, size).unwrap();
+                let left = ((at[0] * size.1 as f32 - 480.0).max(0.0) as usize).min(size.0 as usize - 960);
+                let top = (((1.0 - at[1]) * size.1 as f32 - 270.0).max(0.0) as usize).min(size.1 as usize - 540);
+                shots.push((top..top + 540).flat_map(|y| pixels[(y * size.0 as usize + left) * 4..][..960 * 4].to_vec()).collect());
+            }
+        };
+        let (tapped, held) = (move |_| tap, move |_| place);
+        let there = [place[0] + pull[0], place[1] + pull[1]];
+        // A tap on a drop: before, and on the way.
+        play(1.0 / 30.0, &tapped, false, false, Some(tap));
+        play(1.0 / 30.0, &tapped, true, true, None);
+        for wait in [0.07, 0.13, 0.27] {
+            play(wait, &tapped, false, false, Some(tap));
+        }
+        play(3.0, &tapped, false, false, Some(tap));
+        // A leaf is taken and pulled.
+        play(0.2, &held, true, true, Some(place));
+        for step in 1..=3 {
+            let from = (step - 1) as f32 / 3.0;
+            play(0.2, &move |t| { let s = from + t / 3.0; [place[0] + pull[0] * s, place[1] + pull[1] * s] }, false, true, Some(place));
+        }
+        play(0.8, &move |_| there, false, true, Some(place));
+        play(1.0 / 30.0, &move |_| there, false, false, None);
+        for wait in [0.1, 0.2, 0.3, 0.4, 0.6] {
+            play(wait, &move |_| there, false, false, Some(place));
+        }
+        let rows = shots.len().div_ceil(2);
+        let mut sheet = vec![0u8; 1920 * 4 * 540 * rows];
+        for (i, shot) in shots.iter().enumerate() {
+            for (y, row) in shot.chunks(960 * 4).enumerate() {
+                let at = ((i / 2 * 540 + y) * 1920 + i % 2 * 960) * 4;
+                sheet[at..at + row.len()].copy_from_slice(row);
+                if y < 3 {
+                    sheet[at..at + row.len()].fill(255);
+                }
+            }
+        }
+        save_png(&Gfx::new().unwrap().images, &format!("glimt-touch-{scene}.png"), 1920, 540 * rows as u32, &sheet).unwrap();
+    }
+
     /// How long the graphics card needs for a picture of every live wallpaper on a large screen.
     #[test]
     #[ignore = "only for looking at"]
@@ -780,17 +1034,29 @@ mod tests {
             }
             let (onto, dot): (ID3D11Texture2D, ID3D11Texture2D) = (onto.unwrap(), dot.unwrap());
             // One dot is fetched at the end, so that every picture has to be ready.
-            let draw = |many: usize| unsafe {
-                (0..many).for_each(|i| painter.paint(&onto, size, 60.0 + i as f32, 18.0, (Touch { alive: 1.0, ..Default::default() }, 0.03), [1.0, 0.0, 0.0, 0.0]).unwrap());
+            let draw = |touch: Touch, many: usize| unsafe {
+                (0..many).for_each(|i| painter.paint(&onto, size, 60.0 + i as f32, 18.0, (touch, 0.03), [1.0, 0.0, 0.0, 0.0]).unwrap());
                 painter.context.CopySubresourceRegion(&dot, 0, 0, 0, 0, &onto, 0, Some(&D3D11_BOX { right: 1, bottom: 1, back: 1, ..Default::default() }));
                 let mut map = D3D11_MAPPED_SUBRESOURCE::default();
                 painter.context.Map(&dot, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
                 painter.context.Unmap(&dot, 0);
             };
-            draw(5);
-            let began = Instant::now();
-            draw(40);
-            println!("{:>6.2} ms {scene} {}", began.elapsed().as_secs_f32() * 25.0, SCENES[scene]);
+            let time = |touch: Touch| {
+                draw(touch, 5);
+                let began = Instant::now();
+                draw(touch, 40);
+                began.elapsed().as_secs_f32() * 25.0
+            };
+            let idle = time(Touch { alive: 1.0, ..Default::default() });
+            // Pulled about, with every mark in use; and just let go, when the drops fall.
+            let mut finger = Finger::new([0.3, 0.3]);
+            finger.go([0.3, 0.3], true, true);
+            (0..120).for_each(|i| _ = finger.go([0.3 + i as f32 * 0.02, 0.3 + 0.4 * (i % 2) as f32 * 0.1], false, true));
+            finger.go([0.9, 0.55], true, true);
+            (0..9).for_each(|_| _ = finger.go([0.95, 0.4], false, true));
+            let held = time(finger.touch);
+            (0..6).for_each(|_| _ = finger.go([0.95, 0.4], false, false));
+            println!("{idle:>6.2} ms, held {held:>6.2}, let go {:>6.2} {scene} {}", time(finger.touch), SCENES[scene]);
         }
     }
 
@@ -890,21 +1156,26 @@ mod tests {
         }
         // Pulling leaves its mark in every scene, and nothing of it is left after a while.
         for (scene, painter) in painters.iter().enumerate() {
-            let mut touch = Touch { pointer: [0.45, 0.62], since: 9.0, alive: 1.0, ..Default::default() };
+            let (mut finger, mut last) = (Finger::new([0.45, 0.62]), [0.45, 0.62]);
             let mut path: Vec<Touch> = (0..40).map(|i| {
                 let t = i as f32 / 39.0;
-                (touch.before, touch.pointer) = (touch.pointer, [0.45 + 0.85 * t, 0.62 + 0.16 * (t * 6.3).sin()]);
-                touch.hold(true, 1.0 / 30.0);
-                touch
+                let goal = [0.45 + 0.85 * t, 0.62 + 0.16 * (t * 6.3).sin()];
+                // Without the soft pointer's lag, so that the other scenes are pulled as far as the hand goes.
+                let touch = finger.go(goal, i == 0, true);
+                let before = if i == 0 { goal } else { last };
+                last = goal;
+                Touch { pointer: goal, before, blob: goal, ..touch }
             }).collect();
-            let without = Touch { held: 0.0, mass: 0.0, ..touch };
+            let touch = path[path.len() - 1];
+            let without = Touch { held: 0.0, mass: 0.0, freed: NEVER, marks: Touch::default().marks, ..touch };
             let small = (480, 270);
             let rest = painter.touched(small, 60.0, 18.0, without).unwrap();
             let still = painter.touched(size, 60.0, 18.0, without).unwrap();
             let picture = painter.pulled(size, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap();
             save_png(&images, &format!("glimt-drag-{scene}.png"), size.0, size.1, &picture).unwrap();
-            let changed = picture.chunks(4).zip(still.chunks(4)).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 12)).count();
-            assert!(changed > 12_000, "{} is not pulled along: {changed}", SCENES[scene]);
+            let changed = differing(&picture, &still, 12);
+            // Scene 24 is not pulled along: one leaf follows, and drops burst.
+            assert!(changed > if scene == 24 { 2_000 } else { 12_000 }, "{} is not pulled along: {changed}", SCENES[scene]);
             path = vec![without; 30 * 10];
             assert!(painter.pulled(small, 60.0, 18.0, &path, [1.0, 0.0, 0.0, 0.0]).unwrap() == rest, "{} comes to rest", SCENES[scene]);
         }

@@ -219,14 +219,15 @@ fn answer(message: u32, at: POINT) -> bool {
             OWED.fetch_and(!button, Relaxed);
             let_go();
             DOUBT.store(false, Relaxed);
-            if button == LEFT {
+            // With swapped buttons either of them may be the one that clicks. The wallpaper sees which is down.
+            let swapped = swapped();
+            if button == LEFT || swapped {
                 let window = WALLPAPER.load(Relaxed);
-                if window != 0 && on_main_screen(at) && is_empty(at) {
+                if window != 0 && on_main_screen(at) && is_bare(at) {
                     _ = unsafe { PostMessageW(Some(HWND(window as _)), wallpaper::CLICK, WPARAM(0), LPARAM(0)) };
                 }
-                return false;
             }
-            if !is_empty(at) {
+            if button == LEFT || !is_empty(at) {
                 return false;
             }
             if let Some(jobs) = JOBS.get() {
@@ -314,13 +315,22 @@ fn is_desktop(at: POINT) -> bool {
     }
 }
 
-/// The desktop is there, with no icon on it, and nothing else waits for this click.
+fn swapped() -> bool {
+    !cfg!(test) && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0
+}
+
+/// Empty, and the buttons are where Glimt expects them for its own right button.
 fn is_empty(at: POINT) -> bool {
+    !swapped() && is_bare(at)
+}
+
+/// The desktop is there, with no icon on it, and nothing else waits for this click.
+fn is_bare(at: POINT) -> bool {
     if cfg!(test) {
         return at.x < 100;
     }
     unsafe {
-        if !is_desktop(at) || GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+        if !is_desktop(at) {
             return false;
         }
         // Ctrl, Shift and Alt mean something to Explorer.

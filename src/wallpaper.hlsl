@@ -13,7 +13,11 @@ cbuffer Now : register(b0) {
     float2 before;  // the pointer in the picture before
     float2 blob;    // the water that has gathered under the pointer, and falls when it is let go
     float mass;     // 0 to 1, how much of it
-    float held;     // 1 while the button is down
+    float held;     // 1 while the button is down after a press on the empty desktop
+    float2 freed_at; // where it was let go
+    float freed;    // seconds since, 99 when never
+    float pace;     // seconds of the scene in a second
+    float4 marks[64]; // x, y, age in seconds (99 is none) and kind: 0-15 the latest presses (1, or 2 once it became a drag), 16-63 points along drags (0)
     float4 look;    // how light it is, how far the colours are turned in radians, 1 for right to left, and 1 when drawn in letters
 };
 
@@ -23,6 +27,11 @@ SamplerState smooth_ : register(s0);
 static float4 flow = 0;
 
 static const float PI = 3.14159265;
+
+// What every scene does when it is touched, unless it answers in a way of its own.
+#define PULLS (SCENE != 24) // everything is pulled along with the pointer
+#define DUSTS (SCENE != 24) // sparks in the trail, where `picture` gives the scene a colour for them
+#define RINGS (SCENE != 24) // rings from a click
 
 float4 corners(uint i : SV_VertexID) : SV_Position {
     return float4(float2((i << 1) & 2, i & 2) * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -66,7 +75,7 @@ float stars(float2 p) {
 /// Rings that spread from the latest click.
 float ring(float2 p) {
     float away = length(p - spot) - since * 0.34;
-    return sin(away * 70) * exp(-away * away * 160) * exp(-since * 1.5) * alive;
+    return sin(away * 70) * exp(-away * away * 160) * exp(-since * 1.5) * alive * RINGS;
 }
 
 /// Small sparks where the pointer has been pulled.
@@ -1687,48 +1696,344 @@ float4 drop_(float2 d, float r) {
     return float4(float3(0.14, 0.42, 0.22) * low + shine, smoothstep(1.02, 0.92, l));
 }
 
-float3 leaves(float2 p, float wide) {
-    float3 color = float3(0.003, 0.010, 0.009) + float3(0.010, 0.050, 0.034) * clouds(p * 2 + 3, 3);
-    float lift = alive * exp(-length(p - pointer) * 5);
+/// A drop over what lies behind it.
+float3 wetted(float3 under, float4 wet) {
+    return lerp(under, under * 0.45 + wet.rgb, wet.w);
+}
+
+/// A leaf at rest: its root, how long it is and which way it points.
+struct Leaf { float2 at; float long_, angle, a, b, c, near; };
+
+Leaf leaf_(int i, float wide) {
+    Leaf l;
+    l.a = hash(float2(i, 3.3)); l.b = hash(float2(i, 8.1)); l.c = hash(float2(i, 15.7)); l.near = i / 43.0;
+    int place_ = (i * 17) % 44; // eleven across and four up, in a mixed order
+    l.at = float2((place_ % 11 + 0.2 + 0.6 * l.b) / 11 * wide, (place_ / 11 + 0.1 + 0.8 * l.c) / 4);
+    l.at -= 0.22 * float2(cos(l.a * 2 * PI), sin(l.a * 2 * PI)); // the middle of the leaf, not its root
+    l.long_ = lerp(0.34, 0.60, l.c) * lerp(0.8, 1.15, l.near);
+    l.angle = l.a * 2 * PI;
+    return l;
+}
+
+/// How far a leaf has turned in the wind at `t`. `lift` is how much the pointer stirs it.
+float sway_(int i, float a, float t, float lift) {
+    return 0.045 * sin(t * (0.35 + 0.3 * a) + i) + 0.05 * lift * sin(t * 2.2 + i * 2);
+}
+
+/// How far the rib bends aside, `x` from the root to the tip.
+float bend_(float b, float x) {
+    return 0.16 * (b - 0.5) * sin(x * PI);
+}
+
+float broad_(float x) {
+    return 0.235 * pow(saturate(sin(PI * pow(x, 0.72))), 0.80) + 0.0001;
+}
+
+/// Whether a leaf at rest lies over a place.
+bool covers(Leaf l, float2 at) {
+    float2 q = turned(at - l.at, -l.angle) / l.long_;
+    return q.x > 0 && q.x < 1 && abs(q.y + bend_(l.b, q.x)) < broad_(q.x);
+}
+
+/// The topmost leaf under a place, or -1. From the leaves at rest, so that the answer never changes on the way.
+int topLeaf(float2 at, float wide) {
+    int found = -1;
+    [loop] for (int i = 0; i < 44; i++) {
+        if (covers(leaf_(i, wide), at)) found = i;
+    }
+    return found;
+}
+
+/// Where the drop of a cell in leaf `i` sits (xy), and how large it is at most (z, in heights). `t` is when it is asked about.
+float3 dropAt(int i, Leaf l, float2 cell, float t) {
+    float2 grid = cell + 0.5 + (float2(hash(cell + 2.2), hash(cell + 6.4)) - 0.5) * 0.45;
+    float seed = hash(cell + i), scale = 15 * l.long_ / 0.45;
+    float2 q = (grid - i * 3.1) / scale;
+    q.y -= bend_(l.b, saturate(q.x));
+    // The pointer is at the place when it is asked about, so the leaf is stirred.
+    float2 at = l.at + turned(q * l.long_, l.angle + sway_(i, l.a, t, 0.9));
+    return float3(at, seed > 0.5 ? (0.10 + 0.23 * frac(seed * 31)) * 0.45 / 15 : 0);
+}
+
+/// A popped drop grows back slowly, somewhere between 20 and 40 seconds later.
+float regrown(float age, float seed) {
+    float wait = 20 + 18 * frac(seed * 57);
+    return smoothstep(wait, wait + 4, age);
+}
+
+/// How a leaf gives way when its tip is taken `v` aside: how far it turns, bends and stretches.
+float3 yields(Leaf l, float2 v, float sway) {
+    float2 local = turned(v, -(l.angle + sway)) / l.long_;
+    return float3(clamp(local.y * 0.6, -0.5, 0.5), local.y * 0.4, 1 + clamp(local.x, -0.12, 0.12));
+}
+
+/// A place along the rib of a leaf that has given way, 0 at the root and 1 at the tip.
+float2 along_(Leaf l, float2 v, float sway, float x) {
+    float3 give = yields(l, v, sway);
+    return l.at + turned(float2(x, give.y * x * x - bend_(l.b, x)) * l.long_ * give.z, l.angle + sway + give.x);
+}
+
+/// How near a press or a drag must come to a drop to burst it, and how far the wind can have carried the drop since.
+static const float REACH = 0.016, CARRIED = 0.10;
+static const int PRESSES = 16, MARKS = 64;
+
+/// A burst drop: a flat blot, and droplets that fly out and fall.
+float3 splash(float3 color, float2 p, float2 c, float r, float age) {
+    float s = age / 0.45;
+    if (s >= 1) return color;
+    float2 d = p - c;
+    float4 blot = drop_(d / float2(1 + 2.2 * sqrt(s), max(1 - 1.6 * s, 0.35)), r * 1.15);
+    blot.w *= saturate(1 - s * 2);
+    color = wetted(color, blot);
+    float size_ = max(r, 0.006);
+    for (int j = 0; j < 5; j++) {
+        float h = hash(c * 91 + j), turn = 0.25 + (j + h) * PI / 6.2;
+        float2 v = float2(cos(turn), sin(turn) * 0.8) * (0.09 + 0.08 * hash(c * 53 + j));
+        float4 bit = drop_(d - v * age + float2(0, 0.45 * age * age), size_ * (0.42 + 0.30 * h) * (1 - 0.4 * s));
+        bit.w *= smoothstep(1.0, 0.6, s);
+        color = wetted(color, float4(bit.rgb * 1.3 + float3(0.04, 0.12, 0.08), bit.w));
+    }
+    return color;
+}
+
+/// The topmost drop at a pixel, noted on the way through the leaves, so that what has happened to it is worked out once and not for every leaf.
+struct Noted { int i; float2 cell, off; float3 leaf; float4 wet, run; float r, show, keep, fade; };
+
+/// All the leaves over `color`, the nearest last.
+float3 canopy(float3 color, float2 p, float wide, float lift, uniform bool touched, int grabbed, float2 pulled, float2 middle, float gather, inout Noted hit) {
     for (int i = 0; i < 44; i++) {
-        float a = hash(float2(i, 3.3)), b = hash(float2(i, 8.1)), c = hash(float2(i, 15.7)), near = i / 43.0;
-        int place_ = (i * 17) % 44; // eleven across and four up, in a mixed order
-        float2 at = float2((place_ % 11 + 0.2 + 0.6 * b) / 11 * wide, (place_ / 11 + 0.1 + 0.8 * c) / 4);
-        at -= 0.22 * float2(cos(a * 2 * PI), sin(a * 2 * PI)); // the middle of the leaf, not its root
-        float long_ = lerp(0.34, 0.60, c) * lerp(0.8, 1.15, near);
-        float sway = 0.045 * sin(time * (0.35 + 0.3 * a) + i) + 0.05 * lift * sin(time * 2.2 + i * 2);
-        float2 q = turned(p - at, -(a * 2 * PI + sway)) / long_;
+        Leaf l = leaf_(i, wide);
+        float a = l.a, c = l.c, b = l.b, near = l.near, long_ = l.long_;
+        float2 at = l.at;
+        float sway = sway_(i, a, time, lift), bend = 0;
+        bool mine = touched && i == grabbed;
+        if (mine) {
+            float3 give = yields(l, pulled, sway);
+            sway += give.x;
+            bend = give.y;
+            long_ *= give.z;
+        } else if (touched && grabbed >= 0) { // the neighbours give a little
+            float2 apart = at + 0.5 * long_ * float2(cos(l.angle), sin(l.angle)) - middle;
+            at += pulled * 0.16 * exp(-dot(apart, apart) * 30);
+        }
+        float2 q = turned(p - at, -(l.angle + sway)) / long_;
         float x = saturate(q.x);
-        q.y += 0.16 * (b - 0.5) * sin(x * PI); // the leaf bends
-        float half_ = 0.235 * pow(saturate(sin(PI * pow(x, 0.72))), 0.80) + 0.0001;
+        q.y += bend_(b, x) - bend * x * x;
+        float half_ = broad_(x);
         float d = abs(q.y) - half_;
         d = q.x < 0 ? length(float2(q.x, q.y)) : q.x > 1 ? length(float2(q.x - 1, q.y)) : d;
-        color *= 1 - 0.62 * exp(-max(d, 0) * long_ * 34) * step(0, d); // its shadow
+        float shade = 1 - 0.62 * exp(-max(d, 0) * long_ * 34) * step(0, d); // its shadow
+        color *= shade;
+        hit.keep *= shade;
         float inside = smoothstep(0.0022 / long_, -0.0010 / long_, d);
         if (inside <= 0) continue;
         float v = q.y / half_, side = sign(q.y);
         float vein = abs(frac((q.x - abs(q.y) * 0.85) * 11 + 0.15 * sin(i)) - 0.5) * 2;
         float rib = smoothstep(0.016, 0.004, abs(q.y) - 0.004 * (1 - x));
         float bulge = sqrt(saturate(vein)) * 0.5;
-        float angle = a * 2 * PI + (side > 0 ? 1.1 : -1.1);
+        float angle = l.angle + (side > 0 ? 1.1 : -1.1);
         float light_ = 0.5 + 0.5 * cos(angle - 2.2);
         float3 leaf = lerp(float3(0.006, 0.050, 0.030), float3(0.030, 0.190, 0.085), light_ * (0.55 + 0.45 * abs(v)) * (0.6 + 0.6 * bulge));
         leaf += float3(0.05, 0.14, 0.11) * pow(light_, 4) * smoothstep(0.75, 0.2, abs(abs(v) - 0.45)) * 0.85;
         leaf *= 0.55 + 0.75 * near;
         leaf = lerp(leaf, float3(0.10, 0.27, 0.13) * (0.5 + 0.6 * near), max(rib, smoothstep(0.16, 0.02, vein) * 0.35) * 0.75);
         leaf += float3(0.10, 0.30, 0.16) * smoothstep(0.02, 0.0, abs(d + 0.006)) * 0.35 * light_;
-        // Drops that gather, and now and then one that runs along the rib.
-        float2 grid = float2(q.x, q.y) * 15 * long_ / 0.45 + i * 3.1, cell = floor(grid);
+        // Drops that gather, and now and then one that runs along the rib. On a pulled leaf they all slide towards the tip.
+        float2 from = q;
+        float2 squeeze = 1;
+        if (mine) {
+            squeeze = float2(1 - 0.45 * gather, 1 + 0.6 * gather * x);
+            from = float2(q.x - 0.45 * gather * x, q.y * squeeze.y);
+        }
+        float2 grid = from * 15 * long_ / 0.45 + i * 3.1, cell = floor(grid);
         float seed = hash(cell + i);
         float2 off = frac(grid) - 0.5 - (float2(hash(cell + 2.2), hash(cell + 6.4)) - 0.5) * 0.45;
-        off = turned(off, a * 2 * PI + sway);
+        off = turned(off / squeeze, l.angle + sway);
         float age = frac(time * 0.02 + seed * 9);
-        float4 wet = drop_(off, (0.10 + 0.23 * frac(seed * 31)) * smoothstep(0, 0.15, age) * smoothstep(1, 0.93, age) + 0.0001) * step(0.50, seed) * step(d * long_, -0.012);
+        float r = (0.10 + 0.23 * frac(seed * 31)) * smoothstep(0, 0.15, age) * smoothstep(1, 0.93, age) + 0.0001;
+        float show = step(0.50, seed) * step(d * long_, -0.012);
+        float4 wet = drop_(off, r) * show;
         float slide = frac(time * 0.05 * (0.6 + c) + b) * 1.6;
-        float4 run = drop_(turned(q - float2(slide, 0), a * 2 * PI + sway) * long_, 0.0105) * step(slide, 0.97);
-        wet = run.w > wet.w ? run : wet;
-        leaf = lerp(leaf, leaf * 0.45 + wet.rgb, wet.w);
+        float4 run = drop_(turned(q - float2(slide, 0), l.angle + sway) * long_, 0.0105) * step(slide, 0.97);
+        // Those that slid past where they began fade, or new ones would come out of nothing at the root.
+        float fade = mine ? 1 - gather * smoothstep(0.25, 0.0, from.x) : 1;
+        wet.w *= fade;
+        hit.keep *= 1 - inside;
+        if (touched && (wet.w > 0 || run.w > 0)) {
+            hit.i = i; hit.cell = cell; hit.off = off; hit.leaf = leaf; hit.wet = wet; hit.run = run;
+            hit.r = r; hit.show = show; hit.keep = inside; hit.fade = fade;
+        }
+        leaf = wetted(leaf, run.w > wet.w ? run : wet);
         color = lerp(color, leaf, inside);
+    }
+    return color;
+}
+
+float3 leaves(float2 p, float wide) {
+    float3 color = float3(0.003, 0.010, 0.009) + float3(0.010, 0.050, 0.034) * clouds(p * 2 + 3, 3);
+    float lift = alive * exp(-length(p - pointer) * 5);
+    // Nothing below costs anything until somebody has pressed. If the newest press and point are old, all are.
+    bool marked = alive > 0 && (marks[0].z < 45 || marks[PRESSES].z < 45);
+
+    // The leaf that the latest press took, and how far its tip has been pulled.
+    int grabbed = -1;
+    float2 pulled = 0, pull = 0, middle = 0;
+    float gather = 0, far = 0;
+    bool released = false;
+    float press = marks[0].z;
+    [branch] if (marked && press < 45) {
+        grabbed = topLeaf(marks[0].xy, wide);
+        released = held < 0.5 && freed <= press;
+        if (grabbed >= 0) {
+            // How far the pointer has taken it, and no further than a leaf can go.
+            float2 way = (released ? freed_at : pointer) - marks[0].xy;
+            far = length(way);
+            way *= min(1, 0.18 / max(far, 1e-5)) * smoothstep(0, 0.15, released ? press - freed : press);
+            far = min(far, 0.18);
+            gather = smoothstep(0.05, 1.0, released ? press - freed : press) * saturate((far - 0.015) / 0.06);
+            // Let go, it swings back and forth and comes to rest.
+            pull = released ? way * exp(-2.6 * freed) * cos(13 * freed) * smoothstep(2.0, 1.4, freed) : way;
+            if (held > 0.5 || released) pulled = pull;
+            // A press makes it dip.
+            pulled.y -= 0.03 * exp(-4 * press) * sin(11 * press) * step(press, 2);
+            pull = way;
+            Leaf l = leaf_(grabbed, wide);
+            middle = l.at + 0.5 * l.long_ * float2(cos(l.angle), sin(l.angle));
+        }
+    }
+
+    // Two copies of the loop, so that the one for a picture that nobody has pressed on costs what it did before.
+    Noted hit = (Noted)0;
+    hit.i = -1;
+    [branch] if (marked) color = canopy(color, p, wide, lift, true, grabbed, pulled, middle, gather, hit);
+    else color = canopy(color, p, wide, lift, false, -1, 0, 0, 0, hit);
+
+    // What has happened to that drop: burst by a press or a drag, or shaken off with all the others on a leaf that was pulled.
+    [branch] if (hit.i >= 0) {
+        Leaf l = leaf_(hit.i, wide);
+        float seed = hash(hit.cell + hit.i);
+        float3 here = dropAt(hit.i, l, hit.cell, time);
+        float4 wet = hit.wet, run = hit.run;
+        float grow = 1, flat_ = 0;
+        [loop] for (int k = 0; k < MARKS; k++) {
+            float4 m = marks[k];
+            if (m.z >= 45) continue;
+            bool press_ = k < PRESSES;
+            // The drag that pulls a leaf does not burst what gathers on it.
+            if (!press_ && hit.i == grabbed && m.z <= press) continue;
+            float then = time - m.z * pace;
+            // Most marks are nowhere near, and that is cheap to see.
+            [branch] if (distance(here.xy, m.xy) < CARRIED) {
+                float3 was = dropAt(hit.i, l, hit.cell, then);
+                if (distance(was.xy, m.xy) < was.z + REACH) {
+                    grow = min(grow, regrown(m.z, seed));
+                    flat_ = max(flat_, saturate(1 - m.z / 0.1));
+                }
+            }
+            // The leaf that the latest press took is shaken when it is let go, and older ones have been.
+            // (HLSL works out both sides of &&, so each step that costs has an if of its own.)
+            [branch] if (press_ && m.w > 1.5 && (k > 0 || released)) {
+                [branch] if (covers(l, m.xy)) {
+                    [branch] if (topLeaf(m.xy, wide) == hit.i) {
+                        float since_ = k ? m.z : freed;
+                        grow = min(grow, regrown(since_, seed));
+                        flat_ = max(flat_, saturate(1 - since_ / 0.12));
+                    }
+                }
+            }
+            // The running drop stays away until it comes again.
+            if (run.w <= 0) continue;
+            float turns = 0.05 * (0.6 + l.c), was_slide = frac(then * turns + l.b) * 1.6;
+            float2 runner = l.at + turned(float2(was_slide, -bend_(l.b, saturate(was_slide))) * l.long_, l.angle + sway_(hit.i, l.a, then, 0.9));
+            if (floor(then * turns + l.b) == floor(time * turns + l.b) && was_slide < 0.97 && distance(runner, m.xy) < 0.0105 + REACH) run.w = 0;
+        }
+        // A burst drop spreads out and is gone, then it grows back from nothing.
+        if (grow < 1) {
+            float spread = flat_ > 0 ? 1 + 0.8 * (1 - flat_) : grow;
+            wet = drop_(hit.off, hit.r * spread + 0.0001) * hit.show;
+            wet.w *= (flat_ > 0 ? flat_ : step(0.001, grow)) * hit.fade;
+        }
+        color += (wetted(hit.leaf, run.w > wet.w ? run : wet) - wetted(hit.leaf, hit.run.w > hit.wet.w ? hit.run : hit.wet)) * hit.keep;
+    }
+
+    // Bursts: each young mark that hit a drop which was still there.
+    [branch] if (marked) [loop] for (int k = 0; k < MARKS; k++) {
+        float4 m = marks[k];
+        if (m.z >= 0.45 || distance(p, m.xy) > 0.09) continue;
+        int i = topLeaf(m.xy, wide);
+        if (i < 0 || k >= PRESSES && i == grabbed && m.z <= press) continue;
+        Leaf l = leaf_(i, wide);
+        float then = time - m.z * pace;
+        float2 q = turned(m.xy - l.at, -(l.angle + sway_(i, l.a, then, 0.9))) / l.long_;
+        q.y += bend_(l.b, saturate(q.x));
+        float2 first = floor(q * 15 * l.long_ / 0.45 + i * 3.1) - 1;
+        for (int n = 0; n < 9; n++) {
+            float2 cell = first + float2(n % 3, n / 3);
+            float3 was = dropAt(i, l, cell, then);
+            float seed = hash(cell + i), age = frac(then * 0.02 + seed * 9);
+            float r = was.z * smoothstep(0, 0.15, age) * smoothstep(1, 0.93, age);
+            if (r < 0.0015 || distance(was.xy, m.xy) >= was.z + REACH) continue;
+            bool gone = false; // already burst
+            [loop] for (int o = 0; o < MARKS && !gone; o++) {
+                [branch] if (marks[o].z > m.z && marks[o].z < 45 && distance(was.xy, marks[o].xy) < CARRIED)
+                    gone = distance(dropAt(i, l, cell, time - marks[o].z * pace).xy, marks[o].xy) < was.z + REACH;
+            }
+            if (!gone) color = splash(color, p, was.xy, r, m.z);
+        }
+    }
+
+    // The drops that a leaf throws off when it is let go, and the one that falls after a click.
+    [branch] if (grabbed >= 0 && released && freed < 2.6) {
+        Leaf l = leaf_(grabbed, wide);
+        float sway = sway_(grabbed, l.a, time - freed * pace, 0.9);
+        bool thrown = far > 0.03;
+        int many = thrown ? 3 + (int)(5 * saturate(far / 0.18)) : 1;
+        for (int k = 0; k < many; k++) {
+            float h = hash(float2(k, marks[0].x * 37)), h2 = hash(float2(marks[0].y * 41, k)), h3 = frac(h * 13 + h2 * 7);
+            float t = max(freed - (thrown ? 0.09 * h3 : 0.12), 0);
+            float along = thrown ? 1 - 0.55 * h * saturate(k / 2.0) : 1; // the first one from the tip
+            float2 s = along_(l, pull, sway, along) + (thrown ? float2(h3 - 0.5, h2 - 0.8) * 0.02 : float2(0, -0.006));
+            float2 v = thrown ? -pull * (1.6 + 2.4 * h2) * along + float2((h - 0.5) * 0.7, 0.05 + 0.35 * h3) : 0;
+            float G = 1.8, r = thrown ? 0.0050 + 0.0050 * h2 : 0.0090;
+            float2 now_ = s + v * t - float2(0, 0.5 * G * t * t);
+            // Where it could land: the first of these places that lies on a leaf.
+            float T[4];
+            bool close = distance(p, now_) < 0.06;
+            for (int n = 0; n < 4; n++) {
+                float depth = 0.10 + 0.14 * n + 0.10 * h;
+                T[n] = (v.y + sqrt(v.y * v.y + 2 * G * depth)) / G;
+                close = close || distance(p, s + v * T[n] - float2(0, 0.5 * G * T[n] * T[n])) < 0.07;
+            }
+            [branch] if (!close) continue;
+            float land = 99;
+            [loop] for (int n = 0; n < 4 && land > 90; n++) {
+                int on = topLeaf(s + v * T[n] - float2(0, 0.5 * G * T[n] * T[n]), wide);
+                if (on >= 0 && on != grabbed) land = T[n];
+            }
+            if (t < land) {
+                float2 speed = v - float2(0, G * t), way = speed / max(length(speed), 1e-5), dd = p - now_;
+                // Stretched along the way it falls.
+                dd -= way * dot(dd, way) * (1 - 1 / (1 + 0.45 * min(length(speed), 1.4)));
+                float2 shade = dd - float2(0.010, -0.016);
+                color *= 1 - 0.40 * exp(-dot(shade, shade) / (r * r * 1.6)) * saturate(t * 8);
+                float4 wet = drop_(dd, r);
+                color = wetted(color, float4(wet.rgb + float3(0.008, 0.028, 0.018), wet.w));
+            } else {
+                color = splash(color, p, s + v * land - float2(0, 0.5 * G * land * land), r, t - land);
+            }
+        }
+    }
+
+    // What has gathered hangs at the tip.
+    [branch] if (grabbed >= 0 && held > 0.5 && gather > 0) {
+        Leaf l = leaf_(grabbed, wide);
+        float sway = sway_(grabbed, l.a, time, lift);
+        float2 tip = along_(l, pulled, sway, 1);
+        float r = 0.004 + 0.0095 * gather;
+        float2 dd = (p - tip + float2(0, r * 0.75)) * float2(1.08, 0.88), shade = dd - float2(0.008, -0.012);
+        color *= 1 - 0.35 * exp(-dot(shade, shade) / (r * r * 1.5)) * gather;
+        float4 wet = drop_(dd, r);
+        color = wetted(color, float4(wet.rgb + float3(0.02, 0.07, 0.045), wet.w * saturate(gather * 3)));
     }
     color += float3(0.10, 0.22, 0.15) * max(ring(p), 0) * 0.4;
     float2 sun = p - float2(wide * 0.22, 1.1);
@@ -4532,7 +4837,7 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     float wide = size.x / size.y;
     float2 p = float2(at.x / size.y, 1 - at.y / size.y);
     flow = stirred.SampleLevel(smooth_, at.xy / size, 0) * alive;
-    p -= flow.xy; // everything is pulled along
+    p -= flow.xy * PULLS;
 #if SCENE == 0
     float3 color = aurora(p);
 #elif SCENE == 1
@@ -4676,6 +4981,7 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 70
     float3 color = coldLight(p, wide, (int)time);
 #endif
+#if DUSTS
 #if SCENE == 0 || SCENE == 11
     color += dust(p, float3(0.45, 1.00, 0.85));
 #elif SCENE == 1 || SCENE == 8 || SCENE == 9
@@ -4692,6 +4998,7 @@ float4 picture(float4 at : SV_Position) : SV_Target {
     color += dust(p, float3(1.10, 0.85, 0.65));
 #elif SCENE == 6 || SCENE == 40 || SCENE == 42
     color += dust(p, float3(1.20, 0.35, 1.10));
+#endif
 #endif
     float2 edge = at.xy / size - 0.5;
     color = color * (1 - 0.38 * dot(edge, edge));
