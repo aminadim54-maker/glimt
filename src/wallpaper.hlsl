@@ -1415,9 +1415,10 @@ float3 ink(float2 p, float wide) {
                 float2 carried = v + off * (0.06 + 0.26 * swirl);
                 float d = length(carried) + (noise(v * 40 + seed * 9) - 0.5) * 0.026;
                 // Small drops are thrown off around it.
-                float turn = atan2(v.y, v.x + 1e-5) / (2 * PI) * 11 + seed * 11, one = hash(float2(floor(turn), seed * 30));
+                float turn = atan2(v.y, v.x + 1e-5) / (2 * PI) * 11 + seed * 11, one = hash(float2(fmod(floor(turn) + 22, 11), seed * 30));
                 float2 fleck = float2((frac(turn) - 0.5) * far * 0.571, far - radius * (1.25 + 0.45 * one));
-                d = min(d, radius + (length(fleck) - 0.011 * step(0.35, one) * (0.4 + one) * grown) * step(age, 9));
+                float gone = smoothstep(6, 9, age);
+                d = min(d, radius + length(fleck) - 0.011 * step(0.35, one) * (0.4 + one) * grown * (1 - gone) + 0.06 * gone);
                 float cover = smoothstep(radius + 0.004 + 0.03 * swirl, radius - 0.004 - 0.02 * swirl, d) * smoothstep(11.5, 3.5, age);
                 float3 takes = seed < 0.34 ? float3(5.0, 3.1, 0.55) : seed < 0.67 ? float3(0.35, 4.2, 1.3) : float3(4.4, 0.75, 1.1);
                 float middle = lerp(0.55, 1.15, smoothstep(0.2, 1.0, d / (radius + 0.001))); // pale in the middle, gathered at the edge
@@ -3194,11 +3195,12 @@ float scrape(float2 v, float2 way, float bow, float come) {
 float3 impasto(float2 p, float wide) {
     float2 q = p * 3.2;
     float e = 0.004, h = paintHeight(q), hx = paintHeight(q + float2(e, 0)), hy = paintHeight(q + float2(0, e));
-    float2 slope = float2(hx - h, hy - h) / e * 0.035;
+    float3 normal = normalize(float3(-(hx - h) / e * 0.035, -(hy - h) / e * 0.035, 1));
     // A press scrapes the paint down to the canvas, leaving it heaped along the knife. Then it creeps back.
     float2 place = p + flow.xy, way = float2(1, 0);
     float bare = 0, shade = 0;
     [branch] if (marks[0].z < 8) {
+        float2 slope = float2(hx - h, hy - h) / e * 0.035;
         [loop] for (int k = 15; k >= 0; k--) {
             float age = marks[k].z;
             float2 v = place - marks[k].xy;
@@ -3222,8 +3224,8 @@ float3 impasto(float2 p, float wide) {
                 [flatten] if (here > 0.5) way = w;
             }
         }
+        normal = normalize(float3(-slope, 1));
     }
-    float3 normal = normalize(float3(-slope, 1));
     float2 warp = float2(clouds(q * 0.7 + 3, 3), clouds(q * 0.7 + 8, 3));
     float3 a = lerp(hex(0x1b2f8a), hex(0x3fa0c8), smoothstep(0.3, 0.6, warp.x));
     float3 b = lerp(hex(0xf2c64a), hex(0xf07ca0), smoothstep(0.35, 0.65, warp.y));
