@@ -3517,8 +3517,21 @@ impl Glimt {
     /// Opens a folder of Start over the rest of it, or closes the one that is open.
     fn open_folder(&mut self, id: Option<String>) {
         self.app.open_folder(id);
+        self.spring_folder();
         self.stale(Kind::Search);
         self.draw();
+    }
+
+    /// Sets the sheet of a folder that was just opened or closed on its way, or puts it there at once while nothing may move.
+    fn spring_folder(&mut self) {
+        if !self.animated() {
+            (self.app.search.closing, self.app.search.unfold) = (None, Spring::resting(1.0));
+            return;
+        }
+        if self.app.search.open.is_some() {
+            self.app.search.unfold = Spring::default();
+        }
+        self.start_moving();
     }
 
     /// The texts that were copied last, in Start.
@@ -7203,6 +7216,19 @@ impl Glimt {
             moving = true;
             self.place_splash();
             self.stale(Kind::Splash);
+        }
+
+        let search = &mut self.app.search;
+        let open = search.open.is_some();
+        if open || search.closing.is_some() {
+            let turned = go(&mut search.unfold, open as u8 as f32, if open { LIVELY } else { QUICK });
+            if !open && search.unfold.at < 0.02 {
+                search.closing = None;
+            }
+            if turned {
+                moving = true;
+                self.stale(Kind::Search);
+            }
         }
 
         if self.reborn.is_some_and(|at| at <= Instant::now()) {

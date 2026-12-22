@@ -590,6 +590,9 @@ pub struct Search {
     /// The id of the folder that is open over Start, and the first of its rows that is shown.
     pub open: Option<String>,
     pub inner: usize,
+    /// The folder that is on its way back into its tile, and how far the sheet is out.
+    pub closing: Option<String>,
+    pub unfold: Spring,
 }
 
 /// A question that has to be answered before anything happens.
@@ -1947,14 +1950,18 @@ impl App {
     /// The programs of the open folder.
     pub fn inside(&self) -> Option<&[usize]> {
         let open = self.search.open.as_ref()?;
-        self.search.folders.iter().find(|f| f.id == *open).map(|f| &f.members[..])
+        self.folder(open).map(|f| &f.members[..])
+    }
+
+    fn folder(&self, id: &str) -> Option<&Shown> {
+        self.search.folders.iter().find(|f| f.id == id)
     }
 
     /// Opens a folder with its first program chosen, or closes the one that is open with its tile chosen.
     pub fn open_folder(&mut self, id: Option<String>) {
         match id {
             Some(id) => {
-                (self.search.open, self.search.inner) = (Some(id), 0);
+                (self.search.open, self.search.inner, self.search.closing, self.search.unfold) = (Some(id), 0, None, Spring::resting(1.0));
                 if let Some(first) = self.inside().and_then(|members| members.first().copied()) {
                     self.search.chosen = first;
                 }
@@ -1964,6 +1971,7 @@ impl App {
                     && let Some(n) = self.search.folders.iter().position(|f| f.id == id)
                 {
                     self.search.chosen = self.search.pins + n;
+                    self.search.closing = Some(id);
                 }
             }
         }
@@ -2948,14 +2956,19 @@ impl App {
         }
         if self.is_grid() {
             let area = Rect { top: field.bottom, left: r.left - 4.0, right: r.right + 4.0, ..r };
-            match self.inside() {
+            match self.search.open.as_ref().or(self.search.closing.as_ref()).and_then(|id| self.folder(id)) {
                 None => _ = self.grid(g, &mut hits, area),
-                Some(members) => {
-                    // Nothing behind the open folder is pressed, and its words lie under the sheet on purpose.
-                    let heard = g.hears.replace(false);
-                    let tile = self.grid(g, &mut vec![], area);
+                Some(folder) => {
+                    // Nothing behind an open folder is pressed, one that is shrinking takes no more presses, and the words behind the sheet are under it on purpose.
+                    let (heard, open) = (g.hears.replace(false), self.search.open.is_some());
+                    let mut unused = vec![];
+                    let tile = self.grid(g, if open { &mut unused } else { &mut hits }, area);
                     g.hears.set(heard);
-                    self.folder_sheet(g, &mut hits, field, area, tile, members);
+                    let mut presses = vec![];
+                    self.folder_sheet(g, &mut presses, field, area, tile, folder);
+                    if open {
+                        hits.append(&mut presses);
+                    }
                 }
             }
         }
@@ -3009,20 +3022,30 @@ impl App {
     }
 
     /// The open folder, on a sheet that lies over Start where its tile is.
-    fn folder_sheet(&self, g: &Gfx, hits: &mut Hits, field: Rect, r: Rect, tile: Option<Rect>, members: &[usize]) {
+    fn folder_sheet(&self, g: &Gfx, hits: &mut Hits, field: Rect, r: Rect, tile: Option<Rect>, folder: &Shown) {
         let search = &self.search;
-        let Some(folder) = search.folders.iter().find(|f| search.open.as_ref() == Some(&f.id)) else { return };
+        let members = &folder.members;
+        // It grows out of its square, and what is in it comes when there is room.
+        let out = search.unfold.at.clamp(0.0, 1.05);
+        let fade = ((out - 0.5) * 2.0).clamp(0.0, 1.0);
         let veil = rect(r.left, field.bottom + 4.0, r.right - r.left, r.bottom - field.bottom - 4.0);
-        g.fill(veil, self.corner(14.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.30 });
+        g.fill(veil, self.corner(14.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.30 * out.min(1.0) });
         let rows = members.len().div_ceil(COLUMNS);
         let high = 46.0 + rows.min(FOLDER_ROWS) as f32 * TILE + 10.0;
         let lowest = (r.bottom - high).max(field.bottom + 8.0);
         let top = tile.map_or(field.bottom + 8.0, |tile| (tile.top - 46.0).clamp(field.bottom + 8.0, lowest));
         let sheet = rect(r.left, top, r.right - r.left, high);
         let back = if self.state.look == 0 || !self.state.style_all { Color { r: 0.085, g: 0.095, b: 0.125, a: 1.0 } } else { Color { a: 1.0, ..LOOKS[self.state.look].card.back } };
-        g.fill(sheet, self.corner(14.0), back);
-        g.outline(sheet, self.corner(14.0), tone(g.light, 0.45), 1.0);
-        g.text(&folder.name, rect(sheet.left + 16.0, sheet.top + 10.0, 320.0, 26.0), 15.0, 600, Align::Left, white(0.97));
+        let from = tile.map_or(sheet, |tile| rect((tile.left + tile.right) / 2.0 - 25.0, tile.top + 3.0, 50.0, 50.0));
+        let grown = |a: f32, b: f32| a + (b - a) * out;
+        let shape = Rect { left: grown(from.left, sheet.left), top: grown(from.top, sheet.top), right: grown(from.right, sheet.right), bottom: grown(from.bottom, sheet.bottom) };
+        g.fill(shape, self.corner(14.0), back);
+        g.outline(shape, self.corner(14.0), tone(g.light, 0.45), 1.0);
+        if fade <= 0.0 {
+            hits.push((veil, Action::CloseFolder));
+            return;
+        }
+        g.text(&folder.name, rect(sheet.left + 16.0, sheet.top + 10.0, 320.0, 26.0), 15.0, 600, Align::Left, white(0.97 * fade));
         let wide = (sheet.right - sheet.left - 12.0) / COLUMNS as f32;
         for (n, i) in members.iter().enumerate().skip(search.inner * COLUMNS).take(FOLDER_ROWS * COLUMNS) {
             let row = n / COLUMNS - search.inner;
@@ -3030,27 +3053,27 @@ impl App {
             if *i == search.chosen || self.pointed(Kind::Search, &tile) {
                 g.fill(tile, self.corner(12.0), white(if *i == search.chosen { 0.12 } else { 0.07 }));
             }
-            self.program_tile(g, &search.results[*i], tile);
+            self.program_tile(g, &search.results[*i], tile, fade);
             hits.push((tile, Action::Result(*i)));
         }
         // How far down the folder has been scrolled.
         if rows > FOLDER_ROWS {
             let all = FOLDER_ROWS as f32 * TILE;
             let from = sheet.top + 46.0 + all * search.inner as f32 / rows as f32;
-            g.fill(rect(sheet.right - 6.0, from, 3.0, all * FOLDER_ROWS as f32 / rows as f32), self.corner(1.5), white(0.3));
+            g.fill(rect(sheet.right - 6.0, from, 3.0, all * FOLDER_ROWS as f32 / rows as f32), self.corner(1.5), white(0.3 * fade));
         }
         hits.push((sheet, Action::Sheet));
         hits.push((veil, Action::CloseFolder));
     }
 
     /// The icon of a program over its name.
-    fn program_tile(&self, g: &Gfx, found: &Found, tile: Rect) {
+    fn program_tile(&self, g: &Gfx, found: &Found, tile: Rect, fade: f32) {
         let place = rect(((tile.left + tile.right - BIG) / 2.0).round(), tile.top + 9.0, BIG, BIG);
         match &found.icon {
-            Some(picture) => g.picture(picture, place, 0.0, 1.0),
-            None => g.symbol(found.symbol, place, BIG * 0.55, white(0.6)),
+            Some(picture) => g.picture(picture, place, 0.0, fade),
+            None => g.symbol(found.symbol, place, BIG * 0.55, white(0.6 * fade)),
         }
-        g.text(&found.name, rect(tile.left + 5.0, tile.top + 54.0, tile.right - tile.left - 10.0, 20.0), 12.0, 400, Align::Center, white(0.92));
+        g.text(&found.name, rect(tile.left + 5.0, tile.top + 54.0, tile.right - tile.left - 10.0, 20.0), 12.0, 400, Align::Center, white(0.92 * fade));
     }
 
     /// A folder: a small square with the four programs used most in it, over its name.
@@ -3089,7 +3112,7 @@ impl App {
             for (i, found) in search.results.iter().enumerate().take(search.pins) {
                 let tile = rect(r.left + (i % COLUMNS) as f32 * wide + 1.0, r.top + 34.0 + (i / COLUMNS) as f32 * TILE, wide - 2.0, TILE - 2.0);
                 behind(tile, i, 12.0);
-                self.program_tile(g, found, tile);
+                self.program_tile(g, found, tile, 1.0);
                 hits.push((tile, Action::Result(i)));
             }
         }
@@ -7819,6 +7842,7 @@ mod tests {
             let hits = draw(&app, &g, &format!("glimt-mapp-oppen-som-{}.png", look.name));
             assert!(hits.iter().any(|h| h.1 == Action::CloseFolder) && hits.iter().any(|h| h.1 == Action::Sheet) && !hits.iter().any(|h| matches!(h.1, Action::Letter(_))), "nothing behind the folder is pressed");
             app.open_folder(None);
+            app.search.closing = None;
         }
         (app.state.look, app.state.corners) = (look::named("Windows 95").unwrap(), 0);
         app.find(&g, &programs);
@@ -7846,6 +7870,16 @@ mod tests {
             app.open_folder(None);
         }
         lang::choose(0);
+
+        // Half way out of its tile, and half way back.
+        app.find(&g, &programs);
+        app.open_folder(Some("office".into()));
+        app.search.unfold = Spring::resting(0.35);
+        draw(&app, &g, "glimt-mapp-vaxer.png");
+        app.search.unfold = Spring::resting(0.8);
+        draw(&app, &g, "glimt-mapp-vaxer-mer.png");
+        app.open_folder(None);
+        app.search.closing = None;
 
         // Scrolled: the second row of folders and the list below.
         app.find(&g, &two);
