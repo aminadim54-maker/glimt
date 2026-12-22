@@ -1,0 +1,3 @@
+# The runtime of Visual C++ is built in. It is no part of Windows, and without it Glimt would not start where no other program has brought it.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]
