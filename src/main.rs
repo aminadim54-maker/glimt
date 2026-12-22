@@ -3391,11 +3391,12 @@ impl Glimt {
             return;
         }
         self.last_scan = Some(Instant::now());
-        let (programs, loading, window, size) = (self.programs.clone(), self.loading.clone(), self.surfaces[0].window.0 as isize, (if self.app.state.mac() { 48.0 } else { view::BIG } * self.scale).round() as i32);
+        let mac = self.app.state.mac(); // Spotlight has only apps, and Start finds the manuals and what removes a program too
+        let (programs, loading, window, size) = (self.programs.clone(), self.loading.clone(), self.surfaces[0].window.0 as isize, (if mac { 48.0 } else { view::BIG } * self.scale).round() as i32);
         std::thread::spawn(move || {
             _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let tell = || _ = unsafe { PostMessageW(Some(HWND(window as _)), PROGRAMS_DONE, WPARAM(0), LPARAM(0)) };
-            if let Ok(mut found) = shell::all_programs() {
+            if let Ok(mut found) = shell::all_programs(!mac) {
                 found.sort_by_cached_key(|p| p.0.to_lowercase());
                 let mut list = programs.lock().unwrap();
                 let mut icons: HashMap<String, _> = list.drain(..).map(|p| (p.target, p.icon)).collect();

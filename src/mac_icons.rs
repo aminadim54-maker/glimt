@@ -33,7 +33,10 @@ impl Own {
             return false;
         }
         let had = self.pictures.iter().any(Option::is_some);
-        self.pictures = files.map(|two| two.iter().filter(|_| there).find_map(|file| g.bitmap(&g.own_icon(file.to_str()?, size).ok()?).ok()));
+        // The files grow under the pointer like the apps, whose pictures are made for that size.
+        let grown = (size as f32 * RISEN / ICON).round() as u32;
+        let size_of = |icon: usize| if icon == FILES { grown } else { size };
+        self.pictures = std::array::from_fn(|i| files[i].iter().filter(|_| there).find_map(|file| g.bitmap(&g.own_icon(file.to_str()?, size_of(i)).ok()?).ok()));
         self.seen = Some((times, size));
         had || self.pictures.iter().any(Option::is_some)
     }

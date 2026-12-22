@@ -643,7 +643,7 @@ impl Gfx {
         let Ok(mut picture) = self.resized(&square, icon.width, icon.height) else { return icon };
         let edge = (w / 24).max(1);
         let solid = |x: usize, y: usize| picture.pixels[(y * w + x) * 4 + 3] > 200;
-        if w == h && [(edge, edge), (w - 1 - edge, edge), (edge, h - 1 - edge), (w - 1 - edge, h - 1 - edge)].iter().all(|(x, y)| solid(*x, *y)) {
+        if w == h && w > 2 * edge && [(edge, edge), (w - 1 - edge, edge), (edge, h - 1 - edge), (w - 1 - edge, h - 1 - edge)].iter().all(|(x, y)| solid(*x, *y)) {
             let (half, radius) = (w as f32 / 2.0, w as f32 * 0.225);
             for (i, pixel) in picture.pixels.chunks_exact_mut(4).enumerate() {
                 let out = |n: usize| ((n as f32 + 0.5 - half).abs() - half + radius).max(0.0);

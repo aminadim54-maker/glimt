@@ -1982,8 +1982,8 @@ impl App {
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
         let mut ranked: Vec<_> = programs.iter().enumerate().filter(|(_, p)| settings.is_empty() || !own(p)).filter_map(|(i, p)| {
             let rank = rank(&p.name, &query)?;
-            // Tools come after the apps, and only when somebody begins to write their name.
-            (!p.tool || rank < 2 && query.chars().count() > 2).then_some((2 * rank + p.tool as usize, p.name.len(), i))
+            // Tools come after the apps, and in Spotlight only when somebody begins to write their name.
+            (!p.tool || !self.state.mac() || rank < 2 && query.chars().count() > 2).then_some((2 * rank + p.tool as usize, p.name.len(), i))
         }).collect();
         if ranked.is_empty() && settings.iter().all(|s| s.1 != WINDOWS_SETTINGS) {
             ranked = programs.iter().enumerate().filter_map(|(i, p)| Some((slips(&p.name, &query)?, p.name.len(), i))).collect(); // misspelt
@@ -7197,7 +7197,7 @@ mod tests {
         g.screen = (1600.0, 900.0);
         g.load_wallpaper(&sys::wallpaper_path());
         let mut app = App::new(State::new(), sys::now());
-        let mut found = shell::all_programs().unwrap();
+        let mut found = shell::all_programs(true).unwrap();
         found.sort_by_cached_key(|p| p.0.to_lowercase());
         let programs: Vec<Program> = found.into_iter().map(|(name, target, tool)| Program { icon: sys::icon(&target, BIG as i32).ok(), name, target, tool }).collect();
         app.find(&g, &programs);
@@ -7513,6 +7513,10 @@ mod tests {
         };
         assert!(names("regi")[0] == "Registry Editor" && names("editor")[0] == "Registry Editor" && !names("ed").contains(&"Registry Editor".to_string()));
         assert!(!names("java").iter().any(|n| n.contains("web") || n.contains("files")));
+        let mut plain = App::new(State::new(), sys::now());
+        plain.search.query = "ed".into();
+        plain.find(&g, &programs);
+        assert!(plain.search.results.iter().any(|r| r.name == "Registry Editor"), "Start of the ordinary styles finds them by any part of the name");
         // Neither files nor the web are searched, so there can be nothing at all.
         assert!(names("qwzx").is_empty());
         let (w, h) = app.size(Kind::Search);
@@ -8161,6 +8165,9 @@ mod tests {
         std::fs::write(folder.join("settings.png"), "no picture").unwrap();
         own.read(&g, &folder, 2.);
         assert_eq!(shown(&own, mac_icons::SETTINGS, 2.), drawn[mac_icons::SETTINGS], "a broken file leaves the drawn one");
+        save_png(&g.images, folder.join("downloads.png").to_str().unwrap(), 1, 1, &[0, 0, 255, 255]).unwrap();
+        assert!(own.read(&g, &folder, 2.), "a picture of one single dot");
+        assert_eq!(middle(&shown(&own, mac_icons::DOWNLOADS, 2.), 2.), [0, 0, 255, 255]);
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(own.read(&g, &folder, 2.));
         assert_eq!(shown(&own, mac_icons::TRASH, 2.), drawn[mac_icons::TRASH]);
@@ -8417,7 +8424,7 @@ mod tests {
                 ("magnification", page::MOTION), ("auto hide", page::MOTION), ("speaker", page::SOUND), ("slideshow", page::CHANGE), ("snap", page::WINDOWS), ("switch windows", page::WINDOWS), ("clipboard", page::ADVANCED), ("lock screen", page::LOCK), ("taskbar", page::DOCK), ("christmas", page::ICONS)] {
                 assert!(pages(&mut app, word).contains(&Setting::Tab(page)), "{word}: {:?}", app.found_settings());
             }
-            assert_eq!(pages(&mut app, "windows xp").first(), Some(&Setting::Gallery(2)), "also what is on the second page of a part");
+            assert_eq!(pages(&mut app, "match windows").first(), Some(&Setting::Gallery(2)), "also what is on the second page of a part");
             app.finding = "size".into();
             g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, if mac { "glimt-settings-search.png" } else { "glimt-settings-windows-search.png" }, w as u32, h as u32, pixels)).unwrap();
             app.finding.clear();
@@ -8491,7 +8498,7 @@ mod tests {
         let query = std::mem::take(&mut app.search.query);
         app.search.query = "Urklipp".into();
         app.find(&g, &programs);
-        assert!(app.search.results.last().is_some_and(|r| r.target == CLIPS), "it can be switched on from there");
+        assert!(app.search.results.len() == 3 && app.search.results[2].target == CLIPS, "it can be switched on from there, but not with Enter alone");
         app.state.clips = true;
         app.find(&g, &programs);
         assert!(app.search.results.len() == 1 && app.search.results[0].target == CLIPS, "nothing yet");

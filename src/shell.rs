@@ -1445,11 +1445,11 @@ fn owned(text: PWSTR) -> String {
 // ---------- programs to search ----------
 
 /// Name and address of everything in the Start menu, those of the Store included, and whether it is something else than an app, see `apps`.
-/// That is only found by its name: a tool, but also a manual or what removes a program, because nothing that could be found may be lost.
-pub fn all_programs() -> Result<Vec<(String, String, bool)>> {
+/// That is only found by its name: a tool, and with `others` a manual or what removes a program too.
+pub fn all_programs(others: bool) -> Result<Vec<(String, String, bool)>> {
     let all = start_menu()?;
     let kinds = crate::apps::sorted(&all, &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
-    Ok(all.into_iter().zip(kinds).map(|(e, kind)| (e.name, format!(r"shell:AppsFolder\{}", e.id), kind != crate::apps::Kind::App)).collect())
+    Ok(all.into_iter().zip(kinds).filter(|(_, kind)| others || *kind != crate::apps::Kind::Other).map(|(e, kind)| (e.name, format!(r"shell:AppsFolder\{}", e.id), kind != crate::apps::Kind::App)).collect())
 }
 
 /// Everything that Windows has in the Start menu.
