@@ -129,3 +129,5 @@ By sending a pull request you agree that your change is shared under the same li
 ## Licence
 
 [PolyForm Noncommercial 1.0.0](LICENSE.md). You may use, change and share Glimt privately and for other noncommercial purposes. You may not sell it or use it in a company.
+
+The maps of the earth, the moon and Mars in `bilder/` are made from pictures by NASA (Blue Marble, Black Marble, Visible Earth, LROC and the Mars map of its 3D resources), which are free to use. NASA has nothing to do with Glimt.
