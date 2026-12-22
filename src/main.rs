@@ -4999,7 +4999,10 @@ impl Glimt {
 
     /// What lies painted on disk stays as it was drawn, so a newer Glimt paints it anew: the still that Windows shows, and the lock screen.
     fn paint_old_pictures(&mut self) {
-        if let Some(still) = pictures::still_now(&self.folder).filter(|_| pictures::outdated(Path::new(&sys::wallpaper_path()))) {
+        // Not under a live wallpaper: a new still takes its place.
+        if self.app.state.wallpaper.is_empty()
+            && let Some(still) = pictures::still_now(&self.folder).filter(|_| pictures::outdated(Path::new(&sys::wallpaper_path())))
+        {
             self.dressing = true; // the same picture, so the style stays as it has been chosen
             self.work_with_pictures(pictures::Job::Still(still));
         }
