@@ -3768,7 +3768,7 @@ float3 rainroad(float2 p, float wide) {
         float at = red ? 0.35 + 14 * run * run : 0.35 + 14 * (1 - run) * (1 - run);
         float b = max(far.y - 0.0 - p.y, 0.001), z = 0.155 / b;
         float d = abs((p.x - far.x) * z - lane) / z;
-        float tail = red ? smoothstep(at, at - 0.2, z) * exp(-(at - z) * 0.35 / (0.4 + at * 0.12)) : smoothstep(at, at + 0.2, z) * exp(-(z - at) * 0.35 / (0.4 + at * 0.12));
+        float tail = red ? smoothstep(at, at - 0.2, z) * exp(-max(at - z, 0) * 0.35 / (0.4 + at * 0.12)) : smoothstep(at, at + 0.2, z) * exp(-max(z - at, 0) * 0.35 / (0.4 + at * 0.12));
         tail *= step(p.y, far.y - 0.002);
         float3 tint = red ? float3(1.6, 0.10, 0.06) : float3(1.15, 1.10, 1.0);
         color += tint * tail * (exp(-d * d * z * z * 9000) * 1.5 + exp(-d * z * 16) * 0.16);
