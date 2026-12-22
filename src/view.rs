@@ -308,7 +308,7 @@ pub enum Page {
 /// The call that the user is in, see `calls`.
 pub struct Talk {
     pub call: crate::calls::Call,
-    pub icon: Option<ID2D1Bitmap>,
+    pub icon: Icon,
     pub muted: bool,
     /// How loud the user or the others are, 0 to 1.
     pub level: f32,
@@ -320,7 +320,7 @@ pub struct Talk {
 pub struct Peek {
     /// None for a new song.
     pub notice: Option<Notice>,
-    pub icon: Option<ID2D1Bitmap>,
+    pub icon: Icon,
     pub until: Instant,
     /// Of something that was just connected, in percent.
     pub battery: Option<Battery>,
@@ -510,6 +510,35 @@ fn file_name(path: &str) -> &str {
 
 /// Work for the thread that asks Windows for names and icons.
 pub type LoadIcon = Box<dyn FnOnce(&Gfx) + Send>;
+
+/// Where a picture belongs that comes a moment after it was asked for, see `App::later`.
+#[derive(Clone, Copy)]
+pub enum Late {
+    Boxed,
+    Shelf,
+    Small,
+    Often,
+    Photo,
+    /// In `icon_cache`: how large, and whether it is one of the dock's.
+    Cached(u32, bool),
+}
+
+/// An icon that may still be on its way. All who have it get it at the same time.
+#[derive(Clone, Default)]
+pub struct Icon(std::rc::Rc<std::cell::OnceCell<Option<ID2D1Bitmap>>>);
+
+impl From<Option<ID2D1Bitmap>> for Icon {
+    fn from(icon: Option<ID2D1Bitmap>) -> Self {
+        Icon(std::rc::Rc::new(icon.into()))
+    }
+}
+
+impl Icon {
+    /// None while it is on its way, and Some(None) when there is none, so that no symbol is seen for a blink before the icon.
+    pub fn get(&self) -> Option<Option<&ID2D1Bitmap>> {
+        self.0.get().map(|icon| icon.as_ref())
+    }
+}
 type LoadedIcon = (String, Option<Picture>, Option<Picture>);
 
 /// One program in the dock.
@@ -839,7 +868,7 @@ pub fn picture_place(i: usize) -> Rect {
 }
 
 pub struct Splash {
-    pub icon: Option<ID2D1Bitmap>,
+    pub icon: Icon,
     pub name: String,
     /// Where it starts, in pixels on the screen.
     pub from: (f32, f32),
@@ -854,7 +883,7 @@ pub struct Splash {
 pub struct Channel {
     pub sound: Sound,
     pub name: String,
-    pub icon: Option<ID2D1Bitmap>,
+    pub icon: Icon,
 }
 
 /// The panel for removing preinstalled apps.
@@ -913,7 +942,9 @@ pub struct App {
     pub seen_rows: std::cell::RefCell<Vec<(usize, String, String)>>,
     pub now: SYSTEMTIME,
     pub items: Vec<Item>,
-    pub icon_loader: Option<std::sync::mpsc::Sender<LoadIcon>>,
+    pub icon_loader: Option<std::sync::mpsc::Sender<(bool, LoadIcon)>>,
+    /// The way back for what `later` has asked for: the file and its picture.
+    late: (std::sync::mpsc::Sender<(Late, String, Option<Picture>)>, std::sync::mpsc::Receiver<(Late, String, Option<Picture>)>),
     /// The window the user is working in.
     pub front: HWND,
     pub status: Status,
@@ -1047,9 +1078,9 @@ pub struct App {
     /// Small icons of the programs in the screen time and the top apps, by file.
     pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
     /// Icons asked for one at a time, by where they are, size and whether they have the look of the dock, see `cached_icon`.
-    pub icon_cache: HashMap<(String, u32, bool), ID2D1Bitmap>,
-    /// What programs are called, see `name_of`.
-    pub names: HashMap<String, String>,
+    pub icon_cache: HashMap<(String, u32, bool), Icon>,
+    /// Those of them that are on their way, also when the cache has been emptied since.
+    icons_awaited: Vec<((String, u32, bool), Icon)>,
     /// The Discord watch is on, and is being turned on or off while Windows asks.
     pub watch_on: bool,
     pub watch_busy: bool,
@@ -1062,7 +1093,7 @@ pub struct App {
     /// Moves the dots.
     pub beat: usize,
     /// Claude and Codex.
-    pub work_icons: [Option<ID2D1Bitmap>; 2],
+    pub work_icons: [Icon; 2],
     /// Width of the closed island right now.
     pub pill: f32,
     /// 0 = closed island, 1 = fully open.
@@ -1117,9 +1148,13 @@ pub struct App {
     pub often: Vec<Found>,
     /// The files in each box on the desktop: the name, the path and the icon.
     pub boxes: [Vec<Found>; BOXES],
+    /// Whether the desktop has been read, so that an empty box is one.
+    pub desktop_read: bool,
     /// Icons of Start made ready for the graphics card once, by what they open.
     pub bitmaps: HashMap<String, ID2D1Bitmap>,
     pub photo: Option<ID2D1Bitmap>,
+    /// The file it is.
+    pub photo_of: String,
     /// The pointer, in the coordinates of the part it is over.
     pub pointer: Option<(Kind, f32, f32)>,
     /// The button that the keyboard has reached.
@@ -1529,6 +1564,7 @@ impl App {
             now,
             items: vec![],
             icon_loader: None,
+            late: std::sync::mpsc::channel(),
             front: HWND::default(),
             status: Status::default(),
             room: 1600.0,
@@ -1611,7 +1647,7 @@ impl App {
             covered: false,
             small_icons: HashMap::new(),
             icon_cache: HashMap::new(),
-            names: HashMap::new(),
+            icons_awaited: vec![],
             watch_on: false,
             watch_busy: false,
             readers: vec![],
@@ -1620,7 +1656,7 @@ impl App {
             work_since: None,
             work_done: None,
             beat: 0,
-            work_icons: [None, None],
+            work_icons: [None.into(), None.into()],
             pill: ISLAND.0,
             open: 0.0,
             peek: None,
@@ -1655,8 +1691,10 @@ impl App {
             disks: vec![],
             often: vec![],
             boxes: Default::default(),
+            desktop_read: false,
             bitmaps: HashMap::new(),
             photo: None,
+            photo_of: String::new(),
             switch: Default::default(),
             pointer: None,
             keyboard: None,
@@ -1676,27 +1714,107 @@ impl App {
     }
 
     /// Windows takes its time with an icon, and the same ones are asked for again for every notification, call and program that starts.
-    pub fn cached_icon(&mut self, g: &Gfx, path: &str, size: f32, dock: bool) -> Option<ID2D1Bitmap> {
+    pub fn cached_icon(&mut self, g: &Gfx, path: &str, size: f32, dock: bool) -> Icon {
         // A Store app has another icon once its name is known.
         let key = (sys::icon_source(path), size as u32, dock);
         if let Some(known) = self.icon_cache.get(&key) {
-            return Some(known.clone());
+            return known.clone();
         }
-        let icon = if dock { self.dock_icon(g, path, size) } else { self.icon(g, path, size) }?;
         if self.icon_cache.len() >= 200 {
             self.icon_cache.clear();
         }
-        self.icon_cache.insert(key, icon.clone());
-        Some(icon)
-    }
-
-    /// The name of a program, which Windows reads from its file.
-    pub fn name_of(&mut self, path: &str) -> String {
-        self.names.entry(path.into()).or_insert_with(|| sys::display_name(path)).clone()
+        let (icon, source, path, own) = (Icon::default(), key.0.clone(), path.to_string(), self.state.icons.get(path).cloned());
+        self.icon_cache.insert(key.clone(), icon.clone());
+        self.icons_awaited.push((key, icon.clone()));
+        self.later(g, Late::Cached(size as u32, dock), move |g| (source, Self::icon_picture(g, &path, size, own.as_ref(), &Default::default())));
+        if self.icon_loader.is_none() {
+            self.take_late(g); // it has come already
+        }
+        icon
     }
 
     pub fn icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
         g.bitmap(&Self::icon_picture(g, path, size, self.state.icons.get(path), &Default::default())?).ok()
+    }
+
+    /// Lets the thread of the icons make a picture: one file can take Windows half a second, and a busy disk longer. `make` also gives back which file it is.
+    /// Icons go before the small pictures of files there. `take_late` puts it in its place.
+    pub fn later(&self, g: &Gfx, place: Late, make: impl FnOnce(&Gfx) -> (String, Option<Picture>) + Send + 'static) {
+        let send = self.late.0.clone();
+        let job: LoadIcon = Box::new(move |g| {
+            let (file, picture) = make(g);
+            _ = send.send((place, file, picture));
+        });
+        match &self.icon_loader {
+            Some(loader) => _ = loader.send((!matches!(place, Late::Cached(..)), job)),
+            None => job(g),
+        }
+    }
+
+    /// As `icon`, but see `later`.
+    pub fn late_icon(&self, g: &Gfx, place: Late, path: &str, size: f32) {
+        let (path, own) = (path.to_string(), self.state.icons.get(path).cloned());
+        self.later(g, place, move |g| {
+            let picture = Self::icon_picture(g, &path, size, own.as_ref(), &Default::default());
+            (path, picture)
+        });
+    }
+
+    /// Puts the pictures that have come in their places. Returns the parts that look different.
+    pub fn take_late(&mut self, g: &Gfx) -> Vec<Kind> {
+        let mut changed = vec![];
+        while let Ok((place, file, picture)) = self.late.1.try_recv() {
+            if let Late::Cached(size, dock) = place {
+                let picture = picture.and_then(|p| if dock { self.dock_bitmap(g, p) } else { g.bitmap(&p).ok() });
+                let key = (file, size, dock);
+                self.icons_awaited.retain(|(about, icon)| {
+                    let this = *about == key;
+                    if this {
+                        _ = icon.0.set(picture.clone());
+                    }
+                    !this
+                });
+                if picture.is_none() {
+                    self.icon_cache.remove(&key); // looked for again the next time
+                }
+                changed.extend([Kind::Island, Kind::Buddy, Kind::Splash, Kind::Mixer]);
+                continue;
+            }
+            let Some(picture) = picture.and_then(|p| g.bitmap(&p).ok()) else {
+                // The symbol stays where it is. Only a frame loses the picture that has gone.
+                if matches!(place, Late::Photo) && file != self.photo_of {
+                    (self.photo_of, self.photo) = (file, None);
+                    changed.push(Kind::Frame);
+                }
+                continue;
+            };
+            match place {
+                Late::Photo => {
+                    (self.photo_of, self.photo) = (file, Some(picture));
+                    changed.push(Kind::Frame);
+                }
+                Late::Boxed => for (b, files) in self.boxes.iter_mut().enumerate() {
+                    if let Some(found) = files.iter_mut().find(|f| f.target == file) {
+                        found.icon = Some(picture.clone());
+                        changed.push(Kind::Box(b));
+                    }
+                },
+                Late::Shelf => if let Some(found) = self.shelf.iter_mut().find(|f| f.path == file) {
+                    found.picture = Some(picture);
+                    changed.push(Kind::Island);
+                },
+                Late::Often => if let Some(found) = self.often.iter_mut().find(|f| f.target == file) {
+                    found.icon = Some(picture);
+                    changed.push(Kind::Often);
+                },
+                Late::Small => {
+                    self.small_icons.insert(file, Some(picture));
+                    changed.extend([Kind::Hogs, Kind::Screen]);
+                }
+                Late::Cached(..) => {}
+            }
+        }
+        changed
     }
 
     fn icon_picture(g: &Gfx, path: &str, size: f32, own: Option<&String>, source: &std::cell::OnceCell<Option<Picture>>) -> Option<Picture> {
@@ -1740,11 +1858,11 @@ impl App {
             let (path, name) = (item.launch.clone(), shortcut.then(|| item.name.clone()));
             let own = self.state.icons.get(&path).cloned();
             let (send, receive) = std::sync::mpsc::channel();
-            if loader.send(Box::new(move |g| {
+            if loader.send((false, Box::new(move |g| {
                 let source = std::cell::OnceCell::new();
                 let picture = |size| Self::icon_picture(g, &path, size, own.as_ref(), &source);
                 _ = send.send((name.unwrap_or_else(|| sys::display_name(&path)), picture(small), picture(large)));
-            })).is_ok() {
+            }))).is_ok() {
                 item.pending = Some(receive);
                 return item;
             }
@@ -2024,7 +2142,10 @@ impl App {
         let mut before = std::mem::take(&mut self.often);
         self.often = order.into_iter().take(OFTEN).map(|(_, p)| {
             let icon = before.iter_mut().find(|old| old.target == p.target).and_then(|old| old.icon.take());
-            Found { name: p.name.clone(), target: p.target.clone(), icon: icon.or_else(|| self.icon(g, &p.target, size)), symbol: "\u{E7C3}" }
+            if icon.is_none() {
+                self.late_icon(g, Late::Often, &p.target, size);
+            }
+            Found { name: p.name.clone(), target: p.target.clone(), icon, symbol: "\u{E7C3}" }
         }).collect();
     }
 
@@ -2275,9 +2396,9 @@ impl App {
                 Some(i) => Channel { sound, ..old.swap_remove(i) },
                 None => {
                     let (name, icon) = match sound.program.as_str() {
-                        MASTER => (t("Allt ljud").into(), None),
-                        SYSTEM_SOUNDS => (t("Systemljud").into(), None),
-                        path => (self.name_of(path), self.cached_icon(g, path, (24.0 * scale).round(), false)),
+                        MASTER => (t("Allt ljud").into(), None.into()),
+                        SYSTEM_SOUNDS => (t("Systemljud").into(), None.into()),
+                        path => (sys::name_of(path), self.cached_icon(g, path, (24.0 * scale).round(), false)),
                     };
                     Channel { sound, name, icon }
                 }
@@ -2391,7 +2512,7 @@ impl App {
         });
         if let Some(loader) = &self.icon_loader {
             let (send, receive) = std::sync::mpsc::channel();
-            if loader.send(Box::new(move |_| _ = send.send(load().collect()))).is_ok() {
+            if loader.send((false, Box::new(move |_| _ = send.send(load().collect())))).is_ok() {
                 self.pending_looks = Some(receive);
             }
         } else {
@@ -3728,9 +3849,10 @@ impl App {
         }
         let icon = ICON + (if tile { 72.0 } else { 96.0 } - ICON) * t;
         let place = rect(middle_x - icon / 2.0, middle_y - icon / 2.0 - if named { 10.0 * t } else { 0.0 }, icon, icon);
-        match &splash.icon {
-            Some(picture) => g.picture(picture, place, 0.0, 1.0),
-            None => g.symbol("\u{E7C3}", place, icon * 0.6, white(0.9)),
+        match splash.icon.get() {
+            Some(Some(picture)) => g.picture(picture, place, 0.0, 1.0),
+            Some(None) => g.symbol("\u{E7C3}", place, icon * 0.6, white(0.9)),
+            None => {}
         }
         let alpha = ((t - 0.7) / 0.3).clamp(0.0, 1.0);
         if alpha > 0.0 && named {
@@ -5619,10 +5741,11 @@ impl App {
                 g.fill(mute, 9.0, white(0.10));
             }
             let place = rect(mute.left + 6.0, mute.top + 6.0, 24.0, 24.0);
-            match &channel.icon {
+            match channel.icon.get() {
                 _ if muted => g.symbol("\u{E74F}", place, 16.0, white(0.6)),
-                Some(icon) => g.picture(icon, place, 0.0, 1.0),
-                None => g.symbol(if i == 0 { "\u{E995}" } else { "\u{E7F4}" }, place, 16.0, white(0.9)),
+                Some(Some(icon)) => g.picture(icon, place, 0.0, 1.0),
+                Some(None) => g.symbol(if i == 0 { "\u{E995}" } else { "\u{E7F4}" }, place, 16.0, white(0.9)),
+                None => {}
             }
             // A press on the name opens the list of loudspeakers. Before the number stands an arrow for that, or the sign of a
             // loudspeaker when the program has one of its own, grey while that is away.
@@ -5969,7 +6092,7 @@ impl App {
             hits.push((ball, Action::Shelf));
         }
         if !self.player && !self.shelf_open && !self.days && let Some(Peek { notice: Some(notice), icon, card: true, .. }) = &self.peek {
-            hits.extend(self.notice_card(g, pill, notice, icon.as_ref()));
+            hits.extend(self.notice_card(g, pill, notice, icon));
             return hits;
         }
         if let Some(talk) = self.talk.as_ref().filter(|_| self.talks() && self.grow > 0.4 * TOLD) {
@@ -6037,7 +6160,7 @@ impl App {
             let x = mix(clock.right - 12.0 + if self.talk.is_some() { TALK.1 } else { 0.0 }, middle + if self.song.is_some() { 49.0 } else { 34.0 });
             g.clipped(pill, || {
                 let place = rect(x, pill.top + 10.0, 18.0, 18.0);
-                match &self.work_icons[(name == "Codex") as usize] {
+                match self.work_icons[(name == "Codex") as usize].get().flatten() {
                     Some(icon) => g.picture(icon, place, 4.0, 1.0),
                     None => g.symbol("\u{E945}", place, 14.0, tone(g.light, 1.0)),
                 }
@@ -6069,9 +6192,10 @@ impl App {
             }
             if let Some((notice, icon)) = news {
                 let place = rect(left + 9.0, pill.top + 7.0, 24.0, 24.0);
-                match icon {
-                    Some(icon) => g.picture(icon, place, 5.0, shown),
-                    None => g.symbol(if notice.app == "Bluetooth" { "\u{E702}" } else { "\u{EA8F}" }, place, 15.0, tone(g.light, shown)),
+                match icon.get() {
+                    Some(Some(icon)) => g.picture(icon, place, 5.0, shown),
+                    None => {}
+                    Some(None) => g.symbol(if notice.app == "Bluetooth" { "\u{E702}" } else { "\u{EA8F}" }, place, 15.0, tone(g.light, shown)),
                 }
                 let line = |y, size, weight, text: &str, alpha: f32| g.text(text, rect(left + 42.0, pill.top + y, 336.0, 16.0), size, weight, Align::Left, ink(alpha * shown));
                 let title = if notice.app.is_empty() || notice.app == "Bluetooth" { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
@@ -6238,9 +6362,10 @@ impl App {
         let mut hits = vec![];
         g.clipped(pill, || {
             let place = rect(left, y - 26.0, 52.0, 52.0);
-            match &talk.icon {
-                Some(icon) => g.picture(icon, place, 12.0, alpha),
-                None => g.symbol("\u{E717}", place, 30.0, color),
+            match talk.icon.get() {
+                Some(Some(icon)) => g.picture(icon, place, 12.0, alpha),
+                Some(None) => g.symbol("\u{E717}", place, 30.0, color),
+                None => {}
             }
             // Round buttons from the right. Nothing to open when it is in front already.
             let mut buttons = vec![];
@@ -6290,16 +6415,17 @@ impl App {
 
     /// The island at its largest.
     /// What an app has to say, with room to be read from a distance.
-    fn notice_card(&self, g: &Gfx, pill: Rect, notice: &Notice, icon: Option<&ID2D1Bitmap>) -> Hits {
+    fn notice_card(&self, g: &Gfx, pill: Rect, notice: &Notice, icon: &Icon) -> Hits {
         let ink = self.island_ink();
         let alpha = ((self.grow / TOLD - 0.4) / 0.5).clamp(0.0, 1.0);
         let (left, right) = (pill.left + 16.0, pill.right - 16.0);
         let mut hits = vec![];
         g.clipped(pill, || {
             let place = rect(left, pill.top + 26.0, 46.0, 46.0);
-            match icon {
-                Some(icon) => g.picture(icon, place, 10.0, alpha),
-                None => g.symbol("\u{EA8F}", place, 28.0, tone(g.light, alpha)),
+            match icon.get() {
+                Some(Some(icon)) => g.picture(icon, place, 10.0, alpha),
+                Some(None) => g.symbol("\u{EA8F}", place, 28.0, tone(g.light, alpha)),
+                None => {}
             }
             let text = left + 62.0;
             let app = if notice.app.is_empty() { t("Aviseringar") } else { &notice.app };
@@ -6937,7 +7063,7 @@ impl App {
             g.fill(Rect { top: bubble.top + 3.0, bottom: bubble.bottom + 3.0, ..bubble }, 14.0, shade(0.18));
             g.fill(bubble, 14.0, white(0.94));
             g.tilted(45.0, wide / 2.0, bubble.bottom, || g.fill(rect(wide / 2.0 - 7.0, bubble.bottom - 7.0, 14.0, 14.0), 3.0, white(0.94)));
-            let icon = working.and_then(|(name, _)| self.work_icons[(name == "Codex") as usize].as_ref());
+            let icon = working.and_then(|(name, _)| self.work_icons[(name == "Codex") as usize].get().flatten());
             if let Some(icon) = icon {
                 g.picture(icon, rect(bubble.left + 10.0, bubble.top + 10.0, 20.0, 20.0), 4.0, 1.0);
             }
@@ -7225,7 +7351,9 @@ impl App {
         let name = t(kind.name());
         self.heading(g, rect(r.left + 4.0, r.top, r.right - r.left - 40.0, 18.0), name.split_once(": ").map_or(name, |n| n.1));
         if files.is_empty() {
-            g.text(t("Inget här på skrivbordet"), rect(r.left, r.top + 34.0, r.right - r.left, BOX_ROW - 10.0), 12.5, 400, Align::Center, white(0.6));
+            if self.desktop_read {
+                g.text(t("Inget här på skrivbordet"), rect(r.left, r.top + 34.0, r.right - r.left, BOX_ROW - 10.0), 12.5, 400, Align::Center, white(0.6));
+            }
             return vec![];
         }
         let step = (r.right - r.left) / BOX_COLUMNS as f32;
@@ -7669,12 +7797,12 @@ mod tests {
         app.icon_loader = Some(send);
         let windows = [(HWND(1 as _), r"C:\Windows\explorer.exe".into())];
         app.set_windows(&g, 1.0, &windows, HWND::default());
-        let first = jobs.try_recv().unwrap();
+        let first = jobs.try_recv().unwrap().1;
         app.set_windows(&g, 1.0, &[], HWND::default());
         app.set_windows(&g, 1.0, &windows, HWND::default());
         first(&g);
         assert!(!app.finish_icons(&g));
-        jobs.try_recv().unwrap()(&g);
+        (jobs.try_recv().unwrap().1)(&g);
         assert!(app.finish_icons(&g));
         assert!(app.items[0].icon.is_some() && app.items[0].big.is_some());
         // Made again, it keeps its icon until the new one has come.
@@ -9053,6 +9181,7 @@ mod tests {
         app.row = 0;
 
         // The widgets that came later, first without anything to show.
+        app.desktop_read = true;
         for kind in Kind::ASKED_FOR {
             draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-tom.png"));
         }
@@ -9061,6 +9190,8 @@ mod tests {
         app.state.used = (0..12).map(|i| (NAMES[i].to_lowercase(), (1, i as u32))).collect();
         app.look_up_often(&g, 30.0, &programs);
         assert!(app.often.len() == OFTEN && app.often[0].name == NAMES[11], "the most used comes first");
+        assert!(app.often.iter().all(|f| f.icon.is_none()), "nothing waits for the icons");
+        assert!(app.take_late(&g).contains(&Kind::Often) && app.often.iter().all(|f| f.icon.is_some()) && app.take_late(&g).is_empty());
         app.disks = vec![('C', 0.41, 611 << 30), ('D', 0.96, 1400 << 30)];
         (app.cpu, app.ram) = (31.0, 58.0);
         app.loads = (0..LOADS).map(|i| (20.0 + 18.0 * (i as f32 * 0.4).sin() + (i * 7 % 13) as f32, 55.0 + (i / 20) as f32)).collect();
@@ -9237,7 +9368,7 @@ mod tests {
             assert!(!draw(&app, &g, Kind::Mixer, "glimt-ljud-utan-mik.png").contains(&Action::Mic));
         }
 
-        app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
+        app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0).into(), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
         draw(&app, &g, Kind::Splash, "glimt-oppnar.png");
         app.state.opening = 2;
         draw(&app, &g, Kind::Splash, "glimt-oppnar-ruta.png");
@@ -9541,7 +9672,7 @@ mod tests {
         (app.days, app.turned, (app.open, app.grow, app.state.look)) = (false, 0, before);
         // A call: closed, with the load of the computer, open, and with the microphone off.
         let call = |since: u64| crate::calls::Call { program: r"C:\nowhere\Discord.exe".into(), name: "Discord".into(), since: Instant::now() - std::time::Duration::from_secs(since), device: String::new() };
-        app.talk = Some(Talk { call: call(754), icon: app.icon(&g, r"C:\Windows\regedit.exe", 52.0), muted: false, level: 0.5, until: Instant::now() });
+        app.talk = Some(Talk { call: call(754), icon: app.icon(&g, r"C:\Windows\regedit.exe", 52.0).into(), muted: false, level: 0.5, until: Instant::now() });
         for (file, game, seconds, look) in [("stangd", false, 754, 0), ("spel", true, 3847, 0), ("ljus", false, 37850, LOOKS.iter().position(|l| l.name == "Soft").unwrap())] {
             (app.open, app.grow, app.game, app.state.look) = (0.0, 0.0, game, look);
             app.talk.as_mut().unwrap().call = call(seconds);
@@ -9559,19 +9690,19 @@ mod tests {
         (app.talk, (app.open, app.grow, app.state.look)) = (None, before);
         let mut ringing = notice("WhatsApp", "Sara", "Inkommande samtal", "nu");
         ringing.target = r"shell:AppsFolder\WhatsApp".into();
-        app.peek = Some(Peek { notice: Some(ringing), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0), until: Instant::now(), battery: None, card: true });
+        app.peek = Some(Peek { notice: Some(ringing), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0).into(), until: Instant::now(), battery: None, card: true });
         app.grow = TOLD;
         draw(&app, &g, Kind::Island, "glimt-o-samtal-ringer.png");
         app.grow = 0.0;
-        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None, until: Instant::now(), battery: Some(Battery { left: Some(82), right: Some(64), whole: None }), card: false });
+        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None.into(), until: Instant::now(), battery: Some(Battery { left: Some(82), right: Some(64), whole: None }), card: false });
         draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
         let volume = app.status.volume.replace(96);
-        app.peek = Some(Peek { notice: Some(Notice::own(t("Ljud"), "Volym 96%".into())), icon: None, until: Instant::now(), battery: None, card: false });
+        app.peek = Some(Peek { notice: Some(Notice::own(t("Ljud"), "Volym 96%".into())), icon: None.into(), until: Instant::now(), battery: None, card: false });
         draw(&app, &g, Kind::Island, "glimt-o-volym.png");
         app.status.volume = volume;
         let mut told = notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta och har bjudit in de andra också, så säg till om du hinner", "nu");
         told.target = r"shell:AppsFolder\Discord".into();
-        app.peek = Some(Peek { notice: Some(told), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0), until: Instant::now(), battery: None, card: true });
+        app.peek = Some(Peek { notice: Some(told), icon: app.icon(&g, r"C:\Windows\regedit.exe", 46.0).into(), until: Instant::now(), battery: None, card: true });
         app.grow = TOLD;
         let shown = draw(&app, &g, Kind::Island, "glimt-o-notis-stor.png");
         assert!(shown == [Action::PeekAway, Action::Peek], "a cross, and the rest opens it");
@@ -9591,7 +9722,7 @@ mod tests {
         }
         (app.state.style_all, app.state.corners, app.state.look) = (true, 1, look);
         app.grow = 0.0;
-        app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now(), battery: None, card: false });
+        app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0).into(), until: Instant::now(), battery: None, card: false });
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
         assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
         assert_eq!(*crate::lang::SWEDISH_SHOWN.lock().unwrap(), [""; 0], "drawn in Swedish although English is chosen");

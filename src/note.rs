@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
-use crate::draw::{Align, Color, Gfx, Rect, contains, rect, tone, white};
+use crate::draw::{Align, Color, Gfx, Rect, contains, rect, roomy, tone, white};
 use crate::lang::{fill, t};
 
 // ---------- text files ----------
@@ -495,7 +495,7 @@ fn draw(window: HWND) {
             crate::with(|glimt| {
                 glimt.sheet_at((place.left, place.top), zoom);
                 let (w, h) = (client.right, client.bottom);
-                glimt.g.canvas(w, h, zoom, |g| paint(g, w as f32 / zoom, h as f32 / zoom, &look), |from, _| BitBlt(dc, 0, 0, w, h, Some(from), 0, 0, SRCCOPY))
+                glimt.g.canvas(roomy(w), roomy(h), zoom, |g| paint(g, w as f32 / zoom, h as f32 / zoom, &look), |from, _| BitBlt(dc, 0, 0, w, h, Some(from), 0, 0, SRCCOPY))
             })
         });
         _ = EndPaint(window, &about);

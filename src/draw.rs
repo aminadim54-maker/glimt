@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
-use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_SDK_VERSION, D3D11CreateDevice};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
@@ -230,6 +230,16 @@ fn bytes(canvas: &Canvas) -> i32 {
     canvas.size.0 * canvas.size.1 * 4
 }
 
+/// The canvas for a side of what changes its size all the time. A new canvas as large as the screen takes a fortieth of a second to make, so not each size gets its own.
+pub fn roomy(side: i32) -> i32 {
+    (side as u32).next_multiple_of(64) as i32
+}
+
+/// Gives a see-through window its place and its picture.
+fn hang(window: HWND, at: (i32, i32), size: (i32, i32), picture: HDC, opacity: f32) -> Result<()> {
+    unsafe { UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(picture), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA) }
+}
+
 impl Drop for Gfx {
     fn drop(&mut self) {
         _ = unsafe { DeleteDC(self.dc) };
@@ -313,6 +323,11 @@ impl Gfx {
     fn new_canvas(&self, width: i32, height: i32) -> Result<Canvas> {
         #[cfg(test)]
         self.made.set(self.made.get() + 1);
+        // Windows takes the whole drawing away for good when it gets no memory for a picture, see `lost`. So as much is asked for first
+        // in a way that only fails: for the three pictures and for what is painted on them.
+        let mut room: Vec<u8> = vec![];
+        room.try_reserve_exact(width as usize * height as usize * 12 + (32 << 20)).map_err(|_| E_OUTOFMEMORY)?;
+        drop(std::hint::black_box(room));
         unsafe {
             let size = D2D_SIZE_U { width: width as u32, height: height as u32 };
             let bitmap = |options| self.context.CreateBitmap(size, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() });
@@ -373,6 +388,9 @@ impl Gfx {
                 }
                 let Some(oldest) = canvases.iter().position(|c| (bytes(c) <= SMALL) == small) else { break };
                 canvases.remove(oldest);
+                if !small {
+                    self.device.Trim(); // or a note that is pulled larger takes 400 MB on the way, see `rest`
+                }
             }
             result
         }
@@ -381,8 +399,7 @@ impl Gfx {
     /// Paints on top of what `dc` already holds in `piece`: nothing is cleared. 0, 0 is the corner of the piece.
     pub fn onto(&self, dc: HDC, piece: RECT, paint: impl FnOnce(&Self)) -> Result<()> {
         let (wide, high) = (piece.right - piece.left, piece.bottom - piece.top);
-        let step = |v: i32| (v as u32).next_multiple_of(64) as i32; // or each size of a frame that is pulled would get a canvas of its own
-        self.canvas(step(wide), step(high), 1.0, paint, |from, _| unsafe {
+        self.canvas(roomy(wide), roomy(high), 1.0, paint, |from, _| unsafe {
             GdiAlphaBlend(dc, piece.left, piece.top, wide, high, from, 0, 0, wide, high, blend(1.0)).ok()?;
             _ = GdiFlush(); // the pixels of `dc` are read straight after
             Ok(())
@@ -392,7 +409,13 @@ impl Gfx {
     /// Gives back the memory of the large canvases that are not painted on any more: Start, the settings, Alt+Tab. For when nothing moves.
     pub fn rest(&self) {
         self.give_back(LATELY);
-        unsafe { self.device.Trim() }; // it keeps the memory of what is gone, up to a hundred MB of it, for what may come
+        unsafe { self.device.Trim() }; // it keeps the memory of what is gone for what may come
+    }
+
+    /// Whether Windows has taken the drawing away, which it does for good when memory runs out in the middle of it.
+    /// Nothing that was made with it can be used by a new one.
+    pub fn lost(&self) -> bool {
+        self.device.cast::<ID3D11Device>().is_ok_and(|device| unsafe { device.GetDeviceRemovedReason() }.is_err())
     }
 
     fn give_back(&self, unused: Duration) {
@@ -400,9 +423,12 @@ impl Gfx {
     }
 
     pub fn show(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self)) -> Result<()> {
-        self.canvas(size.0, size.1, scale, paint, |dc, _| unsafe {
-            UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA)
-        })
+        self.canvas(size.0, size.1, scale, paint, |dc, _| hang(window, at, size, dc, opacity))
+    }
+
+    /// As `show`, for a window that gets another size with every move of the pointer.
+    pub fn show_pulled(&self, window: HWND, at: (i32, i32), size: (i32, i32), paint: impl FnOnce(&Self)) -> Result<()> {
+        self.canvas(roomy(size.0), roomy(size.1), 1.0, paint, |dc, _| hang(window, at, size, dc, 1.0))
     }
 
     /// As `show`, for a window with places that answer clicks, which `paint` gives back.
@@ -411,10 +437,10 @@ impl Gfx {
     pub fn show_clear(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self) -> Vec<Rect>) -> Result<()> {
         let keep = RefCell::new(vec![]);
         self.catches.borrow_mut().clear();
-        self.canvas(size.0, size.1, scale, |g| *keep.borrow_mut() = [paint(g), g.catches.take()].concat(), |dc, pixels| unsafe {
+        self.canvas(size.0, size.1, scale, |g| *keep.borrow_mut() = [paint(g), g.catches.take()].concat(), |dc, pixels| {
             clear_faint(pixels, size.0 as usize, &keep.borrow(), scale);
             crate::mark();
-            UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA)
+            hang(window, at, size, dc, opacity)
         })
     }
 
@@ -1581,6 +1607,44 @@ mod tests {
         drop(g);
         assert!(!exists());
         assert!(unsafe { GetCurrentObject(dc, OBJ_BITMAP) }.is_invalid());
+    }
+
+    /// Runs alone, in a job that allows the program little memory. Without one it stops at 2 GB, and the computer must have more than that to spare.
+    #[test]
+    #[ignore]
+    fn when_memory_runs_out() {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut now = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        unsafe { GlobalMemoryStatusEx(&mut now) }.unwrap();
+        assert!(now.ullAvailPageFile > 6 << 30, "only {} MB to spare", now.ullAvailPageFile >> 20);
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let paint = |g: &Gfx, side: i32| g.canvas(side, side, 1.0, |g| g.fill(rect(0.0, 0.0, 50.0, 50.0), 4.0, white(1.0)), |_, pixels| Ok(pixels[4 * (25 * side as usize + 25)]));
+        let take_all = || {
+            let mut held: Vec<Vec<u8>> = vec![];
+            loop {
+                let mut piece = vec![];
+                if piece.try_reserve_exact(4 << 20).is_err() {
+                    held.pop(); // a little for what is written here
+                    return std::hint::black_box(held);
+                }
+                held.push(std::hint::black_box(piece));
+                assert!(held.len() < 500, "no job holds it back");
+            }
+        };
+        assert_eq!(paint(&g, 100).unwrap(), 255);
+        let held = take_all();
+        assert_eq!(paint(&g, 1500).unwrap_err().code(), E_OUTOFMEMORY);
+        assert!(!g.lost() && paint(&g, 100).is_ok(), "what has its canvas is drawn all the same");
+        drop(held);
+        assert_eq!(paint(&g, 1500).unwrap(), 255, "and the rest as soon as there is memory");
+        // Without asking for the memory first the drawing is gone for good.
+        let held = take_all();
+        let look = D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+        assert!(unsafe { g.context.CreateBitmap(D2D_SIZE_U { width: 3000, height: 3000 }, None, 0, &look) }.is_err());
+        drop(held);
+        assert!(g.lost() && paint(&g, 100).is_err() && paint(&g, 200).is_err());
+        assert!(Gfx::new().is_ok_and(|new| !new.lost() && paint(&new, 100).is_ok()), "a new one draws");
     }
 
     #[test]

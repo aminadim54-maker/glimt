@@ -103,8 +103,8 @@ const WATCH_DONE: u32 = WM_APP + 19;
 /// Somebody has read Discord's login, and `watch_news` says who.
 const WATCH_READ: u32 = WM_APP + 42;
 /// What lies on the desktop has been listed.
-const DESKTOP_READ: u32 = WM_APP + 43;
-/// The window behind the island has told what it has there.
+const FILES_READ: u32 = WM_APP + 43;
+/// The window behind the island has told what it has there, or the window manager how thick the frame of a window is.
 const TITLE_READ: u32 = WM_APP + 44;
 /// The screen has told its brightness, as the bits of a number.
 const BRIGHT_DONE: u32 = WM_APP + 20;
@@ -235,6 +235,9 @@ struct Glimt {
     disk: shell::Jobs,
     files: shell::Jobs,
     asker: shell::Jobs,
+    titles: shell::Jobs,
+    /// When this Glimt began.
+    began: Instant,
     /// A newer Glimt on GitHub, found on a thread, and when it was last asked.
     newer: Arc<Mutex<Option<update::Release>>>,
     update: Option<update::Release>,
@@ -362,10 +365,11 @@ struct Glimt {
     /// When the song was moved to another place. See `song_changed`.
     sought: Option<Instant>,
     /// The files on the desktop and the boxes that were shown, when they were last put in them.
-    on_desktop: Option<(Vec<(String, bool)>, Vec<usize>)>,
-    /// What a thread has found there since, and whether one is looking.
-    desktop_found: Arc<Mutex<Option<Vec<(String, bool)>>>>,
-    asking_desktop: Arc<AtomicBool>,
+    on_desktop: Option<(Vec<OnDesktop>, Vec<usize>)>,
+    /// What a thread has read for the widgets, whether it is at it, and whether it is time for the desktop and for the disks. See `read_files`.
+    files_read: Arc<Mutex<Option<Read>>>,
+    reading: Arc<AtomicBool>,
+    due: (bool, bool),
     /// What is done every second waits for a movement to end, since then.
     late: Option<Instant>,
     /// How far the bar of the song had come when it was drawn. See `glide`.
@@ -460,8 +464,6 @@ struct Glimt {
     same_for: u16,
     /// Since when the live wallpaper has not answered.
     hung_since: Option<Instant>,
-    /// The picture in the frame on the desktop.
-    photo: Option<PathBuf>,
     /// Where the pointer rests on the island over a window, and since when. Without a time it is busy with what is behind.
     resting: Option<(POINT, Option<Instant>)>,
     /// The pointer has rested there long enough for the island to come back.
@@ -969,6 +971,24 @@ fn main() -> Result<()> {
     }
 }
 
+/// Something that lies on the desktop.
+#[derive(Clone, PartialEq)]
+struct OnDesktop {
+    path: String,
+    folder: bool,
+    /// As Windows shows it.
+    name: String,
+}
+
+/// What a thread has read from the disks for the widgets. Only what has changed.
+#[derive(Default)]
+struct Read {
+    desktop: Option<Vec<OnDesktop>>,
+    disks: Option<Vec<(char, f32, u64)>>,
+    /// When the note was written, and what is in it.
+    note: Option<(Option<SystemTime>, String)>,
+}
+
 /// Whether the screen is dark, from how long the waits for it take: two in a row are over at once. One alone also happens on a lit
 /// screen, on the first picture of a movement and when the thread wakes late.
 fn dark_screen(quick: bool, was_quick: &mut bool) -> bool {
@@ -1053,7 +1073,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             }
         }).unwrap();
         let mut app = App::new(state, sys::now());
-        let (send, jobs) = std::sync::mpsc::channel::<view::LoadIcon>();
+        let (send, jobs) = std::sync::mpsc::channel::<(bool, view::LoadIcon)>();
         app.icon_loader = Some(send);
         // Also after a start of the computer the sign is there from the first second, before anything has been asked.
         (app.mic_off, app.has_mic) = (!hush.noted.is_empty(), !hush.noted.is_empty());
@@ -1061,8 +1081,16 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         std::thread::Builder::new().name("icons".into()).spawn(move || {
             _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             if let Ok(g) = Gfx::new() {
-                for job in jobs {
-                    job(&g);
+                let mut waiting: Vec<(bool, view::LoadIcon)> = vec![];
+                loop {
+                    if waiting.is_empty() {
+                        let Ok(job) = jobs.recv() else { break };
+                        waiting.push(job);
+                    }
+                    waiting.extend(jobs.try_iter());
+                    // The icons of the dock before the small pictures of files, each kind in its own order.
+                    let next = waiting.iter().position(|(can_wait, _)| !can_wait).unwrap_or(0);
+                    (waiting.remove(next).1)(&g);
                     _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
                 }
             }
@@ -1083,6 +1111,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             disk: shell::worker("disk"),
             files: shell::worker("files"),
             asker: shell::worker("asker"),
+            titles: shell::worker("titles"),
+            began: Instant::now(),
             newer: Arc::default(),
             renews_itself: false,
             update: None,
@@ -1158,8 +1188,9 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             glided: 0.0,
             gliding: None,
             on_desktop: None,
-            desktop_found: Default::default(),
-            asking_desktop: Default::default(),
+            files_read: Default::default(),
+            reading: Default::default(),
+            due: (true, true),
             late: None,
             load,
             title: Default::default(),
@@ -1217,7 +1248,6 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             in_use: String::new(),
             same_for: 0,
             hung_since: None,
-            photo: None,
             resting: None,
             called: false,
             start_key: false,
@@ -1380,20 +1410,23 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             }
         }),
         TITLE_READ => with(|g| {
+            g.front_reaches = shell::reaches(g.last_front, &g.dock_area(), &g.titles);
             g.tuck();
             g.draw();
             After::Nothing
         }),
-        DESKTOP_READ => with(|g| {
-            let files = g.desktop_found.lock().unwrap().take();
-            if files.is_some() {
-                g.fill_boxes(files);
-                g.draw();
-            }
+        FILES_READ => with(|g| {
+            g.take_files();
+            g.draw();
             After::Nothing
         }),
         WATCH_READ => with(|g| {
             let Some((readers, told, since)) = g.watch_news.lock().unwrap().take() else { return After::Nothing };
+            // Kept only when it is told here: a Glimt that is closing hears nothing more, and then the next one tells it.
+            if g.watch_since.as_ref() != Some(&since) {
+                let (file, since) = (g.folder.join(WATCH_SEEN), since.clone());
+                _ = g.disk.send(Box::new(move || _ = std::fs::write(file, since)));
+            }
             (g.app.readers, g.watch_since) = (readers, Some(since));
             g.stale(Kind::Settings);
             if told.is_empty() {
@@ -1427,7 +1460,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
                 g.stale(Kind::Settings);
                 g.stale(Kind::Island);
             }
-            if programs || icons {
+            if g.take_late() || programs || icons {
                 g.draw();
             }
             After::Nothing
@@ -1599,7 +1632,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | WATCH_READ);
+    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | WATCH_READ | FILES_READ);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -2411,14 +2444,14 @@ impl Glimt {
         let wanted = !self.full_screen && self.surface(Kind::Island).visible;
         let pointer = pointer_now();
         let at_it = unsafe { PtInRect(&area, pointer) }.as_bool();
-        let behind = self.others.iter().copied().find(|window| wanted && shell::reaches(*window, &area));
+        let behind = self.others.iter().copied().find(|window| wanted && shell::reaches(*window, &area, &self.titles));
         // It stays when there is only a title bar behind it, also as wide as it gets. Tabs and buttons are at least this wide.
         let (wide, y) = ((self.app.open_pill() * zoom) as i32, at.1 + (14.0 * zoom) as i32);
         self.free = if let Some(window) = behind.filter(|_| at_it) {
             let mut places: Vec<(i32, i32)> = (0..=20).map(|i| (at.0 + (w - wide) / 2 + wide * i / 20, y)).collect();
             places.insert(0, (pointer.x, y));
             let own = self.surfaces[0].window.0 as isize;
-            let Some(free) = shell::ask_title(&self.title, &self.asker, window, places, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), TITLE_READ, WPARAM(0), LPARAM(0)) }) else {
+            let Some(free) = shell::ask_title(&self.title, &self.titles, window, places, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), TITLE_READ, WPARAM(0), LPARAM(0)) }) else {
                 return; // all is as it was until the window has answered
             };
             free
@@ -2458,7 +2491,7 @@ impl Glimt {
     fn tuck(&mut self) {
         self.step_aside();
         let (area, fills) = (self.dock_area(), self.fills() && !self.full_screen);
-        let covered = fills && (self.app.state.hide_dock || self.others.iter().any(|window| shell::reaches(*window, &area)));
+        let covered = fills && (self.app.state.hide_dock || self.others.iter().any(|window| shell::reaches(*window, &area, &self.titles)));
         let near = unsafe { PtInRect(&area, pointer_now()) }.as_bool();
         let used = near && (self.reached || !self.tucked)
             || self.out() // thrown from the dock, it has to have one to come back to
@@ -2504,7 +2537,7 @@ impl Glimt {
 
     fn front_moved(&mut self, window: HWND) {
         let area = self.dock_area();
-        if window == self.last_front && shell::reaches(window, &area) != self.front_reaches {
+        if window == self.last_front && shell::reaches(window, &area, &self.titles) != self.front_reaches {
             self.front_reaches ^= true;
             self.tuck();
             self.draw();
@@ -2908,7 +2941,7 @@ impl Glimt {
         desktop::mark(area);
         let (wide, high) = (area.right - area.left, area.bottom - area.top);
         let light = self.g.light;
-        _ = self.g.show(self.marking, (area.left, area.top), (wide, high), 1.0, 1.0, |g| {
+        _ = self.g.show_pulled(self.marking, (area.left, area.top), (wide, high), |g| {
             let (wide, high) = (wide as f32, high as f32);
             let radius = (wide.min(high) / 2.0).min(12.0 * self.scale);
             g.fill(rect(0.0, 0.0, wide, high), radius, draw::tone(light, 0.16));
@@ -2976,9 +3009,13 @@ impl Glimt {
         if !self.surface(Kind::Menu).visible {
             desktop::TURNS.store(false, Ordering::Relaxed); // or no program could be scrolled
         }
-        if self.app.now.wSecond.is_multiple_of(3) {
-            self.ask_desktop(); // files come and go there all the time
+        // All that was drawn went with the drawing, so Glimt starts again as after an update, when there is memory for a new one.
+        // Not while words in a note are not saved: the question about them could not be drawn.
+        if self.g.lost() && !self.full_screen && self.began.elapsed() > Duration::from_secs(60) && Gfx::new().is_ok() && note::unsaved().is_none() {
+            RENEWED.store(true, Ordering::Relaxed);
+            return After::Quit(false);
         }
+        self.read_files(self.app.now.wSecond.is_multiple_of(3), false); // files come and go on the desktop all the time
         self.look_for_update();
         self.update_hills();
         self.tick_timer();
@@ -3056,10 +3093,13 @@ impl Glimt {
             mark();
         }
         if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
-            let name = self.app.name_of(&program);
-            self.app.state.use_program(&name, sys::seconds());
-            self.in_use = program;
-            self.unsaved = true;
+            if let Some(name) = sys::known_name(&program) {
+                self.app.state.use_program(&name, sys::seconds());
+                self.in_use = program;
+                self.unsaved = true;
+            } else {
+                _ = self.files.send(Box::new(move || _ = sys::name_of(&program))); // it is there in a second
+            }
             mark();
         }
         self.app.look_up_programs();
@@ -3100,10 +3140,8 @@ impl Glimt {
         }
 
         mark();
-        self.read_note();
-        mark();
-
-        self.take_status(); // also an answer whose message was lost
+        self.take_late(); // also an answer whose message was lost
+        self.take_status();
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
             mark();
@@ -3209,12 +3247,17 @@ impl Glimt {
 
     /// Lets a thread follow the notes of the Discord watch for as long as it is on, see `watch::follow`.
     fn follow_watch(&mut self) {
-        if !self.app.watch_on || self.watcher.as_ref().is_some_and(|thread| !thread.is_finished()) {
+        // It ends when the watch is off, which another user of the computer can have done.
+        if self.watcher.take_if(|thread| thread.is_finished()).is_some() {
+            self.app.watch_on = watch::on();
+            self.stale(Kind::Settings);
+        }
+        if !self.app.watch_on || self.watcher.is_some() {
             return;
         }
-        let (since, file) = (self.watch_since.clone().unwrap_or_else(watch::now), self.folder.join(WATCH_SEEN));
+        let since = self.watch_since.clone().unwrap_or_else(watch::now);
         let (news, window) = (self.watch_news.clone(), self.surfaces[0].window.0 as isize);
-        self.watcher = std::thread::Builder::new().name("watch".into()).spawn(move || watch::follow(since, &file, |readers, told, latest| {
+        self.watcher = std::thread::Builder::new().name("watch".into()).spawn(move || watch::follow(since, |readers, told, latest| {
             let mut news = news.lock().unwrap();
             // What nobody has been told yet is told together with this.
             let told: Vec<String> = news.take().map(|(_, before, _)| before).into_iter().chain([told]).filter(|text| !text.is_empty()).collect();
@@ -3223,85 +3266,148 @@ impl Glimt {
         })).ok();
     }
 
-    /// Asks a thread what lies on the desktop, for a busy disk can take a second to answer. `fill_boxes` gets what it finds.
-    fn ask_desktop(&self) {
-        if !(0..view::BOXES).any(|b| self.surfaces.iter().any(|s| s.kind == Kind::Box(b) && s.visible)) || self.asking_desktop.swap(true, Ordering::AcqRel) {
-            return;
+    /// Lets a thread read what the widgets show of the disks: a busy one can take a second to answer, and one that sleeps several. `take_files` gets what it finds.
+    /// `desktop` and `disks` say what it is time for. The note is looked at every time.
+    fn read_files(&mut self, desktop: bool, disks: bool) {
+        self.due = (self.due.0 | desktop, self.due.1 | disks);
+        let shown = |kind| self.surfaces.iter().any(|s| s.kind == kind && s.visible);
+        let (desktop, disks, note) = (self.due.0 && (0..view::BOXES).any(|b| shown(Kind::Box(b))), self.due.1 && shown(Kind::Disks), shown(Kind::Note));
+        if !(desktop || disks || note) || self.reading.swap(true, Ordering::AcqRel) {
+            return; // what is due is asked for in a second
         }
-        let (asking, found, window) = (self.asking_desktop.clone(), self.desktop_found.clone(), self.surfaces[0].window.0 as isize);
+        self.due = (self.due.0 && !desktop, self.due.1 && !disks);
+        let (reading, found, window) = (self.reading.clone(), self.files_read.clone(), self.surfaces[0].window.0 as isize);
+        let (file, written, before) = (self.folder.join("note.txt"), self.note_time, self.on_desktop.as_ref().map(|d| d.0.clone()));
         _ = self.files.send(Box::new(move || {
-            let files = sys::desktop_files();
-            *found.lock().unwrap() = Some(files);
-            asking.store(false, Ordering::Release);
-            _ = unsafe { PostMessageW(Some(HWND(window as _)), DESKTOP_READ, WPARAM(0), LPARAM(0)) };
+            let mut read = Read::default();
+            if note {
+                let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+                if changed != written {
+                    let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).trim_start_matches('\u{feff}').chars().take(2000).collect();
+                    read.note = Some((changed, text));
+                }
+            }
+            if desktop {
+                let files = sys::desktop_files();
+                // The names take the shell a twentieth of a second, so it is only asked when something has come or gone.
+                if before.is_none_or(|before| !before.iter().map(|f| (&f.path, f.folder)).eq(files.iter().map(|f| (&f.0, f.1)))) {
+                    read.desktop = Some(files.into_iter().map(|(path, folder)| OnDesktop { name: sys::display_name(&path), path, folder }).collect());
+                }
+            }
+            read.disks = disks.then(sys::disks);
+            let news = read.note.is_some() || read.desktop.is_some() || read.disks.is_some();
+            if news {
+                *found.lock().unwrap() = Some(read);
+            }
+            reading.store(false, Ordering::Release);
+            if news {
+                _ = unsafe { PostMessageW(Some(HWND(window as _)), FILES_READ, WPARAM(0), LPARAM(0)) };
+            }
         }));
+        if cfg!(test) {
+            let (done, wait) = std::sync::mpsc::channel();
+            _ = self.files.send(Box::new(move || _ = done.send(())));
+            _ = wait.recv();
+            self.take_files();
+        }
+    }
+
+    /// Shows what `read_files` has found.
+    fn take_files(&mut self) {
+        let Some(read) = self.files_read.lock().unwrap().take() else { return };
+        if let Some(note) = read.note {
+            (self.note_time, self.app.note) = note;
+            self.stale(Kind::Note);
+        }
+        if let Some(disks) = read.disks {
+            self.rearrange |= disks.len() != self.app.disks.len(); // it is as high as it has to be
+            self.app.disks = disks;
+            self.stale(Kind::Disks);
+        }
+        if let Some(files) = read.desktop {
+            self.fill_boxes(files);
+        }
+        // Before it is drawn, or what is new would be cut off for a moment.
+        if std::mem::take(&mut self.rearrange) {
+            self.place_everything();
+        }
     }
 
     /// Puts what lies on the desktop in the boxes that are shown. Only a box that has changed is drawn again.
-    /// Without `files` the disk is asked here, for a box that has just been shown.
-    fn fill_boxes(&mut self, files: Option<Vec<(String, bool)>>) {
+    fn fill_boxes(&mut self, mut files: Vec<OnDesktop>) {
         let shown: Vec<usize> = (0..view::BOXES).filter(|b| self.surface(Kind::Box(*b)).visible).collect();
-        if shown.is_empty() {
-            return;
-        }
-        let mut files = files.unwrap_or_else(sys::desktop_files);
-        // The names take the shell a twentieth of a second, so it is only asked when something has come or gone.
         let now = (files.clone(), shown.clone());
-        if self.on_desktop.as_ref() == Some(&now) {
+        if shown.is_empty() || self.on_desktop.as_ref() == Some(&now) {
             return;
         }
         self.on_desktop = Some(now);
-        files.sort_by_cached_key(|(path, _)| sys::display_name(path).to_lowercase());
+        if !std::mem::replace(&mut self.app.desktop_read, true) {
+            shown.iter().for_each(|b| self.stale(Kind::Box(*b))); // one that is empty says so now
+        }
+        files.sort_by_cached_key(|file| file.name.to_lowercase());
         let size = (32.0 * self.scale).round();
         for b in shown {
-            let paths: Vec<&(String, bool)> = files.iter().filter(|(path, folder)| logic::box_of(path, *folder) == b).collect();
-            if paths.iter().map(|p| &p.0).eq(self.app.boxes[b].iter().map(|f| &f.target)) {
+            let paths: Vec<&OnDesktop> = files.iter().filter(|file| logic::box_of(&file.path, file.folder) == b).collect();
+            if paths.iter().map(|p| &p.path).eq(self.app.boxes[b].iter().map(|f| &f.target)) {
                 continue;
             }
             let rows = |n: usize| n.clamp(1, view::BOXED).div_ceil(4);
             self.rearrange |= rows(paths.len()) != rows(self.app.boxes[b].len());
             let mut before = std::mem::take(&mut self.app.boxes[b]);
             // Icons only for what is shown; the shell is slow with large pictures.
-            self.app.boxes[b] = paths.into_iter().enumerate().map(|(i, (path, folder))| {
-                let icon = before.iter_mut().find(|old| old.target == *path).and_then(|old| old.icon.take()).or_else(|| (i < view::BOXED).then(|| {
-                    if b == 3 { sys::preview(path, size as i32).ok().and_then(|p| self.g.bitmap(&p).ok()) } else { self.app.icon(&self.g, path, size) }
-                }).flatten());
-                let name = if *folder || b == 2 { sys::display_name(path) } else { Path::new(path).file_stem().map_or_else(|| sys::display_name(path), |s| s.to_string_lossy().into_owned()) };
+            self.app.boxes[b] = paths.into_iter().enumerate().map(|(i, OnDesktop { path, folder, name })| {
+                let icon = before.iter_mut().find(|old| old.target == *path).and_then(|old| old.icon.take());
+                if icon.is_none() && i < view::BOXED {
+                    if b == 3 { self.late_preview(view::Late::Boxed, path, size as i32) } else { self.app.late_icon(&self.g, view::Late::Boxed, path, size) }
+                }
+                let name = if *folder || b == 2 { None } else { Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()) }.unwrap_or_else(|| name.clone());
                 view::Found { name, target: path.clone(), icon, symbol: if *folder { "\u{E8B7}" } else { "\u{E7C3}" } }
             }).collect();
             self.stale(Kind::Box(b));
         }
     }
 
+    /// Puts the pictures in that have come from the thread of the icons. Returns true if any has.
+    fn take_late(&mut self) -> bool {
+        let parts = self.app.take_late(&self.g);
+        parts.iter().for_each(|kind| self.stale(*kind));
+        !parts.is_empty()
+    }
+
+    /// A small picture of what is in a file, see `App::later`.
+    fn late_preview(&self, place: view::Late, path: &str, size: i32) {
+        let path = path.to_string();
+        self.app.later(&self.g, place, move |_| {
+            let picture = sys::preview(&path, size).ok();
+            (path, picture)
+        });
+    }
+
     fn fill_widgets(&mut self) {
-        self.fill_boxes(None);
+        // What was read last is there at once, also in a box that has just been shown.
+        if let Some((files, _)) = self.on_desktop.clone() {
+            self.fill_boxes(files);
+        }
         self.fill_slowly();
     }
 
     /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
     fn fill_slowly(&mut self) {
-        self.read_note();
-        if self.surface(Kind::Disks).visible {
-            let disks = sys::disks();
-            if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
-                self.rearrange = true; // it is as high as it has to be
-            }
-            self.stale(Kind::Disks);
-        }
+        self.read_files(true, true);
         if self.surface(Kind::Often).visible {
             let programs = self.programs.clone();
             self.app.look_up_often(&self.g, (30.0 * self.scale).round(), &programs.lock().unwrap());
             self.stale(Kind::Often);
         }
         if self.surface(Kind::Frame).visible {
-            let (mut files, now) = (pictures::list(&self.folder), self.app.now);
-            files.retain(|file| !film::is_film(file));
-            let file = files.get((now.wDay as usize * 24 + now.wHour as usize) % files.len().max(1)).cloned();
-            if file != self.photo || self.app.photo.is_none() {
-                self.app.photo = file.as_ref().and_then(|file| self.g.bitmap(&self.g.picture_from_file(&file.to_string_lossy(), 560, 336).ok()?).ok());
-                self.photo = file;
-                self.stale(Kind::Frame);
-            }
+            let (folder, now, before) = (self.folder.clone(), self.app.now, self.app.photo.is_some().then(|| self.app.photo_of.clone()));
+            self.app.later(&self.g, view::Late::Photo, move |g| {
+                let mut files = pictures::list(&folder);
+                files.retain(|file| !film::is_film(file));
+                let file = files.get((now.wDay as usize * 24 + now.wHour as usize) % files.len().max(1)).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let picture = if before.as_ref() == Some(&file) { None } else { g.picture_from_file(&file, 560, 336).ok() };
+                (file, picture)
+            });
         }
     }
 
@@ -3572,7 +3678,7 @@ impl Glimt {
         self.tuck();
         mark();
         let area = self.dock_area();
-        self.front_reaches = shell::reaches(self.last_front, &area);
+        self.front_reaches = shell::reaches(self.last_front, &area, &self.titles);
         mark();
         self.draw();
     }
@@ -3708,7 +3814,12 @@ impl Glimt {
         let size = (52.0 * self.scale).round() as i32;
         self.app.shelf = self.app.state.shelf.iter().map(|path| match old.iter().position(|o| o.path == *path) {
             Some(i) => old.swap_remove(i),
-            None => view::Shelved { path: path.clone(), name: Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()), picture: if sys::far(path) { None } else { sys::preview(path, size).and_then(|p| self.g.bitmap(&p)).ok() } },
+            None => {
+                if !sys::far(path) {
+                    self.late_preview(view::Late::Shelf, path, size);
+                }
+                view::Shelved { path: path.clone(), name: Path::new(path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned()), picture: None }
+            }
         }).collect();
         self.unsaved |= before != self.app.state.shelf || count != before.len();
         self.stale(Kind::Island);
@@ -4471,7 +4582,9 @@ impl Glimt {
             if let Some(speaker) = speaker {
                 _ = shell::use_speaker(&speaker);
             }
-            *heard.lock().unwrap() = Some((shell::sounds(), shell::speakers(), shell::routes()));
+            let sounds = shell::sounds();
+            sounds.iter().filter(|s| s.program.contains('\\')).for_each(|s| _ = sys::name_of(&s.program)); // read here, where nobody waits
+            *heard.lock().unwrap() = Some((sounds, shell::speakers(), shell::routes()));
             _ = unsafe { PostMessageW(Some(HWND(window as _)), SOUNDS_DONE, WPARAM(0), LPARAM(0)) };
         });
     }
@@ -4913,9 +5026,9 @@ impl Glimt {
     fn load_work_icons(&mut self) {
         let Some((name, _)) = self.app.working() else { return };
         let place = (name == "Codex") as usize;
-        if self.app.work_icons[place].is_none() {
+        if self.app.work_icons[place].get().flatten().is_none() {
             let target = self.programs.lock().unwrap().iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target.clone());
-            self.app.work_icons[place] = target.and_then(|t| self.app.icon(&self.g, &t, (18.0 * self.scale).round()));
+            self.app.work_icons[place] = target.map_or(None.into(), |t| self.app.cached_icon(&self.g, &t, (18.0 * self.scale).round(), false));
             self.stale(Kind::Island);
         }
     }
@@ -5018,8 +5131,8 @@ impl Glimt {
         let size = (18.0 * self.scale).round();
         for path in paths.into_iter().filter(|p| !p.is_empty()) {
             if !self.app.small_icons.contains_key(&path) {
-                let icon = self.app.icon(&self.g, &path, size);
-                self.app.small_icons.insert(path, icon);
+                self.app.late_icon(&self.g, view::Late::Small, &path, size);
+                self.app.small_icons.insert(path, None);
             }
         }
     }
@@ -6159,21 +6272,6 @@ impl Glimt {
         self.g.tint = view::TINTS[self.app.state.glass];
     }
 
-    /// Only while it is shown: a disk that has much to do can take seconds to answer, and nothing is drawn meanwhile.
-    fn read_note(&mut self) {
-        if !self.surface(Kind::Note).visible {
-            return;
-        }
-        let path = self.folder.join("note.txt");
-        let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if changed != self.note_time {
-            self.note_time = changed;
-            let bytes = std::fs::read(&path).unwrap_or_default();
-            self.app.note = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').chars().take(2000).collect();
-            self.stale(Kind::Note);
-        }
-    }
-
     /// Handed to a thread, for nothing would move while a busy disk takes its time. `saved` waits for it.
     fn save(&mut self) {
         self.unsaved |= self.save_failed.swap(false, Ordering::AcqRel); // tries again
@@ -6182,9 +6280,11 @@ impl Glimt {
         }
         let (text, folder, failed) = (self.app.state.to_text(), self.folder.clone(), self.save_failed.clone());
         self.unsaved = self.disk.send(Box::new(move || {
-            // Written to the side first, so a crash never leaves a half-written file behind.
+            // Written to the side first, so a crash never leaves a half-written file behind. It lies on the disk before it gets its name,
+            // or a power cut could leave an empty one.
             let (file, temporary) = (folder.join("state.txt"), folder.join("state.tmp"));
-            if std::fs::write(&temporary, text).and_then(|_| std::fs::rename(&temporary, &file)).is_err() {
+            let write = |mut new: std::fs::File| std::io::Write::write_all(&mut new, text.as_bytes()).and_then(|_| if cfg!(test) { Ok(()) } else { new.sync_all() });
+            if std::fs::File::create(&temporary).and_then(write).and_then(|_| std::fs::rename(&temporary, &file)).is_err() {
                 failed.store(true, Ordering::Release);
             }
         })).is_err();
@@ -6211,7 +6311,7 @@ impl Glimt {
         }
         // A game is not covered more than it has to be.
         let card = notice.as_ref().is_some_and(|n| !n.target.is_empty()) && !self.full_screen;
-        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.cached_icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round(), false));
+        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).map_or(None.into(), |n| self.app.cached_icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round(), false));
         mark();
         self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)) { 25 } else if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
         self.stale(Kind::Island);
@@ -7153,7 +7253,8 @@ impl Glimt {
     /// The splash for something that is known by its address only. Pages on the web and in the settings have no picture.
     fn start_splash_of(&mut self, from: RECT, target: &str) {
         if target.contains(r":\") || target.starts_with("shell:") {
-            self.start_splash(Some(from), target, sys::display_name(target));
+            let known = self.programs.lock().unwrap().iter().find(|p| p.target == target).map(|p| p.name.clone());
+            self.start_splash(Some(from), target, known.unwrap_or_else(|| sys::name_of(target)));
         }
     }
 
@@ -9921,24 +10022,38 @@ mod tests {
         let own = g.app.icon(&g.g, r"C:\Windows\explorer.exe", 46.0);
         assert!(own.is_some());
         let size = (46.0 * g.scale).round() as u32;
-        g.app.icon_cache.insert(("made up".into(), size, false), own.clone().unwrap());
+        g.app.icon_cache.insert(("made up".into(), size, false), own.clone().into());
         let mut notice = settings::Notice::own("Discord", "Hej".into());
         notice.target = "made up".into();
         let full = std::mem::replace(&mut g.full_screen, false);
         g.peek(Some(notice));
-        assert!(g.app.peek.as_ref().is_some_and(|p| p.icon == own));
+        assert!(g.app.peek.as_ref().is_some_and(|p| p.icon.get() == Some(own.as_ref())));
         g.full_screen = full;
+        // Nobody waits for one, and all who have asked get it when it has come.
+        let come = |g: &mut Glimt, path: &str, size: f32| {
+            let before = g.app.cached_icon(&g.g, path, size, false);
+            g.app.icon_cache.remove(&(sys::icon_source(path), size as u32, false)); // as another look does, while it is on its way
+            let (icon, same) = (g.app.cached_icon(&g.g, path, size, false), g.app.cached_icon(&g.g, path, size, false));
+            assert!(before.get().is_none() && icon.get().is_none(), "it is on its way");
+            let since = Instant::now();
+            while icon.get().is_none() && since.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(2));
+                g.take_late();
+            }
+            assert!(icon.get() == same.get() && before.get().is_some());
+            icon.get().unwrap().is_some()
+        };
         // No more than 200 are kept, none that was not found, and none after another look or size.
         for i in 0..199 {
-            g.app.icon_cache.insert((i.to_string(), 1, false), own.clone().unwrap());
+            g.app.icon_cache.insert((i.to_string(), 1, false), own.clone().into());
         }
-        assert!(g.app.cached_icon(&g.g, "also made up", 1.0, false).is_none() && g.app.icon_cache.len() == 200);
-        assert!(g.app.cached_icon(&g.g, r"C:\Windows\explorer.exe", 16.0, false).is_some() && g.app.icon_cache.len() == 1);
+        g.app.icon_cache.remove(&("0".into(), 1, false));
+        assert!(!come(g, "also made up", 1.0) && g.app.icon_cache.len() == 199);
+        g.app.icon_cache.insert(("0".into(), 1, false), own.clone().into());
+        assert!(come(g, r"C:\Windows\explorer.exe", 16.0) && g.app.icon_cache.len() == 1);
         g.load_icons();
         assert!(g.app.icon_cache.is_empty());
-        g.app.names.insert("made up".into(), "Made up".into());
-        assert_eq!(g.app.name_of("made up"), "Made up");
-        g.app.names.remove("made up");
+        assert!(sys::known_name(r"C:\made up.exe").is_none() && Some(sys::name_of(r"C:\made up.exe")) == sys::known_name(r"C:\made up.exe"));
 
         // A program that starts is told apart from the windows of the last listing.
         let windows = std::mem::take(&mut g.app.items[0].windows);
@@ -10658,7 +10773,7 @@ mod tests {
         if unfolds {
             let way = shell::UNFOLDS.iter().position(|style| *style == shell::BECOME).unwrap();
             _ = g.set(Setting::Unfold(way));
-            g.app.peek = Some(Peek { until: Instant::now() + Duration::from_secs(9), notice, icon: None, battery: None, card: false });
+            g.app.peek = Some(Peek { until: Instant::now() + Duration::from_secs(9), notice, icon: None.into(), battery: None, card: false });
             g.surface(Kind::Island).hits = vec![(draw::rect(0.0, 0.0, 50.0, 30.0), Action::Peek)];
             assert!(matches!(g.act(Action::Peek), After::Unfold(_, _, _, shell::BECOME, _)));
             assert!(!g.surface(Kind::Island).wanted && g.reborn.is_some() && g.pops);

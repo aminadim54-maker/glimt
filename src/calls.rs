@@ -83,7 +83,7 @@ fn name_of(program: &str, titles: &dyn Fn(&str) -> Vec<String>) -> Option<String
     }
     is_browser(program).then(|| {
         let titles = titles(program);
-        PAGES.iter().find(|page| titles.iter().any(|title| title.contains(page.0))).map_or_else(|| sys::display_name(program), |page| page.1.into())
+        PAGES.iter().find(|page| titles.iter().any(|title| title.contains(page.0))).map_or_else(|| sys::name_of(program), |page| page.1.into())
     })
 }
 

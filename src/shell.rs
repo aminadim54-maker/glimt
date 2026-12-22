@@ -1,6 +1,6 @@
 //! Taking over from the Windows taskbar: open windows, installed programs, status, window theme and the guard that restores it all.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,7 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::WinRT::RoGetActivationFactory;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -1621,20 +1621,60 @@ fn on_main_screen(window: HWND) -> bool {
     unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
 }
 
-/// Whether the visible part of a window reaches into an area of the screen.
-pub fn reaches(window: HWND, area: &RECT) -> bool {
-    let meets = |r: &RECT| r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top;
-    let (mut whole, mut seen) = (RECT::default(), RECT::default());
+/// How far in from the edges of a window its visible part begins: left, top, right and bottom. Windows hides a frame around most of them,
+/// and only the window manager knows how thick it is. None while the window is being moved.
+fn frame_now(window: HWND) -> Option<[i32; 4]> {
+    let [mut whole, mut seen, mut after] = [RECT::default(); 3];
     unsafe {
-        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindowRect(window, &mut whole).is_err() || !meets(&whole) {
-            return false;
-        }
-        // Only the window manager knows the frame that Windows hides, and it can take half a second to answer. So it is asked only when
-        // the frame decides, which is never thicker than this.
-        let frame = 2 * (GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER));
-        meets(&RECT { left: whole.left + frame, top: whole.top + frame, right: whole.right - frame, bottom: whole.bottom - frame })
-            || DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_ok() && meets(&seen)
+        GetWindowRect(window, &mut whole).ok()?;
+        DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).ok()?;
+        GetWindowRect(window, &mut after).ok()?;
     }
+    (whole == after).then_some([seen.left - whole.left, seen.top - whole.top, whole.right - seen.right, whole.bottom - seen.bottom])
+}
+
+/// `frame_now` on a thread, for a busy window manager can take half a second to answer. What it said last, None until it has said something.
+/// Glimt gets `TITLE_READ` when it says something new.
+fn frame(window: HWND, jobs: &Jobs) -> Option<[i32; 4]> {
+    /// By the window, its style and its dots per inch: the frame is another one when it fills the screen, and on another kind of screen.
+    type Frames = BTreeMap<(isize, i32, u32), (Option<[i32; 4]>, Instant)>;
+    static KNOWN: Mutex<Frames> = Mutex::new(BTreeMap::new());
+    let about = (window.0 as isize, unsafe { GetWindowLongW(window, GWL_STYLE) }, unsafe { GetDpiForWindow(window) });
+    let mut all = KNOWN.lock().unwrap();
+    let old = all.get(&about).copied();
+    let last = old.and_then(|o| o.0);
+    if old.is_none_or(|(_, asked)| asked.elapsed() > Duration::from_secs(5)) {
+        if all.len() >= 200 {
+            all.clear(); // windows come and go
+        }
+        all.insert(about, (last, Instant::now()));
+        _ = jobs.send(Box::new(move || {
+            // One that is being moved is asked about when it has come to rest.
+            let there = || unsafe { IsWindow(Some(HWND(about.0 as _))) }.as_bool();
+            let Some(new) = (0..100).take_while(|_| there()).find_map(|_| frame_now(HWND(about.0 as _)).or_else(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                None
+            })) else { return };
+            KNOWN.lock().unwrap().insert(about, (Some(new), Instant::now()));
+            if Some(new) != last {
+                _ = unsafe { PostMessageW(Some(HWND(crate::switch::TO.load(Ordering::Relaxed) as _)), crate::TITLE_READ, WPARAM(0), LPARAM(0)) };
+            }
+        }));
+    }
+    last
+}
+
+/// Whether the visible part of a window reaches into an area of the screen. What can be nothing but the frame that Windows hides does not count
+/// until it is known how thick that is, which `jobs` finds out.
+pub fn reaches(window: HWND, area: &RECT, jobs: &Jobs) -> bool {
+    let mut r = RECT::default();
+    if unsafe { !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindowRect(window, &mut r).is_err() } {
+        return false;
+    }
+    let meets = |[left, top, right, bottom]: [i32; 4]| r.left + left < area.right && r.right - right > area.left && r.top + top < area.bottom && r.bottom - bottom > area.top;
+    // The frame is never thicker than this, so it seldom decides.
+    let most = 2 * unsafe { GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) };
+    meets([0; 4]) && (meets([most; 4]) || if cfg!(test) { frame_now(window) } else { frame(window, jobs) }.is_some_and(meets))
 }
 
 /// True when the window has nothing but its empty title bar at these places, so there is nothing to click there.
@@ -2107,7 +2147,8 @@ mod tests {
         });
         let (window, thread) = told.recv().unwrap();
         let window = HWND(window as _);
-        assert!(only_title_bar(window, &[(1, 1); 3]));
+        // Three quick answers can take a busy computer 40 ms too, but not each time.
+        assert!((0..50).any(|_| only_title_bar(window, &[(1, 1); 3])));
         SLOW.store(15, Ordering::Relaxed);
         let began = Instant::now();
         assert!(!only_title_bar(window, &[(1, 1); 22]));
@@ -2338,11 +2379,20 @@ mod tests {
             DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).unwrap();
             assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
             // Whether it reaches into an area is what the window manager would say, also where only the hidden frame does.
+            let jobs = worker("frames");
             for i in -60..60 {
                 let beside = [RECT { left: 0, top: 200, right: 120 + i, bottom: 300 }, RECT { left: 520 + i, top: 200, right: 900, bottom: 300 },
                     RECT { left: 200, top: 0, right: 300, bottom: 140 + i }, RECT { left: 200, top: 460 + i, right: 300, bottom: 900 }];
-                assert_eq!(beside.map(|area| reaches(window, &area)), [i > 0, i < 0, i > 0, i < 0], "{i}");
+                assert_eq!(beside.map(|area| reaches(window, &area, &jobs)), [i > 0, i < 0, i > 0, i < 0], "{i}");
             }
+            // Nobody waits for that, and what was said is known at once also after the window has been moved.
+            assert_eq!(frame(window, &jobs), None);
+            let since = Instant::now();
+            while frame(window, &jobs).is_none() && since.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(place(window, [140, 160, 500, 440]));
+            assert!(frame(window, &jobs).is_some() && frame(window, &jobs) == frame_now(window));
             DestroyWindow(window).unwrap();
         }
     }

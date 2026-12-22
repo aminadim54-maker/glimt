@@ -262,8 +262,8 @@ pub struct Read {
 }
 
 /// Reads the notes each time they have changed, for as long as the watch is on. Gives everybody who has read, what to tell about it and the time of the latest read,
-/// which is written to `file` too, so that nothing is told twice. For a thread of its own: the disk and the signatures can take seconds.
-pub fn follow(mut since: String, file: &Path, mut found: impl FnMut(Vec<Reader>, String, String)) {
+/// so that nothing is told twice. For a thread of its own: the disk and the signatures can take seconds.
+pub fn follow(mut since: String, mut found: impl FnMut(Vec<Reader>, String, String)) {
     let (mut seen, mut known) = (None, HashMap::new());
     while on() {
         let changed = std::fs::metadata(log()).and_then(|m| m.modified()).ok();
@@ -271,11 +271,7 @@ pub fn follow(mut since: String, file: &Path, mut found: impl FnMut(Vec<Reader>,
             seen = changed;
             let discord = |program: &str| *known.entry(program.to_lowercase()).or_insert_with(|| is_discord(program));
             let (readers, told) = readers(reads(&watched()), &since, discord, |read| end(read.process, &read.program));
-            let latest = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default().max(since.clone());
-            if latest != since {
-                _ = std::fs::write(file, &latest);
-                since = latest;
-            }
+            since = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default().max(since);
             found(readers, told, since.clone());
         }
         std::thread::sleep(std::time::Duration::from_secs(1));

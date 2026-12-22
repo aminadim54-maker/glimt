@@ -379,6 +379,22 @@ pub fn seconds() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() + 11_644_473_600)
 }
 
+/// What `name_of` has found, by where the program is.
+static NAMES: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// As `display_name`, but a file is read only once: a busy disk can take a second. Where nothing may stand still, a thread asks and `known_name` is used.
+pub fn name_of(path: &str) -> String {
+    known_name(path).unwrap_or_else(|| {
+        let name = display_name(path);
+        NAMES.lock().unwrap().insert(path.into(), name.clone());
+        name
+    })
+}
+
+pub fn known_name(path: &str) -> Option<String> {
+    NAMES.lock().unwrap().get(path).cloned()
+}
+
 /// "Google Chrome" rather than "chrome.exe" when the file says so.
 pub fn display_name(path: &str) -> String {
     let described = unsafe {
