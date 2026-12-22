@@ -6099,7 +6099,7 @@ impl App {
         match &self.timer {
             Some(timer) => {
                 let left = timer.until.saturating_duration_since(Instant::now()).as_secs();
-                let color = if timer.pause { hex(0x7fd88f) } else { tone(g.light, 1.0) };
+                let color = if timer.pause { self.calm() } else { tone(g.light, 1.0) };
                 g.text(&format!("{:02}:{:02}", left / 60, left % 60), clock, 15.0, 700, Align::Center, color);
                 let gone = 1.0 - left as f32 / timer.total.as_secs_f32().max(1.0);
                 let radius = if self.state.look == 0 { LOOKS[0].radius + 5.0 * self.grow } else { LOOKS[self.state.look].plate_radius() };
@@ -6192,7 +6192,7 @@ impl App {
                 if let Some(battery) = self.peek.as_ref().and_then(|p| p.battery) {
                     let percent = battery.least();
                     let (body, part) = (rect(clock.left - 34.0, pill.top + 13.0, 26.0, 12.0), percent as f32 / 100.0);
-                    let color = if percent <= 20 { hex(0xff6b5e) } else { hex(0x7fd88f) };
+                    let color = if percent <= 20 { self.talk_color(true, 1.0) } else { self.calm() };
                     g.outline(body, 4.0, ink(0.55 * shown), 1.2);
                     g.fill(rect(body.right + 1.0, body.top + 4.0, 2.0, 4.0), 1.0, ink(0.55 * shown));
                     g.fill(rect(body.left + 2.0, body.top + 2.0, (22.0 * part).max(2.0), 8.0), 2.5, Color { a: shown, ..color });
@@ -6330,6 +6330,11 @@ impl App {
     fn talk_color(&self, muted: bool, alpha: f32) -> Color {
         let light = LOOKS[self.state.look].ink[1] < 0.5;
         Color { a: alpha, ..hex(match (muted, light) { (false, false) => TALKING, (false, true) => 0x14873a, (true, false) => MUTED, (true, true) => 0xc9302c }) }
+    }
+
+    /// The soft green of a break and of a battery, or a dark one where the words are dark.
+    fn calm(&self) -> Color {
+        hex(if LOOKS[self.state.look].ink[1] < 0.5 { 0x0b5c26 } else { 0x7fd88f })
     }
 
     /// Five lines that follow the voices, and dots while nobody speaks.
@@ -7689,8 +7694,7 @@ mod tests {
         app.load_scenes(&g);
         app.load_stills(&g);
         app.state.wallpaper = "Norrsken".into();
-        g.load_wallpaper(&path_of(r"bilder
-orrsken.jpg"));
+        g.load_wallpaper(&path_of(r"bilder\norrsken.jpg"));
         g.light = COLOURS[1];
         (app.state.look, app.state.clock) = (0, 1);
         for (tab, file) in [(page::HOME, "settings"), (page::WALLPAPER, "backgrounds"), (page::CLOCK, "clocks"), (page::LOOK, "styles")] {
@@ -7850,6 +7854,34 @@ orrsken.jpg"));
         assert!(!app.finish_icons(&g) && app.items[0].pending.is_some() && app.items[0].icon.is_some(), "it keeps the one it had meanwhile");
         answer(&mut app, Some(Picture { width: 1, height: 1, pixels: vec![255; 4] }));
         assert!(app.finish_icons(&g) && app.items[0].pending.is_none() && app.items[0].icon.is_some());
+    }
+
+    #[test]
+    fn a_break_is_read_on_the_island_in_every_style() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (g, mut app) = (Gfx::new().unwrap(), App::new(State::new(), sys::now()));
+        app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(250), total: Duration::from_secs(300), work: false, pause: true });
+        let (wide, high) = app.size(Kind::Island);
+        let mut lost = vec![];
+        for (look, style) in LOOKS.iter().enumerate() {
+            app.state.look = look;
+            let mut clock = Rect::default();
+            let pixels = g.canvas(wide as i32, high as i32, 1.0, |g| clock = app.paint(g, Kind::Island).into_iter().find(|h| h.1 == Action::Days).unwrap().0, |_, pixels| Ok(pixels.to_vec())).unwrap();
+            // As bright as the eye sees it, over a wallpaper in the middle grey.
+            let bright = |x: i32, y: i32| {
+                let at = (y as usize * wide as usize + x as usize) * 4;
+                let part = |i: usize| ((pixels[at + i] as f32 + (255 - pixels[at + 3]) as f32 * 0.5) / 255.0).powf(2.2);
+                part(0) * 0.0722 + part(1) * 0.7152 + part(2) * 0.2126
+            };
+            let plate = bright(clock.left as i32 + 4, clock.top as i32 + 8);
+            let most = (clock.left as i32..clock.right as i32).flat_map(|x| (clock.top as i32 + 6..clock.bottom as i32 - 8).map(move |y| (x, y)))
+                .map(|(x, y)| bright(x, y)).map(|ink| (ink.max(plate) + 0.05) / (ink.min(plate) + 0.05)).fold(0.0, f32::max);
+            println!("{} {most:.2}", style.name);
+            if most < 2.5 {
+                lost.push(style.name);
+            }
+        }
+        assert!(lost.is_empty(), "{lost:?}");
     }
 
     /// Every way to move lies still at rest, the old ones as before, and the new ones move.
