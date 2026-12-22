@@ -925,6 +925,8 @@ pub struct App {
     pub readers: Vec<Reader>,
     /// When the friend was clicked.
     pub poked: Option<Instant>,
+    /// The friend of the dock is out of it: in the hand, in the air or lying where it fell.
+    pub tossed: Option<Tossed>,
     /// Moves the dots.
     pub beat: usize,
     /// Claude and Codex.
@@ -1334,6 +1336,15 @@ pub const WIDGET_LOOKS: [&str; 4] = ["Stilens", "Glas", "Mörk", "Utan ruta"];
 pub const SIZE_NAMES: [&str; 5] = ["Liten", "Normal", "Stor", "Störst", "Minst"];
 /// Seconds that a click wakes the friend.
 pub const POKE: f32 = 1.2;
+
+/// How the friend that is out of the dock is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tossed {
+    /// Upside down, as it is every other moment while it tumbles.
+    pub over: bool,
+    /// On its back after a hard fall.
+    pub dizzy: bool,
+}
 /// How many of the user's own pictures there are beside and below each other in the settings.
 const PICTURES_WIDE: usize = 6;
 const PICTURE_ROWS: usize = 8;
@@ -1461,6 +1472,7 @@ impl App {
             watch_busy: false,
             readers: vec![],
             poked: None,
+            tossed: None,
             work_since: None,
             work_done: None,
             beat: 0,
@@ -2357,6 +2369,15 @@ impl App {
         let unit = PERCH * zoom;
         let most = if self.stands() { STEP.min(self.look().depth() + 1.0) } else { STEP };
         (pixel * unit).round().min((most * zoom / columns).floor()).max(1.0) / unit
+    }
+
+    /// The box of the friend's figure in the dock where it stands still: left, top, right and bottom from the corner of its window,
+    /// in the units of the dock. Walls and floors stop this, not the window.
+    pub fn figure(&self, zoom: f32) -> [f32; 4] {
+        let (columns, rows) = if matches!(self.working(), Some(("Codex", _))) { (15.0, 10.0) } else { (11.0, 7.0) };
+        let across = columns * self.cell(columns, rows, zoom) * PERCH;
+        let (middle, floor) = (BUDDY.0 / 2.0 * PERCH, (BUDDY.1 - 16.0 - STAGE) * PERCH);
+        [middle - across / 2.0, floor - across * rows / columns, middle + across / 2.0, floor]
     }
 
     /// The dock stands along the left or right side of the screen.
@@ -6258,7 +6279,7 @@ impl App {
     /// A pixel friend of Glimt's own. It acts out what an AI does, and sleeps when nobody works until the pointer wakes it.
     fn buddy(&self, g: &Gfx) -> Hits {
         use std::f32::consts::TAU;
-        enum Act { Sleep, Awake, Think, Type, Run, Look, Dance }
+        enum Act { Sleep, Awake, Think, Type, Run, Look, Dance, Dizzy }
         let (wide, high) = BUDDY;
         let small = self.state.perch;
         if !small {
@@ -6269,7 +6290,11 @@ impl App {
         let time = self.dance as f32 * DANCE_STEP as f32 / 1000.0;
         let poke = self.poked.map(|at| at.elapsed().as_secs_f32()).filter(|s| *s < POKE);
         let awake = matches!(self.pointer, Some((Kind::Buddy, ..))) || poke.is_some();
+        // The one on the desktop is never thrown.
+        let tossed = self.tossed.filter(|_| small);
         let act = match (busy, self.work.doing) {
+            _ if tossed.is_some_and(|t| t.dizzy) => Act::Dizzy,
+            _ if tossed.is_some() => Act::Awake,
             (false, _) if working.is_some() || awake => Act::Awake,
             (false, _) => Act::Sleep,
             (true, "{} skriver kod") => Act::Type,
@@ -6308,7 +6333,8 @@ impl App {
         let hop = poke.map_or(0.0, |s| (s / POKE * std::f32::consts::PI).sin() * 34.0);
         let (walk, bounce, legs, claws, glance, lean) = match act {
             Act::Sleep => (0.0, 0.0, false, None, 0.0, 0.0),
-            Act::Awake => (0.0, hop, false, Some(wave(1.5) > 0.0), 0.0, 0.0),
+            Act::Awake => (0.0, if tossed.is_some() { 0.0 } else { hop }, false, Some(wave(1.5) > 0.0), 0.0, 0.0),
+            Act::Dizzy => (0.0, 0.0, wave(2.4) > 0.0, None, 0.0, 0.0),
             Act::Think => (wave(0.12) * 46.0, 0.0, wave(1.0) > 0.0, None, 0.0, 0.0),
             Act::Type => (0.0, wave(5.0).abs() * 2.0, false, Some(wave(4.0) > 0.0), 0.25, 0.0),
             Act::Run => (wave(0.2) * 30.0, wave(1.2).abs() * 18.0, wave(2.4) > 0.0, None, 0.0, 0.0),
@@ -6334,11 +6360,14 @@ impl App {
         // Cells that meet on whole pixels need no overlap, which would only blur their edges.
         let lap = if small { 0.0 } else { 0.5 };
         let figure = || {
-        g.fill(rect(middle - 60.0 + bounce, floor - 2.0, 120.0 - 2.0 * bounce, 10.0), 5.0, shade(0.25)); // the shadow shrinks in the air
+        if tossed.is_none_or(|t| t.dizzy) {
+            g.fill(rect(middle - 60.0 + bounce, floor - 2.0, 120.0 - 2.0 * bounce, 10.0), 5.0, shade(0.25)); // the shadow shrinks in the air
+        }
         let darker = Color { r: colour.r * 0.78, g: colour.g * 0.78, b: colour.b * 0.78, a: 1.0 };
-        let asleep = matches!(act, Act::Sleep);
-        // Leaning, the small cells would not meet the pixels and only blur.
-        g.tilted(if small { 0.0 } else { lean }, middle, floor, || {
+        let asleep = matches!(act, Act::Sleep | Act::Dizzy);
+        // Leaning, the small cells would not meet the pixels and only blur. Turned all the way round about its middle they do meet them.
+        let (turn, pivot) = if tossed.is_some_and(|t| t.over || t.dizzy) { (180.0, top + rows * pixel / 2.0) } else { (if small { 0.0 } else { lean }, floor) };
+        g.tilted(turn, middle, pivot, || {
             for (y, line) in sprite.iter().enumerate() {
                 let foot = y + 2 >= sprite.len();
                 for (x, cell) in line.chars().enumerate() {
@@ -6367,6 +6396,13 @@ impl App {
             }
         });
         match act {
+            // Stars go round over its head.
+            Act::Dizzy => {
+                for i in 0..3 {
+                    let round = time * TAU * 0.8 + i as f32 * TAU / 3.0;
+                    g.fill(rect(snap(middle + round.cos() * 35.0 - pixel / 2.0), snap(top - 20.0 + round.sin() * 5.0 - STAGE) + STAGE, pixel, pixel), 0.0, Color { r: 1.0, g: 0.85, b: 0.3, a: 1.0 });
+                }
+            }
             // Small, the letters and notes are only specks. One z is drawn large enough to read, see below.
             _ if small => {}
             Act::Sleep => {
@@ -7155,14 +7191,6 @@ mod tests {
         println!("all the styles in the settings: {:?}", began.elapsed());
     }
 
-    /// The box of the friend's figure in the dock, standing still, in the units of the dock: left, top, right and bottom.
-    fn perched_box(app: &App, zoom: f32) -> [f32; 4] {
-        let (corner, (columns, rows)) = (app.perch_at(), (11.0, 7.0));
-        let across = columns * app.cell(columns, rows, zoom) * PERCH;
-        let (middle, floor) = (corner.0 + BUDDY.0 / 2.0 * PERCH, corner.1 + (BUDDY.1 - 16.0 - STAGE) * PERCH);
-        [middle - across / 2.0, floor - across * rows / columns, middle + across / 2.0, floor]
-    }
-
     #[test]
     fn the_friend_has_a_place_of_its_own_in_the_dock() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -7208,7 +7236,8 @@ mod tests {
                     assert!(!fitted || last <= most + 0.01, "{} at {edge} {wide} {long} {room}: {last} {end}", look.name);
                     let (from, depth) = (if edge >= 2 { app.dock_left() } else { app.dock_top() }, look.depth());
                     for zoom in [0.85, 1.0, 1.2, 1.5, 1.8] {
-                        let [left, top, right, bottom] = perched_box(&app, zoom);
+                        let ((x, y), [left, top, right, bottom]) = (app.perch_at(), app.figure(zoom));
+                        let (left, top, right, bottom) = (x + left, y + top, x + right, y + bottom);
                         let ((a, b), (c, d)) = if edge >= 2 { ((left, right), (top, bottom)) } else { ((top, bottom), (left, right)) };
                         let slack = if edge >= 2 && look.shape == Shape::Slim { 0.51 } else { 0.01 };
                         assert!(a >= from - slack && b <= from + depth + slack, "{} at {edge}, {zoom}: {a} {b} in {from} {depth}", look.name);
@@ -7258,15 +7287,18 @@ mod tests {
         };
         let looks = [(0, 0), (crate::look::named("Windows 95").unwrap(), 0), (crate::look::named("Squircle").unwrap(), 0), (crate::look::named("Slim").unwrap(), 0), (0, 2)];
         // Asleep, typing, Codex running commands, thinking at the end of its walk, woken by the pointer.
-        let states: [(usize, usize, &str, u32, bool); 6] = [(1, 0, "{} använder verktyg", 9, false), (0, 0, "", 0, false), (1, 0, "{} skriver kod", 3, false), (0, 1, "{} kör kommandon", 7, false), (1, 0, "{} tänker", 35, false), (0, 0, "", 8, true)];
+        let out = |over, dizzy| Some(Tossed { over, dizzy });
+        // And out of the dock: in the hand, upside down in the air and dizzy. The pictures show them where it stands.
+        let states: [(usize, usize, &str, u32, bool, Option<Tossed>); 9] = [(1, 0, "{} använder verktyg", 9, false, None), (0, 0, "", 0, false, None), (1, 0, "{} skriver kod", 3, false, None), (0, 1, "{} kör kommandon", 7, false, None), (1, 0, "{} tänker", 35, false, None), (0, 0, "", 8, true, None),
+            (1, 0, "{} skriver kod", 8, false, out(false, false)), (0, 0, "", 8, false, out(true, false)), (0, 0, "", 5, false, out(false, true))];
         for zoom in [1.2_f32, 1.0] {
             let (tile_w, tile_h) = ((150.0 * zoom) as usize, (100.0 * zoom) as usize);
             let (wide, high) = (tile_w * states.len(), tile_h * looks.len());
             let mut sheet = [90_u8, 70, 60, 255].repeat(wide * high);
             for (row, (look, edge)) in looks.into_iter().enumerate() {
                 (app.state.look, app.state.place) = (look, crate::logic::place_at(edge, 1));
-                for (column, (claude, codex, doing, dance, woken)) in states.into_iter().enumerate() {
-                    app.work = Work { claude, codex, doing };
+                for (column, (claude, codex, doing, dance, woken, tossed)) in states.into_iter().enumerate() {
+                    (app.work, app.tossed) = (Work { claude, codex, doing }, tossed);
                     (app.dance, app.pointer) = (dance, woken.then_some((Kind::Buddy, 30.0, 20.0)));
                     let (dock, size) = paint(&g, &app, Kind::Dock, zoom);
                     let (friend, small) = paint(&g, &app, Kind::Buddy, zoom);

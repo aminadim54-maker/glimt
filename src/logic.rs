@@ -1471,6 +1471,36 @@ pub fn is_newer(tag: &str, this: &str) -> bool {
     numbers(tag) > numbers(this)
 }
 
+/// The AI friend that is thrown out of the dock. Speeds are in units of the screen a second, at its scale.
+pub const GRAVITY: f32 = 3600.0;
+pub const BOUNCE: f32 = 0.33;
+/// What the hand can give it, across and up, so that the hardest throw is home in about three seconds.
+pub const FASTEST: f32 = 1800.0;
+/// It lies still when it meets the floor slower than this.
+pub const SETTLE: f32 = 250.0;
+
+/// One step of something thrown: it falls, turns at the walls and the ceiling with `bounce` of its speed, and lands.
+/// `room` is where its corner may be: left, top, right and bottom. Gives the speed it met the floor with, when it did.
+pub fn fall(at: &mut (f32, f32), speed: &mut (f32, f32), room: [f32; 4], gravity: f32, bounce: f32, time: f32) -> Option<f32> {
+    speed.1 += gravity * time;
+    (at.0, at.1) = (at.0 + speed.0 * time, at.1 + speed.1 * time);
+    if at.0 < room[0] {
+        (at.0, speed.0) = (room[0], speed.0.abs() * bounce);
+    }
+    if at.0 > room[2] {
+        (at.0, speed.0) = (room[2], -speed.0.abs() * bounce);
+    }
+    if at.1 < room[1] {
+        (at.1, speed.1) = (room[1], speed.1.abs() * bounce);
+    }
+    if at.1 < room[3] {
+        return None;
+    }
+    let hit = speed.1;
+    (at.1, speed.0, speed.1) = (room[3], speed.0 * bounce, -hit * bounce);
+    Some(hit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1658,6 +1688,26 @@ mod tests {
         assert_eq!(free_place([701, 5, 901, 205], &[computer], screen, 12), [701, 212, 901, 412], "moves below");
         assert_eq!(free_place([701, 5, 901, 205], &[computer, [700, 212, 900, 780]], screen, 12), [488, 5, 688, 205], "moves beside");
         assert_eq!(free_place([0, 0, 900, 700], &[computer], screen, 12), [0, 0, 900, 700], "no room anywhere");
+    }
+
+    #[test]
+    fn what_is_thrown_stays_in_the_room_and_comes_to_rest() {
+        let room = [0.0, 0.0, 1000.0, 720.0];
+        for (from, throw) in [((900.0, 720.0), (FASTEST, -FASTEST)), ((5.0, 0.0), (-FASTEST, FASTEST)), ((500.0, 0.0), (0.0, 0.0)), ((500.0, 100.0), (FASTEST, -FASTEST))] {
+            let (mut at, mut speed, mut time, mut turned) = (from, throw, 0.0, false);
+            loop {
+                let hit = fall(&mut at, &mut speed, room, GRAVITY, BOUNCE, 1.0 / 60.0);
+                assert!((room[0]..=room[2]).contains(&at.0) && (room[1]..=room[3]).contains(&at.1), "{at:?}");
+                turned |= speed.0 * throw.0 < 0.0;
+                time += 1.0 / 60.0;
+                if hit.is_some_and(|hit| hit < SETTLE) {
+                    break;
+                }
+                // Then there is still time to lie dizzy and leap home within three seconds.
+                assert!(time < 1.4, "{from:?} {throw:?}");
+            }
+            assert!(turned || from.0 == 500.0, "it turns at a wall");
+        }
     }
 
     #[test]
