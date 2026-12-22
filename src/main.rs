@@ -4120,6 +4120,7 @@ impl Glimt {
             step(wanted.dock != now.dock, Setting::Dock(wanted.dock));
             if State::includes_layout(worn) {
                 step(now.wide != wanted.wide, Setting::Wide(wanted.wide));
+                step(now.long != wanted.long && State::has(worn, "long"), Setting::Long(wanted.long));
                 step(now.full_dock != wanted.full_dock, Setting::FullDock);
                 step((now.keep_dock, now.hide_dock) != (wanted.keep_dock, wanted.hide_dock),
                     Setting::Aside(if wanted.hide_dock { 0 } else if wanted.keep_dock { 2 } else { 1 }));
@@ -4340,6 +4341,12 @@ impl Glimt {
                 self.place_everything();
                 self.windows_changed();
                 self.arrange();
+                self.draw();
+            }
+            Setting::Long(long) => {
+                state.long = long.min(100);
+                self.arrange();
+                self.windows_changed(); // a longer dock lies in the way of more windows
                 self.draw();
             }
             Setting::Night(night) => {
@@ -5014,7 +5021,10 @@ impl Glimt {
         self.screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         self.g.screen = (self.screen.0 as f32 / scale, self.screen.1 as f32 / scale);
         let area = sys::work_area();
-        let room = if !self.app.stands() { self.screen.0 } else if self.replaces_taskbar() { self.screen.1 } else { area.bottom - area.top };
+        // A floating dock lies in the work area, which the taskbar of Windows narrows when it stands at a side and stays.
+        let room = if self.app.stands() {
+            if self.replaces_taskbar() { self.screen.1 } else { area.bottom - area.top }
+        } else if self.app.wide() || self.replaces_taskbar() { self.screen.0 } else { area.right - area.left };
         self.app.room = room as f32 / self.zoom(Kind::Dock);
         if self.behind.is_none() {
             self.g.load_wallpaper(&sys::wallpaper_path());
@@ -7266,6 +7276,18 @@ mod tests {
         g.released();
         assert!(g.surface(Kind::Dock).at == at && g.surface(Kind::Dock).wanted);
         g.set(Setting::Wide(0));
+        // A dock pulled out to the whole edge leaves two dots of air at each end of the screen, wherever it lies along it.
+        let place = g.app.state.place;
+        g.set(Setting::Long(100));
+        for along in 0..3 {
+            g.set(Setting::Along(along));
+            let (at, wide, zoom) = (g.surface(Kind::Dock).at.0 as f32, g.pixels(Kind::Dock).0 as f32, g.zoom(Kind::Dock));
+            let area = sys::work_area();
+            let (left, end) = if g.replaces_taskbar() { (0, g.screen.0) } else { (area.left, area.right) };
+            let (before, after) = (at + view::SIDE * zoom - left as f32, end as f32 - (at + wide - view::SIDE * zoom));
+            assert!((before - 2.0 * zoom).abs() <= 2.0 && (after - 2.0 * zoom).abs() <= 2.0, "{along}: {before} {after}");
+        }
+        (g.set(Setting::Long(0)), g.set(Setting::Place(place)));
         g.set(Setting::Tab(view::page::COLOUR));
         for (night, strength) in [(1, 2), (2, 0), (0, 1)] {
             g.set(Setting::Night(night));
