@@ -2321,23 +2321,50 @@ float coupe(float2 q) {
     return min(body * 0.8, wheels);
 }
 
+/// The driver's answer to a press: the high beams flash twice, stay on for a while and are dimmed. How bright they
+/// are, and how far they are tipped up towards the latest places.
+float2 highBeams(float2 lamp) {
+    float2 beam = float2(0, 0.03);
+    [branch] if (alive > 0 && marks[0].z < 45) {
+        [loop] for (int k = 15; k >= 0; k--) {
+            float a = marks[k].z;
+            [branch] if (a >= 7) continue;
+            float twice = smoothstep(0, 0.05, a) * smoothstep(0.24, 0.16, a) + smoothstep(0.30, 0.36, a) * smoothstep(6.5, 3, a);
+            beam.x = max(beam.x, twice);
+            float2 to = marks[k].xy - lamp;
+            beam.y = lerp(beam.y, clamp(atan2(to.y, max(to.x, 0.25)), -0.01, 0.42), smoothstep(0, 0.7, a) * smoothstep(7, 4, a));
+        }
+    }
+    return beam;
+}
+
 float3 redwood(float2 p, float wide, bool mirror) {
     const float shore = 0.27;
     float3 color = lerp(float3(0.95, 0.075, 0.030), float3(0.10, 0.004, 0.006), smoothstep(0.0, 0.62, p.y - shore));
     float2 moon = p - float2(wide * 0.60, 0.66);
     color += float3(1.3, 0.22, 0.09) * exp(-length(moon) * 4.2) * 0.75;
     color = lerp(color, float3(2.2, 0.75, 0.42), smoothstep(0.0872, 0.0850, length(moon)) * (0.75 + 0.25 * clouds(moon * 22, 4)));
+    // Where the high beams reach, in a cone from the car's nose that the trunks and the haze catch.
+    float2 nose = float2(wide * 0.36 + 0.194, shore + 0.045), high_ = highBeams(nose);
+    float shine = 0, rays = 0;
+    [branch] if (high_.x > 0) {
+        float2 ahead = turned(p - nose, -high_.y);
+        float u = ahead.y / (0.016 + 0.20 * max(ahead.x, 0));
+        shine = high_.x * step(0, ahead.x) * exp(-u * u * u * u * 1.2) * exp(-ahead.x * 0.75) * smoothstep(0, 0.04, ahead.x);
+        rays = 0.45 + 1.1 * noise(float2(u * 3.3 + time * 0.2, 4)) * (0.4 + noise(float2(u * 9 - time * 0.35, 9)));
+    }
     for (int l = 0; l < 5; l++) {
         float near = l / 4.0, dense = lerp(17, 5.0, near);
         float x = p.x * dense + l * 13.7 + (alive ? (pointer.x - wide / 2) * 0.05 * near * dense : 0), id = floor(x);
         float3 wood = lerp(float3(0.23, 0.034, 0.108), float3(0.009, 0.003, 0.009), pow(near, 0.65));
-        float tree = 0, tint = 1;
+        float tree = 0, tint = 1, face = 0;
         for (int k = -1; k <= 1; k++) {
             float seed = hash(float2(id + k, l + 3)), lean = (hash(float2(id + k, l + 8)) - 0.5) * 0.35;
             float up = p.y - shore, at = id + k + 0.5 + 0.55 * (seed - 0.5) + lean * up * (2.1 + 1.8 * near);
             float thick = (0.036 + 0.11 * seed) * (1.25 - 0.65 * up) + 0.05 * exp(-up * 22);
             float trunk = smoothstep(0.0015 * dense, -0.0015 * dense, abs(x - at) - thick);
             if (trunk > tree) tint = 0.68 + 0.67 * frac(seed * 7.3);
+            if (trunk > tree) face = (x - at) / thick; // which side of the trunk, from -1 to 1
             tree = max(tree, trunk);
             // Branches that point up and outwards.
             for (int b = 0; b < 3; b++) {
@@ -2350,10 +2377,14 @@ float3 redwood(float2 p, float wide, bool mirror) {
         // Needles hang in the top of the picture.
         tree = max(tree, smoothstep(0.50, 0.60, clouds(float2(x * 0.9, p.y * 7), 5) + (p.y - 0.96) * 1.1 - 0.1 * (1 - near)));
         tree = max(tree, smoothstep(0.004, -0.004, p.y - shore - 0.012 - 0.03 * near * clouds(float2(x * 2.2, l), 4)));
-        color = lerp(color, wood * tint, tree);
+        // Round trunks that the light strikes on the side towards the car, with furrows in the bark.
+        float3 bark = 0;
+        [branch] if (shine > 0.01) bark = shine * float3(1.0, 0.56, 0.32) * (0.05 + 0.95 * near * near) * (1.5 - 1.3 * smoothstep(-1, 0.7, face)) * (0.6 + 0.8 * noise(float2(x * 26 + face * 2, p.y * 16 + id)));
+        color = lerp(color, wood * tint + bark, tree);
         float fog = exp(-max(p.y - shore, 0) * lerp(6, 11, near)) * (0.55 + 0.6 * clouds(float2(p.x * 2.2 + time * 0.02 * (1 + l), p.y * 6 + l * 3), 4));
         color = lerp(color, float3(0.85, 0.085, 0.040), saturate(fog) * 0.40 * (1 - near * 0.75));
     }
+    color += float3(1.30, 1.00, 0.74) * shine * rays * (0.05 + 0.20 * clouds(float2(p.x * 7 - time * 0.09, p.y * 10), 3)) + float3(2.0, 1.6, 1.3) * high_.x * exp(-length(p - nose) * 24);
     // The car at the edge of the water, with its lights on.
     float2 q = (p - float2(wide * 0.36, shore + 0.003)) / 0.40;
     float d = coupe(q);
@@ -2380,6 +2411,14 @@ float3 redforest(float2 p, float wide) {
         color = redwood(float2(p.x + wave, shore + down * 1.05 + wave * 0.6), wide, true);
         color *= (0.76 - 1.42 * down + ripple * 0.38) * float3(0.95, 0.80, 0.96);
         color += float3(0.26, 0.064, 0.10) * smoothstep(0.26, 0.50, ripple);
+        // The high beams lie on the water in front of the car, broken up by the ripples.
+        float2 nose = float2(wide * 0.36 + 0.194, shore);
+        float high_ = highBeams(nose + float2(0, 0.045)).x, ahead = p.x - nose.x;
+        [branch] if (high_ > 0 && ahead > 0) {
+            float u = (down - 0.02 - 0.09 * ahead) / (0.014 + 0.11 * ahead);
+            float glint = smoothstep(-0.14, 0.24, noise(float2(p.x * 26 - time * 0.3, down * 240 - time * 1.4)) - 0.5);
+            color += float3(1.6, 1.05, 0.70) * high_ * exp(-u * u) * exp(-ahead * 1.5) * smoothstep(0, 0.09, ahead) * glint * 0.75;
+        }
     }
     // Glowing ash that rises.
     for (int k = 0; k < 2; k++) {
