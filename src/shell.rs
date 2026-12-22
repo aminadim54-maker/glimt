@@ -1063,7 +1063,7 @@ fn sessions() -> Result<Vec<(String, ISimpleAudioVolume)>> {
         let mut found = vec![];
         for i in 0..all.GetCount()? {
             let Ok(session) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
-            if session.GetState() == Ok(AudioSessionStateExpired) {
+            if session.GetState() == Ok(AudioSessionStateExpired) || session.GetGroupingParam() == Ok(crate::hills::LISTENS) {
                 continue;
             }
             let program = if session.IsSystemSoundsSession() == S_OK { Some(SYSTEM_SOUNDS.into()) } else { session.GetProcessId().ok().and_then(sys::path_of_process) };

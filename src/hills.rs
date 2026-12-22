@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect};
-use windows::core::Result;
+use windows::core::{GUID, Result};
 
 use crate::logic::Rgb;
 use crate::sys::top_down_bitmap;
@@ -33,6 +33,9 @@ const LAYERS: usize = 3;
 /// Below this nothing is said to play.
 const SILENCE: f32 = 0.001;
 const FRAME: Duration = Duration::from_millis(33);
+
+/// The session the hills listen in. They make no sound, so they are no program to turn up or down.
+pub const LISTENS: GUID = GUID::from_u128(0xd3de6e89_791d_43e1_bb23_145f7e5c57d4);
 
 type Bands = [f32; BANDS];
 /// Where the window is and how large, in pixels, and how many pixels a unit is.
@@ -353,9 +356,10 @@ impl Source {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let format = client.GetMixFormat()?;
             let (rate, channels, bits) = ((*format).nSamplesPerSec, (*format).nChannels as usize, (*format).wBitsPerSample);
-            let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, format, None);
+            let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_SESSIONFLAGS_DISPLAY_HIDE, 2_000_000, 0, format, Some(&LISTENS));
             CoTaskMemFree(Some(format as _));
             started?;
+            _ = client.GetService::<IAudioSessionControl>().and_then(|session| session.SetGroupingParam(&LISTENS, std::ptr::null()));
             // Windows mixes in 32-bit floats, and nothing else is understood here.
             if bits != 32 || channels == 0 {
                 return Err(windows::Win32::Foundation::E_NOTIMPL.into());
@@ -631,6 +635,6 @@ mod tests {
         }
         println!("loudest: band {} ({:.0} Hz), {:.0} dB", best.1, band_edge(best.1), best.0);
         let own = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
-        println!("among the programs with sound: {}", crate::shell::sounds().iter().any(|s| s.program.to_lowercase() == own));
+        assert!(!crate::shell::sounds().iter().any(|s| s.program.to_lowercase() == own), "who only listens is not among the programs with sound");
     }
 }
