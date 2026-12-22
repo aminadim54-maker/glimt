@@ -26,8 +26,10 @@ const CORNERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/flight-corners"
 const PICTURE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/flight-picture"));
 /// As many corners as the finest mesh has.
 const MOST: usize = 6 * 256;
-/// Pictures of minimised windows that are kept, so that they can come back in the same way.
-const KEPT: usize = 6;
+/// Pictures of minimised windows that are kept, so that they can come back in the same way. Also the most that are kept at all.
+const KEPT: usize = 2;
+/// Nothing is kept on the graphics card for longer than this without a flight.
+const REST: Duration = Duration::from_secs(5 * 60);
 
 /// A corner of the mesh: where it is on the screen in pixels, and which part of the window it shows, from 0 to 1.
 #[repr(C)]
@@ -71,9 +73,24 @@ pub static WANTED: Mutex<Option<u32>> = Mutex::new(None);
 pub static PICTURED: Mutex<Option<(u32, u32, u32, Vec<u8>)>> = Mutex::new(None);
 
 static GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
+static USED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn used() {
+    *USED.lock().unwrap() = Some(Instant::now());
+}
+
+/// Lets the device and every picture go when they are not wanted, or have not been used for a while. Never waits for the one that is being made.
+pub fn rest(wanted: bool) {
+    if !wanted || USED.lock().unwrap().is_some_and(|at| at.elapsed() > REST) {
+        if let Ok(mut gpu) = GPU.try_lock() {
+            *gpu = None;
+        }
+    }
+}
 
 /// Made once and then ready, because it takes longer than anybody waits for a click.
 pub fn gpu() -> Result<Arc<Gpu>> {
+    used();
     let mut gpu = GPU.lock().unwrap();
     if let Some(gpu) = &*gpu && unsafe { gpu.device.GetDeviceRemovedReason() }.is_ok() {
         return Ok(gpu.clone());
@@ -90,6 +107,7 @@ pub fn gpu() -> Result<Arc<Gpu>> {
 /// The same, but only when it is ready. Nobody waits for it: the first window flies in the older way if it has to.
 pub fn ready() -> Option<Arc<Gpu>> {
     let gpu = GPU.try_lock().ok()?;
+    used();
     gpu.clone().filter(|gpu| unsafe { gpu.device.GetDeviceRemovedReason() }.is_ok())
 }
 
@@ -100,6 +118,10 @@ impl Gpu {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let device: ID3D11Device = device.unwrap();
             let context: ID3D11DeviceContext = context.unwrap();
+            // Drawn by the processor it would be slower than the old way.
+            if device.cast::<IDXGIDevice>()?.GetAdapter()?.cast::<IDXGIAdapter1>()?.GetDesc1()?.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                return Err(E_FAIL.into());
+            }
             // The capture works on threads of its own with the same device.
             _ = context.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
             let maker = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
@@ -168,6 +190,10 @@ impl Gpu {
         let cell = Arc::new(OnceLock::new());
         let mut ahead = self.ahead.lock().unwrap();
         ahead.clear();
+        let mut kept = self.kept.lock().unwrap();
+        let many = kept.len().saturating_sub(KEPT - 1);
+        kept.drain(..many); // this one is the other
+        drop(kept);
         ahead.push((window.0 as isize, Instant::now(), cell.clone()));
         drop(ahead);
         let (gpu, window) = (self.clone(), window.0 as isize);

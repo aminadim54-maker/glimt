@@ -19,13 +19,16 @@ pub const KINDS: PCWSTR = w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif;*.tif;*.tiff
 /// The earlier wallpaper: how it was laid out, and then for each screen its name, the picture and Glimt's copy of it.
 const BEFORE: &str = "wallpaper-before.txt";
 
-pub const CLASSICS: [(&str, &str, &[u8]); 5] = [
+/// Microsoft's own pictures are not Glimt's to ship: the last one is read from the user's Windows, and the older styles bring none.
+pub const CLASSICS: [(&str, &str, &[u8]); 2] = [
     ("Windows 95", "Teal.bmp", include_bytes!("../bilder/teal.bmp")),
-    ("Windows XP", "Bliss.jpg", include_bytes!("../bilder/xp.jpg")),
-    ("Vista", "Aurora.jpg", include_bytes!("../bilder/vista.jpg")),
-    ("Windows 7", "Harmony.png", include_bytes!("../bilder/windows7.png")),
     ("Windows 11", "Bloom.jpg", &[]),
 ];
+
+/// The wallpaper that comes with a style, for who has asked for that.
+pub fn paired(on: bool, style: &str) -> Option<usize> {
+    CLASSICS.iter().position(|classic| on && classic.0 == style)
+}
 
 pub fn classic_bytes(i: usize) -> Option<std::borrow::Cow<'static, [u8]>> {
     let (_, _, image) = *CLASSICS.get(i)?;

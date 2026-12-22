@@ -591,8 +591,8 @@ pub struct State {
     /// Visibility of Wi-Fi, sound, battery, Spotlight, background apps and the date.
     pub mac_status: u8,
     pub mac_tools: u8,
-    pub harmony: bool,
-    pub separate_wallpaper: bool,
+    /// Choosing a Windows style brings its wallpaper too. Off until the user turns it on.
+    pub pair_wallpaper: bool,
     pub(crate) mac_before: Option<String>,
     /// The desktop belongs to Windows: its menu, its selection, and no touching of the wallpaper.
     pub plain_desktop: bool,
@@ -718,7 +718,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, harmony: false, separate_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -756,8 +756,7 @@ impl State {
                 "mac_status" => state.mac_status = rest.parse::<u8>().unwrap_or(63) & 63,
                 "mac_tools" => state.mac_tools = rest.parse::<u8>().unwrap_or(0) & 15,
                 "mac_before" if rest.len() < 2048 => state.mac_before = Some(rest.into()),
-                "harmony" => state.harmony = true,
-                "separate_wallpaper" => state.separate_wallpaper = true,
+                "pair_wallpaper" => state.pair_wallpaper = true,
                 "no_effects" => state.no_effects = true,
                 "plain_desktop" => state.plain_desktop = true,
                 "no_field" => state.no_field = true,
@@ -871,30 +870,9 @@ impl State {
                 _ => {}
             }
         }
-        // Migrate the first Mac preset once, leaving a later deliberate Soft choice alone.
-        if state.mac() && state.icon_look == 4 && !text.lines().any(|l| l == "mac_color") {
-            state.icon_look = 0;
-        }
-        // The glass of the macOS layout shows the windows behind it. Turned on once for those who chose the layout before it could,
-        // and once more because resetting a page of the settings used to turn it off.
-        if state.mac() && !text.lines().any(|l| l == "mac_lens") {
-            if state.through && !text.lines().any(|l| l == "mac_live") && let Some(before) = &mut state.mac_before {
-                before.push_str("\tthrough"); // it was on already, and stays on afterwards
-            }
-            state.through = true;
-        }
         state.keep_dock = kept.unwrap_or(!state.hide_dock);
         // A dock that always stayed used to get a bar from edge to edge behind it.
         state.wide = bar.unwrap_or(if kept == Some(true) && wide == 0 { 2 } else { wide });
-        // The same once for those who had the Liquid Glass style before it came with that dock. Whoever has turned the windows behind it off keeps it so.
-        if !state.mac() && state.has_liquid_look() && state.liquid_before.is_none() {
-            let (seen, through) = (text.lines().any(|l| l == "liquid_live"), state.through);
-            state.through &= !text.lines().any(|l| l == "liquid_on"); // the style had turned it on, and not the user
-            state.wear_look(state.look);
-            if seen {
-                state.through = through;
-            }
-        }
         if no_sheet && crate::look::LOOKS[state.look].parts != crate::look::Parts::Loose {
             state.look = crate::look::BARE;
         }
@@ -940,7 +918,9 @@ impl State {
             (key, _) => KEYS.contains(&key),
         });
         let picture = picture.filter(|_| self.wallpaper.is_empty()).map(|name| format!("picture {name}"));
-        look.map(String::from).chain(picture).collect::<Vec<_>>().join("\t")
+        // The glass dock is part of the desktop it was saved with, and of no desktop saved before it.
+        let dock = (!self.mac() && self.liquid()).then(|| "glass_dock".to_string());
+        look.map(String::from).chain(dock).chain(picture).collect::<Vec<_>>().join("\t")
     }
 
     /// Older desktops have no taskbar width and leave the extra settings alone.
@@ -1012,29 +992,38 @@ impl State {
     }
 
     /// The dock is the one of the macOS layout, a lens that bends what lies behind it. The Liquid Glass style has it in Windows too, without
-    /// Finder.
+    /// Finder, but only once the user has chosen the style by hand: see `bring_glass_dock`.
     pub fn liquid(&self) -> bool {
-        self.mac() || self.has_liquid_look()
+        self.mac() || self.has_liquid_look() && self.liquid_before.is_some()
     }
 
-    /// The Liquid Glass style brings the size, the icons and the movements of that dock with it. The others get back what they had.
+    /// Another style alone. The dock of the Liquid Glass style does not come with it, so that saved desktops and themes look as they did.
     pub fn wear_look(&mut self, look: usize) {
         self.look = look;
-        if self.mac() {
+        if !self.mac() && !self.has_liquid_look() {
+            self.leave_glass_dock();
+        }
+    }
+
+    /// The size, the icons and the movements of the glass dock, for who has just chosen the style. What the dock was like is kept.
+    pub fn bring_glass_dock(&mut self) {
+        if self.mac() || !self.has_liquid_look() || self.liquid_before.is_some() {
             return;
         }
-        if self.has_liquid_look() && self.liquid_before.is_none() {
-            let before = self.to_text();
-            let kept = before.lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""), "dock" | "bar" | "place" | "play" | "flight" | "icon_look" | "deep" | "no_hover" | "lights" | "dock_song" | "through"));
-            self.liquid_before = Some(kept.collect::<Vec<_>>().join("|"));
-            (self.dock, self.wide, self.place) = (2, 0, 0);
-            (self.play, self.flight, self.icon_look) = (3, 1, 0);
-            (self.no_hover, self.lights, self.dock_song, self.through) = (true, false, false, true);
-        } else if !self.has_liquid_look() && let Some(before) = self.liquid_before.take() {
+        let before = self.to_text();
+        let kept = before.lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""), "dock" | "bar" | "place" | "play" | "flight" | "icon_look" | "deep" | "no_hover" | "lights" | "dock_song"));
+        self.liquid_before = Some(kept.collect::<Vec<_>>().join("|"));
+        (self.dock, self.wide, self.place) = (2, 0, 0);
+        (self.play, self.flight, self.icon_look) = (3, 1, 0);
+        (self.no_hover, self.lights, self.dock_song) = (true, false, false);
+    }
+
+    pub fn leave_glass_dock(&mut self) {
+        if let Some(before) = self.liquid_before.take() {
             let old = Self::parse(&before.replace('|', "\n"));
             (self.dock, self.wide, self.place) = (old.dock, old.wide, old.place);
             (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
-            (self.no_hover, self.lights, self.dock_song, self.through) = (old.no_hover, old.lights, old.dock_song, old.through);
+            (self.no_hover, self.lights, self.dock_song) = (old.no_hover, old.lights, old.dock_song);
         }
     }
 
@@ -1043,7 +1032,7 @@ impl State {
             let old = Self::parse(&before.replace('\t', "\n"));
             (self.dock, self.wide, self.place, self.look) = (old.dock, old.wide, old.place, old.look);
             self.windows_start = old.windows_start;
-            (self.through, self.liquid_before) = (old.through, old.liquid_before);
+            self.liquid_before = old.liquid_before;
             (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
             (self.no_field, self.no_hover, self.lights, self.style_all) = (old.no_field, old.no_hover, old.lights, old.style_all);
             (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (old.dock_song, old.windows_taskbar, old.hide_dock, old.keep_dock);
@@ -1053,11 +1042,11 @@ impl State {
         } else {
             self.mac_before = Some(self.to_text().lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""),
                 "dock" | "bar" | "place" | "look" | "play" | "flight" | "icon_look" | "deep" | "no_field" | "no_hover" |
-                "windows_start" | "lights" | "plain_panels" | "dock_song" | "windows_taskbar" | "hide_dock" | "keep_dock" | "auto_dock" | "hidden" | "shown" | "through" | "liquid_before" | "liquid_live"
+                "windows_start" | "lights" | "plain_panels" | "dock_song" | "windows_taskbar" | "hide_dock" | "keep_dock" | "auto_dock" | "hidden" | "shown" | "liquid_before"
             )).collect::<Vec<_>>().join("\t"));
             (self.dock, self.wide, self.place, self.look) = (2, 0, 0, 1);
             self.windows_start = false;
-            (self.through, self.liquid_before) = (true, None);
+            self.liquid_before = None;
             (self.play, self.flight, self.icon_look) = (3, 1, 0);
             (self.no_field, self.no_hover, self.lights, self.style_all) = (false, true, false, true);
             (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (false, false, false, true);
@@ -1091,7 +1080,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.harmony, "harmony"), (self.separate_wallpaper, "separate_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -1102,14 +1091,8 @@ impl State {
         if !self.mine.is_empty() {
             text += &format!("mine {}\n", self.mine);
         }
-        if self.mac() {
-            text += "mac_color\nmac_live\nmac_lens\n";
-        }
         if let Some(on) = self.pointer {
             text += &format!("pointer {}\n", on as u8);
-        }
-        if self.has_liquid_look() {
-            text += "liquid_live\n";
         }
         if let Some(before) = &self.liquid_before {
             text += &format!("liquid_before {before}\n");
@@ -1305,6 +1288,32 @@ pub fn is_newer(tag: &str, this: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_a_style_leaves_the_wallpaper_alone_unless_asked() {
+        for text in ["", "look Windows 95\n", "harmony\nseparate_wallpaper\n"] {
+            assert!(!State::parse(text).pair_wallpaper);
+        }
+        assert!(State::parse(&State { pair_wallpaper: true, ..State::new() }.to_text()).pair_wallpaper);
+        assert_eq!(crate::pictures::paired(false, "Windows 95"), None);
+        assert_eq!(crate::pictures::paired(true, "Windows 95"), Some(0));
+        assert_eq!(crate::pictures::paired(true, "Windows XP"), None);
+    }
+
+    #[test]
+    fn the_glass_style_of_0_11_1_comes_back_as_it_was() {
+        for text in ["look Liquid Glass\ndock 0\nplace 2\nflight 2\nplay 5\nbar 2\nauto_dock\n", "look Liquid Glass\ndock 1\nplace 4\nflight 0\nplay 0\nbar 1\nthrough\nkeep_dock\n"] {
+            let old = State::parse(text);
+            let line = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.trim().parse::<usize>().ok()).unwrap();
+            let worn = old.worn(None);
+            assert_eq!(State::parse(&old.to_text()).through, text.contains("through"));
+            for state in [&old, &State::parse(&old.to_text()), &State::from_worn(&worn).0] {
+                assert_eq!((state.dock, state.place, state.flight, state.play, state.wide), (line("dock "), line("place "), line("flight "), line("play "), line("bar ")));
+                assert_eq!((state.no_hover, state.liquid()), (false, false));
+            }
+            assert!(!worn.contains("glass_dock"));
+        }
+    }
 
     #[test]
     fn the_dock_hides_in_every_way_at_every_edge() {

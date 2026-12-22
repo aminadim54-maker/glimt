@@ -868,7 +868,7 @@ Uppdatera automatiskt	Update automatically	Automatisch aktualisieren	Actualizar 
 Nya Glimt hämtas från GitHub och startar när du tar en paus	New versions come from GitHub and start when you take a break	Neue Versionen kommen von GitHub und starten in einer Pause	Las versiones nuevas llegan de GitHub y se inician en una pausa
 Kommer av sig själv när du tar en paus	Comes by itself when you take a break	Kommt von selbst, wenn du Pause machst	Llega sola cuando hagas una pausa
 Se vad som följde med Windows, eller alla i Windows egen lista	See what came with Windows, or all of them in Windows' own list	Was mit Windows kam, oder alle in der Liste von Windows	Lo que vino con Windows, o todas en la lista de Windows
-Menyrad, Finder och en docka av glas	Menu bar, Finder and a glass Dock	Menüleiste, Finder und ein Dock aus Glas	Barra de menús, Finder y un Dock de cristal
+Menyrad, filer och en docka av glas	Menu bar, files and a glass dock	Menüleiste, Dateien und ein Dock aus Glas	Barra de menús, archivos y un dock de cristal
 Hämtade filer	Downloads	Downloads	Descargas
 Kontrollcenter	Control Center	Kontrollzentrum	Centro de control
 Arkiv	File	Ablage	Archivo
@@ -882,8 +882,6 @@ Bilder	Pictures	Bilder	Imágenes
 Om den här datorn	About This PC	Über diesen PC	Acerca de este equipo
 Urklipp	Clipboard	Zwischenablage	Portapapeles
 Aktivitetshanteraren	Task Manager	Task-Manager	Administrador de tareas
-Windows 7 med blå logotyp	Windows 7 blue wallpaper	Blaues Windows 7-Hintergrundbild	Fondo azul de Windows 7
-Av använder den gröna kullen från Windows XP	Turn off to use the green hill from Windows XP	Aus für den grünen Hügel von Windows XP	Desactiva para usar la colina verde de Windows XP
 Spelas inte	Not Playing	Keine Wiedergabe	Sin reproducción
 Redigera reglage	Edit Controls	Steuerelemente bearbeiten	Editar controles
 Visningsläge	Appearance	Erscheinungsbild	Apariencia
@@ -893,7 +891,7 @@ Skrivbord och docka	Desktop & Dock	Schreibtisch & Dock	Escritorio y Dock
 Menyrad	Menu Bar	Menüleiste	Barra de menús
 Systeminställningar	System Settings	Systemeinstellungen	Ajustes del Sistema
 Visa menyraden	Show menu bar	Menüleiste anzeigen	Mostrar barra de menús
-Alltid högst upp när du använder macOS	Show the menu bar at the top of the desktop	Menüleiste oben auf dem Schreibtisch anzeigen	Mostrar la barra de menús en la parte superior
+Alltid högst upp i Mac-stil	Always at the top in the Mac style	Im Mac-Stil immer ganz oben	Siempre arriba con el estilo Mac
 Ljudutgång	Sound output	Tonausgabe	Salida de sonido
 Volym och ljudutgång	Volume and output devices	Lautstärke und Ausgabegeräte	Volumen y dispositivos de salida
 Visas på datorer med batteri	Available on computers with a battery	Auf Computern mit Batterie verfügbar	Disponible en equipos con batería
@@ -910,13 +908,13 @@ Nätverk	Networks	Netzwerke	Redes
 Spela in skärmen	Record screen	Bildschirm aufnehmen	Grabar pantalla
 Tvinga avsluta…	Force Quit…	Sofort beenden…	Forzar salida…
 Lås skärmen	Lock Screen	Bildschirm sperren	Bloquear pantalla
-Visa i Finder	Show in Finder	Im Finder zeigen	Mostrar en el Finder
+Visa i Utforskaren	Show in File Explorer	Im Explorer zeigen	Mostrar en el Explorador
 Göm {}	Hide {}	{} ausblenden	Ocultar {}
 Avsluta {}	Quit {}	{} beenden	Salir de {}
 Nytt fönster	New Window	Neues Fenster	Nueva ventana
 Skriv ut…	Print…	Drucken…	Imprimir…
 Stäng fönstret	Close Window	Fenster schließen	Cerrar ventana
-Nytt Finder-fönster	New Finder Window	Neues Finder-Fenster	Nueva ventana del Finder
+Nytt utforskarfönster	New File Explorer window	Neues Explorer-Fenster	Nueva ventana del Explorador
 Gör om	Redo	Wiederholen	Rehacer
 Klipp ut	Cut	Ausschneiden	Cortar
 Kopiera	Copy	Kopieren	Copiar
@@ -957,5 +955,7 @@ Storlek, fart, glas och urklipp	Size, speed, glass and clipboard	Größe, Tempo,
 Aktivitetsfält, fönster och låsskärm	Taskbar, windows and lock screen	Taskleiste, Fenster und Sperrbildschirm	Barra de tareas, ventanas y pantalla de bloqueo
 Vem som läser din inloggning	Who reads your login	Wer deine Anmeldung liest	Quién lee tu inicio de sesión
 Windows-knappen öppnar Appar	The Windows key opens Apps	Die Windows-Taste öffnet Apps	La tecla Windows abre Apps
-Muspekare som i macOS	macOS-style pointer	Mauszeiger wie in macOS	Puntero como en macOS
+Muspekare i Mac-stil	Mac-style pointer	Mauszeiger im Mac-Stil	Puntero de estilo Mac
 Dina egna kommer tillbaka när du stänger av det eller Glimt	Your own come back when you turn this or Glimt off	Deine eigenen kommen zurück, wenn du dies oder Glimt ausschaltest	Los tuyos vuelven al desactivar esto o cerrar Glimt
+Mac-stil	Mac style	Mac-Stil	Estilo Mac
+Filhanteraren	File Explorer	Explorer	Explorador

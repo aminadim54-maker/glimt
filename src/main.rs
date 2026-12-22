@@ -662,7 +662,6 @@ fn main() -> Result<()> {
 
         let mut glimt = build(state, folder)?;
         glimt.app.watch_on = watch::on();
-        shell::warm_flights(glimt.app.state.flight);
         glimt.watch_since = std::fs::read_to_string(glimt.folder.join(WATCH_SEEN)).ok().map(|t| t.trim().to_string());
         let main_window = glimt.surfaces[0].window;
         glimt.load_programs(true); // in the background, so that Start has its icons when it first opens
@@ -1958,11 +1957,6 @@ impl Glimt {
 
     /// The window in use can fill the screen, or stop doing it, without another one coming in front.
     fn look_for_full_screen(&mut self) {
-        let corners = self.corners_of(self.last_front);
-        if let Some(look) = self.themed.get_mut(&(self.last_front.0 as isize)) && look.1 != corners {
-            look.1 = corners;
-            shell::theme(self.last_front, Some(look.0), corners);
-        }
         if sys::fills_screen(self.last_front) != self.full_screen {
             self.windows_changed();
         }
@@ -2907,12 +2901,13 @@ impl Glimt {
             let (width, height) = self.g.small_screen();
             self.captured = Default::default();
             let (captured, window, own) = (self.captured.clone(), window.0 as isize, self.surfaces[0].window.0 as isize);
+            let mac = self.app.state.mac();
             std::thread::spawn(move || {
                 let picture = wallpaper::capture(HWND(window as _), width as i32, height as i32).or_else(|| {
                     // Others, such as Wallpaper Engine, draw in a way that only the graphics card can see.
                     _ = unsafe { CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
                     let desktop = unsafe { GetAncestor(HWND(window as _), GA_ROOT) };
-                    flight::gpu().and_then(|gpu| gpu.copy(desktop, (width, height))).ok()
+                    mac.then(|| flight::gpu().and_then(|gpu| gpu.copy(desktop, (width, height))).ok()).flatten()
                 }).map(draw::Backdrop::new);
                 *captured.lock().unwrap() = Some(picture);
                 _ = unsafe { PostMessageW(Some(HWND(own as _)), CAPTURED, WPARAM(0), LPARAM(0)) };
@@ -2963,6 +2958,7 @@ impl Glimt {
         self.own_front = self.kind_of(front).is_some() || panel;
         self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
         self.take_volume_keys();
+        shell::bent_flights(self.app.state.mac() && !self.full_screen);
         mark();
         if !self.own_front || panel {
             // Panels close as soon as the user goes on with something else, even if Windows never gave them the keyboard.
@@ -3201,11 +3197,6 @@ impl Glimt {
         self.load_shelf();
     }
 
-    /// The corners that another program's window is to have. Straight as long as it fills the screen, whatever has been chosen.
-    fn corners_of(&self, window: HWND) -> usize {
-        if !cfg!(test) && shell::is_full(window) { 0 } else { self.app.state.corners }
-    }
-
     /// The window in use gets a frame in the colour of the light, the others a quiet one.
     fn theme_windows(&mut self, windows: &[(HWND, String)]) {
         if self.app.state.plain_windows {
@@ -3218,7 +3209,7 @@ impl Glimt {
         for (window, _) in windows {
             // The light of macOS is white, and no window there has a frame of it.
             let used = *window == self.app.front && !self.app.state.mac();
-            let look = (if used { self.g.light } else { [0.20, 0.21, 0.25] }, self.corners_of(*window));
+            let look = (if used { self.g.light } else { [0.20, 0.21, 0.25] }, self.app.state.corners);
             if self.themed.insert(window.0 as isize, look) != Some(look) {
                 shell::theme(*window, Some(look.0), look.1);
             }
@@ -4156,6 +4147,13 @@ impl Glimt {
     /// The same for everything that is saved with a desktop.
     fn wear(&mut self, worn: &str) {
         let (wanted, picture) = logic::State::from_worn(worn);
+        // Back to the dock of one's own first, or leaving the glass one later would undo what the desktop says.
+        let glass = self.app.state.liquid();
+        self.app.state.leave_glass_dock();
+        if worn.split('\t').any(|line| line == "glass_dock") {
+            self.app.state.look = wanted.look;
+            self.app.state.bring_glass_dock();
+        }
         let still = picture.and_then(App::still_named);
         let picture = picture.and_then(|name| self.app.pictures.iter().position(|p| p.0 == name));
         let mut steps = vec![];
@@ -4230,6 +4228,18 @@ impl Glimt {
                 None => _ = self.app.state.positions.remove(kind.name()),
             }
         }
+        if self.app.state.liquid() != glass {
+            self.redock();
+        }
+    }
+
+    /// Another dock altogether: its size, its icons and what is on it.
+    fn redock(&mut self) {
+        self.g.forget_behind();
+        self.reload = true;
+        self.place_everything();
+        self.windows_changed();
+        self.all_stale();
     }
 
     /// Many settings move things and look at the windows on the way, but only what comes out of it is painted.
@@ -4421,7 +4431,7 @@ impl Glimt {
                 self.app.prefs=Default::default();
                 self.app.sidebar=None;
                 self.app.selection=None;
-                shell::warm_flights(state.flight);
+                shell::bent_flights(state.mac());
                 shell::OWN_START.store(!state.windows_start, Ordering::Relaxed);
                 let (mac, island, dock) = (state.mac(), !state.hidden.contains(Kind::Island.name()), !state.hidden.contains(Kind::Dock.name()));
                 self.surface(Kind::Island).visible = island;
@@ -4444,8 +4454,7 @@ impl Glimt {
                 state.mac_status ^= 1 << i;
                 self.stale(Kind::Island);
             }
-            Setting::Harmony => state.harmony ^= true,
-            Setting::PairWallpaper => state.separate_wallpaper ^= true,
+            Setting::PairWallpaper => state.pair_wallpaper ^= true,
             Setting::MatchStyle => {
                 state.match_style ^= true;
                 if self.app.state.match_style {
@@ -4518,13 +4527,7 @@ impl Glimt {
                 let liquid = state.liquid();
                 state.wear_look(look);
                 if state.liquid() != liquid {
-                    // Another dock altogether: its size, its icons and what is on it.
-                    shell::warm_flights(state.flight);
-                    self.g.forget_behind();
-                    self.reload = true;
-                    self.place_everything();
-                    self.windows_changed();
-                    self.all_stale();
+                    self.redock();
                 } else if resized {
                     self.arrange();
                     self.windows_changed();
@@ -5381,7 +5384,7 @@ impl Glimt {
             self.stale(Kind::Menu);
         }
         for (kind, ..) in old.into_iter().chain(pointer) {
-            let spot = kind == Kind::Dock && (self.app.state.tap == view::SPOT || self.app.look().name == "Liquid Glass")
+            let spot = kind == Kind::Dock && (self.app.state.tap == view::SPOT || self.app.state.liquid() && self.app.look().name == "Liquid Glass")
                 || kind == Kind::Mixer && self.app.showing_controls()
                 || kind == Kind::Music && self.app.state.mac();
             if (changed || spot) && (kind.is_panel() || matches!(kind, Kind::Dock | Kind::Island) || Kind::WIDGETS.contains(&kind)) {
@@ -5911,15 +5914,19 @@ impl Glimt {
                     self.start_moving();
                 }
                 let after = self.set(setting);
+                // The glass dock comes with the style only when the style is chosen by hand.
+                if let Setting::Look(_) = setting && !self.app.state.liquid() {
+                    self.app.state.bring_glass_dock();
+                    if self.app.state.liquid() {
+                        self.redock();
+                        self.draw();
+                    }
+                }
                 if self.app.state.mac() && matches!(setting,Setting::Gallery(_)|Setting::Tab(_)|Setting::OwnReady(_)) {
                     self.app.prefs.visit(before,self.app.current_page());
                     self.stale(Kind::Settings);
                 }
-                if let Setting::Look(i) = setting && !self.app.state.separate_wallpaper
-                    && let Some(n) = pictures::CLASSICS.iter().position(|c| c.0 == match look::LOOKS[i].name {
-                        "Windows 7" if !self.app.state.harmony => "Windows XP",
-                        name => name,
-                    }) {
+                if let Setting::Look(i) = setting && let Some(n) = pictures::paired(self.app.state.pair_wallpaper, look::LOOKS[i].name) {
                     return self.carry_out(Action::Classic(n));
                 }
                 return after;

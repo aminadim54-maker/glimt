@@ -195,6 +195,8 @@ pub struct Gfx {
     kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
     /// See `lamps`.
     lamps: std::cell::OnceCell<Option<ID2D1Bitmap>>,
+    /// See `emblem`.
+    emblem: std::cell::OnceCell<Option<ID2D1Bitmap>>,
     /// The file that the wallpaper was read from, when it was written, and the size it was read in.
     read: Option<(String, Option<std::time::SystemTime>, (u32, u32))>,
     /// Counts the wallpapers.
@@ -296,6 +298,7 @@ impl Gfx {
                 pieces: Default::default(),
                 kept: Default::default(),
                 lamps: Default::default(),
+                emblem: Default::default(),
             read: None,
             turn: 0,
             canvases: RefCell::new(vec![]),
@@ -1274,6 +1277,14 @@ impl Gfx {
             }
             Ok::<(), windows::core::Error>(())
         })();
+    }
+
+    /// Glimt's own mark, the one of the program's icon.
+    pub fn emblem(&self, r: Rect) {
+        let read = || self.bitmap(&self.picture_from_bytes(include_bytes!("../bilder/glimt.ico"), 128, 128)?);
+        if let Some(bitmap) = self.emblem.get_or_init(|| read().ok()) {
+            self.picture(bitmap, r, 0.0, 1.0);
+        }
     }
 
     /// A cord with lamps that hangs down from `(x, y)` in this many bows to each side. The picture of it is made once, because drawing every lamp takes 15 ms along a whole taskbar.

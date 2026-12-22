@@ -366,7 +366,6 @@ pub enum Setting {
     StyleAll,
     /// The colour and the dock follow the live wallpaper.
     MatchStyle,
-    Harmony,
     MacStatus(u8),
     PairWallpaper,
     Mac,
@@ -1380,14 +1379,6 @@ const BAR: f32 = 4.0;
 const WEEKDAYS: [&str; 7] = ["SÖNDAG", "MÅNDAG", "TISDAG", "ONSDAG", "TORSDAG", "FREDAG", "LÖRDAG"];
 const MONTHS: [&str; 12] = ["JANUARI", "FEBRUARI", "MARS", "APRIL", "MAJ", "JUNI", "JULI", "AUGUSTI", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DECEMBER"];
 
-/// Keep helpers searchable by name without filling the launcher's default list.
-fn browse_app(name: &str) -> bool {
-    let n = name.trim().to_lowercase();
-    !n.is_empty() && !matches!(n.as_str(), "feedback hub" | "feedbackhubben" | "click to do" | "klicka för att göra" | "about java" | "om java" | "get help" | "get started" | "tips" | "windows tools" | "windows administrative tools" | "configure java" | "check for updates" | "antigravity")
-        && ![".exe", ".chm", ".pdf", ".txt", " manual", " documentation", " readme", " release notes", " uninstall", " updater", " uninstaller", " support website"].iter().any(|tail| n.ends_with(tail))
-        && !["uninstall ", "avinstallera ", "readme ", "repair ", "remove ", "about java ", "console rar "].iter().any(|prefix| n.starts_with(prefix))
-}
-
 impl App {
     pub fn new(state: State, now: SYSTEMTIME) -> Self {
         let length = Duration::from_secs(25 * 60);
@@ -1776,7 +1767,7 @@ impl App {
             search.results = self.items.iter().filter(|i| i.pinned && !(mac && mac::explorer(i))).take(if mac { COLUMNS } else { 2 * COLUMNS }).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
             // From A to Z, and every letter begins on a line of its own.
-            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| browse_app(&p.name) && (mac || !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target)))).map(|p| (letter_of(&p.name), p)).collect();
+            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| mac || !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target))).map(|p| (letter_of(&p.name), p)).collect();
             order.sort_by_key(|o| o.0.0); // they come in order by name already
             search.lines.clear();
             if mac {
@@ -2388,7 +2379,7 @@ impl App {
         } else { SIDE + 6.0 };
         let apps_at = first + lead + self.lead_gap();
         let system_at = if stands || wide { end.max(apps_at + apps + gap) } else { apps_at + apps + gap };
-        if look.name == "Liquid Glass" {
+        if look.name == "Liquid Glass" && self.state.liquid() {
             let cursor = self.pointer.and_then(|(k,x,y)| (k == Kind::Dock).then_some((x,y)));
             g.glass_bar(whole, if wide {0.} else {13.},cursor,!self.covered);
         } else if own {
@@ -2459,7 +2450,7 @@ impl App {
             let tile = if stands { rect(area.left - out, area.top + gap, area.right - area.left + 2.0 * out, wide - 2.0 * gap) }
                 else { rect(area.left + gap, area.top - out, wide - 2.0 * gap, area.bottom - area.top + 2.0 * out) };
             // Too narrow for a tile while the program is on its way in.
-            if look.name != "Liquid Glass" && !special && !own && wide > 16.0 && (app || !look.only_apps && (start || compact && matches!(action, Action::Search))) {
+            if !(look.name == "Liquid Glass" && self.state.liquid()) && !special && !own && wide > 16.0 && (app || !look.only_apps && (start || compact && matches!(action, Action::Search))) {
                 let (open, front) = if let Action::Item(i) = action { (!self.items[i].windows.is_empty(), self.items[i].windows.contains(&self.front)) } else { (false, false) };
                 look.tile(g, tile, open, front);
             }
@@ -2485,10 +2476,11 @@ impl App {
         // The dock of the macOS layout begins with Finder there, and with the apps in Windows.
         let begins = self.state.mac() || !self.state.liquid();
         let start = if self.state.mac() {
-            button(&mut x, self.start_width(), Action::MacOpen("explorer.exe"), Some("Finder"))
+            button(&mut x, self.start_width(), Action::MacOpen("explorer.exe"), Some(t("Filhanteraren")))
         } else if !begins { rect(x, dock_top, 0.0, 0.0) } else { button(&mut x, self.start_width(), Action::Search, Some("Start")) };
         let flag = || {
-            let paint = || if self.state.mac() { mac::finder(g,start) } else { look.logo(g, start) };
+            // A plain folder for the file manager.
+            let paint = || if self.state.mac() { mac::utility(g, start, "", 1) } else { look.logo(g, start) };
             if self.start_lift.at == 0.0 && self.start_play.at == 0.0 || start.right - start.left > 60.0 {
                 return paint();
             }
@@ -3322,8 +3314,8 @@ impl App {
         if self.mac_boot.is_some() {
             let (w, h) = self.desktop_size;
             g.fill(rect(0.0, 0.0, w, h), 0.0, tone([0.0; 3], 1.0));
-            mac::apple(g, w / 2.0, h / 2.0 - 40.0, 84.0);
-            // The bar under it, as when a Mac starts.
+            g.emblem(rect(w / 2.0 - 48.0, h / 2.0 - 88.0, 96.0, 96.0));
+            // The bar under it, filling while the layout comes.
             let done = self.mac_boot.map_or(1.0, |since| (since.elapsed().as_secs_f32() / BOOT.as_secs_f32()).clamp(0.0, 1.0));
             let bar = rect(w / 2.0 - 110.0, h / 2.0 + 62.0, 220.0, 5.0);
             g.fill(bar, 2.5, white(0.22));
@@ -3499,11 +3491,11 @@ impl App {
                 g.text(name, rect(place.left + 44.0, place.top, SIDEBAR - 64.0, 34.0), 13.0, 600, Align::Left, white(if on { 0.95 } else { 0.35 }));
                 hits.extend(setting.map(|s| (place, Action::Set(s))));
             }
-            // One switch turns all of it into macOS, wherever one is in the settings.
+            // One switch turns all of it into the Mac style, wherever one is in the settings.
             let place = rect(r.left - 4.0, r.bottom - 48.0, SIDEBAR - 16.0, 52.0);
             g.fill(place, radius, white(if self.pointed(Kind::Settings, &place) { 0.12 } else { 0.07 }));
-            mac::apple(g, place.left + 24.0, place.top + 25.0, 19.0);
-            g.text("macOS", rect(place.left + 48.0, place.top, 70.0, 52.0), 14.5, 600, Align::Left, white(0.97));
+            g.emblem(rect(place.left + 14.0, place.top + 16.0, 20.0, 20.0));
+            g.text(t("Mac-stil"), rect(place.left + 48.0, place.top, 70.0, 52.0), 14.5, 600, Align::Left, white(0.97));
             self.switch(g, &mut hits, Rect { right: place.right - 12.0, ..place }, false, Setting::Mac);
             self.close_button(g, Kind::Settings, &mut hits, r);
         }
@@ -3746,7 +3738,7 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
                 let area = row(t("Se fönstren bakom glaset"), t("Tar cirka 80 MB minne till. Vilar i spel"));
                 self.switch(g, &mut hits, area, state.through, Setting::Through);
-                let area = row(t("Muspekare som i macOS"), t("Dina egna kommer tillbaka när du stänger av det eller Glimt"));
+                let area = row(t("Muspekare i Mac-stil"), t("Dina egna kommer tillbaka när du stänger av det eller Glimt"));
                 self.switch(g, &mut hits, area, state.mac_pointer(), Setting::Pointer);
                 let area = row(t("Glimts mus på skrivbordet"), t("Markera med höger musknapp, högerklicka för menyn"));
                 self.switch(g, &mut hits, area, !state.plain_desktop, Setting::Mouse);
@@ -3839,9 +3831,7 @@ impl App {
             }
             page::WALLPAPER if self.gallery == 2 => {
                 let area = row(t("Matcha Windows-stilen"), t("Byt även bakgrund när du väljer en Windows-docka"));
-                self.switch(g, &mut hits, area, !state.separate_wallpaper, Setting::PairWallpaper);
-                let area = row(t("Windows 7 med blå logotyp"), t("Av använder den gröna kullen från Windows XP"));
-                self.switch(g, &mut hits, area, state.harmony, Setting::Harmony);
+                self.switch(g, &mut hits, area, state.pair_wallpaper, Setting::PairWallpaper);
                 let wide = (r.right - left - 20.0) / 3.0;
                 for (i, (name, file, _)) in crate::pictures::CLASSICS.iter().enumerate() {
                     let tile = rect(left + (i % 3) as f32 * (wide + 10.0), top.get() + 10.0 + (i / 3) as f32 * 164.0, wide, 154.0);
@@ -3855,7 +3845,7 @@ impl App {
                     if selected { g.outline(tile, 12.0, tone(g.light, 1.0), 2.0); }
                     g.text(name, rect(tile.left, tile.bottom - 34.0, wide, 34.0), 13.0, 600, Align::Center, white(0.96));
                 }
-                g.text(&self.picture_note, rect(left, top.get() + 350.0, r.right - left, 24.0), 12.0, 400, Align::Left, white(0.7));
+                g.text(&self.picture_note, rect(left, top.get() + 186.0, r.right - left, 24.0), 12.0, 400, Align::Left, white(0.7));
             }
             page::WALLPAPER if self.gallery == 0 => {
                 // One wallpaper large, the one that is pointed at or else the one that is on, and all of them small below it.
@@ -4170,7 +4160,7 @@ impl App {
                 }
             }
             page::ISLAND if state.mac() => {
-                let area=row(t("Visa menyraden"),t("Alltid högst upp när du använder macOS"));
+                let area=row(t("Visa menyraden"),t("Alltid högst upp i Mac-stil"));
                 self.switch(g,&mut hits,area,on(Kind::Island),Setting::Part(Kind::Island));
                 for (i,(name,detail)) in [
                     ("Wi-Fi",t("Nätverk och internet")),
@@ -4543,7 +4533,7 @@ impl App {
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
             WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
             Mac => None,
-            MacStatus(_) | Harmony | PairWallpaper => Some(Back { settings: vec![setting], worn: None }),
+            MacStatus(_) | PairWallpaper => Some(Back { settings: vec![setting], worn: None }),
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
@@ -4566,7 +4556,7 @@ impl App {
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.icon_look != 0, IconLook(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength))]),
             page::LOOK_MORE => switches(&[(!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SYSTEM => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.through != (plain.through || s.liquid()), Through), (s.mac_pointer() != s.mac(), Pointer), (s.plain_desktop, Mouse)]),
+            page::SYSTEM => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.through != plain.through, Through), (s.mac_pointer() != s.mac(), Pointer), (s.plain_desktop, Mouse)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_wheel, Wheel)]),
@@ -7020,7 +7010,7 @@ mod tests {
         let mut g = Gfx::new().unwrap();
         g.light = WHITE;
         g.screen = (1440., 900.);
-        let preview=std::env::var("GLIMT_PREVIEW_FILE").unwrap_or_else(|_|"bilder/vista.jpg".into());
+        let preview=std::env::var("GLIMT_PREVIEW_FILE").unwrap_or_else(|_|"bilder/teal.bmp".into());
         let mut state = State::new();
         state.look = 16;
         state.wide = 2;
@@ -7042,7 +7032,7 @@ mod tests {
         app.load_pins(&g, 2.22);
         let programs: Vec<_> = ["About Java", "Click to Do", "Console RAR manual", "Feedback Hub", "AntiGravity.exe", "Brave", "Blender", "Claude", "ChatGPT", "Cursor", "Discord", "Google Chrome", "FigCraft", "Liner"].into_iter().map(|name| Program { name: name.into(), target: name.into(), icon: None }).collect();
         app.find(&g, &programs);
-        assert_eq!(app.search.results.len() - app.search.pins, 9, "all of them, also those in the dock");
+        assert_eq!(app.search.results.len() - app.search.pins, 14, "all of them, whatever their names, also those in the dock");
         app.search.query = "Feedback Hub".into();
         app.find(&g, &programs);
         assert!(app.search.results.iter().any(|r| r.name == "Feedback Hub"));
@@ -7126,10 +7116,6 @@ mod tests {
         }
         assert!(!dock.iter().any(|h| matches!(h.1,Action::Search|Action::Item(0))));
         assert_eq!(app.state.icon_look,0);
-        let mut old = app.state.to_text().replace("mac_color", "icon_look 4");
-        assert_eq!(State::parse(&old).icon_look,0);
-        old.push_str("mac_color\n");
-        assert_eq!(State::parse(&old).icon_look,4);
         // Night light and recording are among those that the user can add.
         app.state.mac_tools=15;
         let all=draw(&app,Kind::Mixer,"all");
@@ -7198,7 +7184,7 @@ mod tests {
         app.tab = page::WALLPAPER;
         app.gallery = 2;
         app.classics = (0..crate::pictures::CLASSICS.len()).map(|i| g.bitmap(&g.picture_from_bytes(&crate::pictures::classic_bytes(i)?,376,212).ok()?).ok()).collect();
-        assert!(app.classics[..4].iter().all(Option::is_some));
+        assert!(app.classics[0].is_some()); // the other is read from Windows, if it is there
         draw(&app,Kind::Settings,"classic");
     }
 
@@ -7458,7 +7444,7 @@ mod tests {
         g.bends = true;
         let mut state = State::new();
         state.switch_mac();
-        assert!(state.through && State::parse(&state.to_text()).through);
+        state.through = true; // chosen by the user: the layout does not turn it on
         let mut app = App::new(state, sys::now());
         app.room = 1200.;
         app.state.pins = Some([r"C:\Windows\explorer.exe", r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\taskmgr.exe", r"C:\Windows\regedit.exe"].map(String::from).to_vec());
@@ -7527,7 +7513,7 @@ mod tests {
         (g.light, g.bends) = ([1.0; 3], true);
         for (name, mac) in [("mac", true), ("dator", false)] {
             let mut state = State::new();
-            if mac { state.switch_mac(); } else { state.wear_look(look::named("Liquid Glass").unwrap()); }
+            if mac { state.switch_mac(); } else { state.wear_look(look::named("Liquid Glass").unwrap()); state.bring_glass_dock(); }
             let mut app = App::new(state, sys::now());
             app.windows = vec![(HWND(91 as _), "Roblox".into())];
             app.windows_wide = vec![picture_wide((1920, 1080))];
@@ -7568,36 +7554,33 @@ mod tests {
     fn the_windows_dock_is_a_lens_too() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut state = State::parse("look Bare\n");
-        assert!(!state.through && !state.liquid());
         let glass = look::named("Liquid Glass").unwrap();
         state.wear_look(glass);
-        assert!(state.liquid() && state.through && !state.mac() && !state.mac_pointer());
+        assert!(!state.liquid() && !state.through);
+        state.bring_glass_dock();
+        assert!(state.liquid() && !state.through && !state.mac() && !state.mac_pointer());
         let again = State::parse(&state.to_text());
         assert!(again.liquid() && again.liquid_before == state.liquid_before && again.to_text() == state.to_text());
         assert!((again.dock, again.wide, again.play, again.flight, again.icon_look) == (2, 0, 3, 1, 0));
-        // The style that comes after it gets back what was there before, unless the user had chosen to see the windows.
+        // Saved with a desktop, and the style that comes after it gets back what was there before.
+        assert!(state.worn(None).split('\t').any(|line| line == "glass_dock"));
         state.wear_look(look::BARE);
-        assert!(!state.through && state.liquid_before.is_none());
+        assert!(state.liquid_before.is_none() && !state.worn(None).contains("glass_dock"));
         (state.through, state.dock, state.wide, state.play, state.icon_look, state.lights) = (true, 0, 2, 6, 3, true);
         let before = state.to_text();
         state.wear_look(glass);
-        assert!((state.dock, state.wide, state.play, state.lights) == (2, 0, 3, false));
+        state.bring_glass_dock();
+        assert!((state.dock, state.wide, state.play, state.lights, state.through) == (2, 0, 3, false, true));
         state.wear_look(look::BARE);
         assert_eq!(state.to_text(), before);
-        // Those who had the style before it could do this get it once, and the windows behind it stay off when they turn them off.
-        assert!(State::parse("look Liquid Glass\n").through);
-        assert!(!State::parse("look Liquid Glass\nliquid_live\n").through);
-        let mut old = State::parse("look Liquid Glass\nliquid_live\nliquid_on\nthrough\ndock 1\nbar 1\n");
-        assert!(old.through && (old.dock, old.wide) == (2, 0));
-        old.wear_look(look::BARE);
-        assert!(!old.through && (old.dock, old.wide) == (1, 1));
-        // There and back through macOS nothing is lost.
+        // There and back through the Mac layout nothing is lost.
         let mut state = State::parse("look Liquid Glass\n");
         let before = state.to_text();
         state.switch_mac();
-        assert!(state.mac_pointer() && State::parse(&state.to_text()).mac());
+        assert!(state.mac_pointer() && !state.through && State::parse(&state.to_text()).mac());
         state.switch_mac();
         assert_eq!(state.to_text(), before);
+        state.bring_glass_dock();
 
         let mut g = Gfx::new().unwrap();
         g.bends = true;
@@ -7651,7 +7634,7 @@ mod tests {
             let mut g = Gfx::new().unwrap();
             (g.light, g.bends) = ([1.0; 3], true);
             let mut state = State::new();
-            if mac { state.switch_mac(); } else { state.wear_look(look::named("Liquid Glass").unwrap()); }
+            if mac { state.switch_mac(); } else { state.wear_look(look::named("Liquid Glass").unwrap()); state.bring_glass_dock(); }
             let mut app = App::new(state, sys::now());
             app.room = 1200.;
             app.state.pins = Some([r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\taskmgr.exe", r"C:\Windows\regedit.exe"].map(String::from).to_vec());

@@ -1,15 +1,6 @@
 //! Windows-backed controls for the optional macOS layout.
 use super::*;
 
-pub(super) fn apple(g: &Gfx, cx: f32, cy: f32, size: f32) {
-    let shape = |points: &[(f32, f32)]| {
-        let p: Vec<_> = points.iter().map(|(x,y)| (cx + (x-12.0)*size/24.0, cy + (y-12.0)*size/24.0)).collect();
-        g.shape(&p, white(1.0), white(0.97), false);
-    };
-    shape(&[(12.,6.5),(12.3,4.6),(13.2,3.),(15.,1.4),(17.4,0.6),(17.,2.8),(16.,4.5),(14.6,5.8)]);
-    shape(&[(12.,7.7),(15.8,6.4),(18.,6.5),(20.,7.3),(21.3,8.7),(19.5,10.3),(18.7,12.1),(18.9,14.4),(20.,16.),(22.,17.3),(20.8,20.),(18.9,22.6),(17.6,23.5),(16.,23.5),(13.3,22.5),(11.4,22.5),(8.6,23.6),(7.,23.3),(5.4,21.8),(3.5,18.9),(2.3,15.2),(2.3,12.),(3.1,9.5),(4.9,7.5),(7.2,6.5),(9.,6.6)]);
-}
-
 fn tile(r: Rect, d: f32) -> Rect {
     rect((r.left+r.right-d)*0.5, (r.top+r.bottom-d)*0.5-1.0, d, d)
 }
@@ -40,22 +31,6 @@ pub(super) fn bubble(g: &Gfx, r: Rect, middle: f32, down: bool, name: &str) {
     let tip = if down { y + 5. } else { y - 5. };
     g.shape(&[(middle-6.,y),(middle+6.,y),(middle,tip)], face, face, false);
     g.text(name, rect(r.left+8.,r.top,r.right-r.left-16.,r.bottom-r.top), 12., 500, Align::Center, tone([0.08,0.09,0.11],1.));
-}
-
-pub(super) fn finder(g: &Gfx, area: Rect) {
-    let r = tile(area, 30.0);
-    let (x,y) = (r.left,r.top);
-    g.sheen(r, 7.0, tone([0.27,0.87,1.0],1.0), tone([0.0,0.46,0.97],1.0), false);
-    g.outline(rect(x+0.45,y+0.45,29.1,29.1),6.6,white(0.39),0.7);
-    let side = [(16.2,2.),(22.,2.),(25.,2.5),(27.,4.),(28.,7.),(28.,23.),(27.,26.),(24.,28.),(18.,28.),(16.5,27.),(15.,22.),(15.,16.8),(11.5,16.8),(12.,13.),(13.5,7.)];
-    g.shape(&side.map(|(u,v)| (x+u,y+v)),white(1.),tone([0.69,0.85,1.],1.),false);
-    let ink = tone([0.03,0.08,0.16],1.);
-    for a in [7.6,20.7] { g.fill(rect(x+a,y+8.8,1.25,3.3),0.62,ink); }
-    let smile: Vec<_> = (0..=24).chain((0..=24).rev().map(|n|n+25)).map(|n| {
-        let t = (n%25) as f32/24.;
-        (x+5.8+17.6*t,y+19.+12.8*t*(1.-t)+if n>=25 {1.25} else {0.})
-    }).collect();
-    g.shape(&smile,ink,ink,false);
 }
 
 pub(super) fn utility(g: &Gfx, area: Rect, symbol: &str, i: usize) {
@@ -175,7 +150,7 @@ impl App {
             r
         };
         add(6.,34.,Action::MacMenu(0));
-        apple(g,23.,14.,16.);
+        g.emblem(rect(14.,5.,18.,18.));
         let n = self.now;
         let day: String = capitalised(WEEKDAYS[n.wDayOfWeek as usize%7]).chars().take(3).collect();
         let month: String = capitalised(MONTHS[(n.wMonth as usize+11)%12]).chars().take(3).collect();
@@ -217,7 +192,7 @@ impl App {
             right-=30.;
             g.symbol("\u{E767}",add(right,30.,Action::Mixer),13.,white(1.));
         }
-        let active = if self.prefs.active {t("Systeminställningar")} else { self.mac_app().map_or("Finder",|i|i.name.as_str()) };
+        let active = if self.prefs.active {t("Systeminställningar")} else { self.mac_app().map_or(t("Filhanteraren"),|i|i.name.as_str()) };
         let mut x = 40.;
         for (i,name) in [active,t("Arkiv"),t("Redigera"),t("Visning"),t("Gå"),t("Fönstermeny"),t("Hjälp")].into_iter().enumerate() {
             let weight = if i == 0 { 700 } else { 500 };
@@ -317,7 +292,7 @@ pub fn mac_menu(index: usize, app: Option<&str>) -> Vec<Entry> {
             item("\u{E72E}", t("Lås skärmen"), Action::Power(Power::Lock)),
         ],
         (1, Some(app)) => vec![
-            item("\u{E8B7}", t("Visa i Finder"), Action::Reveal), line(),
+            item("\u{E8B7}", t("Visa i Utforskaren"), Action::Reveal), line(),
             item("\u{ED1A}", &fill("Göm {}", app), Action::MacWindow(1)), line(),
             (("\u{E711}"), format!("{}\tAlt+F4", fill("Avsluta {}", app)), Action::CloseProgram),
         ],
@@ -334,7 +309,7 @@ pub fn mac_menu(index: usize, app: Option<&str>) -> Vec<Entry> {
             item("\u{E711}", t("Stäng fönstret"), Action::MacWindow(0)),
         ],
         (2, None) => vec![
-            item("\u{E78B}", t("Nytt Finder-fönster"), Action::MacOpen("explorer.exe")), line(),
+            item("\u{E78B}", t("Nytt utforskarfönster"), Action::MacOpen("explorer.exe")), line(),
             (("\u{E721}"), format!("{}\tAlt+Space", t("Sök")), Action::Spotlight),
         ],
         (3, Some(_)) => vec![
@@ -394,7 +369,7 @@ pub fn mac_menu(index: usize, app: Option<&str>) -> Vec<Entry> {
 pub fn dock_menu(item: &Item, own_icon: bool) -> Vec<Entry> {
     let mut menu: Vec<Entry> = vec![
         if item.pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", t("Behåll i dockan").into(), Action::Pin(true)) },
-        ("\u{E8B7}", t("Visa i Finder").into(), Action::Reveal),
+        ("\u{E8B7}", t("Visa i Utforskaren").into(), Action::Reveal),
         ("\u{E70F}", t("Byt ikon…").into(), Action::Icon(true)),
     ];
     if own_icon { menu.push(("\u{E7A7}", t("Ta tillbaka ikonen").into(), Action::Icon(false))); }

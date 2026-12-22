@@ -165,8 +165,8 @@ impl App {
         // Back to the other layout, in the same place as the switch that led here.
         let row=rect(r.left-4.,r.bottom-38.,179.,38.);
         g.fill(row,10.,white(if pointing(&row) {0.13} else {0.08}));
-        mac::apple(g,row.left+18.,row.top+18.,16.);
-        g.text("macOS",rect(row.left+36.,row.top,80.,38.),13.,600,Align::Left,white(0.98));
+        g.emblem(rect(row.left+10.,row.top+10.,17.,17.));
+        g.text(t("Mac-stil"),rect(row.left+36.,row.top,80.,38.),13.,600,Align::Left,white(0.98));
         self.mac_switch(g,hits,Rect{right:row.right-9.,..row},true,Setting::Mac);
         let x=r.left+196.;
         let nav=rect(x,r.top-2.,66.,31.);
