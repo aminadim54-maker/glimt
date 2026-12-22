@@ -56,10 +56,12 @@ pub enum Kind {
     Windows,
     /// All open windows, while Glimt's own Alt+Tab is held.
     Switch,
+    /// Soft hills along the lower edge of the screen that move with the sound. `hills` paints them.
+    Hills,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 36] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
+    pub const ALL: [Kind; 37] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash | Kind::Windows | Kind::Switch)
@@ -70,11 +72,11 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 23] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
+    pub const WIDGETS: [Kind; 24] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
     /// Those that can be on the lock screen: they say nothing about the user and change once a minute at most.
     pub const ON_LOCK: [Kind; 5] = [Kind::Month, Kind::World, Kind::Countdown, Kind::Moon, Kind::Year];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
-    pub const ASKED_FOR: [Kind; 17] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
+    pub const ASKED_FOR: [Kind; 18] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -99,6 +101,7 @@ impl Kind {
             Kind::Screen => "Skärmtid",
             Kind::Hogs => "Toppappar",
             Kind::Wave => "Ljudvåg",
+            Kind::Hills => "Ljudkullar",
             Kind::Box(0) => "Låda: Appar",
             Kind::Box(1) => "Låda: Mappar",
             Kind::Box(2) => "Låda: Filer",
@@ -1261,7 +1264,7 @@ const SETTING: f32 = 52.0;
 const GROUPS: [(&str, &[(Kind, &str)]); 4] = [
     ("Tid", &[(Kind::Month, "\u{E787}"), (Kind::World, "\u{E774}"), (Kind::Countdown, "\u{E916}"), (Kind::Focus, "\u{E823}"), (Kind::Year, "\u{E163}"), (Kind::Moon, "\u{E708}")]),
     ("Datorn", &[(Kind::Computer, "\u{E7F4}"), (Kind::Graph, "\u{E9D9}"), (Kind::Disks, "\u{EDA2}"), (Kind::Hogs, "\u{EC4A}"), (Kind::Screen, "\u{E917}"), (Kind::Trail, "\u{E81C}")]),
-    ("Annat", &[(Kind::Music, "\u{E8D6}"), (Kind::Wave, "\u{F61F}"), (Kind::Frame, "\u{E91B}"), (Kind::Note, "\u{E70B}"), (Kind::Often, "\u{E734}"), (Kind::Buddy, "\u{E99A}")]),
+    ("Annat", &[(Kind::Music, "\u{E8D6}"), (Kind::Wave, "\u{F61F}"), (Kind::Frame, "\u{E91B}"), (Kind::Note, "\u{E70B}"), (Kind::Often, "\u{E734}"), (Kind::Buddy, "\u{E99A}"), (Kind::Hills, "\u{E9D2}")]),
     ("Skrivbordets filer", &[(Kind::Box(0), "\u{E71D}"), (Kind::Box(1), "\u{E8B7}"), (Kind::Box(2), "\u{E8A5}"), (Kind::Box(3), "\u{EB9F}")]),
 ];
 const BUDDY: (f32, f32) = (280.0, 220.0);
@@ -2014,6 +2017,7 @@ impl App {
             Kind::Screen => (CARD + 60.0 + 2.0 * SIDE, TOP + 176.0 + SIDE),
             Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
             Kind::Wave => card(120.0),
+            Kind::Hills => (1280.0, crate::hills::HIGH), // as wide as the screen, see `Glimt::pixels`
             Kind::Box(b) => (BOX_WIDTH + 2.0 * SIDE, TOP + 34.0 + self.boxes[b].len().clamp(1, BOXED).div_ceil(BOX_COLUMNS) as f32 * BOX_ROW + SIDE),
         }
     }
@@ -2108,6 +2112,7 @@ impl App {
             Kind::Screen => self.screen_time(g),
             Kind::Hogs => self.hogs(g),
             Kind::Wave => self.wave(g),
+            Kind::Hills => vec![], // not painted here
             Kind::Box(b) => self.desktop_box(g, b),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
@@ -4010,8 +4015,10 @@ impl App {
             page::PARTS => {
                 // One click on a picture shows the widget or takes it away. The clock has a page of its own.
                 const HIGH: f32 = 60.0;
-                let wide = (r.right - left - 5.0 * GAP) / 6.0;
                 for (name, kinds) in GROUPS {
+                    // Six in a row, or all of a longer group in narrower ones: the page does not scroll, and another line would push its last rows out.
+                    let columns = kinds.len().max(6) as f32;
+                    let wide = (r.right - left - (columns - 1.0) * GAP) / columns;
                     g.text(t(name), rect(left + 2.0, top.get() + 2.0, 300.0, 18.0), 12.0, 600, Align::Left, white(0.65));
                     for (i, (kind, symbol)) in kinds.iter().enumerate() {
                         let plate = rect(left + i as f32 * (wide + GAP), top.get() + 23.0, wide, HIGH);
@@ -4023,7 +4030,9 @@ impl App {
                         g.symbol(symbol, rect(plate.left, plate.top + 9.0, wide, 22.0), 17.0, if on { tone(g.light, 1.0) } else { white(0.75) });
                         let name = t(kind.name());
                         let name = name.split_once(": ").map_or(name, |box_| box_.1);
-                        g.text(name, rect(plate.left + 4.0, plate.top + 35.0, wide - 8.0, 18.0), 12.0, if on { 600 } else { 500 }, Align::Center, white(if on { 1.0 } else { 0.8 }));
+                        let weight = if on { 600 } else { 500 };
+                        let size = (12.0 * (wide - 4.0) / g.width(name, 12.0, weight)).min(12.0);
+                        g.text(name, rect(plate.left + 2.0, plate.top + 35.0, wide - 4.0, 18.0), size, weight, Align::Center, white(if on { 1.0 } else { 0.8 }));
                         hits.push((plate, Action::Set(Setting::Part(*kind))));
                         let mut seen = self.seen_rows.borrow_mut();
                         if !seen.iter().any(|s| s.0 == self.tab && s.1 == t(kind.name())) {
@@ -7851,6 +7860,20 @@ mod tests {
         assert!(hits.iter().any(|h| h.1 == Action::Speaker(0)) && hits.iter().any(|h| h.1 == Action::Speaker(1)));
         let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
         assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn the_widgets_page_has_room_for_all_its_rows() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let mut app = App::new(State::new(), sys::now());
+        app.tab = page::PARTS;
+        app.state.hidden.clear(); // every widget that brings a row of its own
+        let (w, h) = app.size(Kind::Settings);
+        let mut hits = vec![];
+        g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-delar-alla.png", w as u32, h as u32, pixels)).unwrap();
+        let lock = hits.iter().find(|hit| hit.1 == Action::Set(Setting::LockAll)).unwrap().0;
+        assert!(lock.bottom <= TOP + SETTINGS.1 - 8.0, "{}", lock.bottom);
     }
 
     #[test]
