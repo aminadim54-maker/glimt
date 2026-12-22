@@ -888,14 +888,14 @@ mod tests {
         }
     }
 
-    /// GLIMT_LOOK=24,25 draws those scenes, and the sheet with the stills if it is empty.
+    /// GLIMT_LOOK=24,25 draws those scenes, as large as in GLIMT_SIZE, and the sheet with the stills if it is empty.
     #[test]
     #[ignore = "only for looking at"]
     fn look() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let images = Gfx::new().unwrap().images.clone();
         let wanted = std::env::var("GLIMT_LOOK").unwrap_or_default();
-        let size = (1600, 900);
+        let size = std::env::var("GLIMT_SIZE").ok().and_then(|s| s.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap()))).unwrap_or((1600, 900));
         for scene in wanted.split(',').filter_map(|n| n.parse::<usize>().ok()) {
             let painter = Painter::new(scene).unwrap();
             for number in 0..scene.checked_sub(SCENES.len()).map_or(1, |family| STILLS[family]) {
