@@ -5199,7 +5199,7 @@ float3 boughs(float3 color, float2 p, float snowy, float px) {
 
 /// The leaves of the clusters from `first` to `end`, each cluster over the one before.
 float3 foliage(float3 color, float2 p, int first, int end, float behind, float px) {
-    float2 gust = float2(flow.x * 0.09, flow.y * 0.05);
+    float2 gust = float2(flow.x * 0.22, flow.y * 0.12);
     const float2 sun = float2(0.72, 0.70);
     [loop] for (int i = first; i < end; i++) {
         float4 c = CLUSTER[i];
@@ -5271,18 +5271,20 @@ float3 adrift(float3 color, float2 p, float wide) {
         // kind: 0-2 snow from far to near, 3 petals, 4 leaves, 5 seeds
         float many = k == 0 ? 24 : k == 1 ? 13 : k == 2 ? 6 : k == 3 ? 9 : k == 4 ? 7.5 : 11;
         float2 speed = k < 3 ? float2(0.006 + 0.004 * k, 0.020 + 0.016 * k) : k == 3 ? float2(-0.030, 0.040) : k == 4 ? float2(-0.022, 0.062) : float2(-0.016, -0.009);
-        float2 q = p - (flow.xy * (0.35 + 0.2 * (k % 3)) + blown * (0.5 + 0.2 * (k % 3)));
+        float2 q = p - (flow.xy * (1.0 + 0.4 * (k % 3)) + blown * (0.5 + 0.2 * (k % 3)));
         float2 f = (q + time * speed) * many + k * 13.7;
         f.x += (k < 3 ? 0.20 : 0.55) * sin(f.y * 1.9 + time * (k < 3 ? 0.35 : 0.9) + k);
         float2 id = floor(f), at = frac(f) - 0.5;
         float seed = hash(id + k * 31);
-        if (seed > (k < 3 ? 0.62 - 0.16 * k : k == 3 ? 0.10 : k == 4 ? 0.13 : 0.16)) continue;
+        float often = k < 3 ? 0.62 - 0.16 * k : k == 3 ? 0.10 : k == 4 ? 0.13 : 0.16, gust = saturate(flow.z * 1.6); // the wind of a drag whirls up more
+        if (seed > often + 0.6 * gust) continue;
         at -= (float2(hash(id + 4), hash(id + 8)) - 0.5) * 0.55;
         float2 o = at / many;
         float reach = k == 2 ? 0.020 : 0.015;
         if (dot(o, o) > reach * reach) continue;
         float4 w = parts(yearAt(q - o).x);
         float much = k < 3 ? w.x : k == 3 ? w.y : k == 4 ? w.w : w.z;
+        much *= seed > often ? smoothstep(0, 0.25, gust - (seed - often) / 0.6) : 1;
         if (much <= 0.02) continue;
         float other = hash(id + 77);
         if (k < 3) {
@@ -5304,15 +5306,15 @@ float3 adrift(float3 color, float2 p, float wide) {
     return color;
 }
 
-/// Along an edge, what belongs to the season that comes is stirred up.
+/// Along an edge, what belongs to the season that comes is stirred up; along a drag, what belongs to this one.
 float3 flurry(float3 color, float2 p, float3 year) {
-    float band = year.y;
+    float gust = saturate(flow.z) * 0.85, band = max(year.y, gust);
     [branch] if (band < 0.03) return color;
-    float4 w = parts(year.z);
+    float4 w = parts(year.y > gust ? year.z : year.x);
     color = lerp(color, blend4(w, 0xf4f4ff, 0xffe4ee, 0xffe9a0, 0xffbe58), band * band * 0.10);
     [loop] for (int k = 0; k < 3; k++) {
         float many = 34 - 9 * k;
-        float2 q = p * many + float2(sin(p.y * 13 + time * 3.1 + k), cos(p.x * 11 - time * 2.6 + k * 2)) * 0.6 + float2(time * 1.3, -time * 0.7) * (1 + 0.3 * k);
+        float2 q = (p - flow.xy * (0.8 + 0.3 * k)) * many + float2(sin(p.y * 13 + time * 3.1 + k), cos(p.x * 11 - time * 2.6 + k * 2)) * 0.6 + float2(time * 1.3, -time * 0.7) * (1 + 0.3 * k);
         float2 id = floor(q), at = frac(q) - 0.5;
         float seed = hash(id + k * 17);
         at -= 0.24 * float2(cos(time * (4 + 3 * seed) + seed * 40), sin(time * (4 + 3 * seed) + seed * 40));
