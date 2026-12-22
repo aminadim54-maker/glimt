@@ -1021,7 +1021,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         if !cfg!(test) {
             calls::start(heard.clone(), orders);
         }
-        let (heard_status, load) = (shell::SharedStatus::default(), Arc::default());
+        let (heard_status, load) = (shell::SharedStatus::default(), Arc::new(Mutex::new((0.0, sys::ram().round()))));
         if !cfg!(test) {
             shell::watch_status(heard_status.clone(), Arc::clone(&load), main_window, STATUS_DONE);
             // The dock would grow and change its symbols in sight if it were shown without the answer, but it does not wait for ever.

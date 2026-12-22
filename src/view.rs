@@ -1773,8 +1773,13 @@ impl App {
             if let Some(reply) = &self.items[i].pending && let Ok((name, small, large)) = reply.try_recv() {
                 self.items[i].pending = None;
                 self.items[i].name = name;
-                self.items[i].icon = small.and_then(|p| self.dock_bitmap(g, p));
-                self.items[i].big = large.and_then(|p| self.dock_bitmap(g, p));
+                // When Windows had none to give, the one it had is better than an empty sheet.
+                if let Some(icon) = small.and_then(|p| self.dock_bitmap(g, p)) {
+                    self.items[i].icon = Some(icon);
+                }
+                if let Some(icon) = large.and_then(|p| self.dock_bitmap(g, p)) {
+                    self.items[i].big = Some(icon);
+                }
                 changed = true;
             }
         }
