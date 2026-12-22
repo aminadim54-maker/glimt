@@ -819,6 +819,7 @@ fn main() -> Result<()> {
             }
         });
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
+        shell::SNIP_TO.store(if glimt.app.state.snip_key { main_window.0 as isize } else { 0 }, Ordering::Relaxed);
         switch::TO.store(main_window.0 as isize, Ordering::Relaxed);
         switch::ON.store(glimt.app.state.alt_tab, Ordering::Relaxed);
         if glimt.app.state.alt_tab && glimt.app.state.alt_look > 0 {
@@ -1422,6 +1423,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         UPDATE_DONE => with(|g| g.renewed(wparam.0 == 1)),
         OUTSIDE_DONE => with(|g| g.outside_done()),
         SNIP_DONE => with(|g| g.snip_done()),
+        // Pressed again, it takes the whole screen. Else everything is taken as it is, open panels included.
+        shell::SNIP_KEY => {
+            if snip::is_open() {
+                snip::whole();
+                Some(After::Nothing)
+            } else {
+                Some(After::Snip(snip::Tool::Copy, false))
+            }
+        }
         ARRIVED => with(|g| g.device_arrived()),
         shell::VOLUME_KEY => with(|g| g.volume_key(wparam.0 as u16)),
         volume::HEARD => with(|g| g.volume_heard(wparam.0 as u8)),
@@ -5294,6 +5304,10 @@ impl Glimt {
                 state.windows_start ^= true;
                 shell::OWN_START.store(!state.windows_start, Ordering::Relaxed);
             }
+            Setting::SnipKey => {
+                state.snip_key ^= true;
+                shell::SNIP_TO.store(if state.snip_key { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
+            }
             Setting::AltTab => {
                 state.alt_tab ^= true;
                 switch::ON.store(state.alt_tab, Ordering::Relaxed);
@@ -7305,7 +7319,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
             Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }

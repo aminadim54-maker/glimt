@@ -467,6 +467,8 @@ pub enum Setting {
     Apps,
     DesktopIcons,
     WindowsKey,
+    /// Print Screen opens Glimt's snip.
+    SnipKey,
     /// Glimt's own Alt+Tab.
     AltTab,
     /// How the windows stand in Glimt's Alt+Tab, see `stage::NAMES`.
@@ -4269,6 +4271,8 @@ impl App {
                 let area = row(t("Win+L och när datorn startar"), if self.lock_note.is_empty() { t("Windows visar samma bild bakom sin egen klocka") } else { self.lock_note });
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 230.0, area.top + 10.0, 110.0, 32.0), t("Glimts bild…"), false, Some(Action::Set(Setting::LockPicture(true))));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Förra bilden"), false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
+                let area = row(t("Print Screen öppnar Glimts skärmklipp"), t("Spel i helskärm behåller den från Windows"));
+                self.switch(g, &mut hits, area, state.snip_key, Setting::SnipKey);
             }
             _ => {
                 let area = row(t("Hörn"), t("Gäller paneler, menyer, widgetar och andra appars fönster"));
@@ -4543,7 +4547,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Throw | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Throw | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | SnipKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -4916,6 +4920,8 @@ impl App {
             Some(Tile::Tool(Tool::Colour)) => t("Färgen du klickar på kopieras"),
             Some(Tile::Pen) => t("Rita i bilden innan den tas"),
             Some(Tile::Undo) => t("Ta tillbaka det senaste strecket"),
+            // Only when the key is Glimt's does it do the same.
+            Some(Tile::All) if bar.key => t("Hela den här skärmen. Print Screen en gång till gör samma sak"),
             Some(Tile::All) => t("Hela den här skärmen"),
             Some(Tile::Close) => t("Stäng utan att ta något"),
             None | Some(Tile::Done) if bar.drawing => t("Rita i bilden. Enter eller Klar tar den, Ctrl+Z ångrar"),
@@ -7357,6 +7363,20 @@ mod tests {
     }
 
     #[test]
+    fn print_screen_has_its_row() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.tab = page::WINDOWS;
+        let (w, h) = app.size(Kind::Settings);
+        let mut hits = vec![];
+        g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-klipp.png", w as u32, h as u32, pixels)).unwrap();
+        let row = hits.iter().find(|h| h.1 == Action::Set(Setting::SnipKey)).expect("the switch is on the page").0;
+        assert!(row.bottom <= h - SIDE, "inside the panel");
+    }
+
+    #[test]
     fn throwing_windows_has_its_row() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut g = Gfx::new().unwrap();
@@ -7489,7 +7509,7 @@ mod tests {
         for (lit, drawing) in [(Tool::Copy, false), (Tool::Save, false), (Tool::Pin, false), (Tool::Text, false), (Tool::Colour, false), (Tool::Copy, true), (Tool::Save, true)] {
             for pointed in [None, Some(Tile::Tool(Tool::Copy)), Some(Tile::Tool(Tool::Save)), Some(Tile::Tool(Tool::Pin)), Some(Tile::Tool(Tool::Text)), Some(Tile::Tool(Tool::Colour)), Some(Tile::All), Some(Tile::Close), Some(Tile::Pen), Some(Tile::Undo), Some(Tile::Done)] {
                 let mut hits = vec![];
-                g.canvas(wide, high, 1.0, |g| hits = app.snip_bar(g, &Bar { lit, pen: drawing, drawing, strokes: drawing as usize * 2, pointed }), |_, pixels| save_png(&g.images, file, wide as u32, high as u32, pixels)).unwrap();
+                g.canvas(wide, high, 1.0, |g| hits = app.snip_bar(g, &Bar { lit, pen: drawing, drawing, strokes: drawing as usize * 2, key: true, pointed }), |_, pixels| save_png(&g.images, file, wide as u32, high as u32, pixels)).unwrap();
                 assert!(hits.iter().all(|(r, _)| r.left >= SIDE && r.top >= TOP && r.right <= BAR.0 - SIDE && r.bottom <= TOP + crate::snip::SHEET), "{file}");
                 assert_eq!(hits.len(), if lit == Tool::Colour || drawing { if drawing { 6 } else { 7 } } else { 8 });
                 bad.extend(g.bad_texts.take().into_iter().map(|text| format!("{file} {text}")));
@@ -7513,7 +7533,7 @@ mod tests {
             g.fill(rect(0.0, 0.0, (2 * wide) as f32, (rows * high) as f32), 0.0, Color { r: 0.45, g: 0.47, b: 0.5, a: 1.0 });
             for i in 0..look::LOOKS.len() {
                 app.state.look = i;
-                g.smaller((i as i32 % 2 * wide) as f32, (i as i32 / 2 * high) as f32, 1.0, || _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: false, drawing: false, strokes: 0, pointed: Some(snip::Tile::Tool(snip::Tool::Save)) }));
+                g.smaller((i as i32 % 2 * wide) as f32, (i as i32 / 2 * high) as f32, 1.0, || _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: false, drawing: false, strokes: 0, key: false, pointed: Some(snip::Tile::Tool(snip::Tool::Save)) }));
             }
         }, |_, pixels| save_png(&g.images, "glimt-klipp-stilar.png", (2 * wide) as u32, (rows * high) as u32, pixels)).unwrap();
         g.hears.set(true);
@@ -7599,7 +7619,7 @@ mod tests {
         }
         lang::choose(0);
         let (wide, high) = (crate::snip::BAR.0 as u32, crate::snip::BAR.1 as u32);
-        g.canvas(wide as i32, high as i32, 1.0, |g| _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: true, drawing: true, strokes: 2, pointed: None }), |_, pixels| save_png(&g.images, "glimt-klipp-balk-ritar.png", wide, high, pixels)).unwrap();
+        g.canvas(wide as i32, high as i32, 1.0, |g| _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: true, drawing: true, strokes: 2, key: false, pointed: None }), |_, pixels| save_png(&g.images, "glimt-klipp-balk-ritar.png", wide, high, pixels)).unwrap();
         assert_eq!(bad, [""; 0]);
     }
 

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use windows::Win32::Foundation::*;
@@ -73,6 +74,8 @@ pub struct Bar {
     /// The piece is taken and is being drawn on.
     pub drawing: bool,
     pub strokes: usize,
+    /// Print Screen is Glimt's.
+    pub key: bool,
     pub pointed: Option<Tile>,
 }
 
@@ -505,7 +508,7 @@ impl Shot {
     }
 
     fn bar(&self) -> Bar {
-        Bar { lit: self.tool, pen: self.pen, drawing: matches!(self.stage, Stage::Drawing { .. }), strokes: self.strokes.len(), pointed: self.pointed }
+        Bar { lit: self.tool, pen: self.pen, drawing: matches!(self.stage, Stage::Drawing { .. }), strokes: self.strokes.len(), key: shell::SNIP_TO.load(Ordering::Relaxed) != 0, pointed: self.pointed }
     }
 
     fn bright(&self) -> Option<RECT> {
@@ -795,6 +798,13 @@ pub fn open(tool: Tool, waited: bool, home: HWND, back: HWND) {
         // Whatever comes to the front, the lock screen included, ends it, also if the keyboard never came here.
         let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_DESKTOPSWITCH].map(|event| SetWinEventHook(event, event, None, Some(on_front), 0, 0, WINEVENT_OUTOFCONTEXT));
         with_snip(|s| s.hooks = hooks);
+    }
+}
+
+/// The whole screen under the pointer, as with the All tile.
+pub fn whole() {
+    if with_snip(|s| matches!(s.shot.stage, Stage::Pointing) && s.shot.tool != Tool::Colour) == Some(true) {
+        press(Tile::All);
     }
 }
 
@@ -1438,7 +1448,9 @@ mod tests {
         let mut shot = made(960, 600, Tool::Copy);
         shot.first(&g);
         shot.change(&g, |s| (s.pen, s.stage) = (true, Stage::Drawing { piece: r(200, 150, 760, 598), down: false }));
-        shot.change(&g, |s| s.strokes.extend([vec![(260, 200), (300, 260), (380, 240), (420, 300), (430, 360)], vec![(500, 200), (700, 450)]]));
+        for stroke in [vec![(260, 200), (300, 260), (380, 240), (420, 300), (430, 360)], vec![(500, 200), (700, 450)]] {
+            shot.change(&g, |s| s.strokes.push(stroke));
+        }
         keep(&g, &mut shot, "glimt-klipp-ritar.png");
         assert_eq!(shot.bar_window().unwrap().0.top, 12);
         // White and black behind, with each tool that changes what is painted.
