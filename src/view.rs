@@ -747,21 +747,33 @@ pub const FORGET: &str = "clips:forget";
 /// What to write in Start to find them, in the order of `lang::LANGUAGES`. Every one works in every language.
 pub const CLIP_WORDS: [&str; LANGUAGES.len()] = ["clipboard", "urklipp", "zwischenablage", "portapapeles"];
 
+/// Where the user put a program, as `(folder, key, name)`: found by its key, and after an update that moved it by its name, if it is `alone` in having
+/// that. `keys` are those of all the listed programs.
+pub fn put_by_user<'a>(own: &'a [(String, String, String)], key: &str, name: &str, alone: bool, keys: &[String]) -> Option<&'a (String, String, String)> {
+    let name = name.to_lowercase();
+    own.iter().find(|own| own.1 == key).or_else(|| own.iter().rev().find(|own| alone && own.2.to_lowercase() == name && !keys.contains(&own.1)))
+}
+
 /// The folders of Start for these programs, which come in the order of their names. Their members are places in `programs`. None at all when there
 /// would be little to see: then Start is the list alone.
 fn shelves(state: &State, programs: &[&Program]) -> Vec<Shown> {
     let keys: Vec<String> = programs.iter().map(|p| folders::key(&p.target)).collect();
     let mut named: HashMap<String, usize> = HashMap::new();
     programs.iter().for_each(|p| *named.entry(p.name.to_lowercase()).or_default() += 1);
-    // Where the user put a program: by its key, and after an update that moved it by its name, if no other program has that.
-    let put = |i: usize| {
-        let name = programs[i].name.to_lowercase();
-        state.own.iter().find(|own| own.1 == keys[i]).or_else(|| state.own.iter().rev().find(|own| named[&name] == 1 && own.2.to_lowercase() == name && !keys.contains(&own.1)))
-    };
+    let put = |i: usize| put_by_user(&state.own, &keys[i], &programs[i].name, named[&programs[i].name.to_lowercase()] == 1, &keys);
+    // How many the user took out of each folder.
+    let mut taken: HashMap<&str, usize> = HashMap::new();
+    let mut own_work = false;
     let mut placed: HashMap<&str, (Vec<usize>, bool)> = HashMap::new();
     for (i, program) in programs.iter().enumerate() {
         let (id, own) = match put(i) {
-            Some(own) => (own.0.as_str(), true),
+            Some(own) => {
+                own_work = true;
+                if let Some(from) = program.folder.filter(|from| from.id() != own.0) {
+                    *taken.entry(from.id()).or_default() += 1;
+                }
+                (own.0.as_str(), true)
+            }
             None => (program.folder.map_or(NO_FOLDER, Folder::id), false),
         };
         let folder = placed.entry(id).or_default();
@@ -769,15 +781,14 @@ fn shelves(state: &State, programs: &[&Program]) -> Vec<Shown> {
         folder.1 |= own;
     }
     let times: Vec<u32> = programs.iter().enumerate().map(|(i, p)| times_used(state, &p.name, &keys[i])).collect();
-    let (mut shown, mut own_work, mut sorted) = (vec![], false, 0);
+    let (mut shown, mut sorted) = (vec![], 0);
     for folder in Folder::ALL {
         let Some((mut members, own)) = placed.remove(folder.id()) else { continue };
-        // Three make a folder worth having, but what the user put somewhere shows where it was put.
-        if members.len() < 3 && !own {
+        // Three make a folder worth having, but what the user put somewhere shows where it was put, and taking one out leaves the rest their folder.
+        if members.len() + taken.get(folder.id()).copied().unwrap_or(0) < 3 && !own {
             continue;
         }
         members.sort_by_key(|i| std::cmp::Reverse(times[*i]));
-        own_work |= own;
         sorted += (members.len() >= 3 && folder != Folder::Windows) as usize;
         shown.push(Shown { id: folder.id().into(), name: folder.name().into(), members });
     }
@@ -786,7 +797,7 @@ fn shelves(state: &State, programs: &[&Program]) -> Vec<Shown> {
     for (id, name) in &state.folders {
         let Some((mut members, _)) = placed.remove(id.as_str()) else { continue };
         members.sort_by_key(|i| std::cmp::Reverse(times[*i]));
-        own_work = true;
+        own_work = true; // also one that has only just been made
         shown.insert(before, Shown { id: id.clone(), name: name.clone(), members });
         before += 1;
     }
@@ -2041,8 +2052,10 @@ impl App {
             let head = |title, hint| Line { letter: None, first: 0, count: 0, high: HEAD, head: Some((title, hint)) };
             if !folders.is_empty() {
                 search.lines.push(head(t("Mappar"), t("Dra en app till en mapp. Högerklicka för mer")));
-                for (n, beside) in folders.chunks(COLUMNS).enumerate() {
-                    search.lines.push(line(None, search.pins + n * COLUMNS, beside.len(), TILE));
+                // Eight, which is every built-in one, stand in one row: a second one would cost two lines of the list.
+                let across = if folders.len() == COLUMNS + 1 { COLUMNS + 1 } else { COLUMNS };
+                for (n, beside) in folders.chunks(across).enumerate() {
+                    search.lines.push(line(None, search.pins + n * across, beside.len(), TILE));
                 }
                 search.lines.push(head(t("Alla program"), t("Högerklicka på en app för att lägga den i dockan")));
                 search.results.extend(folders.iter().map(|f| Found { name: f.name.clone(), target: format!("{FOLDER}{}", f.id), icon: None, symbol: "\u{E8B7}" }));
@@ -2157,7 +2170,7 @@ impl App {
     fn stops(&self) -> Vec<(usize, usize, usize)> {
         let pins = self.search.pins;
         let pinned = (0..pins).step_by(COLUMNS).map(|i| (i, (pins - i).min(COLUMNS), COLUMNS));
-        pinned.chain(self.search.lines.iter().filter(|line| line.count > 0).map(|line| (line.first, line.count, if line.high == TILE { COLUMNS } else { LIST_COLUMNS }))).collect()
+        pinned.chain(self.search.lines.iter().filter(|line| line.count > 0).map(|line| (line.first, line.count, if line.high == TILE { line.count.max(COLUMNS) } else { LIST_COLUMNS }))).collect()
     }
 
     /// The programs of the open folder.
@@ -3310,9 +3323,12 @@ impl App {
         let veil = rect(r.left, field.bottom + 4.0, r.right - r.left, r.bottom - field.bottom - 4.0);
         g.fill(veil, self.corner(14.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.30 * out.min(1.0) });
         let rows = members.len().div_ceil(COLUMNS);
-        let high = 46.0 + rows.min(FOLDER_ROWS) as f32 * TILE + 10.0;
+        // With two rows of folders it covers both of them, so that no edge runs through the second.
+        let below = search.lines.iter().filter(|line| line.high == TILE).count() as f32;
+        let high = (46.0 + rows.min(FOLDER_ROWS) as f32 * TILE + 10.0).max((2.0 * HEAD + below * TILE).min(r.bottom - r.top - 10.0 - self.pin_area()));
         let lowest = (r.bottom - high).max(field.bottom + 8.0);
-        let top = tile.map_or(field.bottom + 8.0, |tile| (tile.top - 46.0).clamp(field.bottom + 8.0, lowest));
+        // It begins where the heading of the folders does, so that no edge of it runs through the names of the pinned programs above.
+        let top = (r.top + 10.0 + self.pin_area()).clamp(field.bottom + 8.0, lowest);
         let sheet = rect(r.left, top, r.right - r.left, high);
         let back = if self.state.look == 0 || !self.state.style_all { Color { r: 0.085, g: 0.095, b: 0.125, a: 1.0 } } else { Color { a: 1.0, ..LOOKS[self.state.look].card.back } };
         let from = tile.map_or(sheet, |tile| rect((tile.left + tile.right) / 2.0 - 25.0, tile.top + 3.0, 50.0, 50.0));
@@ -3376,7 +3392,9 @@ impl App {
                 None => g.symbol(self.search.results[*i].symbol, place, 11.0, white(0.6)),
             }
         }
-        g.text(&folder.name, rect(tile.left + 5.0, tile.top + 57.0, tile.right - tile.left - 10.0, 20.0), 12.0, 400, Align::Center, white(0.92));
+        // In a row of eight the longest names need the whole tile and a slightly smaller letter.
+        let (side, size) = if tile.right - tile.left < 85.0 { (0.0, 11.5) } else { (5.0, 12.0) };
+        g.text(&folder.name, rect(tile.left + side, tile.top + 57.0, tile.right - tile.left - 2.0 * side, 20.0), size, 400, Align::Center, white(0.92));
     }
 
     /// The pinned programs, and below them the folders and every program from A to Z. Answers where the tile of the open folder is.
@@ -3417,7 +3435,8 @@ impl App {
         let all = LINES as f32 * LINE_HIGH;
         let high = (all / letters.len().max(1) as f32).min(17.0);
         let here = letters.iter().rposition(|l| l.0 <= search.scroll).unwrap_or(0);
-        for (n, (line, letter)) in letters.iter().enumerate() {
+        // Not beside an open folder, whose edge would run through one of them.
+        for (n, (line, letter)) in letters.iter().enumerate().filter(|_| search.open.is_none() && search.closing.is_none()) {
             let place = rect(r.right - INDEX, top + (all - high * letters.len() as f32) / 2.0 + n as f32 * high, INDEX, high);
             let on = !modal && self.pointed(Kind::Search, &place);
             if on {
@@ -3429,7 +3448,6 @@ impl App {
         // Each letter stands beside its programs, with a thin line between it and the one before.
         const LETTER: f32 = 34.0;
         let wide = (r.right - r.left - INDEX - LETTER - 6.0) / LIST_COLUMNS as f32;
-        let tiles = (r.right - r.left - INDEX) / COLUMNS as f32;
         let bottom = top + LINES as f32 * LINE_HIGH;
         let mut y = if search.folders.is_empty() { top } else { head };
         for (n, line) in search.lines.iter().enumerate().skip(search.scroll) {
@@ -3442,10 +3460,12 @@ impl App {
                 continue;
             }
             if line.high == TILE {
+                // A row of eight takes a little of the letters' strip too, whose letters stand in its middle.
+                let tiles = if line.count > COLUMNS { (r.right - r.left - INDEX + 6.0) / line.count as f32 } else { (r.right - r.left - INDEX) / COLUMNS as f32 };
                 for i in line.first..line.first + line.count {
                     let folder = &search.folders[i - search.pins];
                     let tile = rect(r.left + (i - line.first) as f32 * tiles + 1.0, y + 1.0, tiles - 2.0, TILE - 2.0);
-                    if search.open.as_ref().is_some_and(|open| *open == folder.id) {
+                    if search.open.as_ref().or(search.closing.as_ref()).is_some_and(|open| *open == folder.id) {
                         opened = Some(tile);
                     }
                     behind(tile, i, self.corner(12.0));
@@ -8521,6 +8541,14 @@ mod tests {
         app.state.put("3utools", "3uTools", None, true);
         assert!(app.state.own.is_empty());
 
+        // A folder that the user took something out of stays, and so does the row of them.
+        app.state.put("steam", "Steam", Some("none"), true);
+        app.find(&g, &sorted_programs(&SORTED[..6]));
+        assert_eq!(tiles(&app), [("games".to_string(), 2), ("office".to_string(), 3)]);
+        app.find(&g, &sorted_programs(&SORTED[1..8]));
+        assert!(app.search.folders.is_empty(), "with nothing of the user's listed, two games are no folder");
+        app.state.own.clear();
+
         // More than four rows are scrolled to.
         let many: Vec<String> = (0..40).map(|i| format!("Game {i:02}")).collect();
         let mut list: Vec<(&str, Option<Folder>)> = many.iter().map(|n| (n.as_str(), Some(Folder::Games))).collect();
@@ -8580,6 +8608,7 @@ mod tests {
         app.open_folder(Some("games".into()));
         draw(&app, &g, "glimt-mapp-oppen-95-raka.png");
         app.open_folder(None);
+        app.search.closing = None;
         (app.state.look, app.state.corners) = (0, 1);
 
         // Every folder there is, which takes two rows with one of the user's choices, and one of 40 programs.
@@ -8592,12 +8621,15 @@ mod tests {
             lang::choose(language);
             app.find(&g, &two);
             assert_eq!(app.search.folders.len(), 8);
-            draw(&app, &g, &format!("glimt-mappar-{name}.png"));
+            assert_eq!(app.search.lines.iter().filter(|l| l.high == TILE).count(), 1, "eight folders stand in one row");
+            let pinned = draw(&app, &g, &format!("glimt-mappar-{name}.png")).iter().filter(|h| matches!(h.1, Action::Result(n) if n < app.search.pins)).map(|h| h.0.bottom).fold(0.0, f32::max);
             app.open_folder(Some("games".into()));
             app.scroll_folder(1);
             let hits = draw(&app, &g, &format!("glimt-mapp-oppen-40-{name}.png"));
             assert_eq!(hits.iter().filter(|h| matches!(h.1, Action::Result(_))).count(), 28, "four rows of seven");
+            assert!(pinned > 0.0 && hits.iter().any(|h| h.1 == Action::Sheet && h.0.top > pinned), "the sheet leaves the pinned names whole");
             app.open_folder(None);
+            app.search.closing = None;
         }
         lang::choose(0);
 
@@ -8609,12 +8641,37 @@ mod tests {
         app.search.unfold = Spring::resting(0.8);
         draw(&app, &g, "glimt-mapp-vaxer-mer.png");
         app.open_folder(None);
+        app.search.unfold = Spring::resting(0.5);
+        draw(&app, &g, "glimt-mapp-stanger.png");
+        g.hears.set(false);
+        g.canvas(800, 800, 1.0, |g| assert!(app.grid(g, &mut vec![], rect(0.0, 0.0, 700.0, 700.0)).is_some(), "it shrinks back into its tile"), |_, _| Ok(())).unwrap();
+        g.hears.set(true);
         app.search.closing = None;
 
-        // Scrolled: the second row of folders and the list below.
+        // Eight across with right angles and the letters of Windows 95.
+        (app.state.look, app.state.corners) = (look::named("Windows 95").unwrap(), 0);
+        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
+            lang::choose(language);
+            app.find(&g, &two);
+            draw(&app, &g, &format!("glimt-mappar-atta-95-{name}.png"));
+        }
+        lang::choose(0);
+        (app.state.look, app.state.corners) = (0, 1);
+
+        // Nine take two rows: a folder opened from the second, and then scrolled to the second row and the list below.
+        app.state.folders = vec![("u1".into(), "Skola och jobb".into())];
+        app.state.put("comfy", "Comfy", Some("u1"), true);
+        app.find(&g, &two);
+        assert_eq!((app.search.folders.len(), app.search.lines.iter().filter(|l| l.high == TILE).count()), (9, 2));
+        app.open_folder(Some("windows".into()));
+        draw(&app, &g, "glimt-mapp-oppen-andra-raden.png");
+        app.open_folder(None);
+        app.search.closing = None;
         app.find(&g, &two);
         app.scroll(2);
         draw(&app, &g, "glimt-mappar-rullad.png");
+        app.state.folders.clear();
+        app.state.own.clear();
 
         // A program carried over a folder, a folder of the user's own, and the field where one is named, also with a name that is not taken.
         for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
