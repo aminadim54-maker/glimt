@@ -3181,6 +3181,52 @@ float3 jungle(float2 p, float wide) {
         color *= 1 - 0.34 * one.w;
         color = lerp(color, one.rgb, one.w);
     }
+    // Where it was pressed a shady bush unfolds and parts, somebody looks out of the dark, blinks, and it closes again.
+    [branch] if (marks[0].z < 5) {
+        [loop] for (int m = 15; m >= 0; m--) {
+            float age = marks[m].z;
+            float2 at = marks[m].xy, off = (p - at) / 1.3;
+            [branch] if (age < 5 && dot(off, off) < 0.05) {
+                float grow = (1 - (1 + 12 * age) * exp(-12 * age)) * (1 - smoothstep(4.2, 4.9, age));
+                [loop] for (int n = 0; n < m; n++) { // it folds away when a new one unfolds on the same spot
+                    if (distance(marks[n].xy, at) < 0.22) grow *= 1 - smoothstep(0.0, 0.4, marks[n].z);
+                }
+                float apart = smoothstep(0.15, 0.75, age) * (1 - smoothstep(3.6, 4.3, age));
+                float open = smoothstep(0.55, 0.85, age) * (1 - smoothstep(3.35, 3.6, age))
+                    * smoothstep(0.02, 0.10, abs(age - 1.75)) * smoothstep(0.02, 0.10, abs(age - 2.75)) * smoothstep(0.02, 0.10, abs(age - 2.98));
+                // A ring of large leaves in shade behind, then the dark and the eyes, then the leaves that part.
+                [loop] for (int j = 0; j < 20 && grow > 0.01; j++) {
+                    bool front = j >= 9;
+                    [branch] if (j == 9) {
+                        color = lerp(color, float3(0.0012, 0.0060, 0.0065), smoothstep(0.100, 0.055, length(off * float2(0.82, 1.1))) * grow);
+                        float2 gaze = clamp((pointer - at) * 0.05, -0.007, 0.007);
+                        float2 e = turned(float2(abs(off.x) - 0.036, off.y - 0.004), -0.16); // they slant a little
+                        float lid = 0.0165 * open * (1 - e.x * e.x / (0.025 * 0.025)) - abs(e.y);
+                        float eye_ = smoothstep(-0.0010, 0.0010, lid) * step(0.001, open) * step(abs(e.x), 0.025);
+                        float2 iris = float2(abs(off.x) - 0.036 - gaze.x * sign(off.x), off.y - 0.004 - gaze.y);
+                        float3 amber = lerp(hex(0xfff06a), hex(0xd87a08), saturate(length(iris) / 0.022));
+                        amber *= 1.35 - 0.9 * smoothstep(0.0, 0.008, e.y); // shaded under the upper lid
+                        amber = lerp(amber, 0.001, smoothstep(0.0010, -0.0004, length(iris * float2(2.8, 0.95)) - 0.0115));
+                        amber += 1.4 * smoothstep(0.0036, 0.0022, length(iris - float2(-0.0062, 0.0050)));
+                        color += hex(0xc8a018) * exp(-dot(e * float2(1, 1.7), e * float2(1, 1.7)) * 1500) * 0.16 * open;
+                        color = lerp(color, amber, eye_);
+                    }
+                    int i = front ? j - 9 : j;
+                    float h = hash(float2(j, 4.4)), turn = (i + 0.6 * h) / (front ? 11.0 : 9.0) * 2 * PI + (front ? (1 - apart) * 0.9 : (1 - grow) * -0.6);
+                    float2 way = float2(sin(turn), cos(turn));
+                    float2 root = way * float2(1.15, 1) * (front ? lerp(-0.012, 0.050 + 0.012 * hash(float2(j, 8)), apart) : 0.030);
+                    float sunny = saturate(0.35 + 0.45 * way.y) * (0.5 + h) * (front ? 1 : 0.45);
+                    float4 one = broadLeaf(off, root, turn + 0.25 * (h - 0.5) + 0.03 * sin(time * 0.8 + j),
+                        (front ? 0.090 + 0.050 * hash(float2(j, 3)) : 0.135 + 0.050 * hash(float2(j, 3))) * grow,
+                        (front ? 0.026 : 0.036) * grow * (0.85 + 0.3 * h), (j % 2 ? 0.25 : -0.25),
+                        lerp(hex(0x02151e), hex(0x0d4a36), sunny), lerp(hex(0x0a5248), hex(0x7cba4c), sunny), 0.001);
+                    one.w *= smoothstep(0.0, 0.25, grow);
+                    color *= 1 - 0.30 * one.w;
+                    color = lerp(color, one.rgb, one.w);
+                }
+            }
+        }
+    }
     return color + hex(0xfff6b8) * exp(-near_ * near_ * 7) * 0.09;
 }
 
