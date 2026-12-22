@@ -376,6 +376,13 @@ impl Gfx {
         Matrix3x2::scale(size, size) * Matrix3x2::translation(self.offset.0 + x, self.offset.1 + y)
     }
 
+    /// Pixels per unit of what is being painted.
+    pub fn zoom(&self) -> f32 {
+        let (mut across, mut down) = (96.0, 96.0);
+        unsafe { self.target.GetDpi(&mut across, &mut down) };
+        across / 96.0
+    }
+
     /// Everything that `paint` draws, at another place and size.
     pub fn smaller(&self, x: f32, y: f32, size: f32, paint: impl FnOnce()) {
         self.small.set((x, y, size));
