@@ -1,7 +1,7 @@
 //! "Verktyg": one panel beside the dock for the small tools, with a tab for each. What a page shows is only read while it is the one shown.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
@@ -9,9 +9,11 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
 use crate::draw::*;
 use crate::lang::{fill, t};
 use crate::logic;
+use crate::shell;
 use crate::sys;
+use crate::ocr;
 use crate::view::{self, Action, App, Kind};
-use crate::{After, CARET, Glimt, TOOL_READ};
+use crate::{After, CARET, Glimt, Setting, TOOL_COPIED, TOOL_READ};
 
 /// Width and height of the panel, the same for every page, so that nothing jumps.
 pub const SIZE: (f32, f32) = (420.0, 520.0);
@@ -21,9 +23,15 @@ const NOTE_MOST: usize = 2000;
 const TODO_MOST: usize = 100;
 const TODO_ROWS: usize = 8;
 const TODO_HIGH: f32 = 40.0;
+const CLIP_ROWS: usize = 6;
+const CLIP_HIGH: f32 = 48.0;
+/// The buttons over what has been copied: everything, or the pinned alone.
+const ALL_KINDS: u8 = 0;
+const PINNED: u8 = 1;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Tab {
+    Copied,
     /// Where the panel opens the first time: it says by itself what the panel is for.
     #[default]
     Todo,
@@ -33,10 +41,11 @@ pub enum Tab {
 
 impl Tab {
     /// In the order of the panel.
-    pub const ALL: &[Tab] = &[Tab::Todo, Tab::Timer, Tab::Note];
+    pub const ALL: &[Tab] = &[Tab::Copied, Tab::Todo, Tab::Timer, Tab::Note];
 
     pub fn name(self) -> &'static str {
         match self {
+            Tab::Copied => t("Kopierat"),
             Tab::Todo => t("Att göra"),
             Tab::Timer => t("Timer"),
             Tab::Note => t("Anteckning"),
@@ -45,6 +54,7 @@ impl Tab {
 
     fn symbol(self) -> &'static str {
         match self {
+            Tab::Copied => "\u{E77F}",
             Tab::Todo => "\u{E9D5}",
             Tab::Timer => "\u{E916}",
             Tab::Note => "\u{E70B}",
@@ -54,6 +64,7 @@ impl Tab {
     /// What the command in Start calls it.
     pub fn from_id(id: &str) -> Option<Tab> {
         match id {
+            "copied" => Some(Tab::Copied),
             "todo" => Some(Tab::Todo),
             "timer" => Some(Tab::Timer),
             "note" => Some(Tab::Note),
@@ -82,6 +93,9 @@ pub struct Tools {
     /// The row that the arrows are on. None until one is pressed, so that Enter and Delete never act on a row nobody chose.
     pub chosen: Option<usize>,
     pub scroll: usize,
+    /// What is looked for among the copied, and which button over the list is lit.
+    pub find: String,
+    pub kind: u8,
 }
 
 /// How far Glimt has come with a file of the user's: nothing is written over one that has not been read.
@@ -94,36 +108,16 @@ pub enum File {
 }
 
 impl Tools {
-    /// The field of the page that is shown, if it has one.
-    pub fn field(&mut self) -> Option<&mut String> {
-        match self.tab {
-            Tab::Todo if self.todo_file != File::Broken => Some(&mut self.entry),
-            _ => None,
-        }
-    }
-
-    fn rows(&self) -> usize {
-        match self.tab {
-            Tab::Todo => self.todo.len(),
-            _ => 0,
-        }
-    }
-
-    fn page_rows(&self) -> usize {
-        TODO_ROWS
-    }
-
     /// Chooses the row above or below, and scrolls until it is seen.
-    fn choose(&mut self, by: isize) {
-        let Some(last) = self.rows().checked_sub(1) else { return };
+    fn choose(&mut self, by: isize, rows: usize, seen: usize) {
+        let Some(last) = rows.checked_sub(1) else { return };
         let to = self.chosen.map_or(if by > 0 { 0 } else { last }, |at| (at as isize + by).clamp(0, last as isize) as usize);
         self.chosen = Some(to);
-        self.scroll = self.scroll.min(to).max((to + 1).saturating_sub(self.page_rows()));
+        self.scroll = self.scroll.min(to).max((to + 1).saturating_sub(seen));
     }
 
-    /// True if it moved.
-    pub fn scroll_by(&mut self, rows: isize) -> bool {
-        let to = (self.scroll as isize + rows).clamp(0, self.rows().saturating_sub(self.page_rows()) as isize) as usize;
+    fn scroll_by(&mut self, by: isize, rows: usize, seen: usize) -> bool {
+        let to = (self.scroll as isize + by).clamp(0, rows.saturating_sub(seen) as isize) as usize;
         std::mem::replace(&mut self.scroll, to) != to
     }
 
@@ -183,6 +177,45 @@ pub fn note_of(path: &Path) -> String {
 }
 
 impl App {
+    /// The field of the page that is shown, if it has one.
+    pub fn tool_words(&mut self) -> Option<&mut String> {
+        match self.tools.tab {
+            Tab::Copied if self.state.clips => Some(&mut self.tools.find),
+            Tab::Todo if self.tools.todo_file != File::Broken => Some(&mut self.tools.entry),
+            _ => None,
+        }
+    }
+
+    /// What has been copied as it is listed, and whether it is pinned: the pinned first, in the order they were pinned, then the others newest first.
+    pub fn clips_shown(&self) -> Vec<(bool, &str)> {
+        let words = self.tools.find.trim().to_lowercase();
+        let pinned = &self.pinned_clips;
+        let others = self.clips.iter().filter(|text| !pinned.contains(text) && self.tools.kind != PINNED);
+        let all = pinned.iter().map(|text| (true, text.as_str())).chain(others.map(|text| (false, text.as_str())));
+        all.filter(|clip| clip.1.to_lowercase().contains(&words)).collect()
+    }
+
+    /// The rows of the list on the page that is shown, and how many of them are seen at once.
+    fn tool_rows(&self) -> (usize, usize) {
+        match self.tools.tab {
+            Tab::Copied => (self.clips_shown().len(), CLIP_ROWS),
+            Tab::Todo => (self.tools.todo.len(), TODO_ROWS),
+            _ => (0, 1),
+        }
+    }
+
+    /// Chooses the row above or below, and scrolls until it is seen.
+    fn tool_choose(&mut self, by: isize) {
+        let (rows, seen) = self.tool_rows();
+        self.tools.choose(by, rows, seen);
+    }
+
+    /// True if it moved.
+    fn tool_scroll(&mut self, by: isize) -> bool {
+        let (rows, seen) = self.tool_rows();
+        self.tools.scroll_by(by, rows, seen)
+    }
+
     pub(crate) fn toolbox_panel(&self, g: &Gfx) -> Vec<(Rect, Action)> {
         let kind = Kind::Toolbox;
         let r = self.card(g, kind);
@@ -203,6 +236,7 @@ impl App {
         }
         let page = rect(r.left, r.top + 88.0, r.right - r.left, r.bottom - r.top - 88.0);
         match self.tools.tab {
+            Tab::Copied => self.copied_page(g, page, &mut hits),
             Tab::Todo => self.todo_page(g, page, &mut hits),
             Tab::Timer => self.timer_page(g, page, &mut hits),
             Tab::Note => self.note_page(g, page, &mut hits),
@@ -245,6 +279,71 @@ impl App {
         if rows > seen {
             let part = high / rows as f32;
             g.fill(rect(x, top + self.tools.scroll as f32 * part, 3.0, (seen as f32 * part).max(8.0)), 1.5, white(0.3));
+        }
+    }
+
+    fn copied_page(&self, g: &Gfx, page: Rect, hits: &mut Vec<(Rect, Action)>) {
+        let kind = Kind::Toolbox;
+        let wide = page.right - page.left;
+        if !self.state.clips {
+            g.symbol("\u{E77F}", rect(page.left, page.top + 90.0, wide, 40.0), 28.0, white(0.85));
+            g.text(t("Urklippshistoriken är av"), rect(page.left, page.top + 140.0, wide, 22.0), 14.0, 600, Align::Center, white(0.95));
+            self.tool_empty(g, page, page.top + 170.0, t("Det du kopierar finns bara i minnet och glöms när Glimt stängs"));
+            self.button(g, kind, hits, rect(page.left + 122.0, page.top + 224.0, 140.0, 34.0), t("Slå på"), true, Some(Action::Set(Setting::Clips)));
+            return;
+        }
+        let tools = &self.tools;
+        self.tool_field(g, page, "\u{E721}", t("Sök bland det kopierade"), &tools.find);
+        for (i, (value, name)) in [(ALL_KINDS, t("Alla")), (PINNED, t("Fästa"))].into_iter().enumerate() {
+            self.button(g, kind, hits, rect(page.left + i as f32 * 97.5, page.top + 44.0, 91.5, 28.0), name, tools.kind == value, Some(Action::ClipKind(value)));
+        }
+        let top = page.top + 80.0;
+        let shown = self.clips_shown();
+        if shown.is_empty() {
+            let why = if !tools.find.trim().is_empty() {
+                t("Inget kopierat passar")
+            } else if tools.kind == PINNED {
+                t("Fäst en text med stjärnan, så ligger den kvar tills Glimt stängs")
+            } else {
+                t("Kopiera något, så finns det här")
+            };
+            self.tool_empty(g, page, top + 110.0, why);
+        }
+        for (i, (pinned, text)) in shown.iter().enumerate().skip(tools.scroll).take(CLIP_ROWS) {
+            let row = rect(page.left - 4.0, top + (i - tools.scroll) as f32 * CLIP_HIGH, wide + 8.0, CLIP_HIGH);
+            let (chosen, pointed) = (tools.chosen == Some(i), self.pointed(kind, &row));
+            if chosen || pointed {
+                g.fill(rect(row.left, row.top + 1.0, row.right - row.left, CLIP_HIGH - 2.0), self.corner(10.0), white(if chosen { 0.11 } else { 0.06 }));
+            }
+            g.symbol("\u{E8C8}", rect(row.left + 9.0, row.top + 10.0, 28.0, 28.0), 16.0, white(0.85));
+            let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+            let room = row.right - row.left - 92.0;
+            let (first, second) = g.two_lines(&flat, room, 13.5, 400);
+            let line = |down: f32, high: f32| rect(row.left + 48.0, row.top + down, room, high);
+            if second.is_empty() {
+                g.text(first, line(0.0, CLIP_HIGH), 13.5, 400, Align::Left, white(0.97));
+            } else {
+                g.text(first, line(6.0, 18.0), 13.5, 400, Align::Left, white(0.97));
+                g.text(second, line(26.0, 16.0), 11.5, 400, Align::Left, white(0.65));
+            }
+            // The star comes before the row, so that it is the one that is pressed.
+            if *pinned || self.pinned_clips.len() < shell::MOST_PINNED {
+                let star = rect(row.right - 40.0, row.top + 7.0, 34.0, 34.0);
+                let color = if *pinned || self.pointed(kind, &star) { tone(g.light, 1.0) } else { white(0.55) };
+                g.symbol(if *pinned { "\u{E735}" } else { "\u{E734}" }, star, 14.0, color);
+                hits.push((star, Action::PinClip(i)));
+            }
+            hits.push((row, Action::Clip(i)));
+        }
+        self.tool_mark(g, page.right + 6.0, top, CLIP_ROWS as f32 * CLIP_HIGH, shown.len(), CLIP_ROWS);
+        let foot = page.top + 372.0;
+        if !shown.is_empty() {
+            g.text(t("Klicka för att kopiera igen"), rect(page.left, foot, 230.0, 32.0), 11.5, 400, Align::Left, white(0.55));
+        }
+        if self.clips.iter().any(|text| !self.pinned_clips.contains(text)) {
+            let words = t("Glöm allt");
+            let button = g.width(words, 13.0, 600) + 24.0;
+            self.button(g, kind, hits, rect(page.right - button, foot, button, 32.0), words, false, Some(Action::ForgetClips));
         }
     }
 
@@ -365,6 +464,12 @@ impl Glimt {
     /// Asks a thread for what the page shows of the disk, for a busy disk can take seconds. `tool_read` gets it.
     pub(crate) fn read_tool(&mut self) {
         match self.app.tools.tab {
+            // Kept in memory, where the thread that listens puts it. A test has what it has made up.
+            Tab::Copied => {
+                if !cfg!(test) && self.app.state.clips {
+                    self.app.clips.clone_from(&shell::CLIPS.lock().unwrap());
+                }
+            }
             Tab::Note => {
                 let path = self.folder.join("note.txt");
                 self.ask_disk(move || News::Note(note_of(&path)));
@@ -384,7 +489,7 @@ impl Glimt {
 
     /// The bar of the field blinks while a page with a field is shown.
     pub(crate) fn caret_on(&mut self) {
-        if self.app.tools.field().is_some() {
+        if self.app.tool_words().is_some() {
             self.app.caret = true;
             _ = unsafe { SetTimer(Some(self.surfaces[0].window), CARET, 530, None) };
         }
@@ -407,7 +512,7 @@ impl Glimt {
         let before = self.app.tools.todo.clone();
         change(&mut self.app.tools);
         self.app.tools.chosen = self.app.tools.chosen.filter(|_| !self.app.tools.todo.is_empty()).map(|i| i.min(self.app.tools.todo.len() - 1));
-        self.app.tools.scroll_by(0);
+        self.app.tool_scroll(0);
         if before != self.app.tools.todo {
             self.write_todo();
         }
@@ -433,9 +538,58 @@ impl Glimt {
         After::Nothing
     }
 
+    /// A row of what has been copied, its star, and the buttons around the list.
+    pub(crate) fn clip_act(&mut self, action: Action) -> After {
+        match action {
+            Action::Clip(i) => {
+                let Some(text) = self.app.clips_shown().get(i).map(|clip| clip.1.to_string()) else { return After::Nothing };
+                self.copy_again(text);
+                // Back to the program the user was in, where it can be pasted at once.
+                return self.dismiss(Kind::Toolbox);
+            }
+            Action::PinClip(i) => {
+                let Some(text) = self.app.clips_shown().get(i).map(|clip| clip.1.to_string()) else { return After::Nothing };
+                if let Some(back) = shell::pin_clip(&mut self.app.pinned_clips, &text) {
+                    shell::add_clip(&mut self.app.clips, back.clone());
+                    if !cfg!(test) {
+                        shell::add_clip(&mut shell::CLIPS.lock().unwrap(), back);
+                    }
+                }
+                self.app.tools.chosen = None;
+            }
+            Action::ClipKind(kind) => (self.app.tools.kind, self.app.tools.chosen, self.app.tools.scroll) = (kind, None, 0),
+            Action::ForgetClips => {
+                if !cfg!(test) {
+                    shell::CLIPS.lock().unwrap().clear();
+                }
+                self.app.clips.clear();
+                (self.app.tools.chosen, self.app.tools.scroll) = (None, 0);
+            }
+            _ => {}
+        }
+        self.app.tool_scroll(0);
+        self.stale(Kind::Toolbox);
+        self.draw();
+        After::Nothing
+    }
+
+    /// On a thread, since another program may hold the clipboard. Only when it cannot be done is anything said.
+    fn copy_again(&self, text: String) {
+        if cfg!(test) {
+            return; // a test leaves what the user has copied alone
+        }
+        let window = self.surfaces[0].window.0 as isize;
+        std::thread::spawn(move || {
+            let copied = (0..10).any(|_| ocr::set_clipboard_text(&text).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false });
+            if !copied {
+                _ = unsafe { PostMessageW(Some(windows::Win32::Foundation::HWND(window as _)), TOOL_COPIED, WPARAM(0), LPARAM(0)) };
+            }
+        });
+    }
+
     /// The wheel over the panel.
     pub(crate) fn tool_wheel(&mut self, rows: i32) {
-        if self.app.tools.scroll_by(-rows as isize) {
+        if self.app.tool_scroll(-rows as isize) {
             self.stale(Kind::Toolbox);
             self.draw();
         }
@@ -461,7 +615,7 @@ impl Glimt {
                     Some(mut todo) => {
                         todo.sort_by_key(|task| task.0);
                         (self.app.tools.todo, self.app.tools.todo_file) = (todo, File::Ready);
-                        self.app.tools.scroll_by(0);
+                        self.app.tool_scroll(0);
                         self.app.tools.chosen = self.app.tools.chosen.filter(|i| *i < self.app.tools.todo.len());
                     }
                     None => (self.app.tools.todo, self.app.tools.todo_file, self.app.tools.chosen, self.app.tools.scroll) = (vec![], File::Broken, None, 0),
@@ -485,7 +639,7 @@ impl Glimt {
         match tool_key(key.0, ctrl, shift, alt, self.app.keyboard.is_some())? {
             Key::Turn(by) => self.show_tool(self.app.tools.tab.next(by)),
             Key::Choose(by) => {
-                self.app.tools.choose(by);
+                self.app.tool_choose(by);
                 self.stale(Kind::Toolbox);
                 self.draw();
             }
@@ -493,12 +647,15 @@ impl Glimt {
                 if let Some(i) = self.app.tools.chosen.filter(|_| self.app.tools.tab == Tab::Todo) {
                     self.change_todo(|tools| {
                         if tools.shift(i, by) {
-                            tools.choose(by);
+                            tools.choose(by, tools.todo.len(), TODO_ROWS);
                         }
                     });
                 }
             }
             Key::Enter => {
+                if let Some(i) = self.app.tools.chosen.filter(|_| self.app.tools.tab == Tab::Copied) {
+                    return Some(self.clip_act(Action::Clip(i)));
+                }
                 if self.app.tools.tab == Tab::Todo {
                     let chosen = self.app.tools.chosen;
                     match chosen {
@@ -515,8 +672,9 @@ impl Glimt {
             }
             // The words go first, and only then the panel.
             Key::Escape => {
-                let field = self.app.tools.field().filter(|words| !words.is_empty())?;
+                let field = self.app.tool_words().filter(|words| !words.is_empty())?;
                 field.clear();
+                (self.app.tools.chosen, self.app.tools.scroll) = (None, 0);
                 self.stale(Kind::Toolbox);
                 self.draw();
             }
@@ -604,11 +762,11 @@ mod tests {
             tools.add();
         });
         assert_eq!((tools.todo.len(), tools.entry.as_str()), (TODO_MOST, "en till"));
-        (0..20).for_each(|_| tools.choose(1));
+        (0..20).for_each(|_| tools.choose(1, 100, TODO_ROWS));
         assert_eq!((tools.chosen, tools.scroll), (Some(19), 20 - TODO_ROWS));
-        tools.choose(-19);
+        tools.choose(-19, 100, TODO_ROWS);
         assert_eq!((tools.chosen, tools.scroll), (Some(0), 0));
-        assert!(!tools.scroll_by(-1) && tools.scroll_by(500) && tools.scroll == TODO_MOST - TODO_ROWS);
+        assert!(!tools.scroll_by(-1, 100, TODO_ROWS) && tools.scroll_by(500, 100, TODO_ROWS) && tools.scroll == TODO_MOST - TODO_ROWS);
     }
 
     #[test]

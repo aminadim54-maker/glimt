@@ -259,8 +259,6 @@ pub enum Action {
     Power(Power),
     /// Shows the choices for turning off the computer, or hides them.
     PowerMenu,
-    /// The texts that were copied last, in Start.
-    Clips,
     Settings,
     /// The settings from the menu of the desktop, on one of the pages.
     SettingsAt(Option<usize>),
@@ -284,8 +282,11 @@ pub enum Action {
     HideProgram,
     /// Keeps a small live picture of the window of the program in the menu on top.
     PinWindow,
-    /// The star of a copied text in Start, which pins it or takes the pin away.
+    /// The rows of what has been copied, by their place among those shown: copied again, or its star, which pins a text or takes the pin away.
+    Clip(usize),
     PinClip(usize),
+    ClipKind(u8),
+    ForgetClips,
     Pin(bool),
     /// Choose an own icon, or take back the old one.
     Icon(bool),
@@ -724,12 +725,6 @@ pub const CLEAN_BACK: &str = "glimt:clean";
 pub const COPY: &str = "copy:";
 /// What the address of a folder's tile in Start begins with; the rest is its id.
 pub const FOLDER: &str = "glimt-folder:";
-/// The result in Start that opens the texts that were copied last, and the one that forgets them.
-pub const CLIPS: &str = "clips:";
-pub const FORGET: &str = "clips:forget";
-/// What to write in Start to find them, in the order of `lang::LANGUAGES`. Every one works in every language.
-pub const CLIP_WORDS: [&str; LANGUAGES.len()] = ["clipboard", "urklipp", "zwischenablage", "portapapeles"];
-
 /// The folders of Start for these programs, which come in the order of their names. Their members are places in `programs`. None at all when there
 /// would be little to see: then Start is the list alone.
 fn shelves(state: &State, programs: &[&Program]) -> Vec<Shown> {
@@ -786,12 +781,6 @@ fn times_used(state: &State, name: &str, key: &str) -> u32 {
     state.used.get(&name).into_iter().chain(other).map(|u| u.1).sum()
 }
 
-/// The words after "clipboard", or None when it is something else that is searched for.
-fn clip_query(query: &str) -> Option<String> {
-    let query = query.trim().to_lowercase();
-    let (word, rest) = query.split_once(' ').unwrap_or((&query, ""));
-    CLIP_WORDS.contains(&word).then(|| rest.trim().into())
-}
 const WINDOWS_SETTINGS: &str = "ms-settings:";
 
 /// Pages in the settings of Windows that Start finds: the name, other words for it with | between them, and the address.
@@ -1954,22 +1943,6 @@ impl App {
         }
         (search.pins, search.scroll, search.open) = (0, 0, None);
         search.lines.clear();
-        let words = clip_query(&query);
-        if let Some(words) = words.as_ref().filter(|_| self.state.clips) {
-            const SHOWN: usize = 8; // no higher than Start with all the programs
-            let fits = |text: &&String| text.to_lowercase().contains(words);
-            let pinned = &self.pinned_clips;
-            let others = self.clips.iter().filter(|text| !pinned.contains(text));
-            // Room for what was just copied, however many are pinned.
-            let shown = pinned.iter().filter(fits).chain(others.clone().filter(fits).take(SHOWN.saturating_sub(pinned.len()).max(3)));
-            search.results = shown.map(|text| Found { name: text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect(), target: format!("{COPY}{text}"), icon: None, symbol: "\u{E8C8}" }).collect();
-            if others.count() > 0 {
-                search.results.push(Found { name: t("Glöm allt som är kopierat").into(), target: FORGET.into(), icon: None, symbol: "\u{E74D}" });
-            } else if pinned.is_empty() {
-                search.results.push(Found { name: t("Kopiera en text, så finns den här").into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
-            }
-            return;
-        }
         let settings = windows_settings(&query);
         // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
@@ -2019,11 +1992,6 @@ impl App {
         search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
         // Words only begun come after all of this, so that Enter never does something that was not written.
         search.results.extend(begun);
-        // Last, so that Enter never turns it on by mistake.
-        if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
-            let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
-            search.results.push(Found { name: name.into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
-        }
     }
 
     /// The programs that have been in front the most. What already has an icon keeps it.
@@ -3103,11 +3071,6 @@ impl App {
             hits.push((field, Action::NameField));
         }
         let text = rect(field.left + 44.0, field.top, field.right - field.left - 62.0, 38.0);
-        if search.query.is_empty() && self.state.clips && search.naming.is_none() {
-            let place = rect(field.right - 42.0, field.top, 34.0, 38.0);
-            g.symbol("\u{E77F}", place, 14.0, if self.pointed(Kind::Search, &place) { tone(g.light, 1.0) } else { white(0.8) });
-            hits.push((place, Action::Clips));
-        }
         let typed = search.naming.as_ref().map_or(&search.query, |naming| &naming.text);
         if typed.is_empty() {
             let asks = if search.naming.is_some() { t("Namnet på mappen") } else { t("Sök program, filer och webben") };
@@ -3146,18 +3109,7 @@ impl App {
                 Some(icon) => g.picture(icon, place, 0.0, 1.0),
                 None => g.symbol(found.symbol, place, 16.0, white(0.85)),
             }
-            let mut room = row.right - row.left - 60.0;
-            // A copied text has a star at its end. Its hit comes before the row's.
-            if let Some(text) = found.target.strip_prefix(COPY).filter(|_| self.state.clips && clip_query(&search.query).is_some()) {
-                let pinned = self.pinned_clips.iter().any(|p| p == text);
-                if pinned || self.pinned_clips.len() < crate::shell::MOST_PINNED {
-                    let star = rect(row.right - 40.0, row.top + 5.0, 34.0, ROW - 10.0);
-                    let color = if pinned || self.pointed(Kind::Search, &star) { tone(g.light, 1.0) } else { white(0.55) };
-                    g.symbol(if pinned { "\u{E735}" } else { "\u{E734}" }, star, 14.0, color);
-                    hits.push((star, Action::PinClip(i)));
-                    room -= 34.0;
-                }
-            }
+            let room = row.right - row.left - 60.0;
             g.text(&found.name, rect(row.left + 48.0, row.top, room, ROW), 14.0, 400, Align::Left, white(0.97));
             hits.push((row, Action::Result(i)));
         }
@@ -4676,7 +4628,7 @@ impl App {
                         hits.push((card, Action::Set(Setting::AltLook(n))));
                     }
                 }
-                let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
+                let area = row(t("Urklippshistorik"), t("Det du kopierar finns under Verktyg. Det sparas aldrig på disken"));
                 self.switch(g, &mut hits, area, state.clips, Setting::Clips);
                 let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
                 self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
@@ -8687,6 +8639,13 @@ mod tests {
             for kind in Kind::ASKED_FOR {
                 draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
             }
+            // What has been copied: off, nothing yet, nothing that fits, nothing pinned and a long list.
+            app.tools.tab = toolbox::Tab::Copied;
+            for (state, on, clips, find, kind) in [("-av", false, 0, "", 0), ("-tom", true, 0, "", 0), ("-inget", true, 2, "x", 0), ("-fasta", true, 2, "", 1), ("-manga", true, 20, "", 0)] {
+                (app.state.clips, app.clips, app.tools.find, app.tools.kind) = (on, (0..clips).map(|i| format!("Kopia {i}")).collect(), find.into(), kind);
+                draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-Copied{state}-{name}.png"));
+            }
+            (app.state.clips, app.clips, app.tools.kind) = (true, vec![], 0);
             // The tasks: the fullest foot, the full list and the two states without rows.
             app.tools.tab = toolbox::Tab::Todo;
             for (state, todo, file, unsaved) in [("-full", 100, toolbox::File::Ready, true), ("-nagra", 3, toolbox::File::Ready, false), ("-tom", 0, toolbox::File::Ready, false), ("-trasig", 0, toolbox::File::Broken, false)] {
@@ -8798,45 +8757,12 @@ mod tests {
         let top = |action: Action| found.iter().find(|h| h.1 == action).map(|h| (h.0.top, h.0.bottom)).unwrap();
         assert!(top(Action::Settings) == top(Action::PowerMenu) && top(Action::Settings).0 == TOP + 14.0, "both are beside the search field");
         app.search.chosen = 0;
-        // What has been copied, found with one word or a few more.
+        // What has been copied is not listed in Start any more: the command opens the page of the tools.
         let query = std::mem::take(&mut app.search.query);
-        app.search.query = "Urklipp".into();
+        app.search.query = "urklipp".into();
         app.find(&g, &programs);
-        assert!(app.search.results.len() == 3 && app.search.results[2].target == CLIPS, "it can be switched on from there, but not with Enter alone");
-        app.state.clips = true;
-        app.find(&g, &programs);
-        assert!(app.search.results.len() == 1 && app.search.results[0].target == CLIPS, "nothing yet");
-        app.clips = vec!["Hej\r\n  på dig".into(), "https://github.com/aminadim54-maker/glimt".into(), "En lång text som inte får plats på en enda rad utan måste ta slut någonstans, för annars hamnar den utanför kanten. ".repeat(3)];
-        app.find(&g, &programs);
-        assert_eq!((app.search.results[0].name.as_str(), app.search.results[0].target.as_str(), app.search.results[3].target.as_str()), ("Hej på dig", "copy:Hej\r\n  på dig", FORGET));
-        draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
-        // A pinned one is first, stays through new copies and "forget", and goes when its star is clicked.
-        app.find(&g, &programs);
-        let hits = draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
-        assert!(hits.iter().position(|h| *h == Action::PinClip(1)) < hits.iter().position(|h| *h == Action::Result(1)) && !hits.contains(&Action::PinClip(3)), "a star on each text, none on forget");
-        let link = app.clips[1].clone();
-        assert_eq!(crate::shell::pin_clip(&mut app.pinned_clips, &link), None);
-        (0..9).for_each(|i| crate::shell::add_clip(&mut app.clips, format!("ny {i}")));
-        app.find(&g, &programs);
-        assert_eq!((app.search.results[0].target.clone(), app.search.results.len()), (format!("{COPY}{link}"), 9), "pinned, seven new and forget");
-        draw(&app, &g, Kind::Search, "glimt-start-fast.png");
-        app.clips.clear();
-        app.find(&g, &programs);
-        assert!(app.search.results.len() == 1 && app.search.results[0].target == format!("{COPY}{link}"), "forget leaves it, and then there is nothing to forget");
-        (0..12).for_each(|i| _ = crate::shell::pin_clip(&mut app.pinned_clips, &format!("fast {i}")));
-        app.clips = vec!["fri".into()];
-        app.find(&g, &programs);
-        assert!(app.pinned_clips.len() == 10 && app.search.results.len() == 12, "ten at most, and still room for a new one");
-        assert!(!draw(&app, &g, Kind::Search, "glimt-start-fast-full.png").contains(&Action::PinClip(10)), "no star when no more fit");
-        assert_eq!(crate::shell::pin_clip(&mut app.pinned_clips, &link), Some(link.clone()));
-        app.pinned_clips.clear();
-        app.clips = vec!["Hej".into(), "https://github.com/aminadim54-maker/glimt".into()];
-        app.search.query = "clipboard GITHUB".into();
-        app.find(&g, &programs);
-        assert!(app.search.results.len() == 2 && app.search.results[0].name.starts_with("https"));
-        app.search.query = "clip".into();
-        app.find(&g, &programs);
-        assert!(app.search.results.len() > 2 && app.search.results.iter().any(|r| r.target == CLIPS), "a beginning can be a program too");
+        assert!(app.search.results.iter().any(|r| r.target == "do:tools:copied"));
+        app.search.query = query.clone();
         app.state.clips = false;
         // Commands leave the first result of a search for a program as it was, and a whole word comes before the programs.
         for program in &programs {
@@ -9614,6 +9540,23 @@ mod tests {
                 app.tools.tab = tab;
                 draw(app, &g, Kind::Toolbox, &format!("glimt-verktyg-{tab:?}{state}{style}.png"))
             };
+            let clips = (app.state.clips, std::mem::take(&mut app.clips), std::mem::take(&mut app.pinned_clips));
+            app.state.clips = false;
+            assert!(page(&mut app, toolbox::Tab::Copied, "-av").contains(&Action::Set(Setting::Clips)));
+            app.state.clips = true;
+            assert!(!page(&mut app, toolbox::Tab::Copied, "-tom").contains(&Action::ForgetClips));
+            app.clips = vec!["Hej\r\n  på dig".into(), "https://github.com/aminadim54-maker/glimt/en/adress/som/inte/har/ett/enda/mellanslag/och/fortsatter".into(), format!("En lång text {}", "sedan, ".repeat(40))];
+            app.clips.extend((0..9).map(|i| format!("Kopia {i}")));
+            app.pinned_clips = vec!["Min adress: Storgatan 1".into()];
+            app.tools.chosen = Some(1);
+            let hits = page(&mut app, toolbox::Tab::Copied, "");
+            assert!(hits.contains(&Action::PinClip(0)) && hits.contains(&Action::Clip(5)) && !hits.contains(&Action::Clip(6)) && hits.contains(&Action::ForgetClips));
+            (app.tools.find, app.caret, app.tools.chosen) = ("finns inte".into(), true, None);
+            page(&mut app, toolbox::Tab::Copied, "-inget");
+            (app.tools.find, app.tools.kind, app.caret) = (String::new(), 1, false);
+            app.pinned_clips.clear();
+            page(&mut app, toolbox::Tab::Copied, "-fasta");
+            (app.tools.kind, app.state.clips, app.clips, app.pinned_clips) = (0, clips.0, clips.1, clips.2);
             app.tools.todo_file = toolbox::File::Ready;
             assert!(page(&mut app, toolbox::Tab::Todo, "-tom").iter().all(|a| !matches!(a, Action::Todo(_))));
             app.tools.todo = (0..200).map(|i| (i > 4, if i == 1 { "En lång text som inte får plats på raden hur man än vänder och vrider på den, och den bara fortsätter".to_string() } else { format!("Sak {}", i + 1) })).collect();
@@ -9638,7 +9581,7 @@ mod tests {
         }
         (app.state.look, app.state.corners, app.timer, app.note) = was;
         // Names of programs, songs and files end with dots where there is no room. The calendar is caught halfway open, and the choices of the power button lie on the list.
-        let named = ["Windows Explorer", "Windows Command", "Windows Control", "Microsoft Management", "En lång text", "En ganska lång", "Everything In", "Anteckningar", "Aktivitetshanteraren", "Kontrollpanelen", "Rapport ", "Glimt på GitHub"];
+        let named = ["Windows Explorer", "Windows Command", "Windows Control", "Microsoft Management", "En lång text", "En ganska lång", "sedan, sedan", "https://github.com/aminadim54-maker/glimt/en", "Everything In", "Anteckningar", "Aktivitetshanteraren", "Kontrollpanelen", "Rapport ", "Glimt på GitHub"];
         bad.borrow_mut().retain(|text| !named.iter().any(|name| text.contains(&format!(" cut: {name}"))) && !text.contains("-halv.png") && !text.contains("glimt-start-meny.png"));
         assert_eq!(*bad.borrow(), [""; 0], "cut or on another text");
     }

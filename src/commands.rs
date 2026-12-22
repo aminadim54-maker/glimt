@@ -65,6 +65,7 @@ const COMMANDS: &[(&str, &str, &str, &str, bool)] = &[
     ("awake", "keep awake|håll vaken|wach halten|mantener activo|awake|vaken", "Håll vaken", "\u{EC32}", false),
     ("rest", "stop keep awake|sluta hålla vaken|nicht mehr wach halten|no mantener activo|awake stop|vaken stopp", "Sluta hålla vaken", "\u{EC32}", false),
     ("tools", "tools|verktyg|werkzeuge|herramientas", "Verktyg", "\u{E90F}", false),
+    ("tools:copied", "clipboard|urklipp|zwischenablage|portapapeles|copied|kopierat|kopiert|copiado", "Kopierat", "\u{E77F}", false),
     ("tools:todo", "to do|att göra|aufgaben|tareas|todo|tasks|uppgifter", "Att göra", "\u{E9D5}", false),
     ("tools:timer", "timer|timer|timer|temporizador", "Timer", "\u{E916}", true),
     ("tools:note", "note|anteckning|notiz|nota|notes|anteckningar", "Anteckning", "\u{E70B}", false),
@@ -365,7 +366,7 @@ mod tests {
         let only = |query: &str, id: &str| assert_eq!(targets(query, &known), [(true, format!("do:{id}"))], "{query}");
         for (query, id) in [
             ("  MÖRKT ", "dark"), ("dark   mode", "dark"), ("claro", "light"), ("nattljus", "night"), ("lås", "lock"), ("neu starten", "restart"), ("shut down", "off"),
-            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("Verktyg", "tools"), ("herramientas", "tools"), ("notiz", "tools:note"), ("att göra", "tools:todo"), ("tareas", "tools:todo"), ("volume 40", "volume:40"), ("håll vaken", "awake"), ("sluta hålla vaken", "rest"), ("mikrofon av", "micoff"), ("micrófono encendido", "micon"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
+            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("Verktyg", "tools"), ("herramientas", "tools"), ("notiz", "tools:note"), ("att göra", "tools:todo"), ("urklipp", "tools:copied"), ("portapapeles", "tools:copied"), ("tareas", "tools:todo"), ("volume 40", "volume:40"), ("håll vaken", "awake"), ("sluta hålla vaken", "rest"), ("mikrofon av", "micoff"), ("micrófono encendido", "micon"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
             ("überrasch mich", "surprise"), ("debloat", "clean"), ("Rensa", "clean"), ("clean", "clean"), ("semester", "desktop:0"), ("jobb", "mode:Jobb"), ("läge jobb", "mode:Jobb"), ("modo JOBB", "mode:Jobb"),
             ("spara läge Kväll med te", "save:Kväll med te"), ("save mode jobb", "save:jobb"), ("ta bort läge jobb", "drop:Jobb"), ("delete mode JOBB", "drop:Jobb"), ("alt tab orbit", "altlook:1"),
         ] {

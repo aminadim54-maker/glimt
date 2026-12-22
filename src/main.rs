@@ -107,6 +107,8 @@ const WATCH_READ: u32 = WM_APP + 42;
 const DESKTOP_READ: u32 = WM_APP + 43;
 /// A thread has read something for the page that the panel of the tools shows.
 const TOOL_READ: u32 = WM_APP + 34;
+/// What was chosen under the tools could not be copied again.
+const TOOL_COPIED: u32 = WM_APP + 35;
 /// The window behind the island has told what it has there.
 const TITLE_READ: u32 = WM_APP + 44;
 /// The screen has told its brightness, as the bits of a number.
@@ -1398,6 +1400,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             After::Nothing
         }),
         TOOL_READ => with(|g| g.tool_read()),
+        TOOL_COPIED => with(|g| g.ask(t("Kopierat").into(), t("Det gick inte att kopiera. Försök igen.").into(), "", None)),
         WATCH_READ => with(|g| {
             let Some((readers, told, since)) = g.watch_news.lock().unwrap().take() else { return After::Nothing };
             (g.app.readers, g.watch_since) = (readers, Some(since));
@@ -2337,7 +2340,9 @@ impl Glimt {
                 (self.app.search.carried, self.app.search.naming) = (None, None);
             }
             Kind::Switch => self.switch_forget(),
-            Kind::Toolbox => self.app.tools.entry.clear(),
+            Kind::Toolbox => {
+                (self.app.tools.entry, self.app.tools.find, self.app.tools.kind) = Default::default();
+            }
             Kind::Mixer => {
                 self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
                 (self.app.page, self.app.joining) = (None, None);
@@ -2715,8 +2720,8 @@ impl Glimt {
                 self.stale(Kind::Menu);
                 return self.open_panel(Kind::Menu, true);
             }
-            if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) || target.starts_with(commands::DO) || target.starts_with(view::FOLDER) {
-                return After::Nothing; // the answer to a sum, what has been copied, or a command
+            if target.starts_with(view::COPY) || target.starts_with(commands::DO) || target.starts_with(view::FOLDER) {
+                return After::Nothing; // the answer to a sum, or a command
             }
             let pinned = self.app.items.iter().any(|item| item.pinned && item.launch == target);
             self.app.menu = vec![if pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", fill("Lägg {} i dockan", &name), Action::Pin(true)) }];
@@ -3888,9 +3893,6 @@ impl Glimt {
     }
 
     fn find(&mut self) {
-        if !cfg!(test) && self.app.state.clips {
-            self.app.clips.clone_from(&shell::CLIPS.lock().unwrap());
-        }
         self.app.find(&self.g, &self.programs.lock().unwrap());
     }
 
@@ -4061,13 +4063,6 @@ impl Glimt {
     }
 
     /// The texts that were copied last, in Start.
-    fn show_clips(&mut self) -> After {
-        self.app.search.query = view::CLIP_WORDS[self.app.state.language].into();
-        self.stale(Kind::Dock); // its field shows the same words
-        self.search();
-        After::Nothing
-    }
-
     fn wheel_turned(&mut self, turn: i32) -> After {
         const NOTCH: i32 = 120;
         self.wheel += turn;
@@ -4257,7 +4252,7 @@ impl Glimt {
             (Some(Kind::Mixer), Some((_, password))) => password,
             (Some(Kind::Toolbox), _) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
             (Some(Kind::Toolbox), _) => {
-                let Some(words) = self.app.tools.field() else { return After::Nothing };
+                let Some(words) = self.app.tool_words() else { return After::Nothing };
                 words
             }
             (Some(Kind::Settings), _) => {
@@ -5344,7 +5339,7 @@ impl Glimt {
     }
 
     fn blink(&mut self) -> After {
-        let tools = self.surface(Kind::Toolbox).visible && self.app.tools.field().is_some();
+        let tools = self.surface(Kind::Toolbox).visible && self.app.tool_words().is_some();
         if self.surface(Kind::Search).visible || tools {
             self.app.caret ^= true;
             self.stale(if tools { Kind::Toolbox } else { Kind::Search });
@@ -5987,6 +5982,12 @@ impl Glimt {
                 self.app.clips.clear();
                 self.app.pinned_clips.clear();
                 shell::keep_clips(self.surfaces[0].window, on);
+                // The page of the tools shows the same switch.
+                (self.app.tools.chosen, self.app.tools.scroll) = (None, 0);
+                if self.surface(Kind::Toolbox).visible {
+                    self.caret_on();
+                    self.stale(Kind::Toolbox);
+                }
             }
             Setting::Glance => state.no_glance ^= true,
             Setting::Adjust => self.app.adjusting ^= true,
@@ -7274,6 +7275,7 @@ impl Glimt {
             Action::Close(kind) => return self.dismiss(kind),
             Action::Toolbox => return self.toggle(Kind::Toolbox),
             Action::Tool(tab) => self.show_tool(tab),
+            Action::Clip(_) | Action::PinClip(_) | Action::ClipKind(_) | Action::ForgetClips => return self.clip_act(action),
             Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile => return self.todo_act(action),
             Action::Set(setting) => {
                 const MOST: usize = 40;
@@ -7316,7 +7318,6 @@ impl Glimt {
             }
             Action::Quit => return After::Quit(false),
             Action::PowerMenu => self.app.search.power ^= true,
-            Action::Clips => return self.show_clips(),
             Action::Power(power @ (Power::Lock | Power::Sleep)) => {
                 self.close(Kind::Search);
                 self.close(Kind::Mixer);
@@ -7499,21 +7500,6 @@ impl Glimt {
                 }
             }
             Action::Letter(line) => self.app.search.scroll = line.min(self.app.last_scroll()),
-            Action::PinClip(i) => {
-                let Some(text) = self.app.search.results.get(i).and_then(|r| r.target.strip_prefix(view::COPY)) else { return After::Nothing };
-                if let Some(back) = shell::pin_clip(&mut self.app.pinned_clips, text) {
-                    shell::add_clip(&mut self.app.clips, back.clone());
-                    if !cfg!(test) {
-                        shell::add_clip(&mut shell::CLIPS.lock().unwrap(), back);
-                    }
-                }
-                // The next click must not hit another text than the one that lies there.
-                let scroll = self.app.search.scroll;
-                self.find();
-                self.app.search.scroll = scroll.min(self.app.last_scroll());
-                self.arrange_windows(true);
-                self.draw();
-            }
             Action::CloseFolder => self.open_folder(None),
             Action::MoveMenu(from) => return self.move_menu(from),
             Action::NameField => {}
@@ -7553,18 +7539,8 @@ impl Glimt {
                     }
                     return self.dismiss(Kind::Search);
                 }
-                if target == view::FORGET {
-                    shell::CLIPS.lock().unwrap().clear();
-                    self.app.clips.clear();
-                }
                 if let Some(what) = target.strip_prefix(commands::DO) {
                     return self.command(what);
-                }
-                if target.starts_with(view::CLIPS) {
-                    if !self.app.state.clips {
-                        self.set(Setting::Clips);
-                    }
-                    return self.show_clips();
                 }
                 // A pinned program that is open comes forward instead of starting again.
                 let open = self.app.items.iter().find(|item| item.launch == target).and_then(|item| item.windows.first().copied());
@@ -8281,7 +8257,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
+            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::Clip(_) | Action::ClipKind(_) | Action::ForgetClips | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
         }
     }
@@ -8354,7 +8330,7 @@ mod tests {
             assert_eq!(g.app.note, "Mjölk", "read without a note on the desktop");
             assert!(matches!(g.act(Action::OpenNote), After::OpenNote(_, None)), "nothing to open beside");
             assert!(g.tool_key(VK_TAB, true, false, true).is_none() && g.app.tools.tab == toolbox::Tab::Note);
-            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::Todo);
+            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::Copied, "round");
             _ = g.act(Action::Toolbox);
             assert!(!g.surface(Kind::Toolbox).visible);
             _ = g.command("tools:note");
@@ -8561,13 +8537,11 @@ mod tests {
             _ = g.wheel_turned(-120);
             assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "nobody behind a question");
             g.close(Kind::Ask);
-            let texts = |of: &str| (0..9).map(|i| format!("{of} {i}")).collect();
-            (g.app.state.clips, g.app.clips, g.app.pinned_clips) = (true, texts("text"), texts("mine"));
             _ = g.toggle(Kind::Search);
-            g.app.search.query = "urklipp".into();
+            g.app.search.query = "?".into();
             g.find();
             _ = g.wheel_turned(-120);
-            assert!(g.app.search.scroll > 0, "Start and its clip list are in front");
+            assert!(g.app.search.scroll > 0, "Start and all its commands are in front");
             assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "and have the wheel alone");
             g.close(Kind::Search);
             _ = g.wheel_turned(120);
@@ -9817,26 +9791,30 @@ mod tests {
         }
         // The star pins a copied text, and turning the history off forgets that one too.
         let had = (g.app.state.clips, std::mem::replace(&mut g.app.clips, vec!["x".into(), "y".into()]));
-        (g.app.state.clips, g.app.search.query) = (true, "urklipp".into());
-        g.open(Kind::Search);
-        g.app.search.query = "urklipp".into();
-        g.find();
+        g.app.state.clips = true;
+        _ = g.command("tools:copied");
         _ = g.act(Action::PinClip(1));
-        assert!(g.app.pinned_clips == ["y"] && g.app.search.results[0].target == "copy:y");
+        assert!(g.app.pinned_clips == ["y"] && g.app.clips_shown() == [(true, "y"), (false, "x")]);
         _ = g.act(Action::PinClip(0));
         assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == "y", "kept with the others again");
-        // The list stays where it is.
-        let few = std::mem::replace(&mut g.app.clips, (0..9).map(|i| format!("text {i}")).collect());
-        g.app.pinned_clips = (0..9).map(|i| format!("mine {i}")).collect();
-        g.search();
-        assert!(g.app.scroll(1));
-        _ = g.act(Action::PinClip(10));
-        assert!(g.app.search.scroll == 1 && g.app.pinned_clips.last().is_some_and(|text| text == "text 1"), "{:?}", g.app.pinned_clips);
-        (g.app.pinned_clips, g.app.clips) = (vec![], few);
-        g.search();
+        // Typed words search, the arrows choose, and Enter copies and closes.
+        let window = g.surface(Kind::Toolbox).window;
+        let start = g.app.search.query.clone();
+        _ = g.typed(window, 'x' as u32);
+        assert_eq!((g.app.clips_shown(), &g.app.search.query), (vec![(false, "x")], &start), "not into Start");
+        _ = g.key(window, VK_RETURN);
+        assert!(g.surface(Kind::Toolbox).visible, "no row is chosen yet");
+        _ = g.key(window, VK_DOWN);
+        _ = g.key(window, VK_RETURN);
+        assert!(!g.surface(Kind::Toolbox).visible);
+        _ = g.command("tools:copied");
+        assert!(g.app.tools.find.is_empty());
         _ = g.act(Action::PinClip(0));
+        _ = g.act(Action::ForgetClips);
+        assert_eq!(g.app.clips_shown(), [(true, "y")], "what is pinned stays");
         _ = g.set(Setting::Clips);
         assert!(!g.app.state.clips && g.app.clips.is_empty() && g.app.pinned_clips.is_empty());
+        g.close(Kind::Toolbox);
         (g.app.state.clips, g.app.clips) = had;
         assert!(matches!(run(g, "lock", "do:lock"), After::Power(Power::Lock)));
         _ = run(g, "restart", "do:restart");
