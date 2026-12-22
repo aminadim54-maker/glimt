@@ -4912,6 +4912,8 @@ impl App {
             }
         }
         let hint = match bar.pointed {
+            // While drawing, and with the pen lit, nothing is taken at letting go.
+            None | Some(Tile::Done) | Some(Tile::Tool(Tool::Copy | Tool::Save | Tool::Pin)) if bar.drawing || bar.pen && bar.pointed.is_some() => t("Rita i bilden. Enter eller Klar tar den, Ctrl+Z ångrar"),
             Some(Tile::Tool(Tool::Copy)) => t("Bilden kopieras när du släpper"),
             Some(Tile::Tool(Tool::Save)) => t("Bilden sparas bland dina skärmbilder när du släpper"),
             Some(Tile::Tool(Tool::Pin)) => t("Bilden stannar överst på skärmen när du släpper"),
@@ -4923,7 +4925,6 @@ impl App {
             Some(Tile::All) if bar.key => t("Hela den här skärmen. Print Screen en gång till gör samma sak"),
             Some(Tile::All) => t("Hela den här skärmen"),
             Some(Tile::Close) => t("Stäng utan att ta något"),
-            None | Some(Tile::Done) if bar.drawing => t("Rita i bilden. Enter eller Klar tar den, Ctrl+Z ångrar"),
             Some(Tile::Done) => "",
             None if bar.lit == Tool::Colour => t("Klicka på en färg för att kopiera den"),
             None => t("Dra en ram eller klicka på ett fönster. Esc stänger"),
@@ -7617,6 +7618,8 @@ mod tests {
             bad.extend(snip_bars(&app, &g, &format!("glimt-klipp-balk-{name}.png")));
         }
         lang::choose(0);
+        // With the pen lit, pointing at Copy says what really happens.
+        g.canvas(crate::snip::BAR.0 as i32, crate::snip::BAR.1 as i32, 1.0, |g| _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: true, drawing: false, strokes: 0, key: false, pointed: Some(snip::Tile::Tool(snip::Tool::Copy)) }), |_, pixels| save_png(&g.images, "glimt-klipp-balk-penna.png", crate::snip::BAR.0 as u32, crate::snip::BAR.1 as u32, pixels)).unwrap();
         let (wide, high) = (crate::snip::BAR.0 as u32, crate::snip::BAR.1 as u32);
         g.canvas(wide as i32, high as i32, 1.0, |g| _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pen: true, drawing: true, strokes: 2, key: false, pointed: None }), |_, pixels| save_png(&g.images, "glimt-klipp-balk-ritar.png", wide, high, pixels)).unwrap();
         assert_eq!(bad, [""; 0]);

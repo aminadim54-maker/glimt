@@ -1426,7 +1426,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         // Pressed again, it takes the whole screen. Else everything is taken as it is, open panels included.
         shell::SNIP_KEY => {
             if snip::is_open() {
-                snip::whole();
+                snip::whole(wparam.0 as u32);
                 Some(After::Nothing)
             } else {
                 Some(After::Snip(snip::Tool::Copy, false))

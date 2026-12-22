@@ -1738,7 +1738,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let plain = || !flags.contains(LLKHF_INJECTED) && !flags.contains(LLKHF_ALTDOWN) && !crate::switch::FULL.load(Ordering::Relaxed)
             && [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|held| unsafe { GetAsyncKeyState(held.0 as i32) } >= 0);
         let window = SNIP_TO.load(Ordering::Relaxed);
-        if takes_snip(key, down, plain, window, &SNIPPED, || unsafe { PostMessageW(Some(HWND(window as _)), SNIP_KEY, WPARAM(0), LPARAM(0)) }.is_ok()) {
+        if takes_snip(key, down, plain, window, &SNIPPED, || unsafe { PostMessageW(Some(HWND(window as _)), SNIP_KEY, WPARAM((*(lparam.0 as *const KBDLLHOOKSTRUCT)).time as usize), LPARAM(0)) }.is_ok()) {
             return LRESULT(1);
         }
         if !flags.contains(LLKHF_INJECTED) && crate::switch::hook_key(key, down, flags.contains(LLKHF_ALTDOWN)) {
