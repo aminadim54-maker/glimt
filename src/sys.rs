@@ -138,6 +138,26 @@ pub fn ram() -> f32 {
     status.dwMemoryLoad as f32
 }
 
+/// Bytes of memory that are used, and all there are.
+pub fn memory() -> (u64, u64) {
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    _ = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (status.ullTotalPhys - status.ullAvailPhys, status.ullTotalPhys)
+}
+
+/// Seconds since the computer started. After "Shut down" with Fast Startup on, Windows goes on counting, as Task Manager does.
+pub fn up() -> u64 {
+    unsafe { GetTickCount64() / 1000 }
+}
+
+/// Written to the side first, so a crash never leaves a half-written file behind. It lies on the disk before it gets its name,
+/// or a power cut could leave an empty one.
+pub fn write_whole(file: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let temporary = file.with_extension("tmp");
+    let write = |mut new: std::fs::File| std::io::Write::write_all(&mut new, text.as_bytes()).and_then(|_| if cfg!(test) { Ok(()) } else { new.sync_all() });
+    std::fs::File::create(&temporary).and_then(write).and_then(|_| std::fs::rename(&temporary, file))
+}
+
 // ---------- programs ----------
 
 /// Store apps live inside a window of ApplicationFrameHost, so for those the program of the inner window is used.

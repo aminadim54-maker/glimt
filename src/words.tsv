@@ -763,10 +763,6 @@ Notiser och nya låtar väntar medan du spelar eller ser på film	Notifications 
 Medan skärmen var full	While the screen was full	Während des Vollbilds	Mientras la pantalla estaba llena
 {} nya notiser	{} new notifications	{} neue Benachrichtigungen	{} notificaciones nuevas
 Urklippshistorik	Clipboard history	Zwischenablageverlauf	Historial del portapapeles
-Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken	Type clipboard in Start for the latest texts. They are never saved to disk	Tippe Zwischenablage in Start für die letzten Texte. Nie auf der Festplatte	Escribe portapapeles en Inicio para los últimos textos. Nunca se guardan en el disco
-Slå på urklippshistoriken. Den finns bara i minnet	Turn on the clipboard history. It is only kept in memory	Zwischenablageverlauf einschalten. Er bleibt nur im Speicher	Activar el historial del portapapeles. Solo está en la memoria
-Kopiera en text, så finns den här	Copy a text and it will be here	Kopiere einen Text, dann ist er hier	Copia un texto y estará aquí
-Glöm allt som är kopierat	Forget everything that was copied	Alles Kopierte vergessen	Olvidar todo lo copiado
 Widgetar på låsskärmen	Lock screen widgets	Widgets auf der Sperre	Widgets del bloqueo
 Under Glimts klocka	Below Glimt's clock	Unter Glimts Uhr	Bajo el reloj de Glimt
 Stoppa	Stop	Stoppen	Detener
@@ -1095,3 +1091,34 @@ Ny mapp…	New folder…	Neuer Ordner…	Nueva carpeta…
 Namnet på mappen	Name of the folder	Name des Ordners	Nombre de la carpeta
 Byt namn…	Rename…	Umbenennen…	Cambiar nombre…
 Ta bort mappen	Remove folder	Ordner entfernen	Quitar carpeta
+Välj en tid	Choose a time	Wähle eine Zeit	Elige un tiempo
+Arbete	Work	Arbeit	Trabajo
+Paus	Break	Pause	Descanso
+Att göra	To do	Aufgaben	Tareas
+Lägg till och tryck Enter	Add and press Enter	Hinzufügen und Enter drücken	Añade y pulsa Intro
+Listan är full	The list is full	Die Liste ist voll	La lista está llena
+Skriv något du ska göra, till exempel Köp mjölk	Write something you have to do, like Buy milk	Schreib auf, was du tun musst, zum Beispiel Milch kaufen	Escribe algo que tengas que hacer, como comprar leche
+Listan kan inte läsas	The list cannot be read	Die Liste lässt sich nicht lesen	No se puede leer la lista
+Öppna filen	Open the file	Datei öffnen	Abrir el archivo
+Kunde inte spara	Could not save	Konnte nicht speichern	No se pudo guardar
+{} kvar	{} left	{} übrig	Quedan {}
+Ta bort klara	Remove done	Erledigte entfernen	Quitar hechas
+Kopierat	Copied	Kopiert	Copiado
+Texter och de tre senaste bilderna, under Verktyg. Aldrig på disken	Texts and your last three pictures, under Tools. Never on the disk	Texte und die letzten drei Bilder unter Werkzeuge. Nie auf der Platte	Textos y las tres últimas imágenes, en Herramientas. Nunca en disco
+Urklippshistoriken är av	Clipboard history is off	Der Zwischenablageverlauf ist aus	El historial del portapapeles está desactivado
+Det du kopierar finns bara i minnet och glöms när Glimt stängs	What you copy is only kept in memory and forgotten when Glimt closes	Was du kopierst, bleibt nur im Speicher und wird vergessen, wenn Glimt schließt	Lo que copias solo se guarda en memoria y se olvida al cerrar Glimt
+Sök bland det kopierade	Search what you copied	Kopiertes durchsuchen	Buscar en lo copiado
+Inget kopierat passar	Nothing copied matches	Nichts Kopiertes passt	Nada de lo copiado coincide
+Fäst en text med stjärnan, så ligger den kvar tills Glimt stängs	Pin a text with the star and it stays until Glimt closes	Hefte einen Text mit dem Stern an, dann bleibt er, bis Glimt schließt	Fija un texto con la estrella y se queda hasta cerrar Glimt
+Kopiera något, så finns det här	Copy something and it shows up here	Kopiere etwas, dann steht es hier	Copia algo y aparecerá aquí
+Klicka för att kopiera igen	Click to copy again	Klicken, um erneut zu kopieren	Haz clic para copiar de nuevo
+Glöm allt	Forget all	Alles vergessen	Olvidar todo
+Det gick inte att kopiera. Försök igen.	It could not be copied. Try again.	Es ließ sich nicht kopieren. Versuche es erneut.	No se pudo copiar. Inténtalo de nuevo.
+Bilder	Pictures	Bilder	Imágenes
+Bild	Picture	Bild	Imagen
+Inga bilder än	No pictures yet	Noch keine Bilder	Aún no hay imágenes
+System	System	System	Sistema
+Processor	Processor	Prozessor	Procesador
+Grafik	Graphics	Grafik	Gráficos
+Minne	Memory	Speicher	Memoria
+Igång	On for	An seit	Encendido

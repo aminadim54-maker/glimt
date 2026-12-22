@@ -8,6 +8,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use crate::folders::{self, Folder};
 
 use crate::snip;
+use crate::toolbox;
 use crate::ai::Work;
 use crate::clean::{self, Row, What};
 use crate::draw::*;
@@ -61,10 +62,12 @@ pub enum Kind {
     Switch,
     /// Soft hills along the lower edge of the screen that move with the sound. `hills` paints them.
     Hills,
+    /// The small tools, see `toolbox`.
+    Toolbox,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 37] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
+    pub const ALL: [Kind; 38] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Toolbox, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash | Kind::Windows | Kind::Switch)
@@ -72,7 +75,7 @@ impl Kind {
 
     /// Closes by itself when the user goes on with something else.
     pub fn is_popup(self) -> bool {
-        matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
+        matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Toolbox | Kind::Menu | Kind::Ask)
     }
 
     pub const WIDGETS: [Kind; 24] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
@@ -86,6 +89,7 @@ impl Kind {
             Kind::Dock => "Docka",
             Kind::Island => "Ö",
             Kind::Computer => "Dator",
+            Kind::Toolbox => "Verktyg",
             Kind::Month => "Kalender",
             Kind::Focus => "Fokus",
             Kind::Note => "Anteckning",
@@ -173,6 +177,15 @@ pub enum Action {
     Letter(usize),
     Mixer,
     Quick,
+    /// The panel of the small tools, and one of its tabs.
+    Toolbox,
+    Tool(toolbox::Tab),
+    /// A task, by its place in the list: ticked, moved up or taken away. Then all that are done, and the file itself.
+    Todo(usize),
+    TodoUp(usize),
+    TodoDrop(usize),
+    TodoClear,
+    TodoFile,
     Mute(usize),
     Level(usize),
     Wifi,
@@ -246,8 +259,6 @@ pub enum Action {
     Power(Power),
     /// Shows the choices for turning off the computer, or hides them.
     PowerMenu,
-    /// The texts that were copied last, in Start.
-    Clips,
     Settings,
     /// The settings from the menu of the desktop, on one of the pages.
     SettingsAt(Option<usize>),
@@ -271,8 +282,11 @@ pub enum Action {
     HideProgram,
     /// Keeps a small live picture of the window of the program in the menu on top.
     PinWindow,
-    /// The star of a copied text in Start, which pins it or takes the pin away.
+    /// The rows of what has been copied, by their place among those shown: copied again, or its star, which pins a text or takes the pin away.
+    Clip(usize),
     PinClip(usize),
+    ClipKind(u8),
+    ForgetClips,
     Pin(bool),
     /// Choose an own icon, or take back the old one.
     Icon(bool),
@@ -290,7 +304,6 @@ enum Quick {
     Song,
     Sound,
     Bright,
-    Timer,
     Tools,
     Switches,
     Power,
@@ -741,12 +754,6 @@ pub const CLEAN_BACK: &str = "glimt:clean";
 pub const COPY: &str = "copy:";
 /// What the address of a folder's tile in Start begins with; the rest is its id.
 pub const FOLDER: &str = "glimt-folder:";
-/// The result in Start that opens the texts that were copied last, and the one that forgets them.
-pub const CLIPS: &str = "clips:";
-pub const FORGET: &str = "clips:forget";
-/// What to write in Start to find them, in the order of `lang::LANGUAGES`. Every one works in every language.
-pub const CLIP_WORDS: [&str; LANGUAGES.len()] = ["clipboard", "urklipp", "zwischenablage", "portapapeles"];
-
 /// Where the user put a program, as `(folder, key, name)`: found by its key, and after an update that moved it by its name, if it is `alone` in having
 /// that. `keys` are those of all the listed programs.
 pub fn put_by_user<'a>(own: &'a [(String, String, String)], key: &str, name: &str, alone: bool, keys: &[String]) -> Option<&'a (String, String, String)> {
@@ -814,12 +821,6 @@ fn times_used(state: &State, name: &str, key: &str) -> u32 {
     state.used.get(&name).into_iter().chain(other).map(|u| u.1).sum()
 }
 
-/// The words after "clipboard", or None when it is something else that is searched for.
-fn clip_query(query: &str) -> Option<String> {
-    let query = query.trim().to_lowercase();
-    let (word, rest) = query.split_once(' ').unwrap_or((&query, ""));
-    CLIP_WORDS.contains(&word).then(|| rest.trim().into())
-}
 const WINDOWS_SETTINGS: &str = "ms-settings:";
 
 /// Pages in the settings of Windows that Start finds: the name, other words for it with | between them, and the address.
@@ -1021,7 +1022,7 @@ pub struct App {
     pub lock_back: bool,
     pub own_lock: bool,
     /// The texts that were copied last, newest first. Only here, never in the settings file.
-    pub clips: Vec<String>,
+    pub clips: Vec<shell::Clip>,
     /// Those that are pinned: first in the list, and only forgotten with the history itself.
     pub pinned_clips: Vec<String>,
     pub opens_text: bool,
@@ -1128,6 +1129,7 @@ pub struct App {
     pub tray: Vec<Small>,
     /// The mark where the next letter comes is lit.
     pub caret: bool,
+    pub tools: toolbox::Tools,
     pub song: Option<Song>,
     /// Where in the song the pointer holds the bar, from 0 to 1.
     pub scrub: Option<f32>,
@@ -1571,6 +1573,7 @@ impl App {
     pub fn new(state: State, now: SYSTEMTIME) -> Self {
         let length = Duration::from_secs(25 * 60);
         App {
+            tools: toolbox::Tools::new(state.tool_tab),
             state,
             now,
             items: vec![],
@@ -2076,22 +2079,6 @@ impl App {
         }
         (search.pins, search.scroll, search.open) = (0, 0, None);
         search.lines.clear();
-        let words = clip_query(&query);
-        if let Some(words) = words.as_ref().filter(|_| self.state.clips) {
-            const SHOWN: usize = 8; // no higher than Start with all the programs
-            let fits = |text: &&String| text.to_lowercase().contains(words);
-            let pinned = &self.pinned_clips;
-            let others = self.clips.iter().filter(|text| !pinned.contains(text));
-            // Room for what was just copied, however many are pinned.
-            let shown = pinned.iter().filter(fits).chain(others.clone().filter(fits).take(SHOWN.saturating_sub(pinned.len()).max(3)));
-            search.results = shown.map(|text| Found { name: text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect(), target: format!("{COPY}{text}"), icon: None, symbol: "\u{E8C8}" }).collect();
-            if others.count() > 0 {
-                search.results.push(Found { name: t("Glöm allt som är kopierat").into(), target: FORGET.into(), icon: None, symbol: "\u{E74D}" });
-            } else if pinned.is_empty() {
-                search.results.push(Found { name: t("Kopiera en text, så finns den här").into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
-            }
-            return;
-        }
         let settings = windows_settings(&query);
         // The settings of Windows are among the programs as well, under a name that "windows settings" does not match.
         let own = |p: &Program| p.target.contains("immersivecontrolpanel");
@@ -2141,11 +2128,6 @@ impl App {
         search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
         // Words only begun come after all of this, so that Enter never does something that was not written.
         search.results.extend(begun);
-        // Last, so that Enter never turns it on by mistake.
-        if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
-            let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
-            search.results.push(Found { name: name.into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
-        }
     }
 
     /// The programs that have been in front the most. What already has an icon keeps it.
@@ -2444,6 +2426,7 @@ impl App {
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.channels_shown().1.max(1) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
+            Kind::Toolbox => (toolbox::SIZE.0 + 2.0 * SIDE, TOP + toolbox::SIZE.1 + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings if self.guide.is_some() => (SETTINGS.0 + 2.0 * SIDE, TOP + 590.0 + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
@@ -2603,6 +2586,7 @@ impl App {
             Kind::Mixer => self.mixer_panel(g),
             Kind::Notices => self.notices_panel(g),
             Kind::Tray => self.tray_panel(g),
+            Kind::Toolbox => self.toolbox_panel(g),
             Kind::Settings => self.settings_panel(g),
             Kind::Menu if let Some(strip) = &self.strip => match self.state.picker {
                 2 => self.cards(g, strip),
@@ -2689,15 +2673,15 @@ impl App {
     }
 
     /// So do the plates in the settings. `most` is how round they are where nothing else is chosen.
-    fn corner(&self, most: f32) -> f32 {
+    pub(crate) fn corner(&self, most: f32) -> f32 {
         self.round().min(most)
     }
 
-    fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
+    pub(crate) fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
         self.button(g, kind, hits, rect(r.right - 28.0, r.top - 4.0, 28.0, 28.0), "\u{E711}", false, Some(Action::Close(kind)));
     }
 
-    fn heading(&self, g: &Gfx, r: Rect, text: &str) {
+    pub(crate) fn heading(&self, g: &Gfx, r: Rect, text: &str) {
         g.text(text, rect(r.left, r.top, r.right - r.left, 18.0), 13.0, 600, Align::Left, white(0.95));
     }
 
@@ -2826,7 +2810,7 @@ impl App {
 
     fn symbol_width(&self) -> f32 {
         // The friend has its place after the last symbol, and nothing else is drawn there.
-        self.tray_button() + self.status_width() + 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 } + if self.perched() { STEP } else { 0.0 }
+        self.tray_button() + self.status_width() + 2.0 * 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 } + if self.perched() { STEP } else { 0.0 }
     }
 
     /// Without the island nothing else tells the time, so the dock does where it has the room.
@@ -3137,6 +3121,8 @@ impl App {
             let small = button(&mut x, 30.0, Action::Tray, Some(t("Program i bakgrunden")));
             g.symbol(["\u{E70E}", "\u{E70D}", "\u{E76C}", "\u{E76B}"][edge], small, 12.0, ink(0.9));
         }
+        let tools = button(&mut x, 34.0, Action::Toolbox, Some(t("Verktyg")));
+        g.symbol("\u{E90F}", tools, 15.0, ink(0.9));
         let quick = button(&mut x, 34.0, Action::Quick, Some(t("Snabbval")));
         // Sliders, not a globe: Windows shows a globe when there is no internet.
         g.symbol(if self.status.online { "\u{E9E9}" } else { "\u{E783}" }, quick, 15.0, ink(0.9));
@@ -3224,11 +3210,6 @@ impl App {
             hits.push((field, Action::NameField));
         }
         let text = rect(field.left + 44.0, field.top, field.right - field.left - 62.0, 38.0);
-        if search.query.is_empty() && self.state.clips && search.naming.is_none() {
-            let place = rect(field.right - 42.0, field.top, 34.0, 38.0);
-            g.symbol("\u{E77F}", place, 14.0, if self.pointed(Kind::Search, &place) { tone(g.light, 1.0) } else { white(0.8) });
-            hits.push((place, Action::Clips));
-        }
         let typed = search.naming.as_ref().map_or(&search.query, |naming| &naming.text);
         if typed.is_empty() {
             let asks = if search.naming.is_some() { t("Namnet på mappen") } else { t("Sök program, filer och webben") };
@@ -3267,18 +3248,7 @@ impl App {
                 Some(icon) => g.picture(icon, place, 0.0, 1.0),
                 None => g.symbol(found.symbol, place, 16.0, white(0.85)),
             }
-            let mut room = row.right - row.left - 60.0;
-            // A copied text has a star at its end. Its hit comes before the row's.
-            if let Some(text) = found.target.strip_prefix(COPY).filter(|_| self.state.clips && clip_query(&search.query).is_some()) {
-                let pinned = self.pinned_clips.iter().any(|p| p == text);
-                if pinned || self.pinned_clips.len() < crate::shell::MOST_PINNED {
-                    let star = rect(row.right - 40.0, row.top + 5.0, 34.0, ROW - 10.0);
-                    let color = if pinned || self.pointed(Kind::Search, &star) { tone(g.light, 1.0) } else { white(0.55) };
-                    g.symbol(if pinned { "\u{E735}" } else { "\u{E734}" }, star, 14.0, color);
-                    hits.push((star, Action::PinClip(i)));
-                    room -= 34.0;
-                }
-            }
+            let room = row.right - row.left - 60.0;
             g.text(&found.name, rect(row.left + 48.0, row.top, room, ROW), 14.0, 400, Align::Left, white(0.97));
             hits.push((row, Action::Result(i)));
         }
@@ -4805,7 +4775,7 @@ impl App {
                         hits.push((card, Action::Set(Setting::AltLook(n))));
                     }
                 }
-                let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
+                let area = row(t("Urklippshistorik"), t("Texter och de tre senaste bilderna, under Verktyg. Aldrig på disken"));
                 self.switch(g, &mut hits, area, state.clips, Setting::Clips);
                 let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
                 self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
@@ -5446,9 +5416,8 @@ impl App {
     fn quick_rows(&self) -> Vec<(Quick, f32)> {
         let sound = self.mixer.first().is_some_and(|c| c.sound.program == MASTER);
         let rows = [
-            (Quick::Radios, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
-            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true),
-            (Quick::Switches, 48.0, true),
+            (Quick::Radios, 48.0, true), (Quick::Switches, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
+            (Quick::Tools, 60.0, true),
             (Quick::Power, 56.0, true),
         ];
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
@@ -5609,21 +5578,6 @@ impl App {
                     hits.extend([(sign, Action::Mute(0)), (more, Action::Mixer)]);
                 }
                 hits.push((slider, action));
-            }
-            Quick::Timer => {
-                g.fill(r, 13.0, white(0.08));
-                g.symbol("\u{E916}", rect(r.left + 8.0, r.top, 30.0, 48.0), 17.0, white(1.0));
-                let name = rect(r.left + 44.0, r.top, 100.0, 48.0);
-                if let Some(timer) = &self.timer {
-                    let left = timer.until.saturating_duration_since(Instant::now()).as_secs();
-                    g.text(&format!("{:02}:{:02}", left / 60, left % 60), name, 18.0, 700, Align::Left, if timer.pause { hex(0x7fd88f) } else { tone(g.light, 1.0) });
-                    self.button(g, Kind::Mixer, hits, rect(r.right - 98.0, r.top + 8.0, 90.0, 32.0), t("Stoppa"), false, Some(Action::Timer(0)));
-                } else {
-                    g.text(t("Timer"), name, 13.0, 600, Align::Left, white(1.0));
-                    for (i, (minutes, words)) in [(5, "5"), (15, "15"), (25, "25"), (POMODORO, "25+5")].into_iter().enumerate() {
-                        self.button(g, Kind::Mixer, hits, rect(r.right - 194.0 + i as f32 * 44.0, r.top + 8.0, if i == 3 { 54.0 } else { 38.0 }, 32.0), words, false, Some(Action::Timer(minutes)));
-                    }
-                }
             }
             Quick::Tools => {
                 let night = format!("{}\n{}", t("Nattljus"), [t("Av"), t("Kväll"), t("Alltid")][self.state.night]);
@@ -7013,17 +6967,21 @@ impl App {
     fn storage(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Disks);
         self.heading(g, r, t("Lagring"));
-        for (i, (letter, used, free)) in self.disks.iter().take(DISKS).enumerate() {
-            let y = r.top + 24.0 + i as f32 * 36.0;
-            let size = *free as f64 / (1u64 << 30) as f64;
-            let size = if size >= 1024.0 { format!("{:.1} TB", size / 1024.0) } else { format!("{size:.0} GB") };
-            g.text(&format!("{letter}:"), rect(r.left, y, 30.0, 20.0), 13.0, 600, Align::Left, white(0.95));
-            g.text(&fill("{} ledigt", &size), rect(r.left + 30.0, y, r.right - r.left - 30.0, 20.0), 12.0, 400, Align::Right, white(0.75));
-            g.fill(rect(r.left, y + 22.0, r.right - r.left, 6.0), 3.0, white(0.14));
-            let color = if *used > 0.92 { hex(0xff6a5a) } else { tone(g.light, 1.0) };
-            g.fill(rect(r.left, y + 22.0, ((r.right - r.left) * used).max(6.0), 6.0), 3.0, color);
+        for (i, disk) in self.disks.iter().take(DISKS).enumerate() {
+            self.disk_row(g, r, r.top + 24.0 + i as f32 * 36.0, disk);
         }
         vec![]
+    }
+
+    /// The letter of a disk, what is free on it, and how full it is.
+    pub(crate) fn disk_row(&self, g: &Gfx, r: Rect, y: f32, (letter, used, free): &(char, f32, u64)) {
+        let size = *free as f64 / (1u64 << 30) as f64;
+        let size = if size >= 1024.0 { format!("{:.1} TB", size / 1024.0) } else { format!("{size:.0} GB") };
+        g.text(&format!("{letter}:"), rect(r.left, y, 30.0, 20.0), 13.0, 600, Align::Left, white(0.95));
+        g.text(&fill("{} ledigt", &size), rect(r.left + 30.0, y, r.right - r.left - 30.0, 20.0), 12.0, 400, Align::Right, white(0.75));
+        g.fill(rect(r.left, y + 22.0, r.right - r.left, 6.0), 3.0, white(0.14));
+        let color = if *used > 0.92 { hex(0xff6a5a) } else { tone(g.light, 1.0) };
+        g.fill(rect(r.left, y + 22.0, ((r.right - r.left) * used).max(6.0), 6.0), 3.0, color);
     }
 
     fn world(&self, g: &Gfx) -> Hits {
@@ -8220,7 +8178,7 @@ mod tests {
                 assert!(apps.len() == 3 && apps.iter().all(|r| near(r.right - r.left, STEP)), "the icons are as they are");
                 assert!(apps.windows(2).all(|p| near(p[0].right, p[1].left)), "and never pulled apart");
                 let (w, start, end) = (app.size(Kind::Dock).0, hits[0].0.left, apps[2].right);
-                let symbols = hits.iter().find(|h| h.1 == Action::Quick).unwrap().0.left;
+                let symbols = hits.iter().find(|h| h.1 == Action::Toolbox).unwrap().0.left;
                 assert!(near(hits.last().unwrap().0.right, w - SIDE - 6.0), "the symbols are at the end of the glass");
                 match along {
                     0 => assert!(near(start, SIDE + 6.0)),
@@ -8922,6 +8880,28 @@ mod tests {
             for kind in Kind::ASKED_FOR {
                 draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
             }
+            // What has been copied: off, nothing yet, nothing that fits, nothing pinned and a long list.
+            app.tools.tab = toolbox::Tab::Copied;
+            for (state, on, clips, find, kind) in [("-av", false, 0, "", 0), ("-tom", true, 0, "", 0), ("-inget", true, 2, "x", 0), ("-fasta", true, 2, "", 3), ("-inga-bilder", true, 2, "", 2), ("-manga", true, 20, "", 0)] {
+                (app.state.clips, app.clips, app.tools.find, app.tools.kind) = (on, (0..clips).map(|i| shell::Clip::Text(format!("Kopia {i}"))).collect(), find.into(), kind);
+                draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-Copied{state}-{name}.png"));
+            }
+            (app.state.clips, app.clips, app.tools.kind) = (true, vec![], 0);
+            (app.tools.memory, app.tools.up, app.disks) = (((31 << 30) + (900 << 20), 128 << 30), 99 * 86_400 + 23 * 3600, ['C', 'D', 'E'].map(|letter| (letter, 0.5, 999 << 30)).into());
+            // The tasks: the fullest foot, the full list and the two states without rows.
+            app.tools.tab = toolbox::Tab::Todo;
+            for (state, todo, file, unsaved) in [("-full", 100, toolbox::File::Ready, true), ("-nagra", 3, toolbox::File::Ready, false), ("-tom", 0, toolbox::File::Ready, false), ("-trasig", 0, toolbox::File::Broken, false)] {
+                (app.tools.todo, app.tools.todo_file, app.tools.unsaved) = ((0..todo).map(|i| (i > 1, format!("Sak {i}"))).collect(), file, unsaved);
+                app.tools.chosen = (todo > 0).then_some(1);
+                draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-Todo{state}-{name}.png"));
+            }
+            (app.tools.todo, app.tools.chosen) = (vec![], None);
+            for tab in toolbox::Tab::ALL {
+                app.tools.tab = *tab;
+                app.timer = (language % 2 == 0).then(|| Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(1500), work: true, pause: false });
+                draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-{tab:?}-{name}.png"));
+            }
+            app.timer = None;
         }
         // The cleaner in the longest words: its fullest tabs and its longest question.
         for (language, name) in [(1, "sv"), (2, "de"), (3, "es")] {
@@ -9021,45 +9001,12 @@ mod tests {
         let top = |action: Action| found.iter().find(|h| h.1 == action).map(|h| (h.0.top, h.0.bottom)).unwrap();
         assert!(top(Action::Settings) == top(Action::PowerMenu) && top(Action::Settings).0 == TOP + 14.0, "both are beside the search field");
         app.search.chosen = 0;
-        // What has been copied, found with one word or a few more.
+        // What has been copied is not listed in Start any more: the command opens the page of the tools.
         let query = std::mem::take(&mut app.search.query);
-        app.search.query = "Urklipp".into();
+        app.search.query = "urklipp".into();
         app.find(&g, &programs);
-        assert!(app.search.results.len() == 3 && app.search.results[2].target == CLIPS, "it can be switched on from there, but not with Enter alone");
-        app.state.clips = true;
-        app.find(&g, &programs);
-        assert!(app.search.results.len() == 1 && app.search.results[0].target == CLIPS, "nothing yet");
-        app.clips = vec!["Hej\r\n  på dig".into(), "https://github.com/aminadim54-maker/glimt".into(), "En lång text som inte får plats på en enda rad utan måste ta slut någonstans, för annars hamnar den utanför kanten. ".repeat(3)];
-        app.find(&g, &programs);
-        assert_eq!((app.search.results[0].name.as_str(), app.search.results[0].target.as_str(), app.search.results[3].target.as_str()), ("Hej på dig", "copy:Hej\r\n  på dig", FORGET));
-        draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
-        // A pinned one is first, stays through new copies and "forget", and goes when its star is clicked.
-        app.find(&g, &programs);
-        let hits = draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
-        assert!(hits.iter().position(|h| *h == Action::PinClip(1)) < hits.iter().position(|h| *h == Action::Result(1)) && !hits.contains(&Action::PinClip(3)), "a star on each text, none on forget");
-        let link = app.clips[1].clone();
-        assert_eq!(crate::shell::pin_clip(&mut app.pinned_clips, &link), None);
-        (0..9).for_each(|i| crate::shell::add_clip(&mut app.clips, format!("ny {i}")));
-        app.find(&g, &programs);
-        assert_eq!((app.search.results[0].target.clone(), app.search.results.len()), (format!("{COPY}{link}"), 9), "pinned, seven new and forget");
-        draw(&app, &g, Kind::Search, "glimt-start-fast.png");
-        app.clips.clear();
-        app.find(&g, &programs);
-        assert!(app.search.results.len() == 1 && app.search.results[0].target == format!("{COPY}{link}"), "forget leaves it, and then there is nothing to forget");
-        (0..12).for_each(|i| _ = crate::shell::pin_clip(&mut app.pinned_clips, &format!("fast {i}")));
-        app.clips = vec!["fri".into()];
-        app.find(&g, &programs);
-        assert!(app.pinned_clips.len() == 10 && app.search.results.len() == 12, "ten at most, and still room for a new one");
-        assert!(!draw(&app, &g, Kind::Search, "glimt-start-fast-full.png").contains(&Action::PinClip(10)), "no star when no more fit");
-        assert_eq!(crate::shell::pin_clip(&mut app.pinned_clips, &link), Some(link.clone()));
-        app.pinned_clips.clear();
-        app.clips = vec!["Hej".into(), "https://github.com/aminadim54-maker/glimt".into()];
-        app.search.query = "clipboard GITHUB".into();
-        app.find(&g, &programs);
-        assert!(app.search.results.len() == 2 && app.search.results[0].name.starts_with("https"));
-        app.search.query = "clip".into();
-        app.find(&g, &programs);
-        assert!(app.search.results.len() > 2 && app.search.results.iter().any(|r| r.target == CLIPS), "a beginning can be a program too");
+        assert!(app.search.results.iter().any(|r| r.target == "do:tools:copied"));
+        app.search.query = query.clone();
         app.state.clips = false;
         // Commands leave the first result of a search for a program as it was, and a whole word comes before the programs.
         for program in &programs {
@@ -9402,7 +9349,7 @@ mod tests {
         for look in 0..LOOKS.len() {
             (app.state.look, app.state.night) = (look, look % 3);
             let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-{look}.png"));
-            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Timer(15), Action::Snip(snip::Tool::Copy), Action::Snip(snip::Tool::Text), Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
+            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Snip(snip::Tool::Copy), Action::Snip(snip::Tool::Text), Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
         }
         app.state.look = all.0;
         app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(900), work: false, pause: false });
@@ -9410,7 +9357,7 @@ mod tests {
         (app.bright, app.layouts) = (None, vec![]);
         let channels = std::mem::take(&mut app.mixer);
         let hits = draw(&app, &g, Kind::Mixer, "glimt-center-litet.png");
-        assert!(hits.contains(&Action::Timer(0)) && !hits.contains(&Action::Level(0)) && !hits.contains(&Action::Timer(5)));
+        assert!(!hits.contains(&Action::Timer(0)) && !hits.contains(&Action::Level(0)) && !hits.contains(&Action::Timer(5)), "the timer is in the tools");
         (app.mixer, app.bright, app.timer, app.song, app.state.night) = (channels, all.1, all.2, all.3, all.4);
         app.layouts = vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into())];
         assert!(!draw(&app, &g, Kind::Mixer, "glimt-snabbval-ett-sprak.png").contains(&Action::Keyboard(true)), "with one language the tile leads to the settings");
@@ -9841,8 +9788,86 @@ mod tests {
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
         assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
         assert_eq!(*crate::lang::SWEDISH_SHOWN.lock().unwrap(), [""; 0], "drawn in Swedish although English is chosen");
+        // The tools: every page as it is, with right corners in two ways, and in a light style.
+        let was = (app.state.look, app.state.corners, app.timer.take(), std::mem::take(&mut app.note));
+        for (style, look, corners) in [("", 0, was.1), ("-95", look::named("Windows 95").unwrap(), was.1), ("-kant", 0, 0), ("-ljus", 5, was.1)] {
+            (app.state.look, app.state.corners) = (look, corners);
+            let page = |app: &mut App, tab, state: &str| {
+                app.tools.tab = tab;
+                draw(app, &g, Kind::Toolbox, &format!("glimt-verktyg-{tab:?}{state}{style}.png"))
+            };
+            let clips = (app.state.clips, std::mem::take(&mut app.clips), std::mem::take(&mut app.pinned_clips));
+            app.state.clips = false;
+            assert!(page(&mut app, toolbox::Tab::Copied, "-av").contains(&Action::Set(Setting::Clips)));
+            app.state.clips = true;
+            assert!(!page(&mut app, toolbox::Tab::Copied, "-tom").contains(&Action::ForgetClips));
+            let text = |text: &str| shell::Clip::Text(text.into());
+            // A whole screen and a picture smaller than its place, both with 0 as the fourth byte.
+            let shot = |wide: i32, high: i32| {
+                let mut dib = vec![0u8; 40 + wide as usize * high as usize * 4];
+                for (at, value) in [(0, 40), (4, wide), (8, high), (12, 1 | 32 << 16)] {
+                    dib[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                for (i, pixel) in dib[40..].chunks_exact_mut(4).enumerate() {
+                    let (x, y) = (i % wide as usize, i / wide as usize);
+                    pixel[..3].copy_from_slice(&[(x * 255 / wide as usize) as u8, (y * 255 / high as usize) as u8, 180]);
+                }
+                shell::Clip::Shot(std::sync::Arc::new(shell::Shot::new(dib).unwrap()))
+            };
+            app.clips = vec![text("Hej\r\n  på dig"), shot(2560, 1440), shot(40, 30), text("https://github.com/aminadim54-maker/glimt/en/adress/som/inte/har/ett/enda/mellanslag/och/fortsatter"), text(&format!("En lång text {}", "sedan, ".repeat(40)))];
+            app.clips.extend((0..9).map(|i| text(&format!("Kopia {i}"))));
+            app.tools.thumbs = app.clips.iter().filter_map(|clip| match clip {
+                shell::Clip::Shot(shot) => Some((shot.key, g.bitmap(&shot.small).unwrap())),
+                _ => None,
+            }).collect();
+            app.pinned_clips = vec!["Min adress: Storgatan 1".into()];
+            app.tools.chosen = Some(1);
+            let hits = page(&mut app, toolbox::Tab::Copied, "");
+            assert!(hits.contains(&Action::PinClip(0)) && hits.contains(&Action::Clip(5)) && !hits.contains(&Action::Clip(6)) && hits.contains(&Action::ForgetClips));
+            (app.tools.find, app.caret, app.tools.chosen) = ("finns inte".into(), true, None);
+            page(&mut app, toolbox::Tab::Copied, "-inget");
+            (app.tools.find, app.tools.kind, app.caret) = (String::new(), 2, false);
+            let hits = page(&mut app, toolbox::Tab::Copied, "-bilder");
+            assert!(hits.contains(&Action::Clip(1)) && !hits.contains(&Action::Clip(2)) && !hits.iter().any(|a| matches!(a, Action::PinClip(_))));
+            app.clips.retain(|clip| matches!(clip, shell::Clip::Text(_)));
+            page(&mut app, toolbox::Tab::Copied, "-inga-bilder");
+            app.tools.kind = 3;
+            app.pinned_clips.clear();
+            page(&mut app, toolbox::Tab::Copied, "-fasta");
+            app.tools.thumbs.clear();
+            (app.tools.kind, app.state.clips, app.clips, app.pinned_clips) = (0, clips.0, clips.1, clips.2);
+            let was_system = (app.cpu, app.gpu, std::mem::take(&mut app.disks));
+            (app.cpu, app.gpu, app.tools.memory, app.tools.up) = (100.0, 87.0, ((31 << 30) + (900 << 20), 32 << 30), 273_600);
+            app.disks = vec![('C', 0.41, 611 << 30), ('D', 0.96, 1400 << 30), ('E', 0.0, 2000 << 30), ('F', 0.5, 1 << 30)];
+            page(&mut app, toolbox::Tab::System, "");
+            (app.tools.no_gpu, app.tools.memory, app.tools.up, app.disks) = (true, (4 << 30, 16 << 30), 40, vec![]);
+            page(&mut app, toolbox::Tab::System, "-utan");
+            (app.cpu, app.gpu, app.disks, app.tools.no_gpu) = (was_system.0, was_system.1, was_system.2, false);
+            app.tools.todo_file = toolbox::File::Ready;
+            assert!(page(&mut app, toolbox::Tab::Todo, "-tom").iter().all(|a| !matches!(a, Action::Todo(_))));
+            app.tools.todo = (0..200).map(|i| (i > 4, if i == 1 { "En lång text som inte får plats på raden hur man än vänder och vrider på den, och den bara fortsätter".to_string() } else { format!("Sak {}", i + 1) })).collect();
+            app.tools.todo[3].0 = true;
+            app.tools.todo.sort_by_key(|task| task.0);
+            (app.tools.chosen, app.caret, app.tools.entry) = (Some(1), true, "Något nytt som är så långt att fältet inte räcker till för hela raden utan visar slutet".into());
+            let hits = page(&mut app, toolbox::Tab::Todo, "");
+            assert!(hits.contains(&Action::TodoUp(1)) && hits.contains(&Action::TodoDrop(1)) && hits.contains(&Action::TodoClear) && !hits.contains(&Action::Todo(8)));
+            (app.tools.chosen, app.tools.entry, app.tools.unsaved, app.tools.scroll) = (None, String::new(), true, 192);
+            page(&mut app, toolbox::Tab::Todo, "-sist");
+            app.tools.todo_file = toolbox::File::Broken;
+            assert!(page(&mut app, toolbox::Tab::Todo, "-trasig").contains(&Action::TodoFile));
+            (app.tools.todo, app.tools.todo_file, app.tools.unsaved, app.tools.scroll, app.caret) = (vec![], toolbox::File::Ready, false, 0, false);
+            assert!(page(&mut app, toolbox::Tab::Timer, "").contains(&Action::Timer(POMODORO)));
+            app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(35_999), total: Duration::from_secs(36_000), work: false, pause: false });
+            assert!(page(&mut app, toolbox::Tab::Timer, "-gar").contains(&Action::Timer(0)));
+            app.timer = None;
+            assert!(page(&mut app, toolbox::Tab::Note, "-tom").contains(&Action::OpenNote));
+            app.note = "En lång text som står på lappen.\nMjölk, bröd och ägg.\n".repeat(30);
+            page(&mut app, toolbox::Tab::Note, "");
+            app.note.clear();
+        }
+        (app.state.look, app.state.corners, app.timer, app.note) = was;
         // Names of programs, songs and files end with dots where there is no room. The calendar is caught halfway open, and the choices of the power button lie on the list.
-        let named = ["Windows Explorer", "Windows Command", "Windows Control", "Microsoft Management", "En lång text", "En ganska lång", "Everything In", "Anteckningar", "Aktivitetshanteraren", "Kontrollpanelen", "Rapport ", "Glimt på GitHub"];
+        let named = ["Windows Explorer", "Windows Command", "Windows Control", "Microsoft Management", "En lång text", "En ganska lång", "sedan, sedan", "https://github.com/aminadim54-maker/glimt/en", "Everything In", "Anteckningar", "Aktivitetshanteraren", "Kontrollpanelen", "Rapport ", "Glimt på GitHub"];
         bad.borrow_mut().retain(|text| !named.iter().any(|name| text.contains(&format!(" cut: {name}"))) && !text.contains("-halv.png") && !text.contains("glimt-start-meny.png"));
         assert_eq!(*bad.borrow(), [""; 0], "cut or on another text");
     }
