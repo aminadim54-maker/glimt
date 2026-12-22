@@ -4338,7 +4338,7 @@ float3 pixelFall(float2 p, float wide) {
 
 // ---------- Räfflat ljus ----------
 
-/// Soft light that moves slowly behind ribbed glass. The pointer carries a light of its own behind the glass, and a click spreads through it.
+/// Soft light that moves slowly behind ribbed glass. The pointer carries a light of its own behind the glass, and a press leaves a warm lamp there.
 float3 flutedLight(float2 p, float wide) {
     const float many = 19;
     float x = p.x * many, cell = floor(x), in_ = frac(x) - 0.5;
@@ -4355,6 +4355,16 @@ float3 flutedLight(float2 p, float wide) {
     light_ = saturate(light_ + alive * 0.85 * exp(-dot(to, to) * 16) + saturate(flow.z) * 0.3);
     float3 color = lerp(hex(0x0a0b0e), hex(0x7c7f8c), smoothstep(0.04, 0.55, light_));
     color = lerp(color, hex(0xf3f4f8), smoothstep(0.52, 0.96, light_));
+    // The lamps that were left: each drifts away from the glass, so it spreads and weakens, and cools from white to ember as it goes.
+    [branch] if (marks[0].z < 7) [loop] for (int k = 0; k < 16 && marks[k].z < 7; k++) {
+        float age = marks[k].z;
+        float2 d = (q - marks[k].xy + float2(0, 0.012 * age)) * float2(1.0, 0.75);
+        float power = smoothstep(0.0, 0.09, age) * (exp(-age / 2.6) + 0.45 * exp(-age * 6)) * smoothstep(7.0, 5.0, age);
+        float r = dot(d, d) / (0.0050 + 0.0035 * age);
+        float3 warm = lerp(hex(0xff9a2e), hex(0xb83a1c), smoothstep(0.3, 4.5, age));
+        color = lerp(color, warm, saturate(1.7 * power * exp(-r * 0.62)));
+        color = lerp(color, hex(0xffe9bc), saturate(1.2 * power * exp(-r * 3.6)));
+    }
     // The rib is round: lighter in its middle and darker at its sides, with a thin bright edge and a dark groove between it and the next.
     float round_ = sqrt(saturate(1 - 4 * in_ * in_));
     color *= 0.70 + 0.40 * round_ + 0.06 * in_;
