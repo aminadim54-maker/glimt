@@ -4,7 +4,7 @@
 
 use crate::draw::{Backdrop, Order, Picture};
 use crate::glass::{Eyes, Layer, SHARP, grown, layers, sharp_rim, smoke, under};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -170,19 +170,19 @@ fn work(shared: &Shared, tell: impl Fn()) -> Result<()> {
         if !GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)?.join().is_ok_and(|said| said == AppCapabilityAccessStatus::Allowed) {
             return Ok(());
         }
-        let mut lasting = 0;
+        let mut lasting = 0u32;
         loop {
-            // The graphics card can be taken away, by a new driver for example. Then all of it is made once more, but not for ever.
+            // The graphics card can be taken away, by a new driver for example. Then all of it is made once more, less often the more it fails.
             let began = Instant::now();
             let ended = look(shared, &tell);
             shared.ready.store(0, Ordering::Release);
             shared.works.store(false, Ordering::Relaxed);
             tell();
             lasting = if began.elapsed() > Duration::from_secs(60) { 0 } else { lasting + 1 };
-            if lasting > 3 {
-                return ended;
+            if ended.as_ref().is_err_and(|e| e.code() == E_NOTIMPL) {
+                return ended; // there is no card that can do it
             }
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs((1 << lasting.min(6)) - 1).max(Duration::from_millis(300)));
         }
     }
 }
@@ -217,6 +217,9 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
     let mut saving = (Instant::now(), on_battery());
     let mut rest = 0;
     let mut desktop_seen = Instant::now();
+    let mut last_screen = (0, 0);
+    // Glass that did not come to its place is made anew, but not all the time: how often that has been, and when it was.
+    let mut fallen: HashMap<usize, (u32, Instant)> = HashMap::new();
     loop {
         wait(wake, rest);
         if saving.0.elapsed() > Duration::from_secs(5) {
@@ -227,6 +230,9 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             (wish.panes.clone(), wish.screen, wish.wallpaper.clone())
         };
         stages.retain(|s| panes.iter().any(|p| (p.surface, p.window) == (s.surface, s.under)));
+        if std::mem::replace(&mut last_screen, screen) != screen {
+            eyes.rest(); // after a change of the screen the pictures of windows can stop coming
+        }
         if panes.is_empty() {
             // What moves does not matter as long as there is no glass.
             hooks = None;
@@ -282,6 +288,7 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
         for (pane, behind) in panes.iter().zip(behind) {
             let i = match stages.iter().position(|s| s.surface == pane.surface) {
                 Some(i) => i,
+                None if fallen.get(&pane.surface).is_some_and(|f| f.1.elapsed() < Duration::from_secs(1 << f.0.min(5))) => continue,
                 None => {
                     stages.push(Stage::new(&card, pane)?);
                     stages.len() - 1
@@ -295,6 +302,7 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             }
             // Nothing is shown before there is something to show, and never when Windows does not let the desktop be looked at.
             if pane.desktop != 0 && wall.is_none() && key.1.iter().any(|l| l.window == pane.desktop && (eyes.is_refused(l.window) || eyes.whole(l.window).is_none())) {
+                stage.stay_under();
                 continue;
             }
             stage.fit(&card, pane.at)?;
@@ -310,8 +318,19 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             stage.made = Some(key);
             drawn = true;
         }
-        // Those that are seen for the first time, if they still are wanted.
+        // Glass that lies anywhere else than under its surface cannot be seen, so the surface has to paint its own again.
         let mut news = false;
+        stages.retain(|stage| {
+            let gone = stage.lost.is_some_and(|since| since.elapsed() > Duration::from_millis(150));
+            if gone {
+                shared.ready.fetch_and(!(1 << stage.surface), Ordering::AcqRel);
+                let before = fallen.get(&stage.surface).filter(|f| f.1.elapsed() < Duration::from_secs(120)).map_or(0, |f| f.0 + 1);
+                fallen.insert(stage.surface, (before, Instant::now()));
+                news = true;
+            }
+            !gone
+        });
+        // Those that are seen for the first time, if they still are wanted.
         {
             let wish = shared.wish.lock().unwrap();
             for stage in &mut stages {
@@ -320,6 +339,9 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
                     if !stage.shown {
                         stage.shown = true;
                         stage.appear();
+                    }
+                    if stage.lost.is_some() {
+                        continue;
                     }
                     shared.ready.fetch_or(bit, Ordering::AcqRel);
                     shared.works.store(true, Ordering::Relaxed);
@@ -340,7 +362,8 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             rest = 0;
         } else {
             // The first pictures of a window come without a word.
-            rest = if too_soon { pause.saturating_sub(desktop_seen.elapsed()).as_millis() as u32 + 1 } else if active.elapsed() < Duration::from_millis(60) { 4 } else { 1500 };
+            let restless = stages.iter().any(|s| s.lost.is_some()) || panes.len() != stages.len();
+            rest = if restless { 50 } else if too_soon { pause.saturating_sub(desktop_seen.elapsed()).as_millis() as u32 + 1 } else if active.elapsed() < Duration::from_millis(60) { 4 } else { 1500 };
         }
     }
 }
@@ -564,6 +587,7 @@ struct Stage {
     /// What is on it now.
     made: Option<(Pane, Vec<Layer>)>,
     shown: bool,
+    lost: Option<Instant>,
     _seen: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
 }
 
@@ -578,7 +602,8 @@ impl Stage {
         unsafe {
             let at = pane.at;
             let size = ((at[2] - at[0]).max(1), (at[3] - at[1]).max(1));
-            let window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, w!("Static"), None, WS_POPUP, at[0], at[1], size.0, size.1, None, None, None, None)?;
+            let layer = if on_top(HWND(pane.window as _)) { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+            let window = CreateWindowExW(layer | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, w!("Static"), None, WS_POPUP, at[0], at[1], size.0, size.1, None, None, None, None)?;
             let made = (|| -> Result<_> {
                 _ = SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA);
                 let dxgi = card.device.cast::<IDXGIDevice>()?;
@@ -597,7 +622,7 @@ impl Stage {
             let (chain, target, seen) = made.inspect_err(|_| _ = DestroyWindow(window))?;
             let on = MonitorFromRect(&RECT { left: at[0], top: at[1], right: at[2], bottom: at[3] }, MONITOR_DEFAULTTONEAREST);
             let screen = card.device.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).ok().and_then(|a| (0..8).map_while(|i| a.EnumOutputs(i).ok()).find(|o| o.GetDesc().is_ok_and(|about| about.Monitor == on)));
-            Ok(Stage { surface: pane.surface, under: pane.window, window, at, chain, target, screen, scene: vec![], made: None, shown: false, _seen: seen })
+            Ok(Stage { surface: pane.surface, under: pane.window, window, at, chain, target, screen, scene: vec![], made: None, shown: false, lost: None, _seen: seen })
         }
     }
 
@@ -624,7 +649,7 @@ impl Stage {
         Ok(())
     }
 
-    fn appear(&self) {
+    fn appear(&mut self) {
         unsafe {
             _ = ShowWindow(self.window, SW_SHOWNOACTIVATE);
         }
@@ -632,18 +657,10 @@ impl Stage {
     }
 
     /// Other windows come in front and are put behind all the time, and nothing may come between the glass and what lies on it.
-    fn stay_under(&self) {
-        unsafe {
-            let over = HWND(self.under as _);
-            if !self.shown || next_seen(over) == Some(self.window) {
-                return;
-            }
-            let on_top = |window: HWND| GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            if on_top(over) != on_top(self.window) {
-                _ = SetWindowPos(self.window, Some(if on_top(over) { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, keep);
-            }
-            _ = SetWindowPos(self.window, Some(over), 0, 0, 0, 0, keep);
+    /// Remembers since when it has not come to its place.
+    fn stay_under(&mut self) {
+        if self.shown {
+            self.lost = if put_under(self.window, HWND(self.under as _)) { None } else { self.lost.or(Some(Instant::now())) };
         }
     }
 
@@ -658,6 +675,31 @@ impl Stage {
             _ = unsafe { DwmFlush() };
         }
     }
+}
+
+fn on_top(window: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// Puts a window right under another one, if it is not there already. Says whether it is there afterwards.
+/// Windows says yes to everything here and does not always do it. One that is put under the lowest of those that stay on top can lose its place
+/// among them, and asking for that place again does nothing until it has been given up.
+fn put_under(window: HWND, over: HWND) -> bool {
+    let there = || on_top(window) == on_top(over) && next_seen(over) == Some(window);
+    let put = |after: HWND| _ = unsafe { SetWindowPos(window, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    for _ in 0..4 {
+        if there() {
+            return true;
+        }
+        if on_top(over) != on_top(window) {
+            put(HWND_NOTOPMOST);
+            if on_top(over) {
+                put(HWND_TOPMOST);
+            }
+        }
+        put(over);
+    }
+    there()
 }
 
 /// The window that is seen right under another one. There are many between them that are never shown.
@@ -773,6 +815,64 @@ mod tests {
         }
     }
 
+    /// The glass comes right under its surface, also when that is the lowest of all windows that stay on top, and comes back from wherever it has
+    /// been put. Uses windows that can hardly be seen.
+    #[test]
+    #[ignore]
+    fn the_glass_finds_its_place() {
+        unsafe {
+            let make = |layer: WINDOW_EX_STYLE| {
+                let window = CreateWindowExW(layer | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, w!("Static"), None, WS_POPUP, 0, 0, 24, 24, None, None, None, None).unwrap();
+                _ = SetLayeredWindowAttributes(window, COLORREF(0), 1, LWA_ALPHA);
+                _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                window
+            };
+            let put = |window: HWND, after: HWND| _ = SetWindowPos(window, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let (mut hard, mut simple, mut lowered, mut slow) = (0, 0, 0, vec![]);
+            for round in 0..20 {
+                // On a thread of its own, as in Glimt. A thread that already has a window on top gets the next one there too.
+                let (say, hear) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    say.send(make(WS_EX_TOPMOST).0 as isize).unwrap();
+                    let mut message = MSG::default();
+                    while GetMessageW(&mut message, None, 0, 0).as_bool() { DispatchMessageW(&message); }
+                });
+                let (dock, glass) = (HWND(hear.recv().unwrap() as _), make(WINDOW_EX_STYLE(0)));
+                assert!(on_top(dock));
+                let mut last = dock;
+                while let Ok(next) = GetWindow(last, GW_HWNDNEXT) {
+                    if !on_top(next) { break; }
+                    last = next;
+                }
+                if last != dock && round % 2 == 0 { put(dock, last); }
+                if !on_top(dock) { lowered += 1; }
+                // Windows is the least willing with one that has been seen for a moment, as glass that has been painted has.
+                std::thread::sleep(Duration::from_millis(60));
+                // The simple way, as it was before.
+                put(glass, HWND_TOPMOST);
+                put(glass, dock);
+                simple += !(on_top(glass) && next_seen(dock) == Some(glass)) as u32;
+                for lost in [None, Some(HWND_NOTOPMOST), Some(HWND_BOTTOM), Some(HWND_TOPMOST)] {
+                    if let Some(place) = lost { put(glass, place); }
+                    let since = Instant::now();
+                    let mut tries = 1;
+                    while !put_under(glass, dock) && since.elapsed() < Duration::from_millis(500) {
+                        tries += 1;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    if tries > 1 { slow.push((tries, since.elapsed().as_millis())); }
+                    hard += !put_under(glass, dock) as u32;
+                }
+                // The dock itself can leave those on top.
+                put(dock, HWND_NOTOPMOST);
+                hard += !put_under(glass, dock) as u32;
+                _ = (DestroyWindow(glass), PostMessageW(Some(dock), WM_CLOSE, WPARAM(0), LPARAM(0)));
+            }
+            println!("the way before failed {simple} times of 20, this one {hard} times of 100. The dock itself was lowered {lowered} times. More than one go: {slow:?}");
+            assert_eq!(hard, 0);
+        }
+    }
+
     /// A window of another program is moved about behind the glass. Shows two small windows for some seconds.
     #[test]
     #[ignore]
@@ -840,6 +940,10 @@ mod tests {
                 if moved.elapsed() > Duration::from_secs(1) {  break None; }
                 std::thread::sleep(Duration::from_micros(300));
             };
+            if seen.is_none() {
+                let chain: Vec<String> = std::iter::successors(Some(own), |w| next_seen(*w)).take(6).map(|w| { let mut c = [0u16; 40]; let n = unsafe { GetClassNameW(w, &mut c) } as usize; format!("{} {:?} top {}", String::from_utf16_lossy(&c[..n]), place_of(w), on_top(w)) }).collect();
+                println!("step {step}: wanted {left}, seen {:?}, ready {}, order {chain:#?}", SHOWN.lock().unwrap().last().map(|s| s.1.clone()), lens.ready(3));
+            }
             late.push(seen.expect("it follows"));
         }
         let rests: Vec<String> = late.iter().skip(7).step_by(8).map(|l| format!("{l:.1}")).collect();
@@ -860,8 +964,15 @@ mod tests {
             costs.push(SHOWN.lock().unwrap().len());
             println!("moving {moves}: {:.0} ms of the processor in 3 s, {} pictures", time() - from, costs.last().unwrap());
         }
-        // Right under the window it belongs to, and gone when it is not wanted.
+        // Right under the window it belongs to, and back there when something has put it elsewhere.
         let under = next_seen(own).unwrap();
+        for place in [HWND_BOTTOM, HWND_NOTOPMOST] {
+            _ = unsafe { SetWindowPos(under, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            let since = Instant::now();
+            while next_seen(own) != Some(under) && since.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(1)); }
+            println!("moving back to its place took {} ms", since.elapsed().as_millis());
+            assert!(next_seen(own) == Some(under) && on_top(under) && lens.ready(3));
+        }
         let mut place = RECT::default();
         _ = unsafe { GetWindowRect(under, &mut place) };
         lens.show(vec![], screen, &wall, || {});
