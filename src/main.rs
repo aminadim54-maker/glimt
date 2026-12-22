@@ -1611,12 +1611,17 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_ENDSESSION => with(|g| {
             g.stop_skipping_ads();
             g.save();
-            g.saved();
+            // Glimt does not come back by itself, so nothing would say that a microphone is off.
+            // shortcut: one that is switched off in Task Manager's list of startup programs counts as starting; read that list too if it is ever met.
+            if wparam.0 != 0 && !settings::starts() {
+                g.leave_mic(false);
+            }
             if wparam.0 != 0 && g.app.state.no_boxes {
                 // Glimt may not start with the computer next time. If nothing ends after all, they are hidden again in half a minute.
                 _ = settings::hide_boxes(settings::REAL, &g.folder, false);
                 g.boxes = Some((true, Instant::now()));
             }
+            g.saved(); // last, for it waits for the disk, and Windows gives only a few seconds
             After::Nothing
         }),
         // Alt+F4, or taskkill without /f, would otherwise destroy a window that Glimt goes on using: then the dock or a panel is gone until Glimt starts again.
@@ -5215,7 +5220,7 @@ impl Glimt {
         let Some(call) = self.calls.now.clone() else {
             // An "off" from the button of a call ends with the call.
             if self.calls.none() && !self.hush.stays && !self.hush.noted.is_empty() {
-                self.mic_switch(false, false);
+                self.mic_switch(false, true);
             }
             self.ears.clear();
             if self.app.talk.take().is_some() {
@@ -5282,6 +5287,15 @@ impl Glimt {
             self.stale(Kind::Mixer);
             self.arrange();
         }
+        // One that was away when Glimt let go is turned on when it comes. It stays noted until it is seen on.
+        let waiting = self.hush.wake.len();
+        self.hush.wake.retain(|id| !heard.muted.contains(&(id.clone(), false)));
+        if self.hush.wake.len() != waiting {
+            _ = self.hush.write(&self.folder);
+        }
+        // shortcut: asked once each time it comes; one whose "on" fails stays off until it comes again. Ask again if that is ever met.
+        let back = heard.muted.iter().filter(|m| m.1 && self.hush.wake.contains(&m.0) && !before.iter().any(|b| b.0 == m.0)).map(|m| m.0.clone()).collect();
+        self.order_mics(back, false);
         let asked = std::mem::take(&mut self.mic_asked);
         if !self.hush.noted.is_empty() && (self.hush.stays || !self.calls.none()) {
             // Nothing is asked of one that refused.
@@ -5289,7 +5303,12 @@ impl Glimt {
             self.hush.noted.retain(|id| !heard.refused.contains(id));
             let failed = asked && self.hush.noted.is_empty();
             match calls::keep_off(&before, &heard.muted, &heard.refused) {
-                None => self.hush = Default::default(), // turned on somewhere else
+                None => {
+                    // Turned on somewhere else: the others that Glimt turned off go on with it.
+                    let mut ids = self.hush.let_go(&heard.muted);
+                    ids.retain(|id| heard.muted.contains(&(id.clone(), true)));
+                    self.order_mics(ids, false);
+                }
                 Some(new) if !new.is_empty() => {
                     self.hush.noted.extend(new.iter().filter(|id| !self.hush.noted.contains(id)).cloned().collect::<Vec<_>>());
                     _ = self.hush.write(&self.folder);
@@ -5307,7 +5326,7 @@ impl Glimt {
                 return;
             }
         }
-        self.set_mic_off(calls::all_off(&heard.muted, &heard.refused));
+        self.set_mic_off(calls::all_off(&self.mics, &heard.refused));
     }
 
     /// Shows that the microphones are off or on, and says so in the island when that is news.
@@ -5315,8 +5334,8 @@ impl Glimt {
         if std::mem::replace(&mut self.app.mic_off, off) == off {
             return;
         }
-        // A call has the sign of its own.
-        if self.app.talk.is_none() && !self.app.state.no_news && !self.quiet() {
+        // A call has the sign of its own, and a microphone that is just gone is not on.
+        if (off || self.app.has_mic) && self.app.talk.is_none() && !self.app.state.no_news && !self.quiet() {
             self.mic_said(if off { t("Mikrofonen är av") } else { t("Mikrofonen är på") });
         }
         self.stale(Kind::Island);
@@ -5346,16 +5365,25 @@ impl Glimt {
         _ = self.mic_orders.send((ids, muted));
     }
 
-    /// Turns every microphone off or on, for all programs: only a program itself could do it for its call alone. `for_call`: it ends with the call.
+    /// Turns every microphone off or on, for all programs: only a program itself could do it for its call alone. `for_call`: an "off"
+    /// that ends with the call, or the "on" that ends it.
     fn mic_switch(&mut self, off: bool, for_call: bool) {
         let Some(heard) = self.heard.lock().unwrap().clone() else { return };
+        let mut still_off = off;
         if off {
             let ids = calls::to_hush(&heard.muted);
             if heard.muted.is_empty() {
                 return self.mic_said(t("Ingen mikrofon hittades"));
             }
-            if !ids.is_empty() {
-                let hush = calls::Hush { noted: ids.clone(), stays: !for_call };
+            // What Glimt has turned off before stays noted, and an "off" by hand stays one.
+            let mut hush = self.hush.clone();
+            hush.stays = !for_call || hush.stays && !hush.noted.is_empty();
+            for id in hush.wake.drain(..).chain(ids.iter().cloned()) {
+                if !hush.noted.contains(&id) {
+                    hush.noted.push(id);
+                }
+            }
+            if !hush.noted.is_empty() && hush != self.hush {
                 if hush.write(&self.folder).is_err() {
                     return self.mic_said(t("Mikrofonen gick inte att stänga av")); // it could stay off after a crash
                 }
@@ -5363,30 +5391,37 @@ impl Glimt {
                 self.order_mics(ids, true);
             }
         } else {
-            let mut ids = calls::to_wake(&heard.muted, &self.hush.noted, &heard.usual);
+            let ours = !self.hush.noted.is_empty();
+            let mut ids = self.hush.let_go(&heard.muted);
+            // None of Glimt's own is there. A press must still give a microphone, but the end of a call turns on no other.
+            if ids.is_empty() && (!ours || !for_call && calls::all_off(&heard.muted, &heard.refused)) {
+                ids = calls::usual_off(&heard.muted, &heard.usual);
+            }
             // The one of a call that was turned off somewhere else.
-            if let Some(talk) = self.app.talk.as_ref().filter(|talk| self.hush.noted.is_empty() && !ids.contains(&talk.call.device)) {
+            if let Some(talk) = self.app.talk.as_ref().filter(|talk| !ours && !ids.contains(&talk.call.device)) {
                 ids.push(talk.call.device.clone());
             }
-            self.hush = Default::default();
             _ = self.hush.write(&self.folder);
+            // Where nothing is there to turn on, they are still off.
+            still_off = ids.is_empty() && calls::all_off(&heard.muted, &heard.refused);
             self.order_mics(ids, false);
         }
         if let Some(talk) = &mut self.app.talk {
             talk.muted = off;
         }
-        self.set_mic_off(off);
+        self.set_mic_off(still_off);
         self.stale(Kind::Island);
         self.draw();
     }
 
     /// Glimt ends: what it turned off is on again, because nothing would say that it is off. Not at an update, where the new one takes over.
     fn leave_mic(&mut self, renewed: bool) {
-        if renewed || self.hush.noted.is_empty() {
+        if renewed || self.hush == Default::default() {
             return;
         }
-        // Those that cannot be reached stay noted for the next start.
-        self.hush.noted.retain(|id| !cfg!(test) && calls::mute(id, false).is_err());
+        // Those that cannot be reached are turned on when they are seen again, and nothing is turned off at the next start.
+        _ = self.hush.let_go(&[]);
+        self.hush.wake.retain(|id| !cfg!(test) && calls::mute(id, false).is_err());
         _ = self.hush.write(&self.folder);
     }
 
@@ -6422,7 +6457,7 @@ impl Glimt {
 
     /// Whether there is a newer Glimt to put in place without a question, and nothing that a new start would disturb.
     fn may_renew_itself(&self) -> bool {
-        self.app.state.auto_update && !self.renews_itself && !self.full_screen && self.app.timer.is_none() && self.question.is_none()
+        self.app.state.auto_update && !self.renews_itself && !self.full_screen && self.app.timer.is_none() && self.app.awake.is_none() && self.question.is_none()
             && self.app.newer.as_ref().is_some_and(|n| !n.1) && self.update.as_ref().is_some_and(|new| new.can_be_checked())
     }
 
@@ -7792,7 +7827,7 @@ impl Glimt {
             }
             Action::CallMic => {
                 if let Some(muted) = self.app.talk.as_ref().map(|t| t.muted) {
-                    self.mic_switch(!muted, true);
+                    self.mic_switch(!muted, !muted);
                 }
             }
             Action::Mic => self.mic_switch(!self.app.mic_off, false),
@@ -8363,7 +8398,7 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("glimt-rensning-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
             // A microphone that was off when Glimt ended shows as off from the first second.
-            calls::Hush { noted: vec!["desk".into()], stays: true }.write(&folder).unwrap();
+            calls::Hush { noted: vec!["desk".into()], stays: true, ..Default::default() }.write(&folder).unwrap();
             let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder.clone()).unwrap();
             assert!(g.app.mic_off && g.app.has_mic && g.hush.stays);
             (g.hush, g.app.mic_off, g.app.has_mic) = Default::default();
@@ -9494,6 +9529,9 @@ mod tests {
         assert!(!g.may_renew_itself(), "off from the start");
         _ = g.set(Setting::AutoUpdate);
         assert!(g.may_renew_itself());
+        g.app.awake = Some((None, String::new()));
+        assert!(!g.may_renew_itself(), "a new start would let the computer sleep");
+        g.app.awake = None;
         g.full_screen = true;
         assert!(!g.may_renew_itself(), "not in a game");
         (g.full_screen, g.renews_itself) = (false, true);
@@ -10546,6 +10584,7 @@ mod tests {
         (g.calls.now, g.calls) = (None, Default::default());
         g.look_for_calls();
         assert!(g.app.talk.is_none() && g.hush.noted.is_empty() && !g.app.mic_off, "the microphone is on again");
+        assert_eq!(std::mem::take(&mut g.hush).wake, ["mic"], "it was away when the call ended");
         // Off by hand: every microphone, noted in a file first, and it stays without any call.
         let (orders, ordered) = std::sync::mpsc::channel();
         g.mic_orders = orders;
@@ -10564,7 +10603,7 @@ mod tests {
         look(g, &[("desk", true), ("cam", true), ("head", false)], &[]);
         assert!(g.app.mic_off && ordered.try_recv() == Ok(order(&["head"], true)), "one that is connected while off is turned off too");
         look(g, &[("desk", false), ("cam", true), ("head", true)], &[]);
-        assert!(!g.app.mic_off && g.hush.noted.is_empty() && !note.exists() && ordered.try_recv().is_err(), "turned on somewhere else");
+        assert!(!g.app.mic_off && g.hush.noted.is_empty() && !note.exists() && ordered.try_recv() == Ok(order(&["cam", "head"], false)), "turned on somewhere else: all go on");
         // One that will not: the others are off all the same.
         look(g, &[("desk", false), ("cam", false)], &[]);
         _ = g.act(Action::Mic);
@@ -10583,6 +10622,45 @@ mod tests {
         _ = g.act(Action::Mic);
         _ = g.act(Action::Mic);
         assert!(ordered.try_iter().map(|o| o.1).eq([true, false]) && !g.app.mic_off && !note.exists());
+        // A second "off" keeps what the first one noted, and makes one for a call stay.
+        let hear = |g: &mut Glimt, muted: &[(&str, bool)]| {
+            g.heard.lock().unwrap().as_mut().unwrap().muted = muted.iter().map(|m| (m.0.to_string(), m.1)).collect();
+        };
+        hear(g, &[("desk", false), ("cam", true)]);
+        g.mic_switch(true, true);
+        hear(g, &[("desk", true), ("cam", false)]);
+        g.mic_switch(true, false);
+        assert!(g.hush.stays && g.hush.noted == ["desk", "cam"] && ordered.try_iter().count() == 2);
+        // The headset is away when "on" is pressed: it is turned on when it is back, and no new "off" is needed for that.
+        look(g, &[("desk", true), ("cam", true), ("head", false)], &[]);
+        look(g, &[("desk", true), ("cam", true)], &[]);
+        _ = ordered.try_iter().count();
+        _ = g.act(Action::Mic);
+        assert!(ordered.try_recv() == Ok(order(&["desk", "cam"], false)) && g.hush.noted.is_empty() && g.hush.wake == ["head"] && note.exists());
+        look(g, &[("desk", false), ("cam", false), ("head", true)], &[]);
+        assert!(ordered.try_recv() == Ok(order(&["head"], false)) && !g.app.mic_off);
+        look(g, &[("desk", false), ("cam", false), ("head", false)], &[]);
+        assert!(g.hush.wake.is_empty() && !note.exists() && ordered.try_recv().is_err());
+        // The end of a call turns on nothing else when its own is away, and says nothing about a microphone that is gone.
+        look(g, &[("desk", true), ("head", false)], &[]);
+        g.mic_switch(true, true);
+        _ = ordered.try_iter().count();
+        g.app.peek = None;
+        look(g, &[("desk", true)], &[]);
+        look(g, &[("desk", true)], &[]);
+        assert!(ordered.try_recv().is_err() && g.hush.noted.is_empty() && g.hush.wake == ["head"] && g.app.mic_off);
+        look(g, &[], &[]);
+        assert!(!g.app.mic_off && g.app.peek.is_none());
+        g.leave_mic(false);
+        assert!(!note.exists());
+        // By hand, with its own away and the other one off in Windows: a press still gives the usual one.
+        look(g, &[("desk", true), ("head", false)], &[]);
+        g.mic_switch(true, false);
+        look(g, &[("desk", true)], &[]);
+        _ = ordered.try_iter().count();
+        _ = g.act(Action::Mic);
+        assert!(ordered.try_recv() == Ok(order(&["desk"], false)) && g.hush.wake == ["head"] && !g.app.mic_off);
+        g.leave_mic(false);
         *g.heard.lock().unwrap() = None;
         g.app.has_mic = false;
         // Kept awake for an hour, until the time is up, until the computer has slept, or until told otherwise.
