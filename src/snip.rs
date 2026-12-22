@@ -1,27 +1,38 @@
-//! Glimt's own snip: the screen stands still, a frame is pulled, and the piece is copied. The picture is only in memory, and only while the
-//! snip is open. The snip has window procedures of its own on Glimt's thread.
+//! Glimt's own snip: the screen stands still, a frame is pulled, and the piece is copied, saved, put on top, or read as text. The picture of
+//! the screen is only in memory, and only while the snip is open. The snip has window procedures of its own on Glimt's thread.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KF_FLAG_CREATE, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
 
-use crate::draw::{Align, Color, Gfx, bright, rect, tone, white};
+use crate::draw::{Align, Color, Gfx, Picture, Rect, bright, contains, rect, tone, white};
 use crate::lang::t;
-use crate::{shell, sys, wallpaper};
+use crate::view::{SIDE, TOP};
+use crate::{ocr, pin, shell, sys, wallpaper};
 
+/// The window of the bar and how high its sheet is, in units.
+pub const BAR: (f32, f32) = (652.0, 126.0);
+pub const SHEET: f32 = 90.0;
+/// A still pin keeps at most so many points on its longer side.
+const MOST_PINNED: i32 = 1920;
 const PULL: f32 = 4.0; // units: less than this is a click
 const DIB: u32 = 8; // CF_DIB
 /// The magnifier, in units, and so many points of the screen across.
@@ -30,22 +41,49 @@ const CELLS: usize = 11;
 /// The plates of the label and the magnifier are dark, whatever the style: they lie on any picture.
 const PLATE: Color = Color { r: 0.05, g: 0.055, b: 0.07, a: 0.88 };
 
+/// What is done with the piece that is taken. The one that is lit in the bar.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
     Copy,
+    Save,
+    Pin,
+    Text,
+    Colour,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tile {
+    Tool(Tool),
+    All,
+    Close,
+}
+
+/// What the bar shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bar {
+    pub lit: Tool,
+    pub pointed: Option<Tile>,
 }
 
 /// What the island says when the piece has been taken.
 pub enum Done {
     Copied(bool, i32, i32),
+    Saved(Option<PathBuf>),
+    /// The words that were read, none when there were none. An error when Windows has no reader for the language.
+    Text(Result<Option<String>, ()>),
+    Colour(Option<String>),
 }
 
 pub static DONE: Mutex<Option<Done>> = Mutex::new(None);
 
-/// What a press asks for, once a frame has been taken.
+/// What is to be done with what was taken, away from the thread that draws.
 enum Job {
     /// The block for the clipboard, and the size of the picture.
     Copy(isize, i32, i32),
+    /// Size and BGRA rows from the top.
+    Save(u32, u32, Vec<u8>),
+    Text(u32, u32, Vec<u8>),
+    Colour(String),
 }
 
 /// A window as it lay when the screen was taken, in the places of the picture.
@@ -164,6 +202,57 @@ fn hex(colour: u32) -> String {
 fn shade(colour: u32) -> Color {
     let part = |by: u32| (colour >> by & 255) as f32 / 255.0;
     Color { r: part(16), g: part(8), b: part(0), a: 1.0 }
+}
+
+/// The window of the bar on a screen, and its scale: at the foot of the screen, or at its top when `piece` is close to that place.
+fn bar_place(screen: RECT, scale: f32, piece: Option<RECT>) -> (RECT, f32) {
+    let scale = scale.min((screen.right - screen.left) as f32 / BAR.0);
+    let part = |units: f32| (units * scale).round() as i32;
+    let (wide, high) = (part(BAR.0), part(BAR.1));
+    let left = (screen.left + screen.right - wide) / 2;
+    let mut window = RECT { left, top: screen.bottom - high, right: left + wide, bottom: screen.bottom };
+    let near = part(12.0);
+    let sheet = sheet_of(window, scale);
+    let grown = RECT { left: sheet.left - near, top: sheet.top - near, right: sheet.right + near, bottom: sheet.bottom + near };
+    if piece.is_some_and(|p| common(p, grown).is_some()) {
+        window.top = screen.top + near;
+        window.bottom = window.top + high;
+    }
+    (window, scale)
+}
+
+/// The sheet of the bar in its window: what is seen of it.
+fn sheet_of(window: RECT, scale: f32) -> RECT {
+    let part = |units: f32| (units * scale).round() as i32;
+    let top = window.top + part(TOP);
+    RECT { left: window.left + part(SIDE), top, right: window.right - part(SIDE), bottom: top + part(SHEET) }
+}
+
+/// The name of the picture in `folder`: the time it was taken, and a number when that name is used already.
+fn file_name(folder: &Path, stamp: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let name = t("Skärmklipp");
+    (1..).map(|n| folder.join(if n == 1 { format!("{name} {stamp}.png") } else { format!("{name} {stamp} ({n}).png") })).find(|file| !taken(file)).unwrap()
+}
+
+/// Writes under a name of its own first, so that a file that is cut off never passes for a picture.
+fn save(images: &IWICImagingFactory, folder: &Path, stamp: &str, wide: u32, high: u32, pixels: &[u8]) -> Option<PathBuf> {
+    let file = file_name(folder, stamp, Path::exists);
+    let part = file.with_extension("tmp");
+    let done = crate::draw::save_png(images, part.to_str()?, wide, high, pixels).is_ok() && std::fs::rename(&part, &file).is_ok();
+    if !done {
+        _ = std::fs::remove_file(&part);
+    }
+    done.then_some(file)
+}
+
+/// Where Win+Print Screen puts its pictures too.
+fn screenshots() -> Option<PathBuf> {
+    unsafe {
+        let found = SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_CREATE, None).ok()?;
+        let path = found.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(found.0 as *const c_void));
+        path
+    }
 }
 
 // ---------- the picture ----------
@@ -289,6 +378,8 @@ struct Shot {
     screens: Vec<(RECT, f32)>,
     layers: Vec<Layer>,
     tool: Tool,
+    /// The tile of the bar under the pointer.
+    pointed: Option<Tile>,
     /// How round the corners of the two plates are.
     round: f32,
     stage: Stage,
@@ -299,7 +390,7 @@ struct Shot {
 impl Shot {
     fn new(still: Dib, screens: Vec<(RECT, f32)>, layers: Vec<Layer>, tool: Tool, at: (i32, i32)) -> Option<Shot> {
         let shown = Dib::new(still.wide, still.high)?;
-        Some(Shot { still, shown, screens, layers, tool, round: 7.0, stage: Stage::Pointing, at })
+        Some(Shot { still, shown, screens, layers, tool, pointed: None, round: 7.0, stage: Stage::Pointing, at })
     }
 
     fn all(&self) -> RECT {
@@ -324,18 +415,44 @@ impl Shot {
             text = format!("{text} · {}", t("Skyddat fönster"));
         }
         let size = ((g.width(&text, 12.0 * scale, 600) + 18.0 * scale).ceil() as i32, (24.0 * scale).round() as i32);
-        Some((text, label_place(piece, size, screen, (6.0 * scale).round() as i32, &[])))
+        let avoid: Vec<RECT> = self.bar_sheet().into_iter().collect();
+        Some((text, label_place(piece, size, screen, (6.0 * scale).round() as i32, &avoid)))
     }
 
     /// Where the magnifier stands.
     fn glass(&self, g: &Gfx) -> Option<RECT> {
+        if self.over_bar() {
+            return None;
+        }
         let (screen, scale) = self.screen(self.at);
         let size = ((GLASS.0 * scale).round() as i32, (GLASS.1 * scale).round() as i32);
-        let avoid: Vec<RECT> = self.label(g).map(|l| l.1).into_iter().collect();
+        let avoid: Vec<RECT> = self.label(g).map(|l| l.1).into_iter().chain(self.bar_sheet()).collect();
         Some(glass_place(self.at, size, screen, (18.0 * scale).round() as i32, &avoid))
     }
 
+    /// The bar lies at the foot of the screen of the pointer, and is away while a frame is pulled.
+    fn bar_window(&self) -> Option<(RECT, f32)> {
+        let (screen, scale) = self.screen(self.at);
+        (!matches!(self.stage, Stage::Pulling { pulled: true, .. })).then(|| bar_place(screen, scale, None))
+    }
+
+    fn bar_sheet(&self) -> Option<RECT> {
+        self.bar_window().map(|(window, scale)| sheet_of(window, scale))
+    }
+
+    fn over_bar(&self) -> bool {
+        self.bar_sheet().is_some_and(|sheet| inside(&sheet, self.at))
+    }
+
+    fn bar(&self) -> Bar {
+        Bar { lit: self.tool, pointed: self.pointed }
+    }
+
     fn bright(&self) -> Option<RECT> {
+        // With Colour there is no frame: a click takes the colour under the pointer.
+        if self.tool == Tool::Colour {
+            return None;
+        }
         match self.stage {
             Stage::Pulling { from, pulled: true } => Some(frame(from, self.at, (self.still.wide, self.still.high))),
             _ => None,
@@ -344,7 +461,13 @@ impl Shot {
 
     /// What has a frame: the pulled piece, or the window under the pointer.
     fn outlined(&self) -> Option<(RECT, bool)> {
+        if self.tool == Tool::Colour {
+            return None;
+        }
         self.bright().map(|r| (r, false)).or_else(|| {
+            if self.over_bar() && self.stage == Stage::Pointing {
+                return None;
+            }
             let layer = self.layers[pick(&self.layers, self.at)?];
             Some((common(layer.place, self.all())?, layer.hidden))
         })
@@ -448,10 +571,10 @@ impl Shot {
 
     /// Changes something, and says which pieces that painted anew.
     fn change(&mut self, g: &Gfx, edit: impl FnOnce(&mut Shot)) -> Vec<RECT> {
-        let before = (self.bright(), self.outlined(), self.at, self.tool);
+        let before = (self.bright(), self.outlined(), self.at, self.tool, self.over_bar());
         let mut pieces = self.elements(g);
         edit(self);
-        if before == (self.bright(), self.outlined(), self.at, self.tool) {
+        if before == (self.bright(), self.outlined(), self.at, self.tool, self.over_bar()) {
             return vec![];
         }
         pieces.extend(changed(before.0, self.bright()));
@@ -462,7 +585,14 @@ impl Shot {
 
     /// The piece that a release of the button takes, if any.
     fn released(&self) -> Option<RECT> {
-        matches!(self.stage, Stage::Pulling { .. }).then(|| self.outlined().map(|o| o.0))?
+        if !matches!(self.stage, Stage::Pulling { .. }) {
+            return None;
+        }
+        // For Colour the piece is the point itself.
+        if self.tool == Tool::Colour {
+            return Some(RECT { left: self.at.0, top: self.at.1, right: self.at.0 + 1, bottom: self.at.1 + 1 });
+        }
+        self.outlined().map(|o| o.0)
     }
 }
 
@@ -470,12 +600,19 @@ impl Shot {
 
 struct Snip {
     window: HWND,
+    bar: HWND,
     /// Glimt's own window, which hears what was done.
     home: HWND,
     /// Gets the keyboard back.
     back: HWND,
+    /// Where the picture begins on the screens.
+    origin: (i32, i32),
     hooks: [HWINEVENTHOOK; 2],
     shot: Shot,
+    /// What the bar was painted as, and where.
+    painted: Option<(Bar, RECT)>,
+    /// The tiles of the bar, in its units.
+    hits: Vec<(Rect, Tile)>,
 }
 
 thread_local! {
@@ -487,9 +624,9 @@ fn with_snip<R>(run: impl FnOnce(&mut Snip) -> R) -> Option<R> {
     SNIP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(run))
 }
 
-/// Whether this window is the snip.
+/// Whether this window is the snip or its bar.
 pub fn is(window: HWND) -> bool {
-    !window.is_invalid() && with_snip(|s| s.window == window) == Some(true)
+    !window.is_invalid() && with_snip(|s| s.window == window || s.bar == window) == Some(true)
 }
 
 pub fn is_open() -> bool {
@@ -536,9 +673,14 @@ pub fn open(tool: Tool, waited: bool, home: HWND, back: HWND) {
         // It stands there at once, without the growing of Windows.
         let off = BOOL(1);
         _ = DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const c_void, 4);
-        SNIP.set(Some(Snip { window, home, back, hooks: Default::default(), shot }));
+        let bar = WNDCLASSW { lpfnWndProc: Some(on_bar), hInstance: instance, lpszClassName: w!("GlimtSnipBar"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+        RegisterClassW(&bar);
+        // Its owner is the overlay, so it stays above it and goes with it. It never takes the keyboard from it.
+        let bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GlimtSnipBar"), None, WS_POPUP, 0, 0, 0, 0, Some(window), None, Some(instance), None).unwrap_or_default();
+        SNIP.set(Some(Snip { window, bar, home, back, origin: (x, y), hooks: Default::default(), shot, painted: None, hits: vec![] }));
         _ = ShowWindow(window, SW_SHOW);
         _ = UpdateWindow(window);
+        sync_bar();
         shell::take_keyboard(window);
         // Whatever comes to the front, the lock screen included, ends it, also if the keyboard never came here.
         let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_DESKTOPSWITCH].map(|event| SetWinEventHook(event, event, None, Some(on_front), 0, 0, WINEVENT_OUTOFCONTEXT));
@@ -572,27 +714,94 @@ unsafe extern "system" fn on_front(_: HWINEVENTHOOK, event: u32, window: HWND, _
     }
 }
 
-/// Takes the piece and does what the lit tile says, on a thread of its own: the clipboard may have to be waited for.
-fn take(piece: RECT) {
-    let Some(Some((job, home))) = with_snip(|s| s.shot.job(piece).map(|job| (job, s.home.0 as isize))) else {
-        end(true);
-        DONE.lock().unwrap().replace(Done::Copied(false, 0, 0));
+/// Paints the bar anew, moves it or hides it, when what it shows has changed.
+fn sync_bar() {
+    let Some(wanted) = with_snip(|s| {
+        let place = s.shot.bar_window().map(|(mut window, scale)| {
+            _ = unsafe { OffsetRect(&mut window, s.origin.0, s.origin.1) };
+            (window, scale)
+        });
+        let now = place.map(|p| (s.shot.bar(), p.0));
+        let changed = now != s.painted;
+        s.painted = now;
+        changed.then_some((s.bar, place.map(|p| (s.shot.bar(), p.0, p.1))))
+    })
+    .flatten() else {
         return;
     };
+    let (window, shown) = wanted;
+    let Some((bar, at, scale)) = shown else {
+        _ = unsafe { ShowWindow(window, SW_HIDE) };
+        return;
+    };
+    let hits = RefCell::new(vec![]);
+    crate::with(|glimt| {
+        _ = glimt.g.show_clear(window, (at.left, at.top), (at.right - at.left, at.bottom - at.top), scale, 1.0, |g| {
+            *hits.borrow_mut() = glimt.app.snip_bar(g, &bar);
+            hits.borrow().iter().map(|h| h.0).collect()
+        });
+    });
+    with_snip(|s| s.hits = hits.into_inner());
+    _ = unsafe { ShowWindow(window, SW_SHOWNA) };
+}
+
+/// Takes what is under the pointer, or `piece`, and closes. What takes time is done on a thread of its own.
+fn take(piece: RECT) {
+    let taken = with_snip(|s| (s.shot.job(piece), s.shot.tool, s.home.0 as isize, s.origin));
+    let Some((job, tool, home, origin)) = taken else { return };
+    if tool == Tool::Pin {
+        let cut = RECT { left: piece.left + origin.0, top: piece.top + origin.1, right: piece.right + origin.0, bottom: piece.bottom + origin.1 };
+        let picture = with_snip(|s| Picture { width: (piece.right - piece.left) as u32, height: (piece.bottom - piece.top) as u32, pixels: s.shot.cut(piece) });
+        end(true);
+        if let Some(picture) = picture {
+            let longest = picture.width.max(picture.height) as i32;
+            let smaller = (longest > MOST_PINNED).then(|| {
+                let part = |side: u32| (side * MOST_PINNED as u32 / longest as u32).max(1);
+                crate::with(|glimt| glimt.g.resized(&picture, part(picture.width), part(picture.height)).ok()).flatten()
+            });
+            pin::open_still(smaller.flatten().unwrap_or(picture), cut);
+        }
+        return;
+    }
     end(true);
     std::thread::spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let done = match job {
-            Job::Copy(block, wide, high) => Done::Copied(put_on_clipboard(block, DIB), wide, high),
+            None => Done::Copied(false, 0, 0),
+            Some(Job::Copy(block, wide, high)) => Done::Copied(put_on_clipboard(block, DIB), wide, high),
+            Some(Job::Colour(hex)) => Done::Colour(copy_text(&hex).then_some(hex)),
+            Some(Job::Text(wide, high, pixels)) => match ocr::read(wide, high, &pixels) {
+                Err(_) => Done::Text(Err(())),
+                Ok(words) if words.trim().is_empty() => Done::Text(Ok(None)),
+                Ok(words) if copy_text(&words) => Done::Text(Ok(Some(words))),
+                Ok(_) => Done::Copied(false, 0, 0),
+            },
+            Some(Job::Save(wide, high, pixels)) => {
+                let now = unsafe { GetLocalTime() };
+                let stamp = format!("{:04}-{:02}-{:02} {:02}{:02}{:02}", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+                let images: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok();
+                Done::Saved(images.zip(screenshots()).and_then(|(images, folder)| save(&images, &folder, &stamp, wide, high, &pixels)))
+            }
         };
         *DONE.lock().unwrap() = Some(done);
         _ = unsafe { PostMessageW(Some(HWND(home as _)), crate::SNIP_DONE, WPARAM(0), LPARAM(0)) };
     });
 }
 
+fn copy_text(text: &str) -> bool {
+    (0..10).any(|_| ocr::set_clipboard_text(text).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false })
+}
+
 impl Shot {
+    /// The rows of a piece, from the top.
+    fn cut(&self, piece: RECT) -> Vec<u8> {
+        let (wide, pixels) = (self.still.wide as usize, self.still.pixels());
+        (piece.top..piece.bottom).flat_map(|y| pixels[(y as usize * wide + piece.left as usize) * 4..(y as usize * wide + piece.right as usize) * 4].iter().copied()).collect()
+    }
+
     fn job(&self, piece: RECT) -> Option<Job> {
         let (wide, high) = (piece.right - piece.left, piece.bottom - piece.top);
-        match self.tool {
+        Some(match self.tool {
             Tool::Copy => {
                 let size = 40 + wide as usize * high as usize * 4;
                 unsafe {
@@ -605,10 +814,15 @@ impl Shot {
                     }
                     dib(std::slice::from_raw_parts_mut(start, size), self.still.pixels(), self.still.wide, piece);
                     _ = GlobalUnlock(block);
-                    Some(Job::Copy(block.0 as isize, wide, high))
+                    Job::Copy(block.0 as isize, wide, high)
                 }
             }
-        }
+            Tool::Save => Job::Save(wide as u32, high as u32, self.cut(piece)),
+            Tool::Text => Job::Text(wide as u32, high as u32, self.cut(piece)),
+            Tool::Colour => Job::Colour(hex(colour(self.still.pixels(), (self.still.wide, self.still.high), self.at))),
+            // Made into a window on this thread, see `take`.
+            Tool::Pin => return None,
+        })
     }
 }
 
@@ -642,6 +856,54 @@ fn update(edit: impl FnOnce(&mut Shot)) {
         }
         ReleaseDC(Some(window), dc);
     }
+    sync_bar();
+}
+
+/// A tile of the bar was pressed. A tool only moves the light.
+fn press(tile: Tile) {
+    match tile {
+        Tile::Tool(tool) => update(|shot| shot.tool = tool),
+        Tile::All => {
+            if let Some(screen) = with_snip(|s| s.shot.screen(s.shot.at).0) {
+                take(screen);
+            }
+        }
+        Tile::Close => end(true),
+    }
+}
+
+/// The tile at a point of the bar's window, in pixels.
+fn tile_at((x, y): (i32, i32)) -> Option<Tile> {
+    with_snip(|s| {
+        let scale = s.shot.bar_window()?.1;
+        s.hits.iter().find(|(r, _)| contains(r, x as f32 / scale, y as f32 / scale)).map(|h| h.1)
+    })
+    .flatten()
+}
+
+unsafe extern "system" fn on_bar(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let point = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+    match message {
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+            _ = unsafe { TrackMouseEvent(&mut track) };
+            let (tile, mut at) = (tile_at(point), POINT::default());
+            _ = unsafe { GetCursorPos(&mut at) };
+            // The pointer is over the bar, so the frame and the magnifier behind it go.
+            let origin = with_snip(|s| s.origin).unwrap_or_default();
+            update(|shot| (shot.at, shot.pointed) = ((at.x - origin.0, at.y - origin.1), tile));
+        }
+        0x02A3 => update(|shot| shot.pointed = None), // WM_MOUSELEAVE
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONUP => {
+            if let Some(tile) = tile_at(point) {
+                press(tile);
+            }
+        }
+        WM_RBUTTONUP => end(true),
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    LRESULT(0)
 }
 
 unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -661,7 +923,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             update(|shot| (shot.at, shot.stage) = (point, Stage::Pulling { from: point, pulled: false }));
         }
         WM_MOUSEMOVE => update(|shot| {
-            shot.at = point;
+            (shot.at, shot.pointed) = (point, None);
             if let Stage::Pulling { from, pulled } = shot.stage {
                 let least = PULL * shot.scale(from);
                 let far = (point.0 - from.0).abs() as f32 >= least || (point.1 - from.1).abs() as f32 >= least;
@@ -768,6 +1030,37 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_stands_at_the_foot_and_gives_way() {
+        let screen = r(100, 0, 2020, 1080);
+        let (window, scale) = bar_place(screen, 1.0, None);
+        assert_eq!((window, scale), (r(734, 954, 1386, 1080), 1.0));
+        assert_eq!(sheet_of(window, scale), r(758, 966, 1362, 1056), "its sheet 24 above the foot");
+        // A piece close to it sends it to the top, one far from it does not.
+        assert_eq!(bar_place(screen, 1.0, Some(r(700, 900, 800, 955))).0.top, 12);
+        assert_eq!(bar_place(screen, 1.0, Some(r(700, 100, 800, 900))).0.top, 954);
+        // A screen that is narrower than the bar makes it smaller.
+        let (window, scale) = bar_place(r(0, 0, 600, 900), 1.5, None);
+        assert!(window.left >= 0 && window.right <= 600 && scale < 1.0, "{window:?} {scale}");
+    }
+
+    #[test]
+    fn a_saved_picture_gets_a_name_of_its_own() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let folder = std::env::temp_dir().join(format!("glimt-snip-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let pixels = [10, 20, 30, 255].repeat(12);
+        let first = save(&g.images, &folder, "2026-12-22 201530", 4, 3, &pixels).unwrap();
+        let second = save(&g.images, &folder, "2026-12-22 201530", 4, 3, &pixels).unwrap();
+        assert!(second.to_str().unwrap().ends_with("201530 (2).png"), "{second:?}");
+        let back = g.picture_from_file(first.to_str().unwrap(), 4, 3).unwrap();
+        assert_eq!(back.pixels, pixels);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "nothing half written is left");
+        assert_eq!(save(&g.images, &folder.join("nowhere"), "x", 4, 3, &pixels), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_colour_is_read_and_written() {
         let pixels = [3, 2, 1, 255, 0x56, 0x34, 0x12, 255];
         assert_eq!(hex(colour(&pixels, (2, 1), (1, 0))), "#123456");
@@ -810,14 +1103,63 @@ mod tests {
         assert_eq!(at(&shot.shown, 200, 200), at(&shot.still, 200, 200));
         assert!(at(&shot.shown, 30, 250) < at(&shot.still, 30, 250));
         assert_eq!(shot.released(), Some(r(50, 50, 391, 291)));
+        assert_eq!(shot.cut(r(50, 50, 52, 51)), shot.still.pixels()[(50 * 400 + 50) * 4..(50 * 400 + 52) * 4]);
         shot.change(&g, |s| s.at = (120, 110));
         let pieces = shot.shown.pixels().to_vec();
         shot.first(&g);
         assert!(pieces == shot.shown.pixels(), "painting only what changed gives the same picture as painting it all");
     }
 
-    fn save(g: &Gfx, shot: &Shot, file: &str) {
+    fn keep(g: &Gfx, shot: &Shot, file: &str) {
         crate::draw::save_png(&g.images, file, shot.shown.wide as u32, shot.shown.high as u32, shot.shown.pixels()).unwrap();
+    }
+
+    /// The time that the real screen takes, by hand: `cargo test --release a_snip_for_real -- --ignored --nocapture`.
+    /// A window of its own covers every screen first, so that nothing else is in the picture, and nothing is kept.
+    #[test]
+    #[ignore = "covers all screens with a window of its own for a moment"]
+    fn a_snip_for_real() {
+        use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+        unsafe extern "system" fn red(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            let brush = CreateSolidBrush(COLORREF(0x0000_00E6));
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(red), hInstance: instance, lpszClassName: w!("GlimtSnipTest"), hbrBackground: brush, ..Default::default() });
+            let (x, y, wide, high) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GlimtSnipTest"), None, WS_POPUP, x, y, wide, high, None, None, Some(instance), None).unwrap();
+            _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            _ = UpdateWindow(window);
+            for _ in 0..30 {
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let began = std::time::Instant::now();
+            let still = take_screen(RECT { left: x, top: y, right: x + wide, bottom: y + high }).expect("the screen could not be taken");
+            let grab = began.elapsed();
+            let middle = colour(still.pixels(), (wide, high), (wide / 2, high / 2));
+            let began = std::time::Instant::now();
+            let mut shot = Shot::new(still, screens((x, y)), vec![], Tool::Copy, (wide / 2, high / 2)).unwrap();
+            shot.first(&g);
+            let first = began.elapsed();
+            shot.change(&g, |s| (s.at, s.stage) = ((wide / 4, high / 4), Stage::Pulling { from: (wide / 8, high / 8), pulled: true }));
+            let began = std::time::Instant::now();
+            for step in 1..=100 {
+                shot.change(&g, |s| s.at = (wide / 4 + step * 5, high / 4 + step * 3));
+            }
+            let each = began.elapsed() / 100;
+            _ = DestroyWindow(window);
+            _ = DeleteObject(brush.into());
+            println!("{wide} x {high}: the screen {grab:?}, the first picture {first:?}, a move of the frame {each:?}");
+            assert!(middle >> 16 > 200 && middle & 0xFFFF < 0x4040, "the middle is not the red window: {middle:06X}");
+        }
     }
 
     /// The pictures to look at, and the time that painting takes on a large screen.
@@ -840,17 +1182,35 @@ mod tests {
         };
         let mut shot = made(960, 600, Tool::Copy);
         shot.first(&g);
-        save(&g, &shot, "glimt-klipp.png");
+        keep(&g, &shot, "glimt-klipp.png");
         shot.change(&g, |s| (s.at, s.stage) = ((800, 500), Stage::Pulling { from: (240, 130), pulled: true }));
-        save(&g, &shot, "glimt-klipp-drar.png");
+        keep(&g, &shot, "glimt-klipp-drar.png");
         shot.change(&g, |s| (s.at, s.stage) = ((700, 300), Stage::Pointing));
-        save(&g, &shot, "glimt-klipp-skyddat.png");
+        keep(&g, &shot, "glimt-klipp-skyddat.png");
         // The pointer and the frame against every edge and corner.
         for (name, x, y) in [("uppe-vanster", 0, 0), ("uppe-hoger", 959, 0), ("nere-vanster", 0, 599), ("nere-hoger", 959, 599), ("uppe", 480, 0), ("nere", 480, 599), ("vanster", 0, 300), ("hoger", 959, 300)] {
             shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pulling { from: (480, 300), pulled: true }));
-            save(&g, &shot, &format!("glimt-klipp-kant-{name}.png"));
+            keep(&g, &shot, &format!("glimt-klipp-kant-{name}.png"));
             shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pointing));
         }
+        // White and black behind, with each tool that changes what is painted.
+        for (name, shade) in [("vit", 255u8), ("svart", 0)] {
+            let mut pic = still(960, 600);
+            pic.pixels_mut().chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[shade, shade, shade, 255]));
+            let mut shot = Shot::new(pic, vec![(r(0, 0, 960, 600), 1.0)], vec![], Tool::Copy, (500, 300)).unwrap();
+            shot.first(&g);
+            shot.change(&g, |s| (s.at, s.stage) = ((500, 300), Stage::Pulling { from: (240, 130), pulled: true }));
+            keep(&g, &shot, &format!("glimt-klipp-{name}.png"));
+        }
+        shot.change(&g, |s| (s.at, s.stage, s.tool) = ((300, 300), Stage::Pointing, Tool::Colour));
+        assert_eq!(shot.outlined(), None);
+        keep(&g, &shot, "glimt-klipp-farg.png");
+        // Two screens side by side, the second at 180 %.
+        let two = vec![(r(0, 0, 960, 600), 1.0), (r(960, 0, 1920, 600), 1.8)];
+        let layers = vec![Layer { place: r(1100, 100, 1700, 500), own: false, hidden: false }];
+        let mut shot = Shot::new(still(1920, 600), two, layers, Tool::Copy, (1300, 250)).unwrap();
+        shot.first(&g);
+        keep(&g, &shot, "glimt-klipp-tva.png");
         assert_eq!(g.bad_texts.take(), Vec::<String>::new());
         g.hears.set(false);
         // The time on a large screen: the first picture and a move of the frame.

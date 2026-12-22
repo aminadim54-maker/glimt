@@ -132,9 +132,8 @@ const PICTURES_DONE: u32 = WM_APP + 13;
 const AGAIN: u32 = WM_APP + 14;
 const FRAME: u32 = WM_APP + 8;
 const CAPTURED: u32 = WM_APP + 15;
-const TEXT_READ: u32 = WM_APP + 18;
 /// A piece of the screen has been taken, see `snip::DONE`.
-const SNIP_DONE: u32 = WM_APP + 32;
+const SNIP_DONE: u32 = WM_APP + 18;
 const NEARBY_DONE: u32 = WM_APP + 10;
 const TRAY_CHANGED: u32 = WM_APP + 11;
 const ARRIVED: u32 = WM_APP + 9;
@@ -1422,7 +1421,6 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         UPDATE_DONE => with(|g| g.renewed(wparam.0 == 1)),
         OUTSIDE_DONE => with(|g| g.outside_done()),
-        TEXT_READ => with(|g| g.text_read()),
         SNIP_DONE => with(|g| g.snip_done()),
         ARRIVED => with(|g| g.device_arrived()),
         shell::VOLUME_KEY => with(|g| g.volume_key(wparam.0 as u16)),
@@ -2386,7 +2384,7 @@ impl Glimt {
                 menu.push(("\u{E916}", fill("Timer {} min", &minutes.to_string()), Action::Timer(minutes)));
             }
             menu.push(("\u{E823}", t("Pomodoro 25 + 5").into(), Action::Timer(view::POMODORO)));
-            menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::ReadScreen));
+            menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::Snip(snip::Tool::Text)));
         }
         let zoom = self.zoom(kind);
         if kind == Kind::Dock && matches!(self.hit(kind, x as f32 / zoom, y as f32 / zoom), Some((_, Action::Bin))) {
@@ -2428,7 +2426,8 @@ impl Glimt {
         if !settings::hides_icons() {
             menu.push(if state.no_desktop_icons { ("\u{E7B3}", t("Visa skrivbordets ikoner").into(), Action::Set(Setting::DesktopIcons)) } else { ("\u{ED1A}", t("Dölj skrivbordets ikoner").into(), Action::Set(Setting::DesktopIcons)) });
         }
-        menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::ReadScreen));
+        menu.push(("\u{E8C6}", t("Skärmklipp…").into(), Action::Snip(snip::Tool::Copy)));
+        menu.push(("\u{E8C8}", t("Text från skärmen…").into(), Action::Snip(snip::Tool::Text)));
         menu.push(("\u{E7F4}", t("Bildskärmens inställningar").into(), Action::Screen));
         menu.push(("\u{E712}", t("Fler val från Windows…").into(), Action::WindowsMenu));
         self.app.menu = menu;
@@ -3826,28 +3825,27 @@ impl Glimt {
 
     fn snip_done(&mut self) -> After {
         let Some(done) = snip::DONE.lock().unwrap().take() else { return After::Nothing };
-        let notice = match done {
-            snip::Done::Copied(true, wide, high) => {
-                let mut notice = settings::Notice::own("Glimt", t("Bilden är kopierad").into());
-                notice.text = format!("{wide} × {high}");
-                notice
-            }
-            snip::Done::Copied(..) => settings::Notice::own("Glimt", t("Det gick inte att kopiera").into()),
+        let own = |title: &str| settings::Notice::own("Glimt", title.into());
+        let said = |title: &str, text: String| {
+            let mut notice = own(title);
+            notice.text = text;
+            notice
         };
-        self.peek(Some(notice));
-        After::Nothing
-    }
-
-    /// The snipping tool is done, or a minute has gone.
-    fn text_read(&mut self) -> After {
-        let found = ocr::FOUND.lock().unwrap().take();
-        let notice = match found {
-            Some(Some(words)) => {
-                let mut notice = settings::Notice::own("Glimt", t("Texten är kopierad").into());
-                notice.text = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+        let notice = match done {
+            snip::Done::Copied(true, wide, high) => said(t("Bilden är kopierad"), format!("{wide} × {high}")),
+            snip::Done::Copied(..) => own(t("Det gick inte att kopiera")),
+            // A click on the notice opens the file.
+            snip::Done::Saved(Some(file)) => {
+                let mut notice = said(t("Bilden är sparad"), file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
+                notice.target = file.to_string_lossy().into_owned();
                 notice
             }
-            _ => settings::Notice::own("Glimt", t("Ingen text hittades i bilden").into()),
+            snip::Done::Saved(None) => own(t("Det gick inte att spara bilden")),
+            snip::Done::Colour(Some(hex)) => said(t("Färgen är kopierad"), hex),
+            snip::Done::Colour(None) => own(t("Det gick inte att kopiera")),
+            snip::Done::Text(Ok(Some(words))) => said(t("Texten är kopierad"), words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect()),
+            snip::Done::Text(Ok(None)) => own(t("Ingen text hittades i bilden")),
+            snip::Done::Text(Err(())) => own(t("Windows kan inte läsa text på ditt språk")),
         };
         self.peek(Some(notice));
         After::Nothing
@@ -6405,14 +6403,6 @@ impl Glimt {
             Action::RingPick => return self.pick_ring(),
             Action::StripTo(place) => self.turn_strip(place),
             Action::StripKeep => return self.keep_strip(),
-            Action::ReadScreen => {
-                self.close(Kind::Mixer); // or it would be in the picture
-                if cfg!(test) {
-                    return After::Nothing;
-                }
-                ocr::start(self.surfaces[0].window, TEXT_READ);
-                return After::Launch("ms-screenclip:".into());
-            }
             Action::Snip(tool) => {
                 // A panel would be in the picture, so it goes at once and without its movement.
                 let mut waited = false;

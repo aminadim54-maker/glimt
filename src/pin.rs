@@ -1,4 +1,5 @@
 //! A small live picture of a window that stays on top. Windows draws it (DWM), so no pixels are read or kept.
+//! A piece taken with the snip stays on top the same way, as a still picture that is only in memory.
 //! The pins have their own window procedure on Glimt's thread and never touch what `Glimt` holds.
 
 use std::cell::RefCell;
@@ -13,7 +14,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TM
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
 
-use crate::shell;
+use crate::draw::Picture;
+use crate::{shell, sys};
 
 /// A fifth takes the place of the oldest.
 const MOST: usize = 4;
@@ -32,6 +34,8 @@ struct Pin {
     source: HWND,
     cross: HWND,
     picture: isize,
+    /// The bitmap of a still piece, which has no source. 0 for a live pin.
+    still: isize,
     /// Size of the source, as DWM tells it.
     size: (i32, i32),
     zoom: f32,
@@ -142,48 +146,130 @@ pub fn open(source: HWND) {
     pin_window(source);
 }
 
-/// The pin itself, for any window.
-fn pin_window(source: HWND) {
+/// A fifth takes the place of the oldest, live or still.
+fn make_room(source: HWND) {
     let old = pins();
-    let spare = old.iter().find(|p| p.source == source).or_else(|| (old.len() >= MOST).then(|| &old[0]));
+    // The same window again takes the place of its own. Stills have no window, so each is one more.
+    let spare = old.iter().find(|p| !source.is_invalid() && p.source == source).or_else(|| (old.len() >= MOST).then(|| &old[0]));
     if let Some(spare) = spare {
         _ = unsafe { DestroyWindow(spare.window) };
     }
+}
+
+/// The window of a pin and its cross, both hidden, and the work area that they belong to. `near` chooses the screen.
+fn windows(near: RECT) -> Option<(HWND, HWND, RECT)> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let class = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtPin"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
         RegisterClassW(&class); // fails after the first time, which is fine
         let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromWindow(source, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
-            return;
+        if !GetMonitorInfoW(MonitorFromRect(&near, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
+            return None;
         }
         let area = monitor.rcWork;
-        // A frame that nobody sees (`WM_NCCALCSIZE`) lets Windows do the resizing.
-        let Ok(window) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("GlimtPin"), w!("Glimt"), WS_POPUP | WS_THICKFRAME, area.left, area.top, WIDE, WIDE, None, None, Some(instance), None) else { return };
-        let Some((picture, size)) = DwmRegisterThumbnail(window, source).ok().and_then(|picture| Some((picture, source_size(picture)?))) else {
-            _ = DestroyWindow(window);
-            return;
-        };
+        // A frame that nobody sees (`WM_NCCALCSIZE`) lets Windows do the resizing. It starts on its screen, for its scale.
+        let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("GlimtPin"), w!("Glimt"), WS_POPUP | WS_THICKFRAME, area.left, area.top, WIDE, WIDE, None, None, Some(instance), None).ok()?;
         let round = DWMWCP_ROUND;
         _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4);
         let cross = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GlimtPin"), None, WS_POPUP, 0, 0, scaled(window, CROSS), scaled(window, CROSS), Some(window), None, Some(instance), None).unwrap_or_default();
         _ = DwmSetWindowAttribute(cross, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4);
-        let shape = shape(size);
-        let wide = (scaled(window, WIDE) as f32).min((area.right - area.left) as f32 * 0.8).min((area.bottom - area.top) as f32 * 0.8 / shape);
-        let box_size = (wide as i32, (wide * shape) as i32);
-        let taken: Vec<RECT> = pins().iter().map(|p| bounds(p.window)).collect();
-        let at = corner(area, box_size, scaled(window, 16), &taken);
-        PINS.with_borrow_mut(|pins| pins.push(Pin { window, source, cross, picture, size, zoom: 1.0, centre: (0.5, 0.5), pull: None }));
-        _ = SetWindowPos(window, Some(HWND_TOPMOST), at.0, at.1, box_size.0, box_size.1, SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-        paint_picture(window);
-        SetTimer(Some(window), WATCH, 1000, None);
+        Some((window, cross, area))
+    }
+}
+
+/// Where a pin of this shape goes: large, in a free corner of the work area.
+fn in_a_corner(window: HWND, area: RECT, size: (i32, i32)) -> RECT {
+    let shape = shape(size);
+    let wide = (scaled(window, WIDE) as f32).min((area.right - area.left) as f32 * 0.8).min((area.bottom - area.top) as f32 * 0.8 / shape);
+    let box_size = (wide as i32, (wide * shape) as i32);
+    let taken: Vec<RECT> = pins().iter().map(|p| bounds(p.window)).collect();
+    let (left, top) = corner(area, box_size, scaled(window, 16), &taken);
+    RECT { left, top, right: left + box_size.0, bottom: top + box_size.1 }
+}
+
+/// Puts the pin where it goes, shows it and remembers it.
+fn put_up(pin: Pin, at: RECT) {
+    PINS.with_borrow_mut(|pins| pins.push(pin));
+    _ = unsafe { SetWindowPos(pin.window, Some(HWND_TOPMOST), at.left, at.top, at.right - at.left, at.bottom - at.top, SWP_NOACTIVATE | SWP_FRAMECHANGED) };
+    _ = unsafe { ShowWindow(pin.window, SW_SHOWNOACTIVATE) };
+    paint_picture(pin.window);
+}
+
+/// The pin itself, for any window.
+fn pin_window(source: HWND) {
+    make_room(source);
+    let Some((window, cross, area)) = windows(bounds(source)) else { return };
+    let Some((picture, size)) = unsafe { DwmRegisterThumbnail(window, source) }.ok().and_then(|picture| Some((picture, source_size(picture)?))) else {
+        _ = unsafe { DestroyWindow(window) };
+        return;
+    };
+    put_up(Pin { window, source, cross, picture, still: 0, size, zoom: 1.0, centre: (0.5, 0.5), pull: None }, in_a_corner(window, area, size));
+    unsafe { SetTimer(Some(window), WATCH, 1000, None) };
+}
+
+/// Beside its own place, so that it is seen to have left the screen behind: 12 units down and right, inside the work area.
+/// None when it is too large for that.
+fn beside(cut: RECT, area: RECT, step: i32) -> Option<RECT> {
+    let (wide, high) = (cut.right - cut.left, cut.bottom - cut.top);
+    if wide * 10 > (area.right - area.left) * 6 || high * 10 > (area.bottom - area.top) * 6 {
+        return None;
+    }
+    let left = (cut.left + step).min(area.right - wide).max(area.left);
+    let top = (cut.top + step).min(area.bottom - high).max(area.top);
+    Some(RECT { left, top, right: left + wide, bottom: top + high })
+}
+
+/// Puts a piece of the screen on top, where `cut` says that it was taken. A test opens nothing.
+pub fn open_still(picture: Picture, cut: RECT) {
+    if cfg!(test) {
+        return;
+    }
+    make_room(HWND::default());
+    let size = (picture.width as i32, picture.height as i32);
+    let Some((window, cross, area)) = windows(cut) else { return };
+    let Some(still) = still_bitmap(&picture) else {
+        _ = unsafe { DestroyWindow(window) };
+        return;
+    };
+    let at = beside(cut, area, scaled(window, 12)).unwrap_or_else(|| in_a_corner(window, area, size));
+    let pin = Pin { window, source: HWND::default(), cross, picture: 0, still: still.0 as isize, size, zoom: 1.0, centre: (0.5, 0.5), pull: None };
+    put_up(pin, at);
+    show_cross(pin, true); // or it looks like a part of the screen that eats clicks
+}
+
+fn still_bitmap(picture: &Picture) -> Option<HBITMAP> {
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let bitmap = unsafe { CreateDIBSection(None, &sys::top_down_bitmap(picture.width as i32, picture.height as i32), DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
+    // SAFETY: the bitmap is as large as the pixels.
+    unsafe { std::ptr::copy_nonoverlapping(picture.pixels.as_ptr(), bits as *mut u8, picture.pixels.len()) };
+    Some(bitmap)
+}
+
+/// The piece of a still that shows, over the whole pin.
+fn paint_still(window: HWND, pin: Pin) {
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(window, &mut paint);
+        let mut client = RECT::default();
+        _ = GetClientRect(window, &mut client);
+        let from = piece(pin.size, pin.zoom, pin.centre);
+        let memory = CreateCompatibleDC(Some(dc));
+        let before = SelectObject(memory, HGDIOBJ(pin.still as *mut c_void));
+        SetStretchBltMode(dc, HALFTONE);
+        _ = StretchBlt(dc, 0, 0, client.right, client.bottom, Some(memory), from.left, from.top, from.right - from.left, from.bottom - from.top, SRCCOPY);
+        SelectObject(memory, before);
+        _ = DeleteDC(memory);
+        _ = EndPaint(window, &paint);
     }
 }
 
 /// The piece of the source over the whole pin.
 fn paint_picture(window: HWND) {
     let Some(pin) = find(window) else { return };
+    if pin.still != 0 {
+        _ = unsafe { InvalidateRect(Some(window), None, false) };
+        return;
+    }
     let mut client = RECT::default();
     _ = unsafe { GetClientRect(window, &mut client) };
     let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: client, rcSource: piece(pin.size, pin.zoom, pin.centre), opacity: 255, fVisible: BOOL(1), ..Default::default() };
@@ -253,6 +339,8 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
     }
     let r = bounds(window);
     match message {
+        WM_PAINT if pin.still != 0 => paint_still(window, pin),
+        WM_ERASEBKGND if pin.still != 0 => return LRESULT(1),
         WM_NCHITTEST => {
             let ((x, y), edge) = (point(lparam), scaled(window, EDGE));
             let (left, right, top, bottom) = (x < r.left + edge, x >= r.right - edge, y < r.top + edge, y >= r.bottom - edge);
@@ -318,7 +406,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             keep(pin);
             paint_picture(window);
         }
-        WM_LBUTTONDBLCLK => shell::show_window(pin.source),
+        WM_LBUTTONDBLCLK if pin.still == 0 => shell::show_window(pin.source),
         WM_MBUTTONUP => _ = unsafe { DestroyWindow(window) },
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => _ = unsafe { DestroyWindow(window) },
         LEFT_THE_WINDOW => {
@@ -345,7 +433,11 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             }
         }
         WM_DESTROY => {
-            _ = unsafe { DwmUnregisterThumbnail(pin.picture) };
+            if pin.still == 0 {
+                _ = unsafe { DwmUnregisterThumbnail(pin.picture) };
+            } else {
+                _ = unsafe { DeleteObject(HGDIOBJ(pin.still as *mut c_void)) };
+            }
             PINS.with_borrow_mut(|pins| pins.retain(|p| p.window != window));
         }
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
@@ -406,6 +498,14 @@ mod tests {
         assert_eq!(corner(area, (400, 200), 10, &[]), (590, 590));
         assert_eq!(corner(area, (400, 200), 10, &[r(590, 590, 990, 790)]), (590, 10));
         assert_eq!(corner(area, (400, 200), 10, &[area]), (590, 590));
+    }
+
+    #[test]
+    fn a_still_stands_beside_its_own_place() {
+        let area = r(0, 0, 1000, 800);
+        assert_eq!(beside(r(100, 100, 300, 200), area, 12), Some(r(112, 112, 312, 212)));
+        assert_eq!(beside(r(800, 700, 1000, 800), area, 12), Some(r(800, 700, 1000, 800)));
+        assert_eq!(beside(r(0, 0, 601, 100), area, 12), None, "a large one goes to a corner");
     }
 
     const COLOURS: [u32; 2] = [0x0000_00E6, 0x0000_C800]; // red on the left, green on the right
@@ -561,6 +661,21 @@ mod tests {
             assert!(IsIconic(sources[2]).as_bool() && GetForegroundWindow() != sources[2], "it stays minimised");
             send(pin, WM_KEYDOWN, VK_ESCAPE.0 as usize, (0, 0));
             assert!(pins().is_empty() && !IsWindow(Some(pin)).as_bool(), "Esc");
+
+            // Two stills are two pins, without a timer, and they go like the others.
+            let red = Picture { width: 200, height: 120, pixels: [0u8, 0, 230, 255].repeat(200 * 120) };
+            let still = beside(RECT { left: area.left + 40, top: area.top + 40, right: area.left + 240, bottom: area.top + 160 }, area, 12).unwrap();
+            for _ in 0..2 {
+                make_room(HWND::default());
+                let (window, cross, _) = windows(still).unwrap();
+                put_up(Pin { window, source: HWND::default(), cross, picture: 0, still: still_bitmap(&red).unwrap().0 as isize, size: (200, 120), zoom: 1.0, centre: (0.5, 0.5), pull: None }, still);
+            }
+            assert_eq!(pins().len(), 2, "one still does not take the place of the other");
+            let top = pins()[1].window;
+            assert!(pump(2000, || near(seen(top, 0.25), COLOURS[0])), "the still shows {:06x}", seen(top, 0.25));
+            for pin in pins() {
+                send(pin.window, WM_MBUTTONUP, 0, (10, 10));
+            }
 
             // A fifth replaces the oldest, and the middle button closes.
             _ = ShowWindow(sources[0], SW_SHOWNOACTIVATE);

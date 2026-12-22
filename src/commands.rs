@@ -244,7 +244,7 @@ impl Glimt {
                     self.carry_out(Action::Media(command));
                 }
             }
-            "text" => return self.carry_out(Action::ReadScreen),
+            "text" => return self.carry_out(Action::Snip(crate::snip::Tool::Text)),
             "snip" => return self.carry_out(Action::Snip(crate::snip::Tool::Copy)),
             "surprise" | "theme" | "desktop" => {
                 // Only while the settings are open is it known which pictures there are, and both the look and the way back from it need that.

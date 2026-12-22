@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
+use crate::snip;
 use crate::ai::Work;
 use crate::clean::{self, Row, What};
 use crate::draw::*;
@@ -235,9 +236,8 @@ pub enum Action {
     /// The notification in the island goes away without being opened.
     PeekAway,
     /// Text from a piece of the screen, with Windows' snipping tool and its reader.
-    ReadScreen,
     /// Glimt's own snip, with this tool lit.
-    Snip(crate::snip::Tool),
+    Snip(snip::Tool),
     /// The menu that Windows itself has for the desktop.
     WindowsMenu,
     Clean,
@@ -2147,7 +2147,8 @@ impl App {
 
     // ---------- parts ----------
 
-    pub fn paint(&self, g: &Gfx, kind: Kind) -> Hits {
+    /// Puts on what the style asks of one part, until `unwear`.
+    fn wear(&self, g: &Gfx, kind: Kind) {
         let (own, look, on_dock) = (self.state.look == 0, self.look(), matches!(kind, Kind::Dock | Kind::Island));
         // What stands by itself on the wallpaper has no panel behind its words.
         let loose = matches!(kind, Kind::Clock | Kind::Buddy) || kind == Kind::Splash && self.state.opening != 2
@@ -2169,6 +2170,14 @@ impl App {
         g.theme.set(Some(if on_dock { Theme { ink: [1.0; 3], ..theme } } else { theme }));
         // The panel and sidebar have configurable corners. Controls keep their own geometry.
         g.corners.set(if on_dock && own && self.state.corners == 0 { 0.0 } else { 1.0 });
+    }
+
+    fn unwear(g: &Gfx) {
+        (g.floating.set(false), g.typed.set(false), g.theme.set(None), g.corners.set(1.0));
+    }
+
+    pub fn paint(&self, g: &Gfx, kind: Kind) -> Hits {
+        self.wear(g, kind);
         let mut hits = match kind {
             Kind::Dock => self.dock(g),
             Kind::Island => self.island(g),
@@ -2218,7 +2227,7 @@ impl App {
         {
             g.outline(*r, 8.0, white(0.95), 2.0);
         }
-        (g.floating.set(false), g.typed.set(false), g.theme.set(None), g.corners.set(1.0));
+        Self::unwear(g);
         hits.shrink_to_fit();
         hits
     }
@@ -4847,6 +4856,64 @@ impl App {
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
     }
 
+    /// A square button with a symbol over its name.
+    fn tile(&self, g: &Gfx, area: Rect, fill: Color, color: Color, symbol: &str, name: &str) {
+        g.fill(area, 13.0, fill);
+        // Some have a second line that tells how it is set.
+        let (name, below) = name.split_once('\n').unwrap_or((name, ""));
+        let middle = (area.top + area.bottom) / 2.0 - if below.is_empty() { 0.0 } else { 6.0 };
+        g.text(below, rect(area.left + 2.0, middle + 19.0, area.right - area.left - 4.0, 14.0), 9.5, 400, Align::Center, color);
+        let sign = rect(area.left, middle - 24.0, area.right - area.left, 26.0);
+        // The language of the keyboard is written out.
+        if symbol.is_ascii() { g.text(symbol, sign, 13.5, 700, Align::Center, color) } else { g.symbol(symbol, sign, 17.0, color) }
+        let wide = area.right - area.left - 4.0;
+        g.text(name, rect(area.left + 2.0, middle + 3.0, wide, 16.0), if g.width(name, 10.5, 500) > wide { 9.5 } else { 10.5 }, 500, Align::Center, color);
+    }
+
+    /// The bar of the snip, in the units of a window of `snip::BAR`.
+    pub fn snip_bar(&self, g: &Gfx, bar: &snip::Bar) -> Vec<(Rect, snip::Tile)> {
+        use snip::{Tile, Tool};
+        self.wear(g, Kind::Menu);
+        g.windows.set(false);
+        self.sheet(g, rect(SIDE, TOP, snip::BAR.0 - 2.0 * SIDE, snip::SHEET), 0.7);
+        let mut hits = vec![];
+        let tiles = [
+            (8.0, Tile::Tool(Tool::Copy), "\u{E8C8}", t("Kopiera")), (84.0, Tile::Tool(Tool::Save), "\u{E74E}", t("Spara")),
+            (160.0, Tile::Tool(Tool::Pin), "\u{E718}", t("Överst")), (236.0, Tile::Tool(Tool::Text), "\u{E8C1}", t("Text")),
+            (312.0, Tile::Tool(Tool::Colour), "\u{EF3C}", t("Färg")), (480.0, Tile::All, "\u{E740}", t("Allt")), (556.0, Tile::Close, "\u{E711}", ""),
+        ];
+        for (x, what, symbol, name) in tiles {
+            let area = rect(SIDE + x, TOP + 8.0, if name.is_empty() { 40.0 } else { 72.0 }, 52.0);
+            let grey = what == Tile::All && bar.lit == Tool::Colour;
+            let lit = what == Tile::Tool(bar.lit);
+            let fill = if lit { tone(g.light, 1.0) } else { white(if grey { 0.04 } else if bar.pointed == Some(what) { 0.16 } else { 0.08 }) };
+            let color = if lit { INK } else { white(if grey { 0.4 } else { 1.0 }) };
+            if name.is_empty() {
+                g.fill(area, 13.0, fill);
+                g.symbol(symbol, area, 15.0, color);
+            } else {
+                self.tile(g, area, fill, color, symbol, name);
+            }
+            if !grey {
+                hits.push((area, what));
+            }
+        }
+        let hint = match bar.pointed {
+            Some(Tile::Tool(Tool::Copy)) => t("Bilden kopieras när du släpper"),
+            Some(Tile::Tool(Tool::Save)) => t("Bilden sparas bland dina skärmbilder när du släpper"),
+            Some(Tile::Tool(Tool::Pin)) => t("Bilden stannar överst på skärmen när du släpper"),
+            Some(Tile::Tool(Tool::Text)) => t("Texten i bilden kopieras när du släpper"),
+            Some(Tile::Tool(Tool::Colour)) => t("Färgen du klickar på kopieras"),
+            Some(Tile::All) => t("Hela den här skärmen"),
+            Some(Tile::Close) => t("Stäng utan att ta något"),
+            None if bar.lit == Tool::Colour => t("Klicka på en färg för att kopiera den"),
+            None => t("Dra en ram eller klicka på ett fönster. Esc stänger"),
+        };
+        g.text(hint, rect(SIDE + 8.0, TOP + 64.0, snip::BAR.0 - 2.0 * SIDE - 16.0, 20.0), 11.5, 400, Align::Center, white(0.65));
+        Self::unwear(g);
+        hits
+    }
+
     fn quick_row(&self, g: &Gfx, row: Quick, r: Rect, hits: &mut Hits) {
         let back = |area: &Rect| g.fill(*area, 13.0, white(if self.pointed(Kind::Mixer, area) { 0.16 } else { 0.08 }));
         // So many places beside each other.
@@ -4855,17 +4922,8 @@ impl App {
             (0..count).map(move |i| rect(r.left + i as f32 * (wide + 10.0), r.top, wide, r.bottom - r.top))
         };
         let tile = |area: Rect, on: bool, symbol: &str, name: &str| {
-            if on { g.fill(area, 13.0, tone(g.light, 1.0)) } else { back(&area) }
-            let color = if on { INK } else { white(1.0) };
-            // Some have a second line that tells how it is set.
-            let (name, below) = name.split_once('\n').unwrap_or((name, ""));
-            let middle = (area.top + area.bottom) / 2.0 - if below.is_empty() { 0.0 } else { 6.0 };
-            g.text(below, rect(area.left + 2.0, middle + 19.0, area.right - area.left - 4.0, 14.0), 9.5, 400, Align::Center, color);
-            let sign = rect(area.left, middle - 24.0, area.right - area.left, 26.0);
-            // The language of the keyboard is written out.
-            if symbol.is_ascii() { g.text(symbol, sign, 13.5, 700, Align::Center, color) } else { g.symbol(symbol, sign, 17.0, color) }
-            let wide = area.right - area.left - 4.0;
-            g.text(name, rect(area.left + 2.0, middle + 3.0, wide, 16.0), if g.width(name, 10.5, 500) > wide { 9.5 } else { 10.5 }, 500, Align::Center, color);
+            let fill = if on { tone(g.light, 1.0) } else { white(if self.pointed(Kind::Mixer, &area) { 0.16 } else { 0.08 }) };
+            self.tile(g, area, fill, if on { INK } else { white(1.0) }, symbol, name);
         };
         match row {
             Quick::Radios => {
@@ -4954,7 +5012,7 @@ impl App {
             }
             Quick::Tools => {
                 let night = format!("{}\n{}", t("Nattljus"), [t("Av"), t("Kväll"), t("Alltid")][self.state.night]);
-                let mut tools = vec![("\u{F08C}", night.as_str(), self.state.night > 0, Action::Set(Setting::Night((self.state.night + 1) % 3))), ("\u{E8C8}", t("Läs text"), false, Action::ReadScreen)];
+                let mut tools = vec![("\u{F08C}", night.as_str(), self.state.night > 0, Action::Set(Setting::Night((self.state.night + 1) % 3))), ("\u{E8C6}", t("Skärmklipp"), false, Action::Snip(snip::Tool::Copy)), ("\u{E8C8}", t("Läs text"), false, Action::Snip(snip::Tool::Text))];
                 // The taskbar of Windows has a button of its own for the language of the keyboard.
                 if let Some(now) = self.layouts.iter().find(|l| l.0 == self.layout).or(self.layouts.first()) {
                     tools.push((&now.2, t("Tangentbord"), false, Action::Keyboard(self.layouts.len() > 1)));
@@ -7409,6 +7467,48 @@ mod tests {
     }
 
     /// No text is cut or lies on another one in any language, where the words are not the same.
+    /// The bar of the snip with each tool lit and each tile pointed, drawn as it is shown. Gives back the texts that had no room.
+    fn snip_bars(app: &App, g: &Gfx, file: &str) -> Vec<String> {
+        use crate::snip::{BAR, Bar, Tile, Tool};
+        let (wide, high) = (BAR.0 as i32, BAR.1 as i32);
+        let mut bad = vec![];
+        for lit in [Tool::Copy, Tool::Save, Tool::Pin, Tool::Text, Tool::Colour] {
+            for pointed in [None, Some(Tile::Tool(Tool::Copy)), Some(Tile::Tool(Tool::Save)), Some(Tile::Tool(Tool::Pin)), Some(Tile::Tool(Tool::Text)), Some(Tile::Tool(Tool::Colour)), Some(Tile::All), Some(Tile::Close)] {
+                let mut hits = vec![];
+                g.canvas(wide, high, 1.0, |g| hits = app.snip_bar(g, &Bar { lit, pointed }), |_, pixels| save_png(&g.images, file, wide as u32, high as u32, pixels)).unwrap();
+                assert!(hits.iter().all(|(r, _)| r.left >= SIDE && r.top >= TOP && r.right <= BAR.0 - SIDE && r.bottom <= TOP + crate::snip::SHEET), "{file}");
+                assert_eq!(hits.len(), if lit == Tool::Colour { 6 } else { 7 });
+                bad.extend(g.bad_texts.take().into_iter().map(|text| format!("{file} {text}")));
+            }
+        }
+        bad
+    }
+
+    /// The bar in all the styles, side by side on a middle grey, to look at.
+    #[test]
+    fn the_snip_bar_wears_every_style() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        g.light = [0.55, 0.78, 1.0];
+        let mut app = App::new(State::new(), sys::now());
+        let (wide, high) = (snip::BAR.0 as i32, snip::BAR.1 as i32);
+        let rows = look::LOOKS.len().div_ceil(2) as i32;
+        g.canvas(2 * wide, rows * high, 1.0, |g| {
+            g.fill(rect(0.0, 0.0, (2 * wide) as f32, (rows * high) as f32), 0.0, Color { r: 0.45, g: 0.47, b: 0.5, a: 1.0 });
+            for i in 0..look::LOOKS.len() {
+                app.state.look = i;
+                g.smaller((i as i32 % 2 * wide) as f32, (i as i32 / 2 * high) as f32, 1.0, || _ = app.snip_bar(g, &snip::Bar { lit: snip::Tool::Copy, pointed: Some(snip::Tile::Tool(snip::Tool::Save)) }));
+            }
+        }, |_, pixels| save_png(&g.images, "glimt-klipp-stilar.png", (2 * wide) as u32, (rows * high) as u32, pixels)).unwrap();
+        g.hears.set(true);
+        for i in 0..look::LOOKS.len() {
+            app.state.look = i;
+            assert_eq!(snip_bars(&app, &g, "glimt-klipp-stil.png"), Vec::<String>::new(), "style {i}");
+        }
+    }
+
     #[test]
     fn every_language_has_room() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -7478,6 +7578,11 @@ mod tests {
             app.clean = Clean { rows: made_up_cleaner(&[], &[]), message: message.clone(), ..Default::default() };
             draw(&app, &g, Kind::Clean, &format!("glimt-rensa-{style}de-langst.png"));
         }
+        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
+            lang::choose(language);
+            app.state.look = 0;
+            bad.extend(snip_bars(&app, &g, &format!("glimt-klipp-balk-{name}.png")));
+        }
         lang::choose(0);
         assert_eq!(bad, [""; 0]);
     }
@@ -7507,6 +7612,8 @@ mod tests {
             }
             hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
         };
+
+        assert_eq!(snip_bars(&app, &g, "glimt-klipp-balk.png"), Vec::<String>::new());
 
         // Start: eight pins and twenty programs.
         let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
@@ -7918,7 +8025,7 @@ mod tests {
         for look in 0..LOOKS.len() {
             (app.state.look, app.state.night) = (look, look % 3);
             let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-{look}.png"));
-            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Timer(15), Action::ReadScreen, Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
+            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Timer(15), Action::Snip(snip::Tool::Copy), Action::Snip(snip::Tool::Text), Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
         }
         app.state.look = all.0;
         app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(900), work: false, pause: false });
