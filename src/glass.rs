@@ -76,7 +76,7 @@ impl Glass {
         self.shared.changed.notify_one();
         if !std::mem::replace(&mut self.started, true) {
             let shared = self.shared.clone();
-            std::thread::spawn(move || work(&shared, tell));
+            std::thread::Builder::new().name("glass".into()).spawn(move || work(&shared, tell)).unwrap();
         }
     }
 

@@ -263,15 +263,19 @@ impl Gfx {
                 }
             };
             let old = SelectObject(self.dc, bitmap.into());
+            crate::mark();
             let result = (|| {
                 self.target.BindDC(self.dc, &RECT { left: 0, top: 0, right: width, bottom: height })?;
                 self.target.SetDpi(96.0 * scale, 96.0 * scale);
                 self.target.BeginDraw();
                 self.target.Clear(Some(&Color::default()));
                 self.reset_transform();
+                crate::mark();
                 paint(self);
+                crate::mark();
                 self.target.EndDraw(None, None)?;
                 _ = GdiFlush();
+                crate::mark();
                 // SAFETY: the bitmap is width * height * 4 bytes, and only `rest` and the lines below delete it.
                 finish(self.dc, std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize))
             })();
@@ -304,6 +308,7 @@ impl Gfx {
         self.catches.borrow_mut().clear();
         self.canvas(size.0, size.1, scale, |g| *keep.borrow_mut() = [paint(g), g.catches.take()].concat(), |dc, pixels| unsafe {
             clear_faint(pixels, size.0 as usize, &keep.borrow(), scale);
+            crate::mark();
             UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(dc), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA)
         })
     }

@@ -893,6 +893,10 @@ pub struct App {
     pub covered: bool,
     /// Small icons of the programs in the screen time and the top apps, by file.
     pub small_icons: HashMap<String, Option<ID2D1Bitmap>>,
+    /// Icons asked for one at a time, by where they are, size and whether they have the look of the dock, see `cached_icon`.
+    pub icon_cache: HashMap<(String, u32, bool), ID2D1Bitmap>,
+    /// What programs are called, see `name_of`.
+    pub names: HashMap<String, String>,
     /// The Discord watch is on, and is being turned on or off while Windows asks.
     pub watch_on: bool,
     pub watch_busy: bool,
@@ -1177,6 +1181,17 @@ pub struct Back {
 pub const TAP_NAMES: [&str; crate::logic::TAPS] = ["Inget", "Glas", "Neon", "Studs", "Våg", "Ljus", "Svävar"];
 /// A light that follows the pointer over the dock and flares at a click.
 pub const SPOT: usize = 5;
+
+/// The loudspeaker in the dock, with more waves the louder it is.
+pub fn speaker_symbol(volume: Option<u8>) -> &'static str {
+    match volume {
+        None | Some(0) => "\u{E74F}",
+        Some(1..=33) => "\u{E993}",
+        Some(34..=66) => "\u{E994}",
+        Some(_) => "\u{E995}",
+    }
+}
+
 /// How the icons in the dock can look, see `State::icon_look`.
 pub const ICON_LOOKS: [&str; crate::logic::ICON_LOOKS] = ["Vanliga", "3D", "Glansiga", "Kalla", "Mjuka", "Med skugga"];
 /// The lists on the page about icons.
@@ -1407,6 +1422,8 @@ impl App {
             bin_full: false,
             covered: false,
             small_icons: HashMap::new(),
+            icon_cache: HashMap::new(),
+            names: HashMap::new(),
             watch_on: false,
             watch_busy: false,
             readers: vec![],
@@ -1467,6 +1484,26 @@ impl App {
 
     fn dock_bitmap(&self, g: &Gfx, picture: Picture) -> Option<ID2D1Bitmap> {
         g.bitmap(&if self.state.icon_look > 0 { g.styled(&picture, self.state.icon_look).unwrap_or(picture) } else { picture }).ok()
+    }
+
+    /// Windows takes its time with an icon, and the same ones are asked for again for every notification, call and program that starts.
+    pub fn cached_icon(&mut self, g: &Gfx, path: &str, size: f32, dock: bool) -> Option<ID2D1Bitmap> {
+        // A Store app has another icon once its name is known.
+        let key = (sys::icon_source(path), size as u32, dock);
+        if let Some(known) = self.icon_cache.get(&key) {
+            return Some(known.clone());
+        }
+        let icon = if dock { self.dock_icon(g, path, size) } else { self.icon(g, path, size) }?;
+        if self.icon_cache.len() >= 200 {
+            self.icon_cache.clear();
+        }
+        self.icon_cache.insert(key, icon.clone());
+        Some(icon)
+    }
+
+    /// The name of a program, which Windows reads from its file.
+    pub fn name_of(&mut self, path: &str) -> String {
+        self.names.entry(path.into()).or_insert_with(|| sys::display_name(path)).clone()
     }
 
     pub fn icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
@@ -1852,13 +1889,18 @@ impl App {
     /// The small pictures of the live wallpapers and of the stills, with their colours, unless they are here already.
     pub fn load_scenes(&mut self, g: &Gfx) {
         if self.scenes.is_empty() {
-            (self.scenes, self.scene_hues) = wallpaper::PICTURES.iter().filter_map(|data| { let picture = g.picture_from_bytes(data, 376, 212).ok()?; Some((g.bitmap(&picture).ok()?, wallpaper::hues(&picture.pixels))) }).unzip();
+            // The pictures never change, so their colours are only worked out the first time.
+            let kept = std::mem::take(&mut self.scene_hues);
+            let known = kept.len() == wallpaper::PICTURES.len();
+            (self.scenes, self.scene_hues) = wallpaper::PICTURES.iter().enumerate().filter_map(|(i, data)| { let picture = g.picture_from_bytes(data, 376, 212).ok()?; Some((g.bitmap(&picture).ok()?, if known { kept[i] } else { wallpaper::hues(&picture.pixels) })) }).unzip();
         }
     }
 
     pub fn load_stills(&mut self, g: &Gfx) {
         let Ok(sheet) = g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1) else { return };
-        (self.stills, self.still_hues) = (0..wallpaper::stills().len()).filter_map(|i| { let picture = sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135); Some((g.bitmap(&picture).ok()?, wallpaper::hues(&picture.pixels))) }).unzip();
+        let kept = std::mem::take(&mut self.still_hues);
+        let known = kept.len() == wallpaper::stills().len();
+        (self.stills, self.still_hues) = (0..wallpaper::stills().len()).filter_map(|i| { let picture = sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135); Some((g.bitmap(&picture).ok()?, if known { kept[i] } else { wallpaper::hues(&picture.pixels) })) }).unzip();
     }
 
     /// The pictures of a wallpaper: one for a live one, one for each colour of a family.
@@ -1951,7 +1993,7 @@ impl App {
                     let (name, icon) = match sound.program.as_str() {
                         MASTER => (t("Allt ljud").into(), None),
                         SYSTEM_SOUNDS => (t("Systemljud").into(), None),
-                        path => (sys::display_name(path), self.icon(g, path, (24.0 * scale).round())),
+                        path => (self.name_of(path), self.cached_icon(g, path, (24.0 * scale).round(), false)),
                     };
                     Channel { sound, name, icon }
                 }
@@ -2606,13 +2648,7 @@ impl App {
         // Sliders, not a globe: Windows shows a globe when there is no internet.
         g.symbol(if self.status.online { "\u{E9E9}" } else { "\u{E783}" }, quick, 15.0, ink(0.9));
         let speaker = button(&mut x, 34.0, Action::Mixer, Some(t("Ljud")));
-        let sound = match self.status.volume {
-            None | Some(0) => "\u{E74F}",
-            Some(1..=33) => "\u{E993}",
-            Some(34..=66) => "\u{E994}",
-            Some(_) => "\u{E995}",
-        };
-        g.symbol(sound, speaker, 15.0, ink(0.9));
+        g.symbol(speaker_symbol(self.status.volume), speaker, 15.0, ink(0.9));
         if let Some((percent, charging)) = self.status.battery {
             let color = if charging || percent > 20 { ink(0.9) } else { Color { r: 1.0, g: 0.5, b: 0.45, a: 1.0 } };
             let place = button(&mut x, 44.0, Action::Quick, Some(t("Batteri")));

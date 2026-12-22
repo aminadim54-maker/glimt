@@ -27,6 +27,7 @@ mod sys;
 mod tray;
 mod trust;
 mod view;
+mod volume;
 mod ocr;
 mod wallpaper;
 mod pictures;
@@ -38,10 +39,11 @@ mod pin;
 mod hills;
 
 use std::cell::RefCell;
+use std::panic::Location;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::os::windows::process::CommandExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -50,7 +52,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::PtInRect;
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -99,6 +101,12 @@ const BRIGHT_DONE: u32 = WM_APP + 20;
 const ICON_DONE: u32 = WM_APP + 21;
 const UPDATE_DONE: u32 = WM_APP + 24;
 const SEEN: u32 = WM_APP + 25;
+/// The sound, network or battery is no longer as it was.
+const STATUS_DONE: u32 = WM_APP + 28;
+/// The volume has been changed, and `SoundOrders` has what it became.
+const VOLUME_DONE: u32 = WM_APP + 30;
+/// The programs and loudspeakers that play sound have been listed.
+const SOUNDS_DONE: u32 = WM_APP + 29;
 /// A newer Glimt lies in the place of this one and is started when this one ends.
 static RENEWED: AtomicBool = AtomicBool::new(false);
 /// The list of open windows has come.
@@ -228,6 +236,8 @@ struct Glimt {
     moving: Arc<AtomicBool>,
     pacer: std::thread::Thread,
     last_frame: Instant,
+    /// The pictures of the movement that goes on: all of them, those that came late, and the longest wait.
+    gaps: (u32, u32, Duration),
     open: Spring,
     /// Width of the closed island, in hundreds.
     pill: Spring,
@@ -246,8 +256,6 @@ struct Glimt {
     stage: HWND,
     /// How many times in a row its thread has been stuck.
     stalls: u8,
-    /// The screen is off, so nobody sees what moves.
-    dark: bool,
     /// The island has become a window, and a new one comes at this time.
     reborn: Option<Instant>,
     /// The island fades where it is and grows out of its middle, instead of sliding in from above.
@@ -263,12 +271,22 @@ struct Glimt {
     /// The brightness that the screen has not been given yet, and whether a thread is busy with it.
     brightness: Arc<Mutex<(Option<f32>, bool)>>,
     bright_request: isize,
+    /// What the sound, network and battery were last, from a thread.
+    heard_status: shell::SharedStatus,
+    /// When the user set the volume, and what that thread had heard then, which is older.
+    volume_set: Option<(Instant, Option<u8>)>,
+    sound_orders: Arc<Mutex<SoundOrders>>,
+    /// The sounds and loudspeakers, from a thread.
+    heard_sounds: Arc<Mutex<Option<(Vec<shell::Sound>, Vec<shell::Speaker>)>>>,
+    /// Since when that is asked for, and whether the sound has been changed since.
+    asking_sounds: Option<(Instant, bool)>,
     /// How high the sound panel was when it got its place. What is in it comes and goes.
     mixer_high: i32,
-    /// Reads the graphics card while that is shown.
-    graphics: Option<sys::Graphics>,
-    /// It takes a quarter of a second to open, just as a game starts, so nothing waits for it.
-    opening_graphics: Option<std::thread::JoinHandle<Option<sys::Graphics>>>,
+    /// Reads the graphics card while that is shown. Opening it takes a quarter of a second, and reading it is slow just when a game runs.
+    graphics: Option<std::thread::JoinHandle<()>>,
+    /// Whether that thread is to go on, and what it read last.
+    load_wanted: Arc<AtomicBool>,
+    load_read: Arc<AtomicU32>,
     /// Windows that share the screen, in order, and where they were before.
     tiled: Vec<isize>,
     before_tiles: HashMap<isize, RECT>,
@@ -418,6 +436,65 @@ struct Glimt {
     copy_at: Instant,
 }
 
+/// Something for Windows to do with the sound.
+#[derive(Clone, PartialEq, Debug)]
+enum SoundOrder {
+    Set(shell::Sound),
+    /// Louder or quieter by this part of the whole.
+    Turn(f32),
+    /// So many percent.
+    Volume(u8),
+    /// Silent or not, or the other way round.
+    Mute(Option<bool>),
+}
+
+/// What Windows has not yet been told about the sound.
+#[derive(Default)]
+struct SoundOrders {
+    waiting: Vec<SoundOrder>,
+    /// A thread is telling it.
+    busy: bool,
+    /// How loud the last order made it, None when a line has been pulled since.
+    volume: Option<u8>,
+}
+
+impl SoundOrders {
+    /// The next one to carry out.
+    fn next(&mut self) -> Option<SoundOrder> {
+        self.busy = !self.waiting.is_empty();
+        let next = self.busy.then(|| self.waiting.remove(0));
+        if next.as_ref().is_some_and(SoundOrder::pulls) {
+            self.volume = None;
+        }
+        next
+    }
+
+    /// How loud it is, unless a line that was pulled after the last answer says something newer.
+    fn answer(&self) -> Option<u8> {
+        self.volume.filter(|_| !self.waiting.iter().any(SoundOrder::pulls))
+    }
+}
+
+impl SoundOrder {
+    /// The line of the loudspeaker itself, which already shows what it will be.
+    fn pulls(&self) -> bool {
+        matches!(self, SoundOrder::Set(sound) if sound.program == shell::MASTER)
+    }
+}
+
+/// A pulled line and a turned wheel give orders faster than Windows takes them, so those that still wait are put together.
+fn add_order(waiting: &mut Vec<SoundOrder>, order: SoundOrder) {
+    match (waiting.last_mut(), order) {
+        (Some(SoundOrder::Turn(sum)), SoundOrder::Turn(by)) => *sum += by,
+        (_, order) => {
+            if let SoundOrder::Set(new) = &order {
+                waiting.retain(|o| !matches!(o, SoundOrder::Set(old) if old.program == new.program));
+            }
+            waiting.push(order);
+        }
+    }
+}
+
 /// Work that opens other windows or waits for the user. It must run after Glimt has been released,
 /// because Windows sends new messages to our windows meanwhile.
 enum After {
@@ -459,42 +536,57 @@ enum After {
 
 thread_local! {
     static GLIMT: RefCell<Option<Glimt>> = const { RefCell::new(None) };
-    /// When the latest step ended, and the line and the length of the longest one.
-    static STEP: std::cell::Cell<(Instant, u32, Duration)> = std::cell::Cell::new((Instant::now(), 0, Duration::ZERO));
+    /// When the latest step ended, and the place and the length of the longest one.
+    static STEP: std::cell::Cell<(Instant, &'static Location<'static>, Duration)> = std::cell::Cell::new((Instant::now(), Location::caller(), Duration::ZERO));
 }
 
 /// None while Glimt is already busy with another message, and when it is gone: Windows may have one left to give while the thread ends.
 #[track_caller]
 fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
-    let (began, line) = (Instant::now(), std::panic::Location::caller().line());
+    let (began, used, from) = (Instant::now(), sys::used(), Location::caller());
     let result = GLIMT.try_with(|cell| {
         let mut cell = cell.try_borrow_mut().ok()?;
-        STEP.set((began, 0, Duration::ZERO));
+        STEP.set((began, from, Duration::ZERO));
         cell.as_mut().map(run)
     }).ok().flatten();
-    slow(line, began.elapsed());
+    let took = began.elapsed();
+    if took >= Duration::from_millis(40) {
+        let (now, (_, step, most)) = (sys::used(), STEP.get());
+        note_slow(format!("{} {} {} {} {} {}", from.line(), took.as_millis(), place(step), most.as_millis(), (now.0 - used.0) / 10_000, now.1.wrapping_sub(used.1)));
+    }
     result
+}
+
+fn place(at: &Location) -> String {
+    format!("{}:{}", at.file().rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(".rs"), at.line())
 }
 
 /// Put after what can take its time, see `slow`.
 #[track_caller]
 pub fn mark() {
-    let (last, line, most) = STEP.get();
+    let (last, step, most) = STEP.get();
     let took = last.elapsed();
-    STEP.set(if took > most { (Instant::now(), std::panic::Location::caller().line(), took) } else { (Instant::now(), line, most) });
+    STEP.set(if took > most { (Instant::now(), Location::caller(), took) } else { (Instant::now(), step, most) });
 }
 
-/// Every moment the dock could not answer, by the line in this file that asked and the line after the longest step, so that a lag can be found afterwards.
-fn slow(line: u32, took: Duration) {
-    const MOST: u64 = 64 * 1024;
-    if cfg!(test) || took < Duration::from_millis(40) {
+/// Every moment the dock could not answer, so that a lag can be found afterwards: the line in this file that asked, its milliseconds,
+/// the place after the longest step and its milliseconds, how many of them Glimt itself used the processor, and the pages of memory that had to be fetched.
+/// Little of the processor means that something was waited for.
+fn note_slow(text: String) {
+    if cfg!(test) {
         return;
     }
-    let file = data_folder().join("slow.txt");
-    if std::fs::metadata(&file).map_or(true, |m| m.len() < MOST) {
-        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {line} {} {} {}\n", took.as_millis(), STEP.get().1, STEP.get().2.as_millis()).as_bytes()));
-    }
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // The disk may be what is slow, so nobody waits for this.
+    std::thread::spawn(move || {
+        static TURN: Mutex<()> = Mutex::new(());
+        let _turn = TURN.lock();
+        let file = data_folder().join("slow.txt");
+        if std::fs::metadata(&file).is_ok_and(|m| m.len() > 256 * 1024) {
+            _ = std::fs::rename(&file, file.with_file_name("slow-old.txt"));
+        }
+        _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{when} {text}\n").as_bytes()));
+    });
 }
 
 fn end(mut process: std::process::Child) {
@@ -686,16 +778,19 @@ fn main() -> Result<()> {
         glimt.second();
         let pins = glimt.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect();
         trust::start(main_window, TRUST_DONE, glimt.trust.clone(), pins);
-        // The copies that Windows uses follow along when Glimt has been replaced or moved.
-        if settings::own_lock(&glimt.folder) {
-            _ = settings::copy_saver(&glimt.folder);
-        }
-        if settings::opens_text() {
-            _ = settings::open_text(true);
-        }
-        if settings::starts() {
-            _ = settings::set_starts(true);
-        }
+        // The copies that Windows uses follow along when Glimt has been replaced or moved. The disk and the registry are slow at a login, so nothing waits.
+        let folder = glimt.folder.clone();
+        std::thread::spawn(move || {
+            if settings::own_lock(&folder) {
+                _ = settings::copy_saver(&folder);
+            }
+            if settings::opens_text() {
+                _ = settings::open_text(true);
+            }
+            if settings::starts() {
+                _ = settings::set_starts(true);
+            }
+        });
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
         switch::TO.store(main_window.0 as isize, Ordering::Relaxed);
         switch::ON.store(glimt.app.state.alt_tab, Ordering::Relaxed);
@@ -806,9 +901,18 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         if !cfg!(test) {
             calls::start(heard.clone());
         }
+        let heard_status = shell::SharedStatus::default();
+        if !cfg!(test) {
+            shell::watch_status(heard_status.clone(), main_window, STATUS_DONE);
+            // The dock would grow and change its symbols in sight if it were shown without the answer, but it does not wait for ever.
+            let began = Instant::now();
+            while heard_status.lock().unwrap().is_none() && began.elapsed() < Duration::from_millis(300) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         // Orders a frame each time the screen is ready for one, whatever its speed, and sleeps when nothing moves.
         let moving = Arc::new(AtomicBool::new(false));
-        let pacer = std::thread::spawn({
+        let pacer = std::thread::Builder::new().name("pace".into()).spawn({
             let (moving, window) = (moving.clone(), main_window.0 as isize);
             move || loop {
                 while !moving.load(Ordering::Acquire) {
@@ -822,12 +926,12 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     _ = PostMessageW(Some(HWND(window as _)), FRAME, WPARAM(0), LPARAM(0));
                 }
             }
-        });
+        }).unwrap();
         let mut app = App::new(state, sys::now());
         let (send, jobs) = std::sync::mpsc::channel::<view::LoadIcon>();
         app.icon_loader = Some(send);
         let window = main_window.0 as isize;
-        std::thread::spawn(move || {
+        std::thread::Builder::new().name("icons".into()).spawn(move || {
             _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             if let Ok(g) = Gfx::new() {
                 for job in jobs {
@@ -835,7 +939,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
                 }
             }
-        });
+        }).unwrap();
         Ok(Glimt {
             g: Gfx::new()?,
             app,
@@ -862,6 +966,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             moving,
             pacer: pacer.thread().clone(),
             last_frame: Instant::now(),
+            gaps: Default::default(),
             open: Spring::default(),
             pill: Spring::default(),
             tucked: false,
@@ -871,7 +976,6 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             switching: None,
             stage,
             stalls: 0,
-            dark: false,
             reborn: None,
             pops: false,
             tray: None,
@@ -882,9 +986,15 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             previewed: None,
             brightness: Default::default(),
             bright_request: 0,
+            heard_status,
+            volume_set: None,
+            sound_orders: Default::default(),
+            heard_sounds: Default::default(),
+            asking_sounds: None,
             mixer_high: 0,
             graphics: None,
-            opening_graphics: None,
+            load_wanted: Default::default(),
+            load_read: Default::default(),
             tiled: vec![],
             before_tiles: HashMap::new(),
             fixed: HashSet::new(),
@@ -993,10 +1103,8 @@ extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32,
 extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let point = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
     if let Some(dark) = unsafe { wallpaper::dark(message, wparam, lparam) } {
-        with(|g| {
-            g.dark = dark;
-            g.update_hills();
-        });
+        wallpaper::DARK.store(dark, Ordering::Relaxed); // not in Glimt, which may be busy and never hear it
+        with(|g| g.update_hills());
     }
     let after = match message {
         WM_MOUSEMOVE => with(|g| {
@@ -1144,6 +1252,22 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             }
             After::Nothing
         }),
+        STATUS_DONE => with(|g| {
+            g.take_status();
+            g.draw();
+            After::Nothing
+        }),
+        VOLUME_DONE => with(|g| {
+            let volume = g.sound_orders.lock().unwrap().answer();
+            if let Some(volume) = volume {
+                g.show_volume(volume);
+            }
+            After::Nothing
+        }),
+        SOUNDS_DONE => with(|g| {
+            g.take_sounds();
+            After::Nothing
+        }),
         BIN_DONE => with(|g| {
             g.binning.store(false, Ordering::Release);
             let full = wparam.0 == 1;
@@ -1234,6 +1358,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         TEXT_READ => with(|g| g.text_read()),
         ARRIVED => with(|g| g.device_arrived()),
         shell::VOLUME_KEY => with(|g| g.volume_key(wparam.0 as u16)),
+        volume::HEARD => with(|g| g.volume_heard(wparam.0 as u8)),
         NEARBY_DONE => with(|g| g.nearby_done(wparam.0 == 1)),
         PROGRAMS_DONE => with(|g| g.programs_done()),
         WORK_CHANGED => with(|g| g.work_changed()),
@@ -1274,7 +1399,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE);
+    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -1597,6 +1722,7 @@ impl Glimt {
                     self.surfaces[i].stale = drawn.is_err(); // for example while the screen is locked: try again next time
                 } else if moved {
                     _ = Gfx::fade(window, place, opacity);
+                    mark();
                 }
                 continue;
             }
@@ -1986,15 +2112,21 @@ impl Glimt {
             Kind::Search => {
                 self.app.search = Default::default();
                 self.load_programs(true); // picks up newly installed programs as well
+                mark();
                 self.find();
+                mark();
             }
             Kind::Mixer => {
                 self.read_sounds();
+                mark();
                 self.read_brightness();
                 self.ask_windows(Job::Look);
             }
             Kind::Notices => self.ask_windows(Job::Look),
-            Kind::Settings => self.read_tweaks(),
+            Kind::Settings => {
+                self.read_tweaks();
+                mark();
+            }
             Kind::Clean if !self.app.clean.busy => {
                 self.app.clean = Default::default();
                 self.clean(vec![]);
@@ -2289,7 +2421,10 @@ impl Glimt {
     /// The area that the user pulls up over the desktop, and the icons in it.
     fn mark(&mut self) {
         if !desktop::marking() {
-            _ = unsafe { ShowWindow(self.marking, SW_HIDE) };
+            // Asked every second, and it is all but never there.
+            if unsafe { IsWindowVisible(self.marking) }.as_bool() {
+                _ = unsafe { ShowWindow(self.marking, SW_HIDE) };
+            }
             return;
         }
         let (from, to) = (desktop::start(), pointer_now());
@@ -2321,7 +2456,8 @@ impl Glimt {
     fn start_splash(&mut self, place: Option<RECT>, path: &str, name: String) {
         let Some(place) = place.filter(|_| self.animated() && !self.full_screen) else { return };
         let from = ((place.left + place.right) as f32 / 2.0, (place.top + place.bottom) as f32 / 2.0);
-        let icon = self.app.dock_icon(&self.g, path, (96.0 * self.scale).round());
+        let icon = self.app.cached_icon(&self.g, path, (96.0 * self.scale).round(), true);
+        mark();
         self.app.splash = Some(Splash { icon, name, from, t: Spring::default(), since: Instant::now(), front: self.last_front });
         self.surface(Kind::Splash).visible = true;
         self.stale(Kind::Splash);
@@ -2446,9 +2582,11 @@ impl Glimt {
             mark();
         }
         if !self.app.state.paused && let Some(program) = sys::program_in_use() && program != self.in_use {
-            self.app.state.use_program(&sys::display_name(&program), sys::seconds());
+            let name = self.app.name_of(&program);
+            self.app.state.use_program(&name, sys::seconds());
             self.in_use = program;
             self.unsaved = true;
+            mark();
         }
         self.app.look_up_programs();
         mark();
@@ -2470,20 +2608,7 @@ impl Glimt {
                 self.stale(Kind::Island);
             }
         }
-        if !self.app.shows_load() {
-            self.graphics = None;
-        } else if let Some(graphics) = self.graphics.as_ref().filter(|_| now.wSecond.is_multiple_of(2)) {
-            let gpu = graphics.read().round();
-            if std::mem::replace(&mut self.app.gpu, gpu) != gpu {
-                self.stale(Kind::Island);
-            }
-        } else if self.graphics.is_none() {
-            match self.opening_graphics.take() {
-                Some(opened) if opened.is_finished() => self.graphics = opened.join().ok().flatten(),
-                Some(soon) => self.opening_graphics = Some(soon),
-                None => self.opening_graphics = Some(std::thread::spawn(sys::Graphics::new)),
-            }
-        }
+        self.update_graphics();
 
         if let Some(end) = self.app.focus.end {
             self.app.focus.left = end.saturating_duration_since(Instant::now());
@@ -2500,23 +2625,11 @@ impl Glimt {
             self.start_moving();
         }
 
+        mark();
         self.read_note();
         mark();
 
-        let online = self.app.status.online;
-        let mut status = shell::status(now.wSecond % 5 == 0 || before.wYear == 0);
-        mark();
-        if now.wSecond % 5 != 0 {
-            status.online = online;
-        }
-        if status != self.app.status {
-            let resized = status.battery.is_some() != self.app.status.battery.is_some();
-            self.app.status = status;
-            self.stale(Kind::Dock);
-            if resized {
-                self.arrange();
-            }
-        }
+        self.take_status(); // also an answer whose message was lost
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
             mark();
@@ -2559,6 +2672,51 @@ impl Glimt {
         self.update_wallpaper();
         mark();
         self.read_watch()
+    }
+
+    /// Shows what the thread has heard from Windows, if it is not what is shown.
+    fn take_status(&mut self) {
+        let Some(mut status) = *self.heard_status.lock().unwrap() else { return };
+        // The volume that the user has just set is newer than what was heard, also after a while if nothing else has been heard since: Windows can be slow.
+        let newer = |(at, heard): (Instant, Option<u8>)| at.elapsed() < Duration::from_secs(if status.volume == heard { 5 } else { 2 });
+        if self.sliding.is_some() || self.volume_set.is_some_and(newer) {
+            status.volume = self.app.status.volume;
+        }
+        if status != self.app.status {
+            let resized = status.battery.is_some() != self.app.status.battery.is_some();
+            self.app.status = status;
+            self.stale(Kind::Dock);
+            if resized {
+                self.arrange();
+            }
+        }
+    }
+
+    /// The thread that opens the query reads it and closes it, every other second for as long as the load is shown.
+    fn update_graphics(&mut self) {
+        let wanted = self.app.shows_load();
+        self.load_wanted.store(wanted, Ordering::Release);
+        if !wanted {
+            return;
+        }
+        let gpu = self.load_read.load(Ordering::Relaxed) as f32;
+        if std::mem::replace(&mut self.app.gpu, gpu) != gpu {
+            self.stale(Kind::Island);
+        }
+        // One that has not yet seen that it was not wanted goes on, so there are never two.
+        if self.graphics.as_ref().is_none_or(|thread| thread.is_finished()) {
+            let (wanted, read) = (self.load_wanted.clone(), self.load_read.clone());
+            self.graphics = std::thread::Builder::new().name("load".into()).spawn(move || {
+                let Some(graphics) = sys::Graphics::new() else { return };
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !wanted.load(Ordering::Acquire) {
+                        return;
+                    }
+                    read.store(graphics.read().round() as u32, Ordering::Relaxed);
+                }
+            }).ok();
+        }
     }
 
     /// Windows leaves out its boxes only while the island can show the notifications instead. Programs that are new get it within half a minute.
@@ -2717,6 +2875,7 @@ impl Glimt {
             return;
         }
         let (own, other) = wallpaper::running();
+        mark();
         let hung = match (own, &self.wallpaper) {
             (Some(window), Some(process)) if unsafe { IsHungAppWindow(window) }.as_bool() => {
                 let mut owner = 0;
@@ -2733,6 +2892,7 @@ impl Glimt {
             self.wallpaper.take().into_iter().for_each(end);
         }
         let show = self.previewed.or(self.saved_scene()).map(Show::Scene).or_else(|| pictures::film_now(&self.folder).map(Show::Film));
+        mark();
         // Back from a look at another wallpaper, or on to another film. A new scene has already sent the one before it away.
         if matches!(show, Some(Show::Film(_))) && show != self.shows {
             self.leave_wallpaper();
@@ -3346,7 +3506,12 @@ impl Glimt {
     /// The wheel over the dock or the island. The island tells how loud it became.
     fn turn_volume(&mut self, steps: i32) {
         let by = steps as f32 * 0.02;
-        self.show_volume(if cfg!(test) { Ok((50.0 + 100.0 * by).clamp(0.0, 100.0) as u8) } else { shell::turn_volume(by) });
+        self.order_volume(SoundOrder::Turn(by), (50.0 + 100.0 * by).clamp(0.0, 100.0) as u8);
+    }
+
+    /// Changes the volume of the computer, and the island tells how loud it became. A test must never touch the user's sound, so there it `became` this.
+    fn order_volume(&mut self, order: SoundOrder, became: u8) {
+        if cfg!(test) { self.show_volume(became) } else { self.order_sound(order) }
     }
 
     /// The keys for the volume, which Windows would answer with a box of its own.
@@ -3354,14 +3519,27 @@ impl Glimt {
         match VIRTUAL_KEY(key) {
             VK_VOLUME_UP => self.turn_volume(1),
             VK_VOLUME_DOWN => self.turn_volume(-1),
-            _ => self.show_volume(if cfg!(test) { Ok(0) } else { shell::turn_mute() }),
+            _ => self.order_volume(SoundOrder::Mute(None), 0),
         }
         After::Nothing
     }
 
-    fn show_volume(&mut self, volume: Result<u8>) {
-        let Ok(volume) = volume else { return };
+    /// A headset has changed the volume. A line that is being pulled says something newer.
+    fn volume_heard(&mut self, level: u8) -> After {
+        if self.sliding.is_none() {
+            self.show_volume(level);
+        }
+        After::Nothing
+    }
+
+    /// The user has just set the volume, see `take_status`.
+    fn volume_was_set(&mut self) {
+        self.volume_set = Some((Instant::now(), self.heard_status.lock().unwrap().and_then(|s| s.volume)));
+    }
+
+    fn show_volume(&mut self, volume: u8) {
         self.app.status.volume = Some(volume);
+        self.volume_was_set();
         self.stale(Kind::Dock);
         // It does not push away something that is being read.
         if self.app.peek.as_ref().is_none_or(|p| p.notice.as_ref().is_none_or(|n| n.app == t("Ljud")) || p.until < Instant::now()) {
@@ -3551,7 +3729,12 @@ impl Glimt {
     fn outside_done(&mut self) -> After {
         self.outside_busy = false;
         let report = self.outside.lock().unwrap().clone();
-        if self.app.outside.as_ref() != Some(&report) {
+        // A minute older is only seen in the panel Notices, so nothing else is placed or painted again.
+        if self.app.outside.as_ref().is_some_and(|before| *before != report && report.same_but_ages(before)) {
+            self.app.outside = Some(report);
+            self.stale(Kind::Notices);
+            self.draw();
+        } else if self.app.outside.as_ref() != Some(&report) {
             let news = self.app.outside.as_ref().and_then(|before| report.news(before)).cloned();
             // Someone who called has given up, or been answered.
             if self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| !n.target.is_empty() && calls::rings(&n.title, &n.text) && !report.notices.iter().any(|r| (&r.title, &r.text) == (&n.title, &n.text)))).is_some() {
@@ -3599,15 +3782,50 @@ impl Glimt {
         self.draw();
     }
 
+    /// Asks on a thread, one question at a time, answered by `take_sounds`. The panel shows what it had meanwhile.
     fn read_sounds(&mut self) {
+        // One that takes too long is given up, and can only write to its own place. What Windows has not been told yet it cannot answer about.
+        if self.asking_sounds.is_some_and(|(since, _)| since.elapsed() < Duration::from_secs(5)) || self.telling_sounds() {
+            return;
+        }
+        self.ask_sounds(None);
+    }
+
+    /// Whether Windows is being told something about the sound.
+    fn telling_sounds(&self) -> bool {
+        let orders = self.sound_orders.lock().unwrap();
+        orders.busy || !orders.waiting.is_empty()
+    }
+
+    /// Asks at once, after another loudspeaker has been chosen if there is one to choose.
+    fn ask_sounds(&mut self, speaker: Option<String>) {
         if cfg!(test) {
+            return; // a test must never touch the user's sound
+        }
+        self.asking_sounds = Some((Instant::now(), false));
+        self.heard_sounds = Default::default();
+        let (heard, window) = (self.heard_sounds.clone(), self.surfaces[0].window.0 as isize);
+        std::thread::spawn(move || {
+            _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if let Some(speaker) = speaker {
+                _ = shell::use_speaker(&speaker);
+            }
+            *heard.lock().unwrap() = Some((shell::sounds(), shell::speakers()));
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), SOUNDS_DONE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    fn take_sounds(&mut self) {
+        let Some((sounds, speakers)) = self.heard_sounds.lock().unwrap().take() else { return };
+        let changed_since = self.asking_sounds.take().is_some_and(|asked| asked.1);
+        // A line that is held, or still on its way to Windows, is newer than the answer. The next second asks again.
+        if changed_since || self.sliding.is_some() || self.telling_sounds() {
             return;
         }
         let rows = self.app.mixer.len();
-        if self.app.set_sounds(&self.g, self.scale, shell::sounds()) {
+        if self.app.set_sounds(&self.g, self.scale, sounds) {
             self.stale(Kind::Mixer);
         }
-        let speakers = shell::speakers();
         if std::mem::replace(&mut self.app.speakers, speakers.clone()) != speakers {
             self.stale(Kind::Mixer);
             self.arrange();
@@ -3615,12 +3833,57 @@ impl Glimt {
         if self.app.mixer.len() != rows {
             self.arrange();
         }
+        self.draw();
+    }
+
+    /// Hands the order to a thread of its own, which takes them in turn as fast as Windows does.
+    fn order_sound(&mut self, order: SoundOrder) {
+        // An answer that is on its way was asked for before this.
+        if let Some(asked) = &mut self.asking_sounds {
+            asked.1 = true;
+        }
+        let mut orders = self.sound_orders.lock().unwrap();
+        add_order(&mut orders.waiting, order);
+        if cfg!(test) || std::mem::replace(&mut orders.busy, true) {
+            return; // a test must never touch the user's sound
+        }
+        let (orders, window) = (self.sound_orders.clone(), self.surfaces[0].window.0 as isize);
+        std::thread::Builder::new().name("sound".into()).spawn(move || {
+            _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            loop {
+                let next = orders.lock().unwrap().next();
+                let volume = match next {
+                    None => return,
+                    Some(SoundOrder::Set(sound)) => {
+                        _ = shell::set_sound(&sound); // a program that just ended disappears at the next second
+                        continue;
+                    }
+                    Some(SoundOrder::Turn(by)) => shell::turn_volume(by),
+                    Some(SoundOrder::Volume(percent)) => shell::set_volume(percent),
+                    Some(SoundOrder::Mute(Some(silent))) => shell::set_mute(silent),
+                    Some(SoundOrder::Mute(None)) => shell::turn_mute(),
+                };
+                if let Ok(volume) = volume {
+                    orders.lock().unwrap().volume = Some(volume);
+                    _ = unsafe { PostMessageW(Some(HWND(window as _)), VOLUME_DONE, WPARAM(0), LPARAM(0)) };
+                }
+            }
+        }).unwrap();
     }
 
     fn change_sound(&mut self, program: &str, change: impl FnOnce(&mut shell::Sound)) {
         if let Some(channel) = self.app.mixer.iter_mut().find(|c| c.sound.program == program) {
             change(&mut channel.sound);
-            _ = shell::set_sound(&channel.sound); // a program that just ended disappears at the next second
+            let sound = channel.sound.clone();
+            if sound.program == shell::MASTER {
+                let percent = if sound.muted { 0 } else { (sound.level * 100.0).round() as u8 };
+                let before = view::speaker_symbol(self.app.status.volume.replace(percent));
+                self.volume_was_set();
+                if view::speaker_symbol(Some(percent)) != before {
+                    self.stale(Kind::Dock);
+                }
+            }
+            self.order_sound(SoundOrder::Set(sound));
             self.stale(Kind::Mixer);
             self.draw();
         }
@@ -3757,7 +4020,7 @@ impl Glimt {
     fn update_hills(&mut self) {
         let surface = self.surface(Kind::Hills);
         let (wanted, window) = (surface.wanted, surface.window);
-        let seen = !self.dark && !wallpaper::covered() && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
+        let seen = !wallpaper::DARK.load(Ordering::Relaxed) && !wallpaper::covered() && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
         let shown = wanted && !cfg!(test) && self.animated() && seen;
         let size = self.pixels(Kind::Hills);
         // Not where the surface is, which `arrange` may not have said yet when the widget is turned on. Windows' own taskbar would hide their feet.
@@ -3912,7 +4175,8 @@ impl Glimt {
             }
             None => {
                 let until = Instant::now() + Duration::from_secs(if self.quiet() { 0 } else { 4 });
-                let icon = self.app.icon(&self.g, &call.program, (52.0 * self.scale).round());
+                let icon = self.app.cached_icon(&self.g, &call.program, (52.0 * self.scale).round(), false);
+                mark();
                 // Whoever called has been answered.
                 self.app.peek.take_if(|p| p.notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)));
                 self.app.talk = Some(view::Talk { call, icon, muted, level: 0.0, until });
@@ -4790,7 +5054,8 @@ impl Glimt {
         }
         // A game is not covered more than it has to be.
         let card = notice.as_ref().is_some_and(|n| !n.target.is_empty()) && !self.full_screen;
-        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round()));
+        let icon = notice.as_ref().filter(|n| !n.target.is_empty()).and_then(|n| self.app.cached_icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round(), false));
+        mark();
         self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)) { 25 } else if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
         self.stale(Kind::Island);
         self.start_moving();
@@ -5022,6 +5287,7 @@ impl Glimt {
         let scale = unsafe { GetDpiForWindow(self.surfaces[0].window) }.max(96) as f32 / 96.0;
         if scale != self.scale || self.reload {
             (self.scale, self.reload) = (scale, false);
+            self.app.icon_cache.clear(); // another size or look, or an icon of the user's own
             let before = self.app.load_pins(&self.g, self.zoom(Kind::Dock));
             self.app.items.retain(|i| !self.blocked.contains(&i.launch));
             let windows = shell::app_windows();
@@ -5601,7 +5867,8 @@ impl Glimt {
         let from = pointed.into_iter().chain(Kind::ALL).filter(|kind| *kind != Kind::Dock).find_map(|kind| Some((kind, self.place_of(kind, action)?))).filter(|_| self.animated() && !self.full_screen);
         let after = self.carry_out(action);
         if matches!(after, After::Launch(_)) {
-            self.launched = Some((Instant::now(), self.last_front, shell::app_windows().iter().map(|w| w.0.0 as isize).collect()));
+            // The windows of the last listing: asking again here would hold up the start.
+            self.launched = Some((Instant::now(), self.last_front, self.others.iter().map(|w| w.0 as isize).collect()));
         }
         match (after, from) {
             // Also one that is only behind the others. The one in front has nowhere to come from.
@@ -6028,9 +6295,7 @@ impl Glimt {
             }
             Action::Speaker(i) => {
                 let Some(speaker) = self.app.speakers.get(i) else { return After::Nothing };
-                _ = shell::use_speaker(&speaker.id);
-                self.read_sounds(); // the new one has a volume of its own
-                self.draw();
+                self.ask_sounds(Some(speaker.id.clone())); // the new one has a volume of its own
             }
             Action::Level(_) | Action::Bright => {} // dragged, or changed with the arrow keys
             Action::Tick(i) => {
@@ -6512,13 +6777,16 @@ impl Glimt {
     fn start_moving(&mut self) {
         if !self.moving.swap(true, Ordering::AcqRel) {
             self.last_frame = Instant::now();
+            self.gaps = Default::default();
             self.pacer.unpark();
         }
     }
 
     fn frame(&mut self) -> After {
-        let time = self.last_frame.elapsed().as_secs_f32().min(0.034);
+        let gap = self.last_frame.elapsed();
+        let time = gap.as_secs_f32().min(0.034);
         self.last_frame = Instant::now();
+        self.gaps = (self.gaps.0 + 1, self.gaps.1 + (gap > Duration::from_millis(25)) as u32, self.gaps.2.max(gap));
         #[cfg(test)]
         std::thread::sleep(tests::SLOW.get());
         if !self.step(time) {
@@ -6527,6 +6795,10 @@ impl Glimt {
         self.draw();
         if !self.moving.load(Ordering::Acquire) {
             self.g.rest();
+            let (frames, late, worst) = self.gaps;
+            if late > 0 {
+                note_slow(format!("moved {frames} {late} {}", worst.as_millis())); // pictures in all, those that came too late, and the longest wait
+            }
             if self.late {
                 return self.second_now();
             }
@@ -6665,8 +6937,8 @@ mod tests {
             }
             often("sleeping", || ());
             often("app_windows", shell::app_windows);
-            often("status", || shell::status(false));
-            often("status with the network", || shell::status(true));
+            often("status", || shell::status(None, false));
+            often("status with the network", || shell::status(None, true));
             often("program_in_use", sys::program_in_use);
             often("wallpaper running", wallpaper::running);
             often("sounds", shell::sounds);
@@ -6679,6 +6951,21 @@ mod tests {
             let graphics = sys::Graphics::new();
             often("graphics", || graphics.as_ref().map(|g| g.read()));
             often("icon", || sys::icon(r"C:\Windows\explorer.exe", 256));
+            often("desktop list", shell::desktop_list);
+            often("display name", || sys::display_name(r"C:\Windows\explorer.exe"));
+            // What opening the settings reads, with eight large pictures of the user's own.
+            let own = g.folder.join("bakgrunder");
+            std::fs::create_dir_all(&own).unwrap();
+            (0..8).for_each(|i| std::fs::write(own.join(format!("{i}.jpg")), wallpaper::STILL_SHEET).unwrap());
+            often("the sheet of stills", || g.app.load_stills(&g.g));
+            often("the 52 pictures", || { g.app.scenes.clear(); g.app.load_scenes(&g.g); });
+            let pictures: Vec<_> = wallpaper::PICTURES.iter().filter_map(|data| g.g.picture_from_bytes(data, 376, 212).ok()).collect();
+            let sheet = g.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).unwrap();
+            let stills: Vec<_> = (0..wallpaper::stills().len()).map(|i| sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).collect();
+            often("the colours of them all", || pictures.iter().chain(&stills).map(|p| wallpaper::hues(&p.pixels)[0]).sum::<f32>());
+            often("the user's own pictures", || g.load_pictures());
+            often("read_tweaks as the settings open", || { g.forget(Kind::Settings); g.read_tweaks(); });
+            g.forget(Kind::Settings);
             // What a game has beside it: ten looks at its size and one round of everything else each second.
             let game = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
             FRONT.set(game);
@@ -7209,6 +7496,179 @@ mod tests {
         g.glance.done = None;
         (g.app.status.volume, g.app.state.no_wheel) = kept;
         g.app.peek = None;
+    }
+
+    /// What the threads for the status and the sound have heard is shown, but never over what the user has just done.
+    fn answers_from_threads(g: &mut Glimt) {
+        let kept = (g.app.status, g.volume_set.take(), std::mem::take(&mut g.app.mixer), g.app.peek.take());
+        let heard = |volume| Some(shell::Status { volume: Some(volume), online: true, battery: None, saver: false });
+
+        *g.heard_status.lock().unwrap() = heard(30);
+        g.take_status();
+        assert!(g.app.status.volume == Some(30) && g.app.status.online);
+        // What the user has set wins for two seconds, for five while nothing else has been heard, and while a line is held.
+        g.show_volume(70);
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(70));
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+        g.volume_set = Some((ago(3), Some(30)));
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(70), "heard before it was set");
+        g.volume_set = Some((ago(3), Some(20)));
+        g.sliding = Some((String::new(), rect(0.0, 0.0, 1.0, 1.0)));
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(70));
+        g.sliding = None;
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(30));
+        g.show_volume(70);
+        g.volume_set = Some((ago(6), Some(30)));
+        g.take_status();
+        assert_eq!(g.app.status.volume, Some(30), "Windows did not do it");
+
+        // A headset is told about like a key, but not over a line that is being pulled.
+        g.app.peek = None;
+        _ = g.volume_heard(47);
+        assert!(g.app.status.volume == Some(47) && g.app.peek.as_ref().and_then(|p| p.notice.as_ref()).is_some_and(|n| n.title.contains("47")));
+        g.sliding = Some((String::new(), rect(0.0, 0.0, 1.0, 1.0)));
+        _ = g.volume_heard(12);
+        g.sliding = None;
+        assert_eq!(g.app.status.volume, Some(47));
+
+        // Orders that wait are put together.
+        let sound = |program: &str, level| shell::Sound { program: program.into(), level, muted: false };
+        let mut waiting = vec![];
+        for order in [SoundOrder::Turn(0.02), SoundOrder::Turn(0.02), SoundOrder::Set(sound("a", 0.1)), SoundOrder::Set(sound("b", 0.2)), SoundOrder::Set(sound("a", 0.3)), SoundOrder::Mute(None), SoundOrder::Mute(None), SoundOrder::Turn(-0.02)] {
+            add_order(&mut waiting, order);
+        }
+        assert_eq!(waiting, [SoundOrder::Turn(0.04), SoundOrder::Set(sound("b", 0.2)), SoundOrder::Set(sound("a", 0.3)), SoundOrder::Mute(None), SoundOrder::Mute(None), SoundOrder::Turn(-0.02)]);
+
+        // An answer to a turn is not shown over a line that was pulled after it.
+        let mut orders = SoundOrders { waiting: vec![SoundOrder::Turn(0.02), SoundOrder::Set(sound("a", 0.1))], ..Default::default() };
+        assert!(orders.next() == Some(SoundOrder::Turn(0.02)) && orders.busy);
+        orders.volume = Some(52);
+        assert_eq!(orders.answer(), Some(52));
+        orders.waiting.push(SoundOrder::Set(sound(shell::MASTER, 0.2)));
+        assert_eq!(orders.answer(), None, "it waits");
+        assert!(orders.next().is_some() && orders.volume == Some(52), "the line of a program says nothing about the whole");
+        assert!(orders.next().is_some_and(|order| order.pulls()) && orders.answer().is_none(), "it has been taken");
+        assert!(orders.next().is_none() && !orders.busy);
+
+        // The line of the loudspeaker is shown at once, here and in the dock, and Windows is told later.
+        g.sound_orders.lock().unwrap().waiting.clear();
+        g.app.set_sounds(&g.g, g.scale, vec![sound(shell::MASTER, 0.5)]);
+        g.asking_sounds = Some((Instant::now(), false));
+        g.change_sound(shell::MASTER, |s| s.level = 0.9);
+        assert!(g.app.status.volume == Some(90) && g.app.mixer[0].sound.level == 0.9 && g.volume_set.is_some());
+        assert_eq!(g.sound_orders.lock().unwrap().waiting, [SoundOrder::Set(sound(shell::MASTER, 0.9))]);
+        assert!(g.telling_sounds(), "so nothing is asked now");
+        // An answer that was asked for before that is thrown away, as is one while an order waits or a line is held.
+        let answer = |g: &mut Glimt, level| {
+            *g.heard_sounds.lock().unwrap() = Some((vec![sound(shell::MASTER, level)], vec![]));
+            g.take_sounds();
+            g.app.mixer[0].sound.level
+        };
+        assert_eq!(answer(g, 0.1), 0.9, "asked before the line was moved");
+        assert_eq!(answer(g, 0.2), 0.9, "Windows has not been told yet");
+        g.sound_orders.lock().unwrap().waiting.clear();
+        g.sliding = Some((String::new(), rect(0.0, 0.0, 1.0, 1.0)));
+        assert_eq!(answer(g, 0.3), 0.9, "the line is held");
+        g.sliding = None;
+        assert_eq!(answer(g, 0.4), 0.4);
+
+        *g.heard_status.lock().unwrap() = None;
+        (g.app.status, g.volume_set, g.app.mixer, g.app.peek) = kept;
+    }
+
+    /// What Windows was asked for every time is asked for once, and a notification that only got older moves nothing.
+    fn asked_once(g: &mut Glimt) {
+        let kept = (g.app.outside.take(), g.app.peek.take(), std::mem::take(&mut g.app.icon_cache), g.launched.take(), std::mem::take(&mut g.others));
+        // What has been asked for is what is shown, here an icon for a program that does not exist.
+        let own = g.app.icon(&g.g, r"C:\Windows\explorer.exe", 46.0);
+        assert!(own.is_some());
+        let size = (46.0 * g.scale).round() as u32;
+        g.app.icon_cache.insert(("made up".into(), size, false), own.clone().unwrap());
+        let mut notice = settings::Notice::own("Discord", "Hej".into());
+        notice.target = "made up".into();
+        let full = std::mem::replace(&mut g.full_screen, false);
+        g.peek(Some(notice));
+        assert!(g.app.peek.as_ref().is_some_and(|p| p.icon == own));
+        g.full_screen = full;
+        // No more than 200 are kept, none that was not found, and none after another look or size.
+        for i in 0..199 {
+            g.app.icon_cache.insert((i.to_string(), 1, false), own.clone().unwrap());
+        }
+        assert!(g.app.cached_icon(&g.g, "also made up", 1.0, false).is_none() && g.app.icon_cache.len() == 200);
+        assert!(g.app.cached_icon(&g.g, r"C:\Windows\explorer.exe", 16.0, false).is_some() && g.app.icon_cache.len() == 1);
+        g.load_icons();
+        assert!(g.app.icon_cache.is_empty());
+        g.app.names.insert("made up".into(), "Made up".into());
+        assert_eq!(g.app.name_of("made up"), "Made up");
+        g.app.names.remove("made up");
+
+        // A program that starts is told apart from the windows of the last listing.
+        let windows = std::mem::take(&mut g.app.items[0].windows);
+        g.others = vec![HWND(12345 as _)];
+        assert!(matches!(g.act(Action::Item(0)), After::Launch(_)));
+        assert!(g.launched.as_ref().is_some_and(|l| l.2 == HashSet::from([12345])));
+        g.app.items[0].windows = windows;
+        g.close(Kind::Splash);
+
+        // Only older: nothing but the notifications' own panel is made again.
+        let report = |age: &str| settings::Report { allowed: true, notices: vec![settings::Notice::made_up("Discord", "Hej", "", age)], ..Default::default() };
+        let take = |g: &mut Glimt, report: settings::Report| {
+            *g.outside.lock().unwrap() = report;
+            g.surfaces.iter_mut().for_each(|s| s.stale = false);
+            _ = g.outside_done();
+        };
+        take(g, report("1 min"));
+        let shown = g.surface(Kind::Notices).visible;
+        g.surface(Kind::Notices).visible = false;
+        take(g, report("2 min"));
+        assert!(g.app.outside.as_ref() == Some(&report("2 min")) && g.surface(Kind::Notices).stale);
+        assert!(g.surfaces.iter().all(|s| s.kind == Kind::Notices || !s.stale));
+        g.surface(Kind::Notices).visible = shown;
+
+        // The thread for the load: one only, however quickly the load goes and comes.
+        let was = (g.app.game, g.app.state.game_load);
+        (g.app.game, g.app.state.game_load) = (true, true);
+        g.update_graphics();
+        let first = g.graphics.as_ref().map(|t| t.thread().id());
+        g.app.game = false;
+        g.update_graphics();
+        g.app.game = true;
+        g.update_graphics();
+        if sys::Graphics::new().is_some() {
+            assert_eq!(g.graphics.as_ref().map(|t| t.thread().id()), first);
+        }
+        g.app.game = false;
+        g.update_graphics();
+        let began = Instant::now();
+        while g.graphics.as_ref().is_some_and(|t| !t.is_finished()) && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(g.graphics.as_ref().is_some_and(|t| t.is_finished()), "it goes on although nobody wants it");
+        (g.app.game, g.app.state.game_load) = was;
+
+        // The marking is hidden when it is over.
+        _ = unsafe { ShowWindow(g.marking, SW_SHOWNA) };
+        g.mark();
+        assert!(!unsafe { IsWindowVisible(g.marking) }.as_bool());
+
+        // The colours of the wallpapers are worked out once, their pictures again each time the settings open.
+        g.app.load_scenes(&g.g);
+        g.app.load_stills(&g.g);
+        let real = (g.app.scene_hues[0][0], g.app.still_hues[0][0]);
+        (g.app.scene_hues[0][0], g.app.still_hues[0][0]) = (-1.0, -1.0);
+        g.forget(Kind::Settings);
+        g.app.load_scenes(&g.g);
+        g.app.load_stills(&g.g);
+        assert!(g.app.scenes.len() == wallpaper::PICTURES.len() && g.app.stills.len() == wallpaper::stills().len());
+        assert_eq!((g.app.scene_hues[0][0], g.app.still_hues[0][0]), (-1.0, -1.0));
+        (g.app.scene_hues[0][0], g.app.still_hues[0][0]) = real;
+        g.forget(Kind::Settings);
+
+        (g.app.outside, g.app.peek, g.app.icon_cache, g.launched, g.others) = kept;
     }
 
     /// Every page, clock, style and widget, the wheel everywhere, and wallpapers that change by themselves.
@@ -7930,6 +8390,8 @@ mod tests {
         commands_and_modes(&mut g, small);
         alt_tab(&mut g);
         welcome_and_update(&mut g);
+        answers_from_threads(&mut g);
+        asked_once(&mut g);
         everything_once(&mut g);
         let mut latest: Vec<String> = vec![];
         let mut pressed: std::collections::BTreeMap<String, usize> = Default::default();

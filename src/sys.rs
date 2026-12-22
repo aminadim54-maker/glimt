@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::Win32::System::Performance::*;
+use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
@@ -49,9 +50,6 @@ impl Cpu {
 
 /// How busy the graphics card is with 3D, the same number as in Task Manager. Windows only counts while this lives.
 pub struct Graphics(PDH_HQUERY, PDH_HCOUNTER);
-
-// SAFETY: Windows lets any thread use them, and only the one that has this does.
-unsafe impl Send for Graphics {}
 
 impl Graphics {
     pub fn new() -> Option<Self> {
@@ -119,6 +117,18 @@ pub fn disks() -> Vec<(char, f32, u64)> {
         unsafe { GetDiskFreeSpaceExW(&root, None, Some(&mut all), Some(&mut free)) }.ok()?;
         (all > 0).then(|| (letter, 1.0 - free as f32 / all as f32, free))
     }).collect()
+}
+
+/// What this thread has used of the processor in units of 100 nanoseconds, and how many pages of memory Glimt has had to fetch.
+pub fn used() -> (u64, u32) {
+    let number = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    let (mut a, mut b, mut kernel, mut user) = Default::default();
+    let mut memory = PROCESS_MEMORY_COUNTERS::default();
+    unsafe {
+        _ = GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut kernel, &mut user);
+        _ = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+    }
+    (number(kernel) + number(user), memory.PageFaultCount)
 }
 
 pub fn ram() -> f32 {
@@ -397,10 +407,14 @@ pub fn pinned_apps() -> Vec<String> {
     pins
 }
 
+/// Where Windows finds the icon of a program: in its file, or by the name of a Store app that has been seen.
+pub fn icon_source(path: &str) -> String {
+    STORE_APPS.lock().unwrap().get(path).cloned().unwrap_or_else(|| path.into())
+}
+
 /// Premultiplied BGRA pixels of an icon. Some icons come in another size than the one asked for.
 pub fn icon(path: &str, size: i32) -> Result<Picture> {
-    let name = STORE_APPS.lock().unwrap().get(path).cloned();
-    let mut picture = shell_picture(name.as_deref().unwrap_or(path), size, SIIGBF_ICONONLY)?;
+    let mut picture = shell_picture(&icon_source(path), size, SIIGBF_ICONONLY)?;
     if picture.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c < 48)) {
         picture.pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[3] - p[i])); // a black symbol would not show on dark glass
     }

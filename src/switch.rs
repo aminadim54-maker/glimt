@@ -881,10 +881,10 @@ impl Glimt {
         }
     }
 
-    /// Its thread stands still. The second time in a row is the last one in this run.
+    /// Its thread stands still. A computer that is very busy can look like that too, so only the third time in a row is the last one in this run.
     fn stage_stuck(&mut self) {
         self.stalls = self.stalls.saturating_add(1);
-        if self.stalls > 1 {
+        if self.stalls > 2 {
             stage::broken();
         }
         self.stage_failed();

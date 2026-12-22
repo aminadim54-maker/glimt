@@ -276,7 +276,7 @@ impl Touch {
             // A last point where a drag was let go. Its age says for how long, also when there have been other presses since.
             if self.marks[0][3] == 2.0 {
                 self.marks[PRESSES..].rotate_right(1);
-                self.marks[PRESSES] = [self.pointer[0], self.pointer[1], 0.0, 0.0];
+                self.marks[PRESSES] = [self.pointer[0], self.pointer[1], 0.0, 3.0];
             }
         }
         self.hold(held, time);
@@ -544,17 +544,18 @@ pub fn running() -> (Option<HWND>, Option<HWND>) {
         }
         true.into()
     }
-    unsafe extern "system" fn top(window: HWND, data: LPARAM) -> BOOL {
-        if is_desktop(window) {
-            _ = unsafe { EnumChildWindows(Some(window), Some(child), data) };
-        }
-        true.into()
-    }
     let mut look = Look { explorer: 0, own: None, other: None };
     unsafe {
         if let Ok(desktop) = FindWindowW(w!("Progman"), None) {
             GetWindowThreadProcessId(desktop, Some(&mut look.explorer));
-            _ = EnumWindows(Some(top), LPARAM(&mut look as *mut _ as isize));
+            // The windows of the desktop are asked for by their class, instead of asking every window of the computer for its class.
+            let data = LPARAM(&mut look as *mut _ as isize);
+            let mut worker = None;
+            while let Ok(next) = FindWindowExW(None, worker, w!("WorkerW"), None) {
+                _ = EnumChildWindows(Some(next), Some(child), data);
+                worker = Some(next);
+            }
+            _ = EnumChildWindows(Some(desktop), Some(child), data);
         }
     }
     (look.own, look.other)
@@ -610,8 +611,8 @@ pub const LEAVE: u32 = WM_APP + 2;
 /// A new number from `look_of`.
 pub const LOOK: u32 = WM_APP + 3;
 static LEAVING: AtomicBool = AtomicBool::new(false);
-/// The screen is turned off.
-static DARK: AtomicBool = AtomicBool::new(false);
+/// The screen is turned off, so nobody sees what moves.
+pub static DARK: AtomicBool = AtomicBool::new(false);
 /// How long one wallpaper takes to become another.
 const FADE: f32 = 0.9;
 
@@ -979,7 +980,7 @@ mod tests {
         (0..60).for_each(|_| _ = finger.go([0.31, 0.2], false, true));
         assert!(finger.touch.marks[PRESSES][2] > 1.9);
         finger.go([0.31, 0.2], false, false);
-        assert!(finger.touch.marks[PRESSES] == [finger.touch.freed_at[0], finger.touch.freed_at[1], 0.0, 0.0]);
+        assert!(finger.touch.marks[PRESSES] == [finger.touch.freed_at[0], finger.touch.freed_at[1], 0.0, 3.0]);
         finger.go([0.6, 0.7], true, true);
         let m = finger.touch.marks;
         assert!(m[0] == [0.6, 0.7, 0.0, 1.0] && m[1][0] == 0.2 && m[1][2] > 2.09 && m[2][2] == NEVER);
@@ -1261,16 +1262,17 @@ mod tests {
     #[test]
     fn no_picture_has_holes() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        const SMALL: (u32, u32) = (480, 270);
+        const SHAPES: [(u32, u32); 3] = [(480, 270), (270, 480), (960, 270)];
         let many = std::env::var("GLIMT_MOMENTS").map_or(40, |n| n.parse().unwrap());
         let mut wrong = vec![];
-        for scene in 0..SCENES.len() + STILLS.len() {
+        // The other shapes take their time, and are only looked at when many moments are asked for.
+        for (scene, small) in (0..SCENES.len() + STILLS.len()).flat_map(|scene| SHAPES[..if many > 40 { 3 } else { 1 }].iter().map(move |small| (scene, *small))) {
             let painter = painter(scene);
-            let canvas = canvas(&painter.device, SMALL).unwrap();
+            let canvas = canvas(&painter.device, small).unwrap();
             let mut found = vec![];
             let mut look = |what: &str, time: f32, hour: f32, touch: Touch| {
-                painter.paint(&canvas, SMALL, time, hour, (touch, 1.0 / 30.0), [-1.0, 0.0, 0.0, 0.0]).unwrap();
-                match read_back(&painter.device, &painter.context, &canvas, SMALL).unwrap().chunks(4).filter(|p| p[0] > 0).count() {
+                painter.paint(&canvas, small, time, hour, (touch, 1.0 / 30.0), [-1.0, 0.0, 0.0, 0.0]).unwrap();
+                match read_back(&painter.device, &painter.context, &canvas, small).unwrap().chunks(4).filter(|p| p[0] > 0).count() {
                     0 => {}
                     dots => found.push((dots, format!("{what} at {time:.2} s, {hour:.1} h: {dots} dots"))),
                 }
@@ -1284,16 +1286,16 @@ mod tests {
                 let mut finger = Finger::new([0.2, 0.3]);
                 for i in 0..many * 5 {
                     let (turn, at) = (i / 25, i % 25);
-                    let from = [0.1 + turn as f32 * 0.37 % 1.6, 0.1 + turn as f32 * 0.29 % 0.8];
+                    let from = [0.1 + turn as f32 * 0.37 % (small.0 as f32 / small.1 as f32 - 0.17), 0.1 + turn as f32 * 0.29 % 0.8];
                     let far = if turn % 2 == 0 { 0.0 } else { at.min(12) as f32 * 0.05 };
                     finger.go([from[0] + far, from[1] + far * 0.4], at == 0, at < 13);
                     if i % 5 == 1 {
-                        look("touched", 60.0 + i as f32 / 30.0, 18.0, finger.touch);
+                        look("touched", 60.0 + i as f32 / 30.0, (18 + turn * 5) as f32 % 24.0, finger.touch);
                     }
                 }
             }
             if let Some(worst) = found.iter().max_by_key(|f| f.0) {
-                wrong.push(format!("{scene} {}: {} pictures, the worst {}", SCENES.get(scene).unwrap_or(&"stills"), found.len(), worst.1));
+                wrong.push(format!("{scene} {} {small:?}: {} pictures, the worst {}", SCENES.get(scene).unwrap_or(&"stills"), found.len(), worst.1));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");

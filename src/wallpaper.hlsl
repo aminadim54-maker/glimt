@@ -89,17 +89,19 @@ float4 pressed(float2 at, float reach) {
     return found;
 }
 
-/// The drag before the latest press, if it was let go less than `most` seconds ago: how far it went (xy), and how long ago that was (z).
-float3 lastDrag(float most) {
-    [loop] for (int k = 16; k < 64 && marks[k].z < most; k++) {
-        if (marks[k].z <= marks[0].z) continue; // a point along this one
-        [loop] for (int j = 1; j < 16; j++) {
-            // A point belongs to the newest press that is older than it.
-            if (marks[j].z >= marks[k].z) return marks[j].w > 1.5 ? float3(marks[k].xy - marks[j].xy, marks[k].z) : float3(0, 0, 99);
-        }
-        break;
+/// What is left of the drags before the latest press. Each went from its press to where it was let go, and since then
+/// (1 + `on` * t) * exp(-`home` * t) of that is left. None of them counts after `most` seconds.
+float2 earlierDrags(float most, float on, float home) {
+    float2 left = 0;
+    int k = 16;
+    [loop] for (int j = 1; j < 16 && marks[j - 1].z < most; j++) {
+        // Where it was let go is its newest point, and all of its points are older than the press after it.
+        [loop] while (k < 64 && marks[k].z <= marks[j - 1].z) k++;
+        if (k > 63 || marks[k].z >= most) break;
+        float t = marks[k].z;
+        if (marks[j].w > 1.5 && t <= marks[j].z) left += (marks[k].xy - marks[j].xy) * (1 + on * t) * exp(-home * t);
     }
-    return float3(0, 0, 99);
+    return left;
 }
 
 /// Small sparks where the pointer has been pulled.
@@ -2905,16 +2907,17 @@ float around(float3 n, float f, int detail) {
 }
 
 /// A globe that has been let go: it runs on a little, and then comes back.
+static const float2 COAST = float2(5, 2);
 float coast(float age) {
-    return (1 + 5 * age) * exp(-2 * age);
+    return (1 + COAST.x * age) * exp(-COAST.y * age);
 }
 
 /// How far the hand has turned the globe, sideways and over, in heights of the screen.
 float2 handled() {
     // It takes hold while the pointer is on its way there, so that nothing jumps.
     float2 turn = held > 0 ? (pointer - spot) * smoothstep(0.0, 0.4, marks[0].z) : (lerp(pointer, freed_at, smoothstep(0.0, 0.3, freed)) - spot) * coast(freed);
-    float3 last = lastDrag(9);
-    turn += last.xy * coast(last.z); // what is left of it, when the globe is caught again
+    if (held == 0 && freed > marks[0].z) turn = 0; // a tap so short that it has not been let go yet
+    turn += earlierDrags(9, COAST.x, COAST.y); // what is left of them, when the globe is caught again
     // A tap flicks it, away from the side that was touched.
     [loop] for (int i = 0; i < 16; i++) {
         float age = marks[i].z;
@@ -4911,9 +4914,8 @@ float wound(float wide) {
     float perUnit = 12 / (0.72 * wide), shift = 0;
     [branch] if (alive > 0 && (held > 0.5 || min(marks[0].z, freed) < 30)) {
         float4 m = marks[0];
-        shift = held > 0.5 ? (pointer.x - m.x) * smoothstep(0, 0.25, m.z) : (freed_at.x - spot.x) * exp(-1.2 * freed);
-        float3 last = lastDrag(30);
-        shift += last.x * exp(-1.2 * last.z); // the drag before this one goes on gliding home
+        shift = held > 0.5 ? (pointer.x - m.x) * smoothstep(0, 0.25, m.z) : freed > m.z ? 0 : (freed_at.x - spot.x) * exp(-1.2 * freed);
+        shift += earlierDrags(30, 0, 1.2).x; // those before this one go on gliding home
         shift *= perUnit;
         // A tap calls the sun a little way towards it.
         float sun = wide * (0.14 + 0.72 * frac((sin((hour - 6) / 12 * PI) < -0.08 ? hour + 6 : hour - 6) / 24) * 2);
@@ -6077,7 +6079,8 @@ float3 constellation(float3 color, float2 cell, float d, float m) {
         float a = floor(mk.z * 12) / 12, h = hash(floor(mk.xy * d) + 2);
         float big = 1;
         if (k >= 16) { // a point along a drag
-            bool end = k == 16 || distance(marks[k - 1].xy, mk.xy) > 0.05 || mk.z - marks[k - 1].z > 0.5;
+            if (mk.w > 2.5) continue; // where it was let go, a little behind the end of the line
+            bool end = k == 16 || marks[k - 1].w > 2.5 || distance(marks[k - 1].xy, mk.xy) > 0.05 || mk.z - marks[k - 1].z > 0.5;
             if (!end) {
                 float2 half_ = cell - floor((mk.xy + marks[k - 1].xy) * 0.5 * d);
                 if (hash(floor(mk.xy * d) + floor(a * 6)) > saturate((a - 10) / 3)) {

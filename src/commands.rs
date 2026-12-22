@@ -8,7 +8,7 @@ use crate::lang::{fill, t};
 use crate::logic::{self, MODE_NAME, MODE_PROGRAMS, MODES, Mode};
 use crate::settings::{self, Power};
 use crate::view::{self, Action, Item, Kind, Setting};
-use crate::{After, Glimt, media, shell};
+use crate::{After, Glimt, SoundOrder, media, shell};
 
 pub const DO: &str = "do:";
 
@@ -229,11 +229,11 @@ impl Glimt {
             "pomodoro" => _ = self.carry_out(Action::Timer(view::POMODORO)),
             "volume" => {
                 let percent = number.min(100) as u8;
-                self.show_volume(if cfg!(test) { Ok(percent) } else { shell::set_volume(percent) });
+                self.order_volume(SoundOrder::Volume(percent), percent);
             }
             "mute" | "unmute" => {
                 let silent = what == "mute";
-                self.show_volume(if cfg!(test) { Ok(if silent { 0 } else { 50 }) } else { shell::set_mute(silent) });
+                self.order_volume(SoundOrder::Mute(Some(silent)), if silent { 0 } else { 50 });
             }
             "next" | "previous" | "play" => {
                 if !cfg!(test) {
@@ -302,7 +302,7 @@ impl Glimt {
                 let Some(mode) = self.app.state.modes.iter().find(|m| m.name == rest).cloned() else { return back };
                 if let Some(percent) = mode.volume {
                     // Silent is muted, so that the old level is still there behind it.
-                    self.show_volume(if cfg!(test) { Ok(percent) } else if percent == 0 { shell::set_mute(true) } else { shell::set_volume(percent) });
+                    self.order_volume(if percent == 0 { SoundOrder::Mute(Some(true)) } else { SoundOrder::Volume(percent) }, percent);
                 }
                 let closed: Vec<String> = mode.programs.into_iter().filter(|p| self.app.open_window(p).is_none()).collect();
                 if !closed.is_empty() {

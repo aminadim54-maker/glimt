@@ -90,7 +90,7 @@ pub fn listen(on: bool, main: HWND, message: u32, wallpaper: Option<HWND>) {
             std::thread::spawn(move || do_later(later));
             send
         });
-        std::thread::spawn(watch);
+        std::thread::Builder::new().name("mouse".into()).spawn(watch).unwrap();
     } else {
         _ = unsafe { PostThreadMessageW(HOOK_THREAD.load(Relaxed), WM_QUIT, WPARAM(0), LPARAM(0)) };
     }
@@ -301,7 +301,7 @@ fn on_main_screen(at: POINT) -> bool {
     unsafe { (0..GetSystemMetrics(SM_CXSCREEN)).contains(&at.x) && (0..GetSystemMetrics(SM_CYSCREEN)).contains(&at.y) }
 }
 
-fn class(window: HWND) -> String {
+pub fn class(window: HWND) -> String {
     let mut name = [0u16; 32];
     let length = unsafe { GetClassNameW(window, &mut name) } as usize;
     String::from_utf16_lossy(&name[..length])

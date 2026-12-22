@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
@@ -25,7 +25,7 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 use crate::logic::Rgb;
-use crate::sys;
+use crate::{sys, volume};
 
 // ---------- open windows ----------
 
@@ -965,22 +965,43 @@ pub struct Status {
 }
 
 /// Asking about the network is slower, so that is only done when wanted.
-pub fn status(with_network: bool) -> Status {
+pub fn status(volume: Option<u8>, with_network: bool) -> Status {
     unsafe {
-        let sound = || -> Result<u8> {
-            let volume: IAudioEndpointVolume = sound_part()?;
-            Ok(if volume.GetMute()?.as_bool() { 0 } else { (volume.GetMasterVolumeLevelScalar()? * 100.0).round() as u8 })
-        };
         let network = || CoCreateInstance::<_, INetworkListManager>(&NetworkListManager, None, CLSCTX_ALL)?.IsConnected();
         let mut power = SYSTEM_POWER_STATUS::default();
         _ = GetSystemPowerStatus(&mut power);
         Status {
-            volume: sound().ok(),
+            volume,
             online: with_network && network().is_ok_and(|yes| yes.as_bool()),
             battery: (power.BatteryLifePercent <= 100 && power.BatteryFlag & 128 == 0).then_some((power.BatteryLifePercent, power.ACLineStatus == 1)),
             saver: power.SystemStatusFlag == 1,
         }
     }
+}
+
+/// The latest answer of `watch_status`, None until there is one.
+pub type SharedStatus = Arc<Mutex<Option<Status>>>;
+
+/// Asks every second on a thread of its own, because the sound and network services can take a second to answer.
+pub fn watch_status(shared: SharedStatus, window: HWND, message: u32) {
+    let window = window.0 as isize;
+    std::thread::Builder::new().name("status".into()).spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let (ear, mut used, mut last): (_, _, Option<Status>) = (volume::Ear.into(), None, None);
+        for lap in 0u32.. {
+            let network = lap.is_multiple_of(5);
+            let mut now = status(volume::hear(&ear, &mut used).ok(), network);
+            if !network {
+                now.online = last.is_some_and(|l| l.online);
+            }
+            if last != Some(now) {
+                last = Some(now);
+                *shared.lock().unwrap() = last;
+                _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }).unwrap();
 }
 
 // ---------- sound ----------
@@ -1014,14 +1035,18 @@ pub struct Speaker {
     pub used: bool,
 }
 
+/// The name that Windows knows it by.
+pub fn speaker_id(device: &IMMDevice) -> Result<String> {
+    unsafe { device.GetId().map(|text| { let id = text.to_string().unwrap_or_default(); CoTaskMemFree(Some(text.0 as *const c_void)); id }) }
+}
+
 pub fn speakers() -> Vec<Speaker> {
-    let id = |device: &IMMDevice| unsafe { device.GetId().map(|text| { let id = text.to_string().unwrap_or_default(); CoTaskMemFree(Some(text.0 as *const c_void)); id }) };
     let read = || -> Result<Vec<Speaker>> {
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let (all, used) = (devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?, id(&devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?)?);
+            let (all, used) = (devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?, speaker_id(&devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?)?);
             Ok((0..all.GetCount()?).filter_map(|i| {
-                let (device, id) = (all.Item(i).ok()?, id(&all.Item(i).ok()?).ok()?);
+                let (device, id) = (all.Item(i).ok()?, speaker_id(&all.Item(i).ok()?).ok()?);
                 let name = device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()?.to_string();
                 Some(Speaker { name, used: id == used, id })
             }).collect())
@@ -1226,11 +1251,28 @@ pub fn desktop_list() -> Option<HWND> {
             (*(data.0 as *mut HWND)).is_invalid().into()
         }
     }
-    let mut list = HWND::default();
-    unsafe {
-        _ = EnumWindows(Some(visit), LPARAM(&mut list as *mut _ as isize));
+    // Asked every second, and it only moves when Explorer starts again.
+    static LIST: AtomicIsize = AtomicIsize::new(0);
+    let mut list = HWND(LIST.load(Ordering::Relaxed) as _);
+    if !holds_icons(list) {
+        list = HWND::default();
+        unsafe {
+            _ = EnumWindows(Some(visit), LPARAM(&mut list as *mut _ as isize));
+        }
+        LIST.store(list.0 as isize, Ordering::Relaxed);
     }
     (!list.is_invalid()).then_some(list)
+}
+
+/// Whether a list that was found before is still there, in the view that holds the icons.
+fn holds_icons(list: HWND) -> bool {
+    let mut name = [0u16; 32];
+    unsafe {
+        IsWindow(Some(list)).as_bool() && GetParent(list).is_ok_and(|view| {
+            let length = GetClassNameW(view, &mut name) as usize;
+            String::from_utf16_lossy(&name[..length]) == "SHELLDLL_DefView"
+        })
+    }
 }
 
 /// Lets windows use `space`, also the strip of the hidden taskbar, or gives the strip back.
@@ -1493,20 +1535,23 @@ pub fn watch_windows_key() {
         return; // a test must never take the user's Windows key
     }
     // A thread of its own, because every key press of the computer waits for the answer.
-    std::thread::spawn(|| unsafe {
+    std::thread::Builder::new().name("keys".into()).spawn(|| unsafe {
         _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
+        let mut watched = Default::default();
+        volume::watch(&mut watched); // here, because this thread always answers at once
         // Windows drops a hook without a word when the computer has been too busy for it to answer, so it is renewed now and then.
         SetTimer(None, 0, 10_000, None);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if message.message == WM_TIMER && let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) {
-                if let Ok(old) = std::mem::replace(&mut hook, Ok(new)) {
+            if message.message == WM_TIMER {
+                volume::watch(&mut watched);
+                if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) && let Ok(old) = std::mem::replace(&mut hook, Ok(new)) {
                     _ = UnhookWindowsHookEx(old);
                 }
             }
         }
-    });
+    }).unwrap();
 }
 
 /// Whether the Windows key was let go without any other key in between. Remembers the latest key and nothing more.
@@ -1553,6 +1598,23 @@ fn takes_volume(key: u32, down: bool, window: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_icons_that_was_found_is_still_there_only_in_its_view() {
+        unsafe {
+            unsafe extern "system" fn plain(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                unsafe { DefWindowProcW(window, message, w, l) }
+            }
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("SHELLDLL_DefView"), ..Default::default() });
+            let make = |class, style, parent| CreateWindowExW(WINDOW_EX_STYLE(0), class, None, style, 0, 0, 1, 1, parent, None, None, None).unwrap();
+            let view = make(w!("SHELLDLL_DefView"), WS_POPUP, None);
+            let list = make(w!("Static"), WS_CHILD, Some(view));
+            let elsewhere = make(w!("Static"), WS_CHILD, Some(list));
+            assert!(holds_icons(list) && !holds_icons(elsewhere) && !holds_icons(view) && !holds_icons(HWND::default()));
+            _ = DestroyWindow(view);
+            assert!(!holds_icons(list), "Explorer has started again");
+        }
+    }
 
     /// Chooses the one that is used already, so nothing changes for whoever sits at the computer.
     #[test]

@@ -63,7 +63,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **Closing for real:** Close in the dock ends the whole program with everything it started, also the ones that hide in the corner by the clock, such as Steam. A program that asks about unsaved work is left alone.
 - **Programs are their own:** what you start from the dock or Start is started by Windows Explorer, so the Task Manager never counts it as part of Glimt.
 - **Seven ways for the dock to hide** and come back: it folds up, sinks in a wave, is pulled into the edge, hops, crumbles, slides or fades. They are under Look, Corners and motion, with a moving picture of each.
-- **The volume keys** show a bar in the island instead of Windows' box.
+- **The volume keys** show a bar in the island instead of Windows' box, and so do the buttons on a headset.
 - **Choose where the sound comes out** in the sound panel, when there is more than one device. Calls keep the one they have.
 - **Bluetooth and networks** without Windows' settings: connect, disconnect, pair something new, remove it, join a network and forget it. All of Windows' settings are one click away.
 - **Quick settings** in one panel: Wi-Fi and Bluetooth, the song, the volume, the brightness of the screen, a timer, night light, text from the screen, the keyboard language, and lock, sleep, restart and shut down. The brightness only shows on screens that let the computer change it. There is also a panel for the sound of each program, and the icons of programs in the background.
