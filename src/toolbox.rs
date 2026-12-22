@@ -146,6 +146,8 @@ impl Tools {
 
     fn scroll_by(&mut self, by: isize, rows: usize, seen: usize) -> bool {
         let to = (self.scroll as isize + by).clamp(0, rows.saturating_sub(seen) as isize) as usize;
+        // A row that is out of sight is not what Delete and Enter act on.
+        self.chosen = self.chosen.filter(|i| (to..to + seen).contains(i));
         std::mem::replace(&mut self.scroll, to) != to
     }
 
@@ -474,7 +476,7 @@ impl App {
         let foot = page.top + 372.0;
         let left = tools.todo.iter().filter(|task| !task.0).count();
         if tools.unsaved {
-            g.text(t("Kunde inte spara"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, view::hex(0xffb86a));
+            g.text(t("Kunde inte spara"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, white(0.95)); // ink, not a warning colour: orange cannot be read on the light styles
         } else if !tools.todo.is_empty() {
             g.text(&fill("{} kvar", left), rect(page.left, foot, 180.0, 32.0), 12.0, 400, Align::Left, white(0.65));
         }
@@ -817,6 +819,7 @@ impl Glimt {
                     }
                 }
             }
+            Key::Nothing => {}
             Key::Delete => {
                 if let Some(i) = self.app.tools.chosen.filter(|_| self.app.tools.tab == Tab::Todo) {
                     self.change_todo(|tools| _ = tools.todo.remove(i));
@@ -847,6 +850,8 @@ enum Key {
     Enter,
     Delete,
     Escape,
+    /// Taken and left alone: the fields have no caret, and the walk would end on the close button.
+    Nothing,
 }
 
 /// AltGr, which writes @ and brackets on many keyboards, arrives as Ctrl and Alt: nothing happens while Alt is down.
@@ -855,6 +860,8 @@ fn tool_key(key: u16, ctrl: bool, shift: bool, alt: bool, walking: bool) -> Opti
     const TAB: u16 = 9;
     const ENTER: u16 = 13;
     const ESCAPE: u16 = 27;
+    const LEFT: u16 = 37;
+    const RIGHT: u16 = 39;
     const UP: u16 = 38;
     const DOWN: u16 = 40;
     const DELETE: u16 = 46;
@@ -868,6 +875,7 @@ fn tool_key(key: u16, ctrl: bool, shift: bool, alt: bool, walking: bool) -> Opti
         UP | DOWN => Some(Key::Choose(by)),
         ENTER => Some(Key::Enter),
         DELETE => Some(Key::Delete),
+        LEFT | RIGHT => Some(Key::Nothing),
         _ => None,
     }
 }
@@ -887,7 +895,7 @@ mod tests {
 
     #[test]
     fn the_arrows_and_enter_belong_to_a_button_the_keyboard_has_reached() {
-        for key in [38, 40, 13, 46] {
+        for key in [37, 38, 39, 40, 13, 46] {
             assert!(tool_key(key, false, false, false, false).is_some() && tool_key(key, false, false, false, true).is_none() && tool_key(key, false, false, true, false).is_none(), "{key}");
         }
         assert_eq!(tool_key(38, true, false, false, false), Some(Key::Shift(-1)));
@@ -918,7 +926,8 @@ mod tests {
         assert_eq!((tools.chosen, tools.scroll), (Some(19), 20 - TODO_ROWS));
         tools.choose(-19, 100, TODO_ROWS);
         assert_eq!((tools.chosen, tools.scroll), (Some(0), 0));
-        assert!(!tools.scroll_by(-1, 100, TODO_ROWS) && tools.scroll_by(500, 100, TODO_ROWS) && tools.scroll == TODO_MOST - TODO_ROWS);
+        assert!(!tools.scroll_by(-1, 100, TODO_ROWS) && tools.chosen == Some(0), "still in sight");
+        assert!(tools.scroll_by(500, 100, TODO_ROWS) && tools.scroll == TODO_MOST - TODO_ROWS && tools.chosen.is_none());
     }
 
     #[test]

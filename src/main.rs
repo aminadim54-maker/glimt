@@ -5260,6 +5260,7 @@ impl Glimt {
         } else {
             (t("Tiden är ute"), fill("Timer {} min", &minutes.to_string()))
         };
+        self.stale(Kind::Toolbox); // its page would stand still on the last seconds
         self.app.timer = work.then(|| view::Timer { until: Instant::now() + Duration::from_secs(5 * 60), total: Duration::from_secs(5 * 60), work: false, pause: true });
         beep(MB_ICONASTERISK);
         let mut notice = settings::Notice::own(t("Timer"), title.into());
@@ -8590,6 +8591,13 @@ mod tests {
             g.save();
             answered(&mut g);
             assert!(!g.app.tools.unsaved && file() == "[ ] kvar\n");
+            // More lines than can be added here, written by hand: all of them are read, and all are written back.
+            std::fs::write(folder.join("todo.txt"), (1..=200).map(|i| format!("Sak {i}\n")).collect::<String>()).unwrap();
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            answered(&mut g);
+            _ = g.act(Action::Todo(0));
+            answered(&mut g);
+            assert!(file().lines().count() == 200 && file().contains("[x] Sak 1\n") && file().contains("[ ] Sak 200\n"));
             _ = g.act(Action::Tool(toolbox::Tab::Note));
             answered(&mut g);
             assert_eq!(g.app.note, "Mjölk", "read without a note on the desktop");
@@ -10762,7 +10770,9 @@ mod tests {
             _ = g.act(action);
         }
         g.app.timer = Some(view::Timer { until: Instant::now(), total: Duration::from_secs(1500), work: true, pause: false });
+        g.surface(Kind::Toolbox).stale = false;
         g.tick_timer();
+        assert!(g.surface(Kind::Toolbox).stale, "the Timer page shows that the time is out");
         assert!(g.app.timer.as_ref().is_some_and(|t| t.pause) && g.app.peek.as_ref().is_some_and(|p| p.notice.is_some()), "a pause follows the work");
         g.app.timer = None;
         // A notice from a program that is open behind the others: its window unfolds out of the island.
