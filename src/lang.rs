@@ -24,6 +24,11 @@ pub fn t(text: &str) -> &str {
     words().get(text).map_or(text, |line| line[column])
 }
 
+/// Whether the language writes a comma before the decimals.
+pub fn comma() -> bool {
+    CHOSEN.load(Ordering::Relaxed) != 0
+}
+
 /// The same for a text with a gap in it.
 pub fn fill(text: &str, what: impl std::fmt::Display) -> String {
     t(text).replacen("{}", &what.to_string(), 1)
@@ -96,7 +101,7 @@ mod tests {
                 }
             }
         }
-        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::wallpaper::FAMILIES).chain(crate::wallpaper::KINDS).chain(crate::wallpaper::COLOURS.map(|c| c.0)).chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
+        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::wallpaper::FAMILIES).chain(crate::wallpaper::KINDS).chain(crate::wallpaper::COLOURS.map(|c| c.0)).chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::logic::CLEAN_TABS).chain(crate::logic::UNWANTED.iter().map(|a| a.2)).chain(crate::logic::JUNK.iter().flat_map(|j| [j.1, j.2])).chain(crate::logic::LINKS.iter().flat_map(|l| [l.1, l.2])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
         missing.extend(tables.filter(|text| !words().contains_key(text) && !["Ö", "Fråga", "Öppnar", "Glimt", "Windows", "Meny"].contains(text)).map(String::from));
         assert!(missing.is_empty(), "{missing:#?}");
     }

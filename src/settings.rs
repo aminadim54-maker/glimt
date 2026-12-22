@@ -1,7 +1,7 @@
 //! What Glimt reads and changes in Windows itself, and only when the user clicks: radios, notifications, a few settings, power and the lock screen.
 
 use std::ffi::c_void;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -241,26 +241,146 @@ fn set_value(root: &str, key: &str, name: &str, number: Option<u32>) -> Result<(
     }
 }
 
-pub fn is_on(root: &str, tweak: &Tweak) -> bool {
-    tweak.values.iter().all(|(key, name, wanted)| value(root, key, name) == Some(*wanted))
+/// A number of a switch: None when it is not there. Anything else that is there, or that cannot be read, is not ours.
+fn number(root: &str, key: &str, name: &str) -> Result<Option<u32>> {
+    let (mut number, mut size, mut kind) = (0u32, 4u32, REG_VALUE_TYPE(0));
+    let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{key}")), &HSTRING::from(name), RRF_RT_ANY | RRF_NOEXPAND, Some(&mut kind), Some(&mut number as *mut _ as *mut c_void), Some(&mut size)) };
+    match result {
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        ERROR_SUCCESS if kind == REG_DWORD => Ok(Some(number)),
+        _ => Err(E_FAIL.into()),
+    }
 }
 
-/// Sets the values and returns the ones that were there before.
+/// What Windows has at each value of a switch. An error for a switch that Glimt leaves alone.
+pub fn values(root: &str, tweak: &Tweak) -> Result<Vec<Option<u32>>> {
+    tweak.values.iter().map(|(key, name, _)| number(root, key, name)).collect()
+}
+
+/// The places of the values that count. Of the two for offers only one decides: the newer one where Windows has it.
+fn deciding(root: &str, tweak: &Tweak) -> std::ops::Range<usize> {
+    if tweak.id != "offers" {
+        return 0..tweak.values.len();
+    }
+    let (key, name, _) = tweak.values[1];
+    if value(root, key, name).is_some() { 1..2 } else { 0..1 }
+}
+
+pub fn is_on(root: &str, tweak: &Tweak) -> bool {
+    tweak.values[deciding(root, tweak)].iter().all(|(key, name, wanted)| value(root, key, name) == Some(*wanted))
+}
+
+/// Sets the values and returns the ones that were there before. All or nothing, also when Windows says yes and keeps something else.
 pub fn turn_on(root: &str, tweak: &Tweak) -> Result<Vec<Option<u32>>> {
-    let before: Vec<Option<u32>> = tweak.values.iter().map(|(key, name, _)| value(root, key, name)).collect();
-    for (key, name, wanted) in tweak.values {
-        if let Err(error) = set_value(root, key, name, Some(*wanted)) {
-            _ = turn_off(root, tweak, Some(&before)); // all or nothing
-            return Err(error);
-        }
+    let before = values(root, tweak)?;
+    let written = deciding(root, tweak);
+    let result = tweak.values[written].iter().try_for_each(|(key, name, wanted)| set_value(root, key, name, Some(*wanted)));
+    if let Err(error) = result.and_then(|()| if is_on(root, tweak) { Ok(()) } else { Err(E_ACCESSDENIED.into()) }) {
+        _ = turn_off(root, tweak, Some(&before));
+        return Err(error);
     }
     Ok(before)
 }
 
 /// Puts back what was there, or the usual value if someone else turned it on.
 pub fn turn_off(root: &str, tweak: &Tweak, before: Option<&Vec<Option<u32>>>) -> Result<()> {
-    for (i, (key, name, wanted)) in tweak.values.iter().enumerate() {
+    let places = if before.is_some() { 0..tweak.values.len() } else { deciding(root, tweak) };
+    for i in places {
+        // Glimt writes the newer value for offers only where it is: with nothing saved for it, it has not been touched.
+        if tweak.id == "offers" && i == 1 && before.is_some_and(|b| b[1].is_none()) {
+            continue;
+        }
+        let (key, name, wanted) = tweak.values[i];
         set_value(root, key, name, before.map_or(Some(1 - wanted), |b| b[i]))?;
+    }
+    Ok(())
+}
+
+// ---------- programs that start with Windows ----------
+
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Autostart {
+    /// The name of the value, which is what Windows knows it by.
+    pub name: String,
+    pub command: String,
+    pub on: bool,
+}
+
+/// What Task Manager keeps about a start-up program: twelve bytes, of which the first is odd when it is off.
+fn approved(root: &str, name: &str) -> Option<[u8; 12]> {
+    let (mut bytes, mut size) = ([0u8; 12], 12u32);
+    let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{APPROVED}")), &HSTRING::from(name), RRF_RT_REG_BINARY, None, Some(bytes.as_mut_ptr() as *mut c_void), Some(&mut size)) };
+    result.is_ok().then_some(bytes)
+}
+
+/// The programs that the user's own Run key starts, except Glimt. None if Windows did not give the whole list.
+pub fn autostarts(root: &str) -> Option<Vec<Autostart>> {
+    let (mut found, mut whole) = (vec![], true);
+    let mut key = HKEY::default();
+    match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{RUN}")), None, KEY_READ, &mut key) } {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND => return Some(found),
+        _ => return None,
+    }
+    for index in 0.. {
+        let (mut name, mut data) = (vec![0u16; 16384], vec![0u8; 8192]);
+        let (mut long, mut size, mut kind) = (name.len() as u32, data.len() as u32, 0u32);
+        match unsafe { RegEnumValueW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut long, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut size)) } {
+            ERROR_NO_MORE_ITEMS => break,
+            ERROR_SUCCESS => {}
+            ERROR_MORE_DATA => continue, // a command this long is nobody's program
+            _ => {
+                whole = false;
+                break; // an error that every place gives would never end
+            }
+        }
+        let name = String::from_utf16_lossy(&name[..long as usize]);
+        if (kind != REG_SZ.0 && kind != REG_EXPAND_SZ.0) || name.eq_ignore_ascii_case("Glimt") {
+            continue;
+        }
+        let wide: Vec<u16> = data[..size as usize].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0).collect();
+        let on = approved(root, &name).is_none_or(|b| b[0] & 1 == 0);
+        found.push(Autostart { command: String::from_utf16_lossy(&wide), name, on });
+    }
+    _ = unsafe { RegCloseKey(key) };
+    whole.then_some(found)
+}
+
+/// Writes Windows' own switch for a start-up program, the one that Task Manager writes. The Run value itself is never touched.
+pub fn set_autostart(root: &str, name: &str, on: bool) -> Result<()> {
+    let old = approved(root, name);
+    let bytes = match (on, old) {
+        (true, None) => return Ok(()),
+        (true, Some(mut bytes)) => {
+            bytes[0] &= !1;
+            bytes
+        }
+        (false, _) => {
+            let now = unsafe { GetSystemTimeAsFileTime() };
+            let mut bytes = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            bytes[4..8].copy_from_slice(&now.dwLowDateTime.to_le_bytes());
+            bytes[8..].copy_from_slice(&now.dwHighDateTime.to_le_bytes());
+            bytes
+        }
+    };
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{APPROVED}")), &HSTRING::from(name), REG_BINARY.0, Some(bytes.as_ptr() as *const c_void), 12).ok() }
+}
+
+/// Puts back the switches and the start-up programs, and strikes each from the lists as it is put back.
+/// A removed app cannot be put back this way, and hibernation stays as it is.
+pub fn put_back(root: &str, before: &mut BTreeMap<String, Vec<Option<u32>>>, cleaned: &mut BTreeSet<String>) -> Result<()> {
+    for tweak in &TWEAKS {
+        if let Some(values) = before.get(tweak.id) {
+            turn_off(root, tweak, Some(values))?;
+            before.remove(tweak.id);
+        }
+    }
+    let starts: Vec<String> = cleaned.iter().filter(|key| key.starts_with("start ")).cloned().collect();
+    for key in starts {
+        set_autostart(root, &key["start ".len()..], true)?;
+        cleaned.remove(&key);
     }
     Ok(())
 }
@@ -458,12 +578,11 @@ fn lock(own: bool) {
 
 /// Puts back everything Glimt has changed in Windows, and then throws its folder and shortcut in the recycle bin.
 /// If something cannot be put back, the folder stays, because it holds the old values.
-pub fn remove(folder: &Path, changed: &BTreeMap<String, Vec<Option<u32>>>) -> Result<()> {
-    for tweak in &TWEAKS {
-        if let Some(before) = changed.get(tweak.id) {
-            turn_off(REAL, tweak, Some(before))?;
-        }
+pub fn remove(folder: &Path, changed: &mut BTreeMap<String, Vec<Option<u32>>>, cleaned: &mut BTreeSet<String>) -> Result<()> {
+    if cfg!(test) {
+        return Err(E_ACCESSDENIED.into()); // a test never takes Glimt away from the computer
     }
+    put_back(REAL, changed, cleaned)?;
     hide_boxes(REAL, folder, false)?;
     announce();
     _ = crate::pictures::leave(folder); // must not stand in the way of the rest
@@ -724,18 +843,91 @@ mod tests {
         clear();
         for tweak in &TWEAKS {
             let (key, name, _) = tweak.values[0];
-            set_value(ROOT, key, name, Some(1)).unwrap(); // the others do not exist
+            set_value(ROOT, key, name, Some(2)).unwrap(); // the others do not exist
             assert!(!is_on(ROOT, tweak));
             let before = turn_on(ROOT, tweak).unwrap();
             assert!(is_on(ROOT, tweak));
             turn_off(ROOT, tweak, Some(&before)).unwrap();
-            let now: Vec<_> = tweak.values.iter().map(|(key, name, _)| value(ROOT, key, name)).collect();
-            assert_eq!((now[0], &now), (Some(1), &before), "{}", tweak.id);
-            assert!(now[1..].iter().all(Option::is_none));
+            assert_eq!(values(ROOT, tweak).unwrap(), before, "{}", tweak.id);
+            assert_eq!(before[0], Some(2));
+            assert!(before[1..].iter().all(Option::is_none));
             turn_on(ROOT, tweak).unwrap();
             turn_off(ROOT, tweak, None).unwrap();
             assert!(!is_on(ROOT, tweak));
         }
+        clear();
+    }
+
+    #[test]
+    fn a_value_of_another_type_is_left_alone() {
+        const ROOT: &str = r"Software\GlimtTestType\";
+        let clear = || _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\GlimtTestType")) };
+        clear();
+        let ask = TWEAKS.iter().find(|t| t.id == "ask").unwrap();
+        let (key, name, _) = ask.values[1];
+        set_words(&format!("{ROOT}{key}"), name, Some("6048000000000")).unwrap();
+        assert!(values(ROOT, ask).is_err() && !is_on(ROOT, ask));
+        assert!(turn_on(ROOT, ask).is_err());
+        let (first, number, _) = ask.values[0];
+        assert_eq!(value(ROOT, first, number), None, "refused before anything was written");
+        assert_eq!(words(&format!("{ROOT}{key}"), name).as_deref(), Some("6048000000000"));
+        clear();
+    }
+
+    #[test]
+    fn of_the_two_for_offers_only_one_is_written() {
+        const ROOT: &str = r"Software\GlimtTestOffers\";
+        let clear = || _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\GlimtTestOffers")) };
+        clear();
+        let offers = TWEAKS.iter().find(|t| t.id == "offers").unwrap();
+        let [(key, old, _), (_, new, _)] = [offers.values[0], offers.values[1]];
+        let before = turn_on(ROOT, offers).unwrap();
+        assert_eq!((value(ROOT, key, old), value(ROOT, key, new), &before), (Some(0), None, &vec![None, None]));
+        turn_off(ROOT, offers, Some(&before)).unwrap();
+        assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (None, None));
+        set_value(ROOT, key, new, Some(1)).unwrap();
+        set_value(ROOT, key, old, Some(1)).unwrap();
+        let before = turn_on(ROOT, offers).unwrap();
+        assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (Some(1), Some(0)));
+        set_value(ROOT, key, old, Some(0)).unwrap(); // somebody else
+        turn_off(ROOT, offers, Some(&before)).unwrap();
+        assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (Some(1), Some(1)), "both as they were");
+        // With nothing saved for the newer one, what Windows has added since is left.
+        turn_off(ROOT, offers, Some(&vec![Some(0), None])).unwrap();
+        assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (Some(0), Some(1)));
+        clear();
+    }
+
+    #[test]
+    fn a_start_up_program_is_switched_as_task_manager_does_it_and_comes_back() {
+        const ROOT: &str = r"Software\GlimtTestStarts\";
+        let clear = || _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\GlimtTestStarts")) };
+        clear();
+        assert_eq!(autostarts(ROOT).map(|all| all.len()), Some(0), "no list is an empty one");
+        let run = format!("{ROOT}{RUN}");
+        set_words(&run, "Glimt", Some("glimt.exe")).unwrap();
+        set_words(&run, "Sak", Some("\"C:\\sak.exe\" /tyst")).unwrap();
+        set_words(&run, "Lång", Some(&"x".repeat(5000))).unwrap(); // too long to read, and left out
+        let autostarts = |root| autostarts(root).unwrap();
+        let listed = autostarts(ROOT);
+        assert_eq!(listed.iter().map(|a| (a.name.as_str(), a.command.as_str(), a.on)).collect::<Vec<_>>(), [("Sak", "\"C:\\sak.exe\" /tyst", true)]);
+        set_autostart(ROOT, "Sak", true).unwrap();
+        assert_eq!(approved(ROOT, "Sak"), None, "nothing to clear");
+        set_autostart(ROOT, "Sak", false).unwrap();
+        let off = approved(ROOT, "Sak").unwrap();
+        assert!(off[0] == 3 && off[4..] != [0; 8] && !autostarts(ROOT)[0].on);
+        set_autostart(ROOT, "Sak", true).unwrap();
+        let on = approved(ROOT, "Sak").unwrap();
+        assert!(on[0] == 2 && on[1..] == off[1..] && autostarts(ROOT)[0].on);
+
+        // Everything at once, as when Glimt is removed.
+        let ads = TWEAKS.iter().find(|t| t.id == "adid").unwrap();
+        let mut before = BTreeMap::from([(ads.id.to_string(), turn_on(ROOT, ads).unwrap())]);
+        set_autostart(ROOT, "Sak", false).unwrap();
+        let mut cleaned = BTreeSet::from(["start Sak".to_string(), "app X".into(), "sleep".into()]);
+        put_back(ROOT, &mut before, &mut cleaned).unwrap();
+        assert!(!is_on(ROOT, ads) && autostarts(ROOT)[0].on && before.is_empty());
+        assert_eq!(cleaned, BTreeSet::from(["app X".to_string(), "sleep".into()]));
         clear();
     }
 

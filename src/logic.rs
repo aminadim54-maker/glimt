@@ -349,50 +349,177 @@ pub fn encoded(text: &str) -> String {
     text.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-// ---------- unwanted apps ----------
+// ---------- what the cleaner knows ----------
 
-/// The only apps Glimt offers to remove: exact package name, name for the user and what disappears with it.
-/// Left out on purpose: the Store, codecs, drivers, what games need, basic tools, parental controls and apps that keep the user's own notes.
-pub const UNWANTED: [(&str, &str, &str); 34] = [
-    ("king.com.CandyCrushSaga", "Candy Crush Saga", "Spel"),
-    ("king.com.CandyCrushSodaSaga", "Candy Crush Soda Saga", "Spel"),
-    ("C27EB4BA.DropboxOEM", "Dropbox-erbjudande", "Reklam från datortillverkaren"),
-    ("Microsoft.BingNews", "Nyheter", "Microsofts nyhetsapp"),
-    ("Microsoft.BingWeather", "Väder", "Microsofts väderapp"),
-    ("Microsoft.BingFinance", "Ekonomi", "Börskurser"),
-    ("Microsoft.BingSports", "Sport", "Sportresultat"),
-    ("Microsoft.BingSearch", "Bing-sökning", "Webbträffar i Windows sökning"),
-    ("Microsoft.WindowsFeedbackHub", "Feedbackhubben", "Skicka synpunkter till Microsoft"),
-    ("Microsoft.GetHelp", "Få hjälp", "Microsofts support och felsökare"),
-    ("Microsoft.Getstarted", "Tips", "Tips om Windows"),
-    ("Microsoft.MixedReality.Portal", "Mixed Reality-portalen", "Behövs för äldre VR-headset"),
-    ("Microsoft.Microsoft3DViewer", "3D-visaren", "Visa 3D-modeller"),
-    ("Microsoft.Print3D", "Print 3D", "3D-utskrift"),
-    ("Microsoft.3DBuilder", "3D Builder", "Bygga 3D-modeller"),
-    ("Microsoft.People", "Kontakter", "Gammal kontaktbok"),
-    ("Microsoft.SkypeApp", "Skype", "Nedlagd samtalstjänst"),
-    ("Microsoft.OneConnect", "Mobilabonnemang", "Köpa mobildata"),
-    ("Microsoft.WindowsMaps", "Kartor", "Microsofts kartor"),
-    ("Microsoft.ZuneVideo", "Filmer och TV", "Spela upp videofiler"),
-    ("microsoft.windowscommunicationsapps", "E-post och Kalender", "Gammal e-postapp, ersatt av Outlook"),
-    ("MicrosoftTeams", "Teams (gamla)", "Den äldre privata versionen"),
-    ("MSTeams", "Microsoft Teams", "Möten och chatt"),
-    ("Microsoft.OutlookForWindows", "Outlook (nya)", "E-post och kalender"),
-    ("Microsoft.MicrosoftOfficeHub", "Microsoft 365 Copilot", "Startsida för Office, inte Word och Excel"),
-    ("Microsoft.Copilot", "Copilot", "Microsofts AI-assistent"),
-    ("Microsoft.MicrosoftSolitaireCollection", "Patiens", "Kortspel med reklam"),
-    ("Clipchamp.Clipchamp", "Clipchamp", "Videoredigering"),
-    ("Microsoft.PowerAutomateDesktop", "Power Automate", "Automatiska arbetsflöden"),
-    ("Microsoft.Windows.DevHome", "Dev Home", "Nedlagd app för utvecklare"),
-    ("Microsoft.YourPhone", "Mobillänk", "Mobilens sms, samtal och bilder på datorn"),
-    ("MicrosoftCorporationII.QuickAssist", "Snabbhjälp", "Fjärrhjälp via skärmdelning"),
-    ("MicrosoftWindows.Client.WebExperience", "Widgetpanelen", "Windows egna widgetar (Win+W)"),
-    ("7EE7776C.LinkedInforWindows", "LinkedIn", "Genväg till LinkedIn"),
+/// The tabs of the cleaner, in the order they stand. The last one lists what is already clean.
+pub const CLEAN_TABS: [&str; 7] = ["Appar", "Reklam", "Spårning", "AI", "I bakgrunden", "Skräp", "Rensat"];
+pub mod tab {
+    pub const APPS: u8 = 0;
+    pub const ADS: u8 = 1;
+    pub const TRACK: u8 = 2;
+    pub const AI: u8 = 3;
+    pub const BACK: u8 = 4;
+    pub const JUNK: u8 = 5;
+    pub const DONE: u8 = 6;
+    /// Not in the cleaner.
+    pub const ELSEWHERE: u8 = 9;
+}
+
+/// 0: nobody misses it, ticked by Recommended. 1: fine for most, ticked by Max as well. 2: only by hand.
+pub const BY_HAND: u8 = 2;
+
+/// The only apps Glimt offers to remove: exact package name, name for the user, what disappears with it, level,
+/// and the id that fetches it again from Microsoft Store. Without an id it cannot be fetched again, which is said before it is removed.
+/// Left out on purpose: the Store, codecs, drivers, what games need, basic tools, parental controls, apps that keep the user's own notes,
+/// and every package that is only the nameplate of an ordinary program (see `clean::ask`).
+pub const UNWANTED: [(&str, &str, &str, u8, &str); 98] = [
+    // Dead, or nothing but advertising.
+    ("C27EB4BA.DropboxOEM", "Dropbox-erbjudande", "Reklam från datortillverkaren", 0, "9NXVKMG8GMTZ"),
+    ("Microsoft.WindowsFeedbackHub", "Feedbackhubben", "Skicka synpunkter till Microsoft", 0, "9NBLGGH4R32N"),
+    ("Microsoft.Getstarted", "Tips", "Tips om Windows", 0, ""),
+    ("Microsoft.SkypeApp", "Skype", "Nedlagd samtalstjänst", 0, ""),
+    ("Microsoft.549981C3F5F10", "Cortana", "Nedlagd röstassistent", 0, ""),
+    ("Microsoft.Wallet", "Microsoft Pay", "Nedlagd betalapp", 0, ""),
+    ("Microsoft.WindowsMaps", "Kartor", "Nedlagd, fungerar inte längre", 0, ""),
+    ("Microsoft.Whiteboard", "Whiteboard", "Nedlagd, fungerar inte längre", 0, ""),
+    ("Microsoft.M365Companions", "Microsoft 365-hjälpredor", "Nedlagd, fungerar inte längre", 0, ""),
+    ("MicrosoftTeams", "Teams (gamla)", "Den äldre privata versionen", 0, ""),
+    ("AD2F1837.HPRegistration", "HP Registration", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPWelcome", "HP Welcome", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPJumpStart", "HP JumpStart", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPJumpStarts", "HP JumpStarts", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPConnectedMusic", "HP Connected Music", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPConnectedPhotopoweredbySnapfish", "HP Connected Photo", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPFileViewer", "HP File Viewer", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPInc.EnergyStar", "HP Energy Star", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AD2F1837.HPWorkWell", "HP WorkWell", "Påminnelser om att ta paus", 0, ""),
+    ("DellInc.DellCustomerConnect", "Dell Customer Connect", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("DellInc.DellProductRegistration", "Dell Product Registration", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("DellInc.DellHelpSupport", "Dell Help & Support", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("DellInc.DellShop", "Dell Shop", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("DellInc.DellCinemaGuide", "Dell Cinema Guide", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("DellInc.AlienwareCustomerConnect", "Alienware Customer Connect", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("DellInc.AlienwareProductRegistration", "Alienware Product Registration", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("B9ECED6F.ASUSGIFTBOX", "ASUS GiftBox", "Reklam från datortillverkaren", 0, "9WZDNCRDRB6S"),
+    ("B9ECED6F.ASUSProductRegistrationProgram", "ASUS Product Registration", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("B9ECED6F.ASUSWelcome", "ASUS Welcome", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AcerIncorporated.AcerRegistration", "Acer Registration", "Reklam från datortillverkaren", 0, "9P5S8GL5498P"),
+    ("AcerIncorporated.AcerCollectionS", "Acer Collection S", "Reklam från datortillverkaren", 0, "9PPJJN34RCR7"),
+    ("AcerIncorporated.AcerCollection", "Acer Collection", "Reklam från datortillverkaren", 0, "9WZDNCRDRDCD"),
+    ("AcerIncorporated.AcerExplorer", "Acer Explorer", "Reklam, registrering eller nedlagd tjänst", 0, ""),
+    ("AcerIncorporated.UserExperienceImprovementProgram", "Acer User Experience", "Skickar hur du använder datorn till Acer", 0, ""),
+    ("SAMSUNGELECTRONICSCO.LTD.SamsungWelcome", "Galaxy Book Experience", "Reklam från datortillverkaren", 0, "9P7QF37HPMGX"),
+    ("PricelinePartnerNetwork.Booking.comUSABigsavingson", "Booking.com", "Reklam från datortillverkaren", 0, ""),
+    ("PricelinePartnerNetwork.Booking.comBigsavingsonhot", "Booking.com", "Reklam från datortillverkaren", 0, ""),
+    ("PricelinePartnerNetwork.Priceline.comTheBestDealso", "Priceline", "Reklam från datortillverkaren", 0, ""),
+    // Fine for most.
+    ("king.com.CandyCrushSaga", "Candy Crush Saga", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH18846"),
+    ("king.com.CandyCrushSodaSaga", "Candy Crush Soda Saga", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH1ZRPV"),
+    ("king.com.CandyCrushJellySaga", "Candy Crush Jelly Saga", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH67BN1"),
+    ("king.com.CandyCrushFriends", "Candy Crush Friends", "Spel; framsteg utan konto försvinner", 1, "9PL3B0VQLQQ8"),
+    ("king.com.FarmHeroesSaga", "Farm Heroes Saga", "Spel; framsteg utan konto försvinner", 1, "9NKMKXNQV2M8"),
+    ("king.com.BubbleWitch3Saga", "Bubble Witch 3 Saga", "Spel; framsteg utan konto försvinner", 1, "9PHNB71MKR4J"),
+    ("king.com.PetRescueSaga", "Pet Rescue Saga", "Spel; framsteg utan konto försvinner", 1, "9PNDVCGVVT9D"),
+    ("king.com.BlossomBlastSaga", "Blossom Blast Saga", "Spel; framsteg utan konto försvinner", 1, "9N3J2K8W2F0C"),
+    ("GAMELOFTSA.Asphalt8Airborne", "Asphalt 8", "Spel; framsteg utan konto försvinner", 1, "9WZDNCRFJ26J"),
+    ("A278AB0D.MarchofEmpires", "March of Empires", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH33ZDV"),
+    ("A278AB0D.DisneyMagicKingdoms", "Disney Magic Kingdoms", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH6BNG3"),
+    ("828B5831.HiddenCityMysteryofShadows", "Hidden City", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH6J6VK"),
+    ("Nordcurrent.CookingFever", "Cooking Fever", "Spel; framsteg utan konto försvinner", 1, "9NBLGGH1CQ7L"),
+    ("flaregamesGmbH.RoyalRevolt2", "Royal Revolt 2", "Spel; framsteg utan konto försvinner", 1, "9WZDNCRFHW53"),
+    ("Microsoft.AgeCastles", "Age of Empires: Castle Siege", "Spel; framsteg utan konto försvinner", 1, ""),
+    ("Microsoft.BingNews", "Nyheter", "Microsofts nyhetsapp", 1, "9WZDNCRFHVFW"),
+    ("Microsoft.BingWeather", "Väder", "Microsofts väderapp", 1, "9WZDNCRFJ3Q2"),
+    ("Microsoft.BingFinance", "Ekonomi", "Börskurser", 1, "9WZDNCRFHV4V"),
+    ("Microsoft.BingSports", "Sport", "Sportresultat", 1, ""),
+    ("Microsoft.BingFoodAndDrink", "Mat och dryck", "Det du har sparat i appen", 1, ""),
+    ("Microsoft.BingHealthAndFitness", "Hälsa och träning", "Det du har sparat i appen", 1, ""),
+    ("Microsoft.BingTravel", "Resor", "Det du har sparat i appen", 1, ""),
+    ("Microsoft.BingTranslator", "Översättaren", "Det du har sparat i appen", 1, ""),
+    ("Microsoft.BingSearch", "Bing-sökning", "Kan ta bort webbträffar i sökningen", 1, "9NZBF4GT040C"),
+    ("Microsoft.StartExperiencesApp", "Nyhetsflödet i widgetar", "Microsofts nyheter och väder i widgetpanelen", 1, "9PC1H9VN18CM"),
+    ("MicrosoftWindows.Client.WebExperience", "Widgetpanelen", "Windows egna widgetar (Win+W)", 1, "9MSSGKG348SP"),
+    ("Microsoft.MicrosoftOfficeHub", "Microsoft 365 Copilot", "Startsida för Office, inte Word och Excel", 1, ""),
+    ("Microsoft.Copilot", "Copilot", "Microsofts AI-assistent", 1, ""),
+    ("MSTeams", "Microsoft Teams", "Möten och chatt", 1, "XP8BT8DW290MPQ"),
+    ("Microsoft.Todos", "Microsoft To Do", "Påminnelser; listorna finns kvar i kontot", 1, "9NBLGGH5R558"),
+    ("Microsoft.PowerAutomateDesktop", "Power Automate", "Automatiska arbetsflöden", 1, "9NFTCH6J7FHV"),
+    ("Microsoft.Windows.DevHome", "Dev Home", "Extra val för utvecklare i Inställningar, Git i Utforskaren", 1, "9N8MHTPHNGVV"),
+    ("MicrosoftCorporationII.QuickAssist", "Snabbhjälp", "Fjärrhjälp via skärmdelning", 1, "9P7BP5VNWKX5"),
+    ("Microsoft.ZuneVideo", "Filmer och TV", "Filmer köpta från Microsoft visas här", 1, "9WZDNCRFJ3P2"),
+    ("Microsoft.MixedReality.Portal", "Mixed Reality-portalen", "Behövs för äldre VR-headset", 1, "9NG1H8B3ZC7M"),
+    ("Microsoft.OneConnect", "Mobilabonnemang", "Köpa mobildata", 1, ""),
+    ("Microsoft.Messaging", "Operatörsmeddelanden", "Sms från operatören på datorer med SIM-kort", 1, "9WZDNCRFJBQ6"),
+    ("Microsoft.XboxApp", "Xbox Console Companion", "Den gamla Xbox-appen, inte den nya", 1, ""),
+    ("Microsoft.Office.Sway", "Sway", "Gammal app, tjänsten finns kvar på webben", 1, ""),
+    ("Microsoft.MicrosoftPowerBIForWindows", "Power BI", "Rapporter från jobbet, finns på webben", 1, ""),
+    ("Microsoft.MicrosoftPCManager", "PC Manager", "Microsofts egen städapp", 1, ""),
+    ("7EE7776C.LinkedInforWindows", "LinkedIn", "Genväg till LinkedIn", 1, "9WZDNCRFJ4Q7"),
+    ("9E2F88E3.Twitter", "Twitter", "Gammal app, tjänsten finns kvar på webben", 1, ""),
+    ("Flipboard.Flipboard", "Flipboard", "Gammal app, tjänsten finns kvar på webben", 1, ""),
+    ("XINGAG.XING", "XING", "Gammal app, tjänsten finns kvar på webben", 1, ""),
+    ("Amazon.com.Amazon", "Amazon", "Gammal app, tjänsten finns kvar på webben", 1, ""),
+    ("eBayInc.eBay", "eBay", "Gammal app, tjänsten finns kvar på webben", 1, ""),
+    // Only by hand: somebody uses these, or they hold things that exist nowhere else.
+    ("Microsoft.NetworkSpeedTest", "Network Speed Test", "Mäter internetfarten", BY_HAND, ""),
+    ("Microsoft.MicrosoftSolitaireCollection", "Patiens", "Spel; framsteg utan konto försvinner", BY_HAND, "9WZDNCRFHWD2"),
+    ("Microsoft.Microsoft3DViewer", "3D-visaren", "Visa 3D-modeller", BY_HAND, ""),
+    ("Microsoft.Print3D", "Print 3D", "3D-utskrift", BY_HAND, ""),
+    ("Microsoft.3DBuilder", "3D Builder", "Bygga 3D-modeller", BY_HAND, ""),
+    ("Microsoft.MSPaint", "Paint 3D", "Projekt i appen försvinner", BY_HAND, ""),
+    ("Microsoft.GetHelp", "Få hjälp", "Felsökarna i Windows 11 slutar fungera", BY_HAND, "9PKDZBMV1H3T"),
+    ("Microsoft.OutlookForWindows", "Outlook (nya)", "E-post; kontona måste läggas in igen", BY_HAND, "9NRX63209R7B"),
+    ("Microsoft.YourPhone", "Mobillänk", "Mobilens sms, samtal och bilder på datorn", BY_HAND, "9NMPJ99VJBWV"),
+    ("MicrosoftCorporationII.Windows365", "Windows App", "Vägen till en jobbdator på distans", BY_HAND, "9N1F85V9T8BN"),
+    ("Clipchamp.Clipchamp", "Clipchamp", "Videoprojekt utan säkerhetskopia försvinner", BY_HAND, "9P1J8S7CCWWT"),
+    ("microsoft.windowscommunicationsapps", "E-post och Kalender", "E-post som bara finns här: exportera först", BY_HAND, ""),
+    ("Microsoft.People", "Kontakter", "Kontakter bara här: spara dem först", BY_HAND, ""),
 ];
 
 /// Place in the list. The whole name must match, because similar names belong to parts that Windows needs.
 pub fn unwanted(package: &str) -> Option<usize> {
     UNWANTED.iter().position(|(name, ..)| name.eq_ignore_ascii_case(package))
+}
+
+/// The tab an app stands under.
+pub fn app_group(order: usize) -> u8 {
+    if ["Microsoft.Copilot", "Microsoft.MicrosoftOfficeHub"].contains(&UNWANTED[order].0) { tab::AI } else { tab::APPS }
+}
+
+// ---------- junk ----------
+
+/// Files that can be thrown away: id, name, what it costs, level, how many days a thing must have lain untouched,
+/// and the folders, each from the user's own AppData. A folder that is missing is normal.
+pub const JUNK: [(&str, &str, &str, u8, u64, &[&str]); 3] = [
+    ("temp", "Tillfälliga filer äldre än en vecka", "En halvfärdig installation eller en bilaga du aldrig sparade kan ligga här", BY_HAND, 7, &[r"Local\Temp"]),
+    ("dumps", "Kraschfiler äldre än en vecka", "Den som vill felsöka en gammal krasch har inget att gå på", 1, 7, &[r"Local\CrashDumps"]),
+    (
+        "shaders",
+        "Grafikkortets färdigbyggda grafik",
+        "Varje spel bygger om sin: lång första start och hack tills det är klart",
+        BY_HAND,
+        0,
+        &[r"Local\NVIDIA\DXCache", r"Local\NVIDIA\GLCache", r"LocalLow\NVIDIA\PerDriverVersion\DXCache", r"Local\AMD\DxCache", r"Local\AMD\DxcCache", r"LocalLow\AMD\DxCache", r"LocalLow\Intel\ShaderCache"],
+    ),
+];
+
+// ---------- what Windows wants to do itself ----------
+
+/// Rows that only open a page of Windows: tab, name, why, address.
+pub const LINKS: [(u8, &str, &str, &str); 6] = [
+    (tab::APPS, "Andra program i Windows", "Allt som inte står här avinstallerar du i Windows egen lista", "ms-settings:appsfeatures"),
+    (tab::ADS, "Webbträffar i Windows sökning", "Slås av på Windows egen sida, om din Windows har reglaget", "ms-settings:search-permissions"),
+    (tab::TRACK, "Diagnostikdata", "Bara du kan välja hur mycket Windows skickar", "ms-settings:privacy-feedback"),
+    (tab::AI, "Copilot-programmet", "Ett vanligt program: avinstallera det i Windows egen lista", "ms-settings:appsfeatures"),
+    (tab::BACK, "Appar från Store och program för alla användare", "Slås av i Windows egen lista", "ms-settings:startupapps"),
+    (tab::JUNK, "Windows egna filer", "Gamla uppdateringar, miniatyrer och Windows.old tar du bort på Windows egen sida", "ms-settings:storagesense"),
+];
+/// Shows only where the Copilot program is installed.
+pub const COPILOT_LINK: usize = 3;
+
+/// The page of an app in Microsoft Store.
+pub fn store_page(id: &str) -> String {
+    format!("ms-windows-store://pdp/?ProductId={id}")
 }
 
 // ---------- movement ----------
@@ -707,6 +834,10 @@ pub struct State {
     pub icons: BTreeMap<String, String>,
     /// What Windows had before Glimt changed it, per entry in `TWEAKS`. None for a value that did not exist.
     pub before: BTreeMap<String, Vec<Option<u32>>>,
+    /// What the cleaner has done besides the switches: "app <package>", "start <name of the value>" and "sleep".
+    pub cleaned: BTreeSet<String>,
+    /// What the island has said has come back, so that it says it once.
+    pub told: BTreeSet<String>,
     /// None until the user changes the dock; until then it follows the pins of the Windows taskbar.
     pub pins: Option<Vec<String>>,
     pub trail: Trail,
@@ -714,7 +845,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new() }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -851,6 +982,8 @@ impl State {
                         state.before.insert(tweak.id.into(), values);
                     }
                 }
+                "cleaned" => _ = state.cleaned.insert(rest.into()),
+                "told" => _ = state.told.insert(rest.into()),
                 "own_pins" => _ = state.pins.get_or_insert_default(),
                 "pin" => state.pins.get_or_insert_default().push(rest.into()),
                 "day" => state.trail.day = rest.parse().unwrap_or(0),
@@ -1030,6 +1163,9 @@ impl State {
             let values: Vec<String> = values.iter().map(|v| v.map_or("-".into(), |v| v.to_string())).collect();
             text += &format!("before {id} {}\n", values.join(" "));
         }
+        for (word, keys) in [("cleaned", &self.cleaned), ("told", &self.told)] {
+            keys.iter().for_each(|key| text += &format!("{word} {key}\n"));
+        }
         for (program, icon) in &self.icons {
             text += &format!("icon {program}|{icon}\n");
         }
@@ -1143,28 +1279,94 @@ pub fn pieces(outfit: &str) -> Option<[usize; 5]> {
 
 // ---------- settings of Windows ----------
 
-/// A switch for values under HKEY_CURRENT_USER. All of them are 1 in an untouched Windows.
+/// A switch for values under HKEY_CURRENT_USER.
 pub struct Tweak {
     pub id: &'static str,
     pub name: &'static str,
+    /// What it costs, in one line.
     pub detail: &'static str,
+    pub group: u8,
+    pub level: u8,
     /// Key, name and the number that the switch sets.
     pub values: &'static [(&'static str, &'static str, u32)],
 }
 
 pub const CONTENT: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const LOOK: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const PRIVACY: &str = r"Software\Microsoft\Windows\CurrentVersion\Privacy";
+const SIUF: &str = r"Software\Microsoft\Siuf\Rules";
 
-pub const TWEAKS: [Tweak; 4] = [
-    Tweak { id: "dark", name: "Mörkt i Utforskaren och Windows", detail: "Utforskaren, menyer och appar följer Glimts mörka glas", values: &[(LOOK, "AppsUseLightTheme", 0), (LOOK, "SystemUsesLightTheme", 0)] },
+/// The first one is the dark look and stands in the settings. An id that has been in a release is never removed or renamed,
+/// or the values that its users have saved are lost.
+pub const TWEAKS: [Tweak; 14] = [
+    Tweak { id: "dark", name: "Mörkt i Utforskaren och Windows", detail: "Utforskaren, menyer och appar följer Glimts mörka glas", group: tab::ELSEWHERE, level: 0, values: &[(LOOK, "AppsUseLightTheme", 0), (LOOK, "SystemUsesLightTheme", 0)] },
+    // ----- advertising -----
     Tweak {
         id: "ads",
         name: "Stoppa reklam och tips",
         detail: "Inga appförslag, tips eller appar som installeras av sig själva",
+        group: tab::ADS,
+        level: 0,
         values: &[(CONTENT, "SilentInstalledAppsEnabled", 0), (CONTENT, "SystemPaneSuggestionsEnabled", 0), (CONTENT, "SoftLandingEnabled", 0), (CONTENT, "SubscribedContent-338388Enabled", 0), (CONTENT, "SubscribedContent-338389Enabled", 0)],
     },
-    Tweak { id: "adid", name: "Stäng av reklam-ID", detail: "Appar kan inte följa dig med Windows reklamnummer", values: &[(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0)] },
-    Tweak { id: "capture", name: "Stoppa spelinspelning i bakgrunden", detail: "Mer kraft till spelet, men Xbox Game Bar kan inte spela in", values: &[(r"System\GameConfigStore", "GameDVR_Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)] },
+    Tweak {
+        id: "suggest",
+        name: "Förslag i Start, Inställningar och delning",
+        detail: "Appar som Microsoft eller tillverkaren vill sprida kommer inte av sig själva",
+        group: tab::ADS,
+        level: 0,
+        values: &[
+            (ADVANCED, "Start_IrisRecommendations", 0),
+            (CONTENT, "PreInstalledAppsEnabled", 0),
+            (CONTENT, "OemPreInstalledAppsEnabled", 0),
+            (CONTENT, "SubscribedContent-338393Enabled", 0),
+            (CONTENT, "SubscribedContent-353694Enabled", 0),
+            (CONTENT, "SubscribedContent-353696Enabled", 0),
+            (r"Software\Microsoft\Windows\CurrentVersion\CDP", "EnablePromotionalAppsForShare", 0),
+        ],
+    },
+    Tweak {
+        id: "nag",
+        name: "Tjat efter uppdateringar",
+        detail: "Windows berättar inte vad som är nytt efter en stor uppdatering",
+        group: tab::ADS,
+        level: 0,
+        values: &[(CONTENT, "SubscribedContent-310093Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", "Enabled", 0)],
+    },
+    Tweak { id: "explorer", name: "Reklam i Utforskaren", detail: "Även andra meddelanden från OneDrive inne i Utforskaren försvinner", group: tab::ADS, level: 0, values: &[(ADVANCED, "ShowSyncProviderNotifications", 0)] },
+    Tweak {
+        id: "account",
+        name: "Tjat om Microsoft-kontot",
+        detail: "Även varningar om säkerhetskopia och fullt lagringsutrymme försvinner",
+        group: tab::ADS,
+        level: 1,
+        values: &[(ADVANCED, "Start_AccountNotifications", 0), (r"Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications", "EnableAccountNotifications", 0)],
+    },
+    Tweak {
+        id: "lock",
+        name: "Tips och rutor på Windows låsskärm",
+        detail: "Fakta, väder och börs försvinner. Med Windows Spotlight kan dagens bild påverkas",
+        group: tab::ADS,
+        level: BY_HAND,
+        values: &[(CONTENT, "RotatingLockScreenOverlayEnabled", 0), (CONTENT, "SubscribedContent-338387Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\Lock Screen", "LockScreenWidgetsEnabled", 0)],
+    },
+    // ----- tracking -----
+    Tweak { id: "adid", name: "Stäng av reklam-ID", detail: "Appar kan inte följa dig med Windows reklamnummer", group: tab::TRACK, level: 0, values: &[(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0)] },
+    Tweak {
+        id: "offers",
+        name: "Erbjudanden efter hur du använder datorn",
+        detail: "Tips och reklam passar dig sämre. Det blir inte mindre av dem",
+        group: tab::TRACK,
+        level: 0,
+        values: &[(PRIVACY, "TailoredExperiencesWithDiagnosticDataEnabled", 0), (PRIVACY, "PersonalizedOffersEnabled", 0)],
+    },
+    Tweak { id: "typing", name: "Skrivprover till Microsoft", detail: "Inget du märker", group: tab::TRACK, level: 0, values: &[(r"Software\Microsoft\Input\TIPC", "Enabled", 0)] },
+    Tweak { id: "ask", name: "Frågor om vad du tycker om Windows", detail: "Windows frågar inte längre", group: tab::TRACK, level: 0, values: &[(SIUF, "NumberOfSIUFInPeriod", 0), (SIUF, "PeriodInNanoSeconds", 0)] },
+    Tweak { id: "used", name: "Räkning av vilka program du startar", detail: "Win+R minns inte vad du skrivit, och Start gissar sämre", group: tab::TRACK, level: 1, values: &[(ADVANCED, "Start_TrackProgs", 0)] },
+    Tweak { id: "language", name: "Språklistan till webbplatser", detail: "Vissa webbplatser kan öppnas på ett annat språk än ditt", group: tab::TRACK, level: 1, values: &[(r"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", 1)] },
+    // ----- in the background -----
+    Tweak { id: "capture", name: "Stoppa spelinspelning i bakgrunden", detail: "Xbox Game Bar kan inte spela in", group: tab::BACK, level: 1, values: &[(r"System\GameConfigStore", "GameDVR_Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)] },
 ];
 
 /// Which box on the desktop a file belongs in: 0 apps, 1 folders, 2 documents and everything else, 3 pictures and video.
@@ -1366,6 +1568,8 @@ mod tests {
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
         state.pins = Some(vec![r"C:\a b.lnk".into()]);
+        state.cleaned = ["app king.com.CandyCrushSaga".into(), "start One Drive".into(), "sleep".into()].into();
+        state.told = ["fix ads".into()].into();
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
         (state.clock, state.mine) = (4, "Rymden|0|1|Glimt|1".into());
         (state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, 3, true, true, ["Klocka".into()].into());
@@ -1389,7 +1593,10 @@ mod tests {
         let text = state.to_text();
         assert_eq!(State::parse(&text).to_text(), text);
         assert_eq!(State::parse(&text).used["google chrome"], (77, 1));
-        assert_eq!(State::parse(&text).before, state.before);
+        let again = State::parse(&text);
+        assert_eq!((&again.before, &again.cleaned, &again.told), (&state.before, &state.cleaned, &state.told));
+        // As written by the version before the cleaner grew.
+        assert_eq!(State::parse("before ads 1 1 1 1 1\n").before["ads"], [Some(1); 5]);
 
         let damaged = State::parse("colour 99\nglass -1\ndock\nplace 8\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
@@ -1555,6 +1762,28 @@ mod tests {
         assert_eq!(needed.split_whitespace().filter(|name| unwanted(name).is_some()).collect::<Vec<_>>(), [""; 0]);
         assert_eq!(unwanted(""), None);
         assert_eq!(unwanted("microsoft.bingnews").map(|i| UNWANTED[i].1), Some("Nyheter"));
+        let more = "Microsoft.Office.ActionsServer Microsoft.OfficePushNotificationUtility Microsoft.OneDrive.Photos AD2F1837.HPSystemInformation AD2F1837.HPPrivacySettings E0469640.LenovoUtility \
+            B9ECED6F.ASUSPCAssistant B9ECED6F.MyASUS Microsoft.Office.OneNote SpotifyAB.SpotifyMusic Evernote.Evernote Microsoft.Edge.GameAssist";
+        assert_eq!(more.split_whitespace().filter(|name| unwanted(name).is_some()).collect::<Vec<_>>(), [""; 0]);
+    }
+
+    #[test]
+    fn the_cleaner_tables_hold() {
+        for (i, (package, name, loss, level, store)) in UNWANTED.iter().enumerate() {
+            assert_eq!(unwanted(package), Some(i), "{package} twice");
+            assert!(!name.is_empty() && !loss.is_empty() && *level <= BY_HAND);
+            assert!(store.is_empty() || [12, 14].contains(&store.len()) && store.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()), "{package}: {store}");
+        }
+        assert!(UNWANTED.is_sorted_by_key(|app| app.3));
+        assert_eq!(UNWANTED.iter().enumerate().filter(|a| app_group(a.0) == tab::AI).count(), 2);
+        // Saved answers are counted by these, which have been in releases.
+        let count = |id: &str| TWEAKS.iter().find(|t| t.id == id).map(|t| t.values.len());
+        assert_eq!(["dark", "ads", "adid", "capture"].map(count), [Some(2), Some(5), Some(1), Some(2)]);
+        assert_eq!(TWEAKS[0].id, "dark");
+        assert!(TWEAKS.iter().enumerate().all(|(i, t)| TWEAKS.iter().position(|o| o.id == t.id) == Some(i) && t.level <= BY_HAND && (i == 0) == (t.group == tab::ELSEWHERE)));
+        assert!(TWEAKS.iter().flat_map(|t| t.values).all(|v| !v.0.contains("Defender") && !v.0.contains("WindowsUpdate") && !v.0.contains("Policies") && v.2 <= 1));
+        assert!(JUNK.iter().all(|j| j.4 >= 7 || j.0 == "shaders") && JUNK.iter().flat_map(|j| j.5).all(|folder| folder.starts_with("Local") && !folder.contains("..")));
+        assert!(LINKS.iter().all(|l| l.3.starts_with("ms-settings:")) && LINKS[COPILOT_LINK].1 == "Copilot-programmet");
     }
 
     /// What a Glimt from before the new widgets has saved must not fill the desktop with them.

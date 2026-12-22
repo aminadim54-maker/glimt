@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 use crate::ai::Work;
-use crate::clean::Package;
+use crate::clean::{self, Row, What};
 use crate::draw::*;
 use crate::logic::*;
 use crate::lang::{self, LANGUAGES, fill, t};
@@ -107,7 +107,7 @@ impl Kind {
             Kind::Box(2) => "Låda: Filer",
             Kind::Box(_) => "Låda: Bilder",
             Kind::Search => "Sök",
-            Kind::Clean => "Rensa appar",
+            Kind::Clean => "Rensa Windows",
             Kind::Mixer => "Ljud",
             Kind::Notices => "Aviseringar",
             Kind::Tray => "Program i bakgrunden",
@@ -185,9 +185,15 @@ pub enum Action {
     /// The notification in the island.
     Peek,
     AllowNotices,
+    /// A row of the cleaner.
     Tick(usize),
-    RemoveTicked,
-    OtherPrograms,
+    CleanTab(u8),
+    /// Ticks everything up to this level, or unticks it.
+    Levels(u8),
+    CleanNow,
+    Back(usize),
+    BackAll,
+    OpenLink(usize),
     Close(Kind),
     /// Lets the sound come out there.
     Speaker(usize),
@@ -632,6 +638,8 @@ fn tap_effect(g: &Gfx, tap: usize, x: f32, y: f32, t: f32, ink: &dyn Fn(f32) -> 
 /// The tile that shows that a program is on its way.
 /// The target of a notice about many notifications: the list of them.
 pub const ALL_NOTICES: &str = "glimt:notices";
+/// The same for what the cleaner says has come back.
+pub const CLEAN_BACK: &str = "glimt:clean";
 /// What the address of a result in Start begins with when a click copies the rest.
 pub const COPY: &str = "copy:";
 /// The result in Start that opens the texts that were copied last, and the one that forgets them.
@@ -726,11 +734,18 @@ pub struct Channel {
 /// The panel for removing preinstalled apps.
 #[derive(Default)]
 pub struct Clean {
-    pub found: Vec<Package>,
+    pub rows: Vec<Row>,
+    /// Places in `rows`, which change only when a look ends.
     pub ticked: BTreeSet<usize>,
+    pub tab: u8,
+    pub scroll: usize,
+    /// The names of what the island said had come back.
+    pub back: Vec<String>,
     pub message: String,
-    /// Looking or removing.
+    /// Looking or working.
     pub busy: bool,
+    /// Windows is asking for an administrator.
+    pub asking: bool,
 }
 
 pub struct FocusTimer {
@@ -1117,6 +1132,7 @@ fn string_of_lamps(g: &Gfx, r: Rect, radius: f32, edge: usize) {
 
 const LINE: f32 = 36.0;
 const ASK: f32 = 440.0;
+const LONG_ASK: f32 = 660.0;
 const SETTINGS: (f32, f32) = (900.0, 700.0);
 /// The steps of the welcome.
 pub const GUIDE: usize = 5;
@@ -1324,7 +1340,7 @@ const NEARBY: usize = 6;
 const CHANNELS: usize = 9;
 /// As many as fit on a small screen.
 // shortcut: two columns show 24 apps and the rest appear as those are removed, add scrolling if someone has more
-const CLEAN_ROWS: usize = 12;
+const CLEAN_ROWS: usize = 10;
 /// Width of the clock and of the open island with a song or a notification.
 /// What a call takes of the closed island, before and after the clock.
 const TALK: (f32, f32) = (72.0, 32.0);
@@ -2022,7 +2038,7 @@ impl App {
             Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + self.look().depth() + AIR),
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 80.0 + self.pin_area() + 28.0 + LINES as f32 * LINE_HIGH + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().clamp(1, if self.is_grid() { usize::MAX } else { ROWS }) as f32 * ROW + SIDE),
-            Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
+            Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 610.0 + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
@@ -2038,8 +2054,10 @@ impl App {
             Kind::Menu => (MENU + 2.0 * SIDE, TOP + 12.0 + self.menu.len() as f32 * LINE + SIDE),
             Kind::Ask => {
                 // About 58 letters fit on a line.
-                let lines: usize = self.ask.iter().flat_map(|a| a.text.lines()).map(|line| line.chars().count() / 58 + 1).sum();
-                (ASK + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
+                let lines = |per: usize| -> usize { self.ask.iter().flat_map(|a| a.text.lines()).map(|line| line.chars().count() / per + 1).sum() };
+                // A long text gets a wider card, or its buttons would leave a small screen.
+                let (wide, lines) = if lines(58) > 18 { (LONG_ASK, lines(100)) } else { (ASK, lines(58)) };
+                (wide + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
             Kind::Windows => (2.0 * SIDE + 28.0 + self.windows.len().max(1) as f32 * (PICTURE.0 + PICTURE_GAP) - PICTURE_GAP, TOP + 54.0 + PICTURE.1 + SIDE),
@@ -4187,10 +4205,8 @@ impl App {
                 self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
                 let area = row(t("Ordna fönster automatiskt"), t("Fönster delar på skärmen när ett öppnas eller stängs"));
                 self.switch(g, &mut hits, area, state.tiles, Setting::Tiles);
-                for (i, tweak) in TWEAKS.iter().enumerate().skip(1) {
-                    let area = row(t(tweak.name), t(tweak.detail));
-                    self.switch(g, &mut hits, area, self.tweaks[i], Setting::Tweak(i));
-                }
+                let area = row(t("Rensa Windows"), t("Appar, reklam, spårning, AI och skräp på ett ställe"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Öppna"), false, Some(Action::Clean));
                 let area = row(t("Glimts låsskärm"), t("Levande. Visas när du trycker Lås i Start, och efter en stund utan dig"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 152.0, area.top + 10.0, 96.0, 32.0), t("Prova"), false, Some(Action::Set(Setting::TryLock)));
                 self.switch(g, &mut hits, area, self.own_lock, Setting::OwnLock);
@@ -4980,50 +4996,209 @@ impl App {
         hits
     }
 
+    /// The rows of the tab that is chosen: what is left to do there, or in the last one everything that is clean.
+    fn clean_shown(&self) -> Vec<usize> {
+        let tab = self.clean.tab;
+        self.clean.rows.iter().enumerate().filter(|(_, r)| if tab == tab::DONE { r.done && r.what != What::Link } else { r.group == tab && !r.done }).map(|(i, _)| i).collect()
+    }
+
+    pub fn scroll_clean(&mut self, lines: isize) -> bool {
+        let most = self.clean_shown().len().saturating_sub(CLEAN_ROWS);
+        let scroll = self.clean.scroll.saturating_add_signed(lines).min(most);
+        std::mem::replace(&mut self.clean.scroll, scroll) != scroll
+    }
+
+    /// What a button for this level ticks: never a link, and never a program that starts with Windows.
+    pub fn level_set(&self, level: u8) -> BTreeSet<usize> {
+        self.clean.rows.iter().enumerate().filter(|(_, r)| !r.done && r.level <= level && r.level < BY_HAND && r.what != What::Link).map(|(i, _)| i).collect()
+    }
+
+    /// The number on a tab, and whether it only counts what is left to choose by hand.
+    fn clean_count(&self, tab: u8) -> (String, bool) {
+        let here = || self.clean.rows.iter().filter(move |r| r.group == tab && !r.done && r.what != What::Link);
+        if tab == tab::DONE {
+            let done = self.clean.rows.iter().filter(|r| r.done && r.what != What::Link).count();
+            return (done.to_string(), done == 0);
+        }
+        if tab == tab::JUNK {
+            let bytes = here().map(|r| r.bytes).sum();
+            return (clean::size(bytes), bytes == 0);
+        }
+        let left = here().filter(|r| r.level < BY_HAND).count();
+        let (number, grey) = if left > 0 { (left, false) } else { (here().count(), true) };
+        let ticked = self.clean.ticked.iter().filter(|&&i| self.clean.rows.get(i).is_some_and(|r| r.group == tab)).count();
+        match ticked {
+            0 => (number.to_string(), grey),
+            // With rows ticked by hand, out of all of them.
+            _ => (format!("{ticked} / {}", if ticked > number { here().count() } else { number }), false),
+        }
+    }
+
+    /// The line under the title.
+    fn clean_info(&self) -> String {
+        let clean = &self.clean;
+        if clean.asking {
+            return t("Svara på Windows fråga om administratör").into();
+        }
+        if clean.busy {
+            return t(if clean.rows.is_empty() { "Tittar efter vad som går att rensa…" } else { "Arbetar…" }).into();
+        }
+        if !clean.message.is_empty() {
+            return clean.message.clone();
+        }
+        if !clean.ticked.is_empty() {
+            let chosen = || clean.ticked.iter().filter_map(|&i| clean.rows.get(i));
+            let count = chosen().count();
+            let text = if count == 1 { t("1 vald").to_string() } else { fill("{} valda", count) };
+            let bytes: u64 = chosen().map(|r| r.bytes).sum();
+            return if bytes == 0 { text } else { format!("{text} · {}", clean::size(bytes)) };
+        }
+        if !clean.back.is_empty() {
+            return fill("Tillbaka: {}", clean::first_of(&clean.back, 3));
+        }
+        let count = |wanted: &dyn Fn(&Row) -> bool| clean.rows.iter().filter(|r| r.what != What::Link && wanted(r)).count();
+        let left = count(&|r| !r.done && r.level < BY_HAND);
+        let hand = count(&|r| !r.done && r.level == BY_HAND);
+        let done = count(&|r| r.done);
+        let mut parts = vec![];
+        if left > 0 {
+            parts.push(if left == 1 { t("1 sak att rensa").to_string() } else { fill("{} saker att rensa", left) });
+        }
+        if hand > 0 {
+            parts.push(fill("{} att välja själv", hand));
+        }
+        if done > 0 {
+            parts.push(if done == 1 { t("1 redan rensad").to_string() } else { fill("{} redan rensade", done) });
+        }
+        parts.join(" · ")
+    }
+
     fn clean_panel(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Clean);
         let clean = &self.clean;
         let wide = r.right - r.left;
-        g.text(t("Rensa onödiga appar"), rect(r.left, r.top - 4.0, wide - 50.0, 30.0), 20.0, 600, Align::Left, white(1.0));
-        let info = if clean.busy {
-            t("Arbetar…")
-        } else if !clean.message.is_empty() {
-            &clean.message
-        } else if clean.found.is_empty() {
-            t("Inga kända onödiga appar hittades.")
+        g.text(t("Rensa Windows"), rect(r.left, r.top - 4.0, wide - 50.0, 30.0), 20.0, 600, Align::Left, white(1.0));
+        // What went wrong can take a second line, which moves up to stay clear of the tabs. The close button is beside the first.
+        let info = self.clean_info();
+        let (first, rest) = g.two_lines(&info, wide - 36.0, 12.5, 400);
+        if rest.is_empty() {
+            g.text(&info, rect(r.left, r.top + 26.0, wide, 18.0), 12.5, 400, Align::Left, white(0.75));
         } else {
-            t("Kryssa i det du inte använder. Inget tas bort förrän du har bekräftat.")
-        };
-        g.text(info, rect(r.left, r.top + 26.0, wide - 50.0, 18.0), 12.5, 400, Align::Left, white(0.75));
+            g.text(first, rect(r.left, r.top + 21.0, wide - 36.0, 15.0), 12.5, 400, Align::Left, white(0.75));
+            g.text(rest, rect(r.left, r.top + 34.0, wide, 15.0), 12.5, 400, Align::Left, white(0.75));
+        }
 
         let mut hits = vec![];
-        let foot = r.bottom - 34.0;
         self.close_button(g, Kind::Clean, &mut hits, r);
-        self.button(g, Kind::Clean, &mut hits, rect(r.left, foot, 190.0, 34.0), t("Andra program i Windows"), false, Some(Action::OtherPrograms));
-        let count = clean.ticked.len();
-        let text = if count == 0 { t("Ta bort").into() } else { fill("Ta bort {}…", count) };
-        self.button(g, Kind::Clean, &mut hits, rect(r.right - 130.0, foot, 130.0, 34.0), &text, true, (count > 0 && !clean.busy).then_some(Action::RemoveTicked));
-
-        let column = (wide - 12.0) / 2.0;
-        for (i, app) in clean.found.iter().enumerate().take(2 * CLEAN_ROWS) {
-            let row = rect(r.left + (i % 2) as f32 * (column + 12.0), r.top + 54.0 + (i / 2) as f32 * ROW, column, ROW);
-            let ticked = clean.ticked.contains(&i);
-            let alpha = if clean.busy { 0.45 } else { 1.0 };
-            if ticked || self.pointed(Kind::Clean, &row) {
-                g.fill(rect(row.left, row.top + 1.0, column, ROW - 2.0), 10.0, white(if ticked { 0.11 } else { 0.06 }));
+        let looking = clean.busy && clean.rows.is_empty();
+        let tab_wide = (wide - 6.0 * 6.0) / 7.0;
+        for (i, name) in CLEAN_TABS.iter().enumerate() {
+            let area = rect(r.left + i as f32 * (tab_wide + 6.0), r.top + 50.0, tab_wide, 42.0);
+            let chosen = clean.tab == i as u8;
+            g.fill(area, 10.0, white(if chosen { 0.14 } else if self.pointed(Kind::Clean, &area) { 0.10 } else { 0.06 }));
+            if chosen {
+                g.outline(area, 10.0, tone(g.light, 0.95), 1.5);
             }
-            let tick = rect(row.left + 11.0, row.top + 12.0, 20.0, 20.0);
-            if ticked {
+            let (number, grey) = if looking { ("–".into(), true) } else { self.clean_count(i as u8) };
+            let color = if grey { white(0.4) } else if number.contains(" / ") { tone(g.light, 1.0) } else { white(1.0) };
+            g.text(&number, rect(area.left, area.top + 3.0, tab_wide, 20.0), 15.0, 600, Align::Center, color);
+            g.text(t(name), rect(area.left, area.top + 22.0, tab_wide, 16.0), 11.0, 400, Align::Center, white(0.7));
+            if !clean.busy {
+                hits.push((area, Action::CleanTab(i as u8)));
+            }
+        }
+
+        // Warm on the dark sheets, and darker where the words are dark.
+        let warm = if g.theme.get().is_some_and(|theme| theme.ink[0] < 0.5) { Color { r: 0.55, g: 0.24, b: 0.0, a: 1.0 } } else { Color { r: 1.0, g: 0.72, b: 0.36, a: 1.0 } };
+        let alpha = if clean.busy { 0.45 } else { 1.0 };
+        let shown = self.clean_shown();
+        let top = r.top + 98.0;
+        for (place, &i) in shown.iter().skip(clean.scroll).take(CLEAN_ROWS).enumerate() {
+            let row = &clean.rows[i];
+            let area = rect(r.left, top + place as f32 * ROW, wide, ROW);
+            let ticked = clean.ticked.contains(&i);
+            let done = clean.tab == tab::DONE;
+            if ticked || !done && !clean.busy && self.pointed(Kind::Clean, &area) {
+                g.fill(rect(area.left, area.top + 1.0, wide, ROW - 2.0), 10.0, white(if ticked { 0.11 } else { 0.06 }));
+            }
+            let tick = rect(area.left + 11.0, area.top + 12.0, 20.0, 20.0);
+            if row.what == What::Link {
+                g.symbol("\u{E8A7}", tick, 14.0, white(0.8 * alpha));
+            } else if ticked {
                 g.fill(tick, 6.0, tone(g.light, alpha));
                 g.symbol("\u{E73E}", tick, 12.0, INK);
-            } else {
+            } else if !done {
                 g.outline(tick, 6.0, white(0.45 * alpha), 1.5);
             }
-            g.text(t(app.name), rect(row.left + 44.0, row.top + 4.0, column - 54.0, 19.0), 14.0, 500, Align::Left, white(0.97 * alpha));
-            g.text(t(app.loss), rect(row.left + 44.0, row.top + 22.0, column - 54.0, 16.0), 11.5, 400, Align::Left, white(0.65 * alpha));
-            if !clean.busy {
-                hits.push((row, Action::Tick(i)));
+
+            // What stands at the right end, and how much room it takes.
+            let button = (done && row.ours && (row.what != What::Gone || !row.store().is_empty())).then(|| if row.what == What::Gone { (t("Hämta"), Action::Back(i)) } else { (t("Ångra"), Action::Back(i)) });
+            let mut marks = vec![];
+            if row.unfetchable() {
+                marks.push(t("Kan inte hämtas igen"));
             }
+            if !done && row.what == What::Junk {
+                marks.push(t("Raderas för gott"));
+            }
+            if !done && row.admin() {
+                marks.push(t("Kräver administratör"));
+            }
+            let mut color = warm;
+            if marks.is_empty() && !done && row.level == BY_HAND {
+                marks.push(t("Välj själv"));
+                color = white(0.55);
+            }
+            if marks.is_empty() && done && !row.ours {
+                marks.push(t("Var redan så"));
+                color = white(0.55);
+            }
+            let marks = marks.join(" · ");
+            let size = if !done && row.bytes > 0 { clean::size(row.bytes) } else { String::new() };
+            let mut end = area.right - 10.0;
+            if let Some((text, action)) = button {
+                self.button(g, Kind::Clean, &mut hits, rect(end - 92.0, area.top + 8.0, 92.0, 28.0), text, false, (!clean.busy).then_some(action));
+                end -= 104.0;
+            }
+            let taken = if marks.is_empty() && size.is_empty() { 0.0 } else { g.width(&marks, 11.5, 600).max(g.width(&size, 12.5, 600)).ceil() + 4.0 };
+            let left = end - taken;
+            let fade = Color { a: color.a * alpha, ..color };
+            if size.is_empty() {
+                g.text(&marks, rect(left, area.top, taken, ROW), 11.5, 600, Align::Right, fade);
+            } else {
+                g.text(&size, rect(left, area.top + 4.0, taken, 19.0), 12.5, 600, Align::Right, white(0.95 * alpha));
+                g.text(&marks, rect(left, area.top + 22.0, taken, 16.0), 11.5, 600, Align::Right, fade);
+            }
+            let room = left - area.left - 44.0 - if taken > 0.0 { 12.0 } else { 0.0 };
+            g.text(&row.name, rect(area.left + 44.0, area.top + 4.0, room, 19.0), 14.0, 500, Align::Left, white(0.97 * alpha));
+            g.text(&row.detail, rect(area.left + 44.0, area.top + 22.0, room, 16.0), 11.5, 400, Align::Left, white(0.65 * alpha));
+            if !clean.busy && !done {
+                hits.push((area, if row.what == What::Link { Action::OpenLink(i) } else { Action::Tick(i) }));
+            }
+        }
+        if shown.len() > CLEAN_ROWS {
+            let high = CLEAN_ROWS as f32 * ROW;
+            let part = high / shown.len() as f32;
+            g.fill(rect(r.right + 7.0, top + clean.scroll as f32 * part, 3.0, CLEAN_ROWS as f32 * part), 1.5, white(0.35));
+        }
+        if !looking && shown.iter().all(|&i| clean.rows[i].what == What::Link) {
+            let empty = if clean.tab == tab::DONE { "Inget är rensat än." } else { "Inget kvar här." };
+            let under = top + shown.len() as f32 * ROW;
+            g.text(t(empty), rect(r.left, under, wide, top + CLEAN_ROWS as f32 * ROW - under), 13.0, 400, Align::Center, white(0.55));
+        }
+
+        let foot = r.bottom - 34.0;
+        if clean.tab == tab::DONE {
+            let any = !clean.busy && clean.rows.iter().any(|r| r.done && r.ours && r.what != What::Gone);
+            self.button(g, Kind::Clean, &mut hits, rect(r.right - 150.0, foot, 150.0, 34.0), t("Ångra allt…"), false, any.then_some(Action::BackAll));
+        } else {
+            for (level, x, width, name) in [(0, 0.0, 140.0, "Rekommenderat"), (1, 148.0, 72.0, "Max")] {
+                let set = self.level_set(level);
+                let on = !set.is_empty() && set == clean.ticked;
+                self.button(g, Kind::Clean, &mut hits, rect(r.left + x, foot, width, 34.0), t(name), on, (!clean.busy && !set.is_empty()).then_some(Action::Levels(level)));
+            }
+            let count = clean.ticked.len();
+            let text = if count == 0 { t("Rensa valda").to_string() } else { fill("Rensa {} valda…", count) };
+            self.button(g, Kind::Clean, &mut hits, rect(r.right - 190.0, foot, 190.0, 34.0), &text, true, (count > 0 && !clean.busy).then_some(Action::CleanNow));
         }
         hits
     }
@@ -7041,6 +7216,34 @@ mod tests {
             }
         }
         lang::choose(1);
+        // The cleaner in the longest words: its fullest tabs and its longest question.
+        for (language, name) in [(1, "sv"), (2, "de"), (3, "es")] {
+            lang::choose(language);
+            app.clean = Clean { rows: made_up_cleaner(&["adid"], &["app Microsoft.BingSports", "app Microsoft.ZuneVideo", "start Spotify"]), ..Default::default() };
+            for tab in 0..CLEAN_TABS.len() {
+                app.clean.tab = tab as u8;
+                app.clean.ticked = app.level_set(1);
+                draw(&app, &g, Kind::Clean, &format!("glimt-rensa-{name}-{tab}.png"));
+            }
+            let (title, text) = longest_question();
+            app.ask = Some(Ask { title, text, yes: t("Rensa valda"), other: "" });
+            assert!(app.size(Kind::Ask).1 <= 620.0, "{name} {}", app.size(Kind::Ask).1);
+            draw(&app, &g, Kind::Ask, &format!("glimt-rensa-{name}-fraga.png"));
+        }
+        // The longest message there can be, with everything that can go wrong at once.
+        lang::choose(2);
+        let longest = |word: fn(&(&'static str, &'static str, &'static str, u8, &'static str)) -> &'static str| UNWANTED.iter().map(|a| t(word(a))).max_by_key(|n| n.chars().count()).unwrap().to_string();
+        let failed = [(longest(|a| a.1), "Die Bereitstellung ist mit einem unbekannten Fehler fehlgeschlagen.".to_string()), (String::new(), String::new())];
+        let refused = [t("Grafikkortets färdigbyggda grafik").to_string(), String::new()];
+        let message = clean::summary(98, 14 << 30, true, Some(false), &failed, &refused, false, true);
+        for (style, look) in [("", 0), ("95-", look::named("Windows 95").unwrap())] {
+            app.state.look = look;
+            app.clean = Clean { rows: made_up_cleaner(&[], &[]), message: message.clone(), ..Default::default() };
+            draw(&app, &g, Kind::Clean, &format!("glimt-rensa-{style}de-langst.png"));
+        }
+        app.state.look = 0;
+        (app.clean, app.ask) = (Default::default(), None);
+        lang::choose(1);
     }
 
     #[test]
@@ -7860,6 +8063,31 @@ mod tests {
         assert_eq!(*crate::lang::SWEDISH_SHOWN.lock().unwrap(), [""; 0], "drawn in Swedish although English is chosen");
     }
 
+    /// A made-up computer with plenty to clean.
+    fn made_up_cleaner(before: &[&str], cleaned: &[&str]) -> Vec<Row> {
+        let apps = [0, 1, 2, 3, 4, 5, 6, 8].into_iter().chain((0..UNWANTED.len()).filter(|&i| ["Microsoft.BingNews", "Microsoft.BingWeather", "king.com.CandyCrushSaga", "Microsoft.Copilot", "Microsoft.GetHelp", "Microsoft.OutlookForWindows", "Microsoft.MSPaint", "MSTeams"].contains(&UNWANTED[i].0)));
+        let apps = apps.map(|order| clean::App { order, package: UNWANTED[order].0.into(), full_name: UNWANTED[order].0.into(), display: String::new() }).collect();
+        let program = |value: &str, file: &str, on| clean::Program { value: value.into(), name: value.into(), file: file.into(), on };
+        let seen = clean::Seen {
+            apps,
+            programs: vec![program("OneDrive", "OneDrive.exe", true), program("Steam", "steam.exe", true), program("Spotify", "Spotify.exe", false)],
+            junk: [350 << 20, 12 << 20, 3 << 29],
+            starts: None,
+            hiber: Some(13 << 30),
+            copilot: true,
+            facts: clean::Facts { build: 26100, records: true, ..Default::default() },
+        };
+        let set = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect();
+        clean::rows(r"Software\GlimtTestNothing\", &seen, &set(before), &set(cleaned))
+    }
+
+    /// Every app there is beside all else: no question can be longer.
+    fn longest_question() -> (String, String) {
+        let mut here: Vec<Row> = made_up_cleaner(&[], &[]).into_iter().filter(|r| r.what != What::Link && !r.done).collect();
+        here.extend(UNWANTED.iter().enumerate().filter(|a| a.1.4.is_empty()).map(|(order, a)| Row { group: 0, level: 1, order, what: What::App(a.0.into()), key: String::new(), name: t(a.1).into(), detail: String::new(), done: false, ours: false, bytes: 0 }));
+        clean::question(&here)
+    }
+
     #[test]
     fn clean_panel_picture() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -7869,20 +8097,81 @@ mod tests {
         g.set_hour(16.7);
         g.origin = (400.0, 100.0);
         let mut app = App::new(State::new(), sys::now());
-        app.clean.found = UNWANTED.iter().enumerate().take(22).map(|(order, &(id, name, loss))| Package { order, name, loss, full_name: id.into() }).collect();
-        let hits = |app: &App, g: &Gfx| {
-            let (w, h) = app.size(Kind::Clean);
+        let draw = |app: &App, g: &Gfx, kind: Kind, file: &str| {
+            let (w, h) = app.size(kind);
             let mut hits = vec![];
-            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Clean), |_, pixels| save_png(&g.images, "glimt-rensa.png", w as u32, h as u32, pixels)).unwrap();
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, kind), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "{file}");
             hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
         };
-        assert!(!hits(&app, &g).contains(&Action::RemoveTicked), "nothing is ticked from the start");
-        app.clean.ticked = [3, 4].into();
-        assert!(hits(&app, &g).contains(&Action::RemoveTicked));
-        app.clean.busy = true;
-        assert!(hits(&app, &g) == [Action::Close(Kind::Clean), Action::OtherPrograms], "nothing can be changed while it works");
-        app.clean.busy = false;
-        hits(&app, &g);
+        for (style, look) in [("", 0), ("95-", look::named("Windows 95").unwrap())] {
+            app.state.look = look;
+            let file = |name: &str| format!("glimt-rensa-{style}{name}.png");
+            let draw = |app: &App, name: &str| draw(app, &g, Kind::Clean, &file(name));
+            app.clean = Clean { busy: true, ..Default::default() };
+            assert_eq!(draw(&app, "tittar"), [Action::Close(Kind::Clean)]);
+            app.clean = Clean { rows: made_up_cleaner(&["adid", "typing"], &["app Microsoft.BingSports", "app Microsoft.ZuneVideo", "start Spotify"]), ..Default::default() };
+            for (tab, name) in CLEAN_TABS.iter().enumerate() {
+                app.clean.tab = tab as u8;
+                let hits = draw(&app, &format!("flik-{tab}"));
+                assert!(!hits.contains(&Action::CleanNow), "{name}: nothing is ticked from the start");
+            }
+            // Rensat: Ångra and Hämta, and nothing to tick.
+            app.clean.tab = tab::DONE;
+            let hits = draw(&app, "rensat");
+            assert!(hits.contains(&Action::BackAll) && hits.iter().any(|a| matches!(a, Action::Back(_))) && !hits.iter().any(|a| matches!(a, Action::Tick(_))));
+
+            // Rekommenderat ticks nothing that needs an administrator or deletes files; Max never ticks by hand or a start-up program.
+            app.clean.tab = 0;
+            for level in [0, 1] {
+                let set = app.level_set(level);
+                assert!(!set.is_empty());
+                for &i in &set {
+                    let row = &app.clean.rows[i];
+                    assert!(row.level <= level && !row.done && !row.admin() && !matches!(row.what, What::Start(_) | What::Link), "{}", row.name);
+                    assert!(level == 1 || row.what != What::Junk);
+                }
+            }
+            app.clean.ticked = app.level_set(1);
+            assert!(draw(&app, "max").contains(&Action::CleanNow));
+            app.clean.tab = tab::JUNK;
+            app.clean.ticked.extend((0..app.clean.rows.len()).filter(|&i| app.clean.rows[i].group == tab::JUNK && app.clean.rows[i].what != What::Link));
+            draw(&app, "valda-skrap");
+            app.clean.busy = true;
+            assert_eq!(draw(&app, "arbetar"), [Action::Close(Kind::Clean)], "nothing can be changed while it works");
+            app.clean.asking = true;
+            draw(&app, "fragar");
+            (app.clean.busy, app.clean.asking, app.clean.ticked) = (false, false, Default::default());
+            (app.clean.tab, app.clean.message) = (tab::APPS, format!("{} {}", fill("{} rensade.", 9), t("En del syns först när du loggat ut och in.")));
+            draw(&app, "klart");
+            (app.clean.message, app.clean.back) = (String::new(), ["Nyheter", "Stoppa reklam och tips", "OneDrive", "Skype", "Väder"].map(|n| t(n).to_string()).to_vec());
+            draw(&app, "tillbaka");
+            app.clean = Clean { rows: app.clean.rows.iter().filter(|r| r.what == What::Link).cloned().collect(), ..Default::default() };
+            draw(&app, "tom");
+            app.clean.tab = tab::DONE;
+            draw(&app, "tom-rensat");
+        }
+
+        // The wheel stops at both ends, and the ticks stay on their rows.
+        app.state.look = 0;
+        app.clean = Clean { rows: made_up_cleaner(&[], &[]), ..Default::default() };
+        let apps = app.clean.rows.iter().filter(|r| r.group == tab::APPS && r.what != What::Link).count();
+        assert!(apps + 1 > 10 && !app.scroll_clean(-1));
+        app.clean.ticked.insert(0);
+        assert!(app.scroll_clean(100) && app.clean.scroll == apps + 1 - 10 && !app.scroll_clean(1));
+        draw(&app, &g, Kind::Clean, "glimt-rensa-rullad.png");
+        assert_eq!(app.clean.ticked, [0].into());
+
+        // The longest questions fit on a screen of 1920 x 1080 at 150 %.
+        let (title, text) = longest_question();
+        app.ask = Some(Ask { title: title.clone(), text: text.clone(), yes: t("Rensa valda"), other: "" });
+        assert!(app.size(Kind::Ask).1 <= 620.0, "{}", app.size(Kind::Ask).1);
+        assert!(draw(&app, &g, Kind::Ask, "glimt-rensa-fraga.png") == [Action::No, Action::Yes]);
+        app.state.look = look::named("Windows 95").unwrap();
+        draw(&app, &g, Kind::Ask, "glimt-rensa-95-fraga.png");
+        app.state.look = 0;
+        app.ask = Some(Ask { title: t("Ta bort Glimt?").into(), text: ["Aktivitetsfältet, temat, låsskärmen och inställningarna du ändrat i Windows blir som förut.\n\nDina val och anteckningen på skrivbordet hamnar i papperskorgen. Till sist visas Glimt.exe i Utforskaren, så att du kan slänga den.", "Appar du har rensat kommer inte tillbaka av sig själva: hämta dem först under Rensat, de som går att hämta.", "Viloläget förblir avstängt."].map(t).join("\n\n"), yes: t("Ta bort"), other: "" });
+        draw(&app, &g, Kind::Ask, "glimt-rensa-tabort-glimt.png");
     }
 
     #[test]
@@ -7933,7 +8222,7 @@ mod tests {
         let mut app = App::new(State::new(), sys::now());
         app.load_pins(&g, 1.0);
         app.open = 1.0;
-        app.clean.found = UNWANTED.iter().map(|&(id, name, loss)| Package { order: 0, name, loss, full_name: id.into() }).collect();
+        app.clean.rows = made_up_cleaner(&[], &[]);
         app.clean.ticked.insert(0);
         for kind in Kind::ALL {
             let (w, h) = app.size(kind);
