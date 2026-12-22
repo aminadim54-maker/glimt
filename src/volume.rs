@@ -207,6 +207,7 @@ mod tests {
                     if message.message == HEARD && message.hwnd == to {
                         levels.push(message.wParam.0);
                     }
+                    DispatchMessageW(&message); // or it is asked to paint for ever
                 }
                 levels
             };
