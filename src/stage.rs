@@ -495,6 +495,17 @@ impl Gpu {
         }
     }
 
+    /// Lets go of what is no longer used. The card would otherwise keep it until it is used again, and that can be hours.
+    fn rest(&self, trim: bool) {
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+            if trim && let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+                device.Trim();
+            }
+        }
+    }
+
     /// An empty texture that can have its smaller copies made, and its view.
     fn blank(&self, (width, height): (u32, u32)) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
         let about = D3D11_TEXTURE2D_DESC { Width: width.max(1), Height: height.max(1), MipLevels: 0, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32 };
@@ -538,12 +549,18 @@ impl Gpu {
     }
 
     /// The part of `from` that is picture, as a texture of its own; made small at once unless `cap` is 0.
-    fn keep(&self, from: &ID3D11Texture2D, content: (i32, i32), cap: u32) -> Result<ID3D11ShaderResourceView> {
+    /// It is written over the `last` one if that is as large: a live window gives thirty pictures a second, of up to 20 MB each.
+    fn keep(&self, from: &ID3D11Texture2D, content: (i32, i32), cap: u32, last: Option<&ID3D11ShaderResourceView>) -> Result<ID3D11ShaderResourceView> {
         let mut about = D3D11_TEXTURE2D_DESC::default();
         unsafe { from.GetDesc(&mut about) };
         // The window can have become smaller than the picture it is drawn in.
         let size = ((content.0.max(1) as u32).min(about.Width), (content.1.max(1) as u32).min(about.Height));
-        let (large, view) = self.blank(size)?;
+        let again = last.and_then(|view| {
+            let texture: ID3D11Texture2D = unsafe { view.GetResource() }.ok()?.cast().ok()?;
+            unsafe { texture.GetDesc(&mut about) };
+            ((about.Width, about.Height) == size).then(|| (texture, view.clone()))
+        });
+        let (large, view) = if let Some(again) = again { again } else { self.blank(size)? };
         unsafe {
             let part = D3D11_BOX { left: 0, top: 0, front: 0, right: size.0, bottom: size.1, back: 1 };
             self.context.CopySubresourceRegion(&large, 0, 0, 0, 0, from, 0, Some(&part));
@@ -564,12 +581,12 @@ impl Gpu {
         Ok(look)
     }
 
-    /// The next picture of a window, if one has come.
-    fn next(&self, look: &mut Looking, cap: u32) -> Result<Option<ID3D11ShaderResourceView>> {
+    /// The next picture of a window, if one has come. See `keep` for `cap` and `last`.
+    fn next(&self, look: &mut Looking, cap: u32, last: Option<&ID3D11ShaderResourceView>) -> Result<Option<ID3D11ShaderResourceView>> {
         let Ok(frame) = look.pool.TryGetNextFrame() else { return Ok(None) };
         let now = frame.ContentSize()?;
         let from: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
-        let picture = self.keep(&from, (now.Width, now.Height), cap);
+        let picture = self.keep(&from, (now.Width, now.Height), cap, last);
         frame.Close()?;
         look.last = Some(Instant::now());
         if (now.Width, now.Height) != look.size && now.Width > 0 && now.Height > 0 {
@@ -752,7 +769,7 @@ impl Play {
             if live && look.last.is_some_and(|l| l.elapsed() < Duration::from_millis(33)) {
                 continue;
             }
-            match gpu.next(look, if live { 0 } else { cap }) {
+            match gpu.next(look, if live { 0 } else { cap }, card.picture.as_ref().filter(|_| live)) {
                 Ok(Some(picture)) => {
                     (card.picture, card.large, new) = (Some(picture), live, true);
                     if !live {
@@ -956,10 +973,14 @@ pub fn work(shared: &'static Shared) {
         let (wish, version) = {
             let mut wish = shared.lock();
             loop {
-                if wish.phase == Phase::Idle || wish.turn == done {
-                    play = None;
-                } else {
+                if wish.phase != Phase::Idle && wish.turn != done {
                     break;
+                }
+                if play.take().is_some() && let Some(gpu) = &gpu {
+                    drop(wish); // it takes a moment, and main must not wait for it
+                    gpu.rest(false);
+                    wish = shared.lock();
+                    continue;
                 }
                 if !wish.keep {
                     (screen, gpu) = (None, None);
@@ -970,8 +991,10 @@ pub fn work(shared: &'static Shared) {
                 if screen.is_some() {
                     let (next, waited) = shared.changed.wait_timeout(wish, Duration::from_secs(30)).unwrap_or_else(|p| p.into_inner());
                     wish = next;
-                    if waited.timed_out() {
-                        screen = None;
+                    if waited.timed_out() && screen.take().is_some() && let Some(gpu) = &gpu {
+                        drop(wish);
+                        gpu.rest(true);
+                        wish = shared.lock();
                     }
                 } else {
                     wish = shared.changed.wait(wish).unwrap_or_else(|p| p.into_inner());
@@ -1347,6 +1370,7 @@ mod tests {
 
     /// What it costs on this computer with 25 large windows. Says only numbers.
     #[test]
+    #[ignore]
     fn how_heavy() {
         use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
         use windows::Win32::System::Threading::GetCurrentProcess;
@@ -1362,7 +1386,7 @@ mod tests {
         let small: Vec<_> = (0..25).map(|_| {
             let large = gpu.texture(&pixels, (2560, 1440)).unwrap();
             let from: ID3D11Texture2D = unsafe { large.GetResource() }.unwrap().cast().unwrap();
-            gpu.keep(&from, (2560, 1440), 960).unwrap()
+            gpu.keep(&from, (2560, 1440), 960, None).unwrap()
         }).collect();
         println!("25 pictures of 2560x1440 made small: {:.1} ms each", began.elapsed().as_secs_f32() * 1000.0 / 25.0);
         let onto = crate::wallpaper::canvas(&gpu.device, (2560, 1440)).unwrap();
@@ -1377,9 +1401,11 @@ mod tests {
             println!("look {look}: {:.2} ms a frame", began.elapsed().as_secs_f32() * 1000.0 / 120.0);
         }
         let all = memory();
-        // What the driver still holds of the large pictures is let go.
-        unsafe { gpu.context.Flush() };
-        println!("{before} MB before, {all} MB with all of it, {} MB after a flush", memory());
+        gpu.rest(true);
+        let kept = memory();
+        drop(small);
+        gpu.rest(true);
+        println!("{before} MB before, {all} MB with all of it, {kept} MB when it rests, {} MB without the pictures", memory());
     }
 
     /// The stage on the real screen for about three seconds, with three windows of its own. Run by hand:
