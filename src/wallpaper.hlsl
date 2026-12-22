@@ -4200,20 +4200,25 @@ float3 pixelCity(float2 p, float wide) {
 
 /// The water thrown up where something breaks the sea: a crown, drops that rise and fall again, and foam that drifts apart.
 float3 pixelSplash(float3 color, float2 o, float t, float size_, float seed) {
+#if SCENE == 47 // by day the spray is blue and white, at sunset it catches the pink
+    const uint spray[3] = { 0xd4f2fc, 0xc4eef8, 0x3fa4d4 };
+#else
+    const uint spray[3] = { 0xffc8b0, 0xffcfae, 0x5c70b8 };
+#endif
     if (t < 0 || t > 1.4 || abs(o.x) > 36 * size_ || o.y < -3 || o.y > 40 * size_) return color;
     float spread = (5 + 24 * (1 - exp(-t * 2.5))) * size_;
     if (o.y <= 0 && o.y > -3 && abs(o.x) < spread && hash(float2(floor((o.x + seed * 31) / 3), o.y)) > 0.35 + 0.55 * t / 1.4 + 0.3 * step(o.y, -1))
-        color = hex(o.y == 0 ? 0xfff4e8 : 0xffc8b0);
+        color = hex(o.y == 0 ? 0xfff4e8 : spray[0]);
     if (t < 0.34) { // the crown
         float tall = size_ * (t < 0.17 ? 11 : 7) * (1 - abs(o.x) / (13 * size_)) * (0.35 + 0.65 * hash(float2(floor(o.x / 2), seed)));
-        if (o.y >= 0 && o.y < tall && abs(o.x) < 12 * size_) color = hex(o.y > tall - 2 ? 0xffffff : o.y > 2 ? 0xbfe4f4 : 0x5c70b8);
+        if (o.y >= 0 && o.y < tall && abs(o.x) < 12 * size_) color = hex(o.y > tall - 2 ? 0xffffff : o.y > 2 ? 0xbfe4f4 : spray[2]);
     }
     for (int i = 0; i < 18; i++) {
         float2 g = float2(hash(float2(i, seed)), hash(float2(seed, i + 3)));
         float2 at = floor(float2((g.x - 0.5) * 62 * t, (48 + 52 * g.y) * t - 120 * t * t) * size_);
         if (at.y < 0) continue;
         float2 q = o - at;
-        if (q.x >= 0 && q.y >= 0 && q.x < (g.y > 0.5 ? 2 : 1) && q.y < (t < 0.4 ? 2 : 1)) color = hex(i % 3 ? 0xffffff : 0xffcfae);
+        if (q.x >= 0 && q.y >= 0 && q.x < (g.y > 0.5 ? 2 : 1) && q.y < (t < 0.4 ? 2 : 1)) color = hex(i % 3 ? 0xffffff : spray[1]);
     }
     return color;
 }
@@ -4548,6 +4553,53 @@ float3 pixelWinter(float2 p, float wide) {
 
 // ---------- Pixelfall ----------
 
+/// A press away from the waterfall lets go of a few stones there, which drop into the lake one after another.
+float3 pebbles(float3 color, float2 cell, float d, float fall) {
+    [loop] for (int k = 15; k >= 0; k--) {
+        float4 mk = marks[k];
+        if (mk.z > 3.5 || abs(mk.x - fall) <= 0.22) continue;
+        float2 press = floor(mk.xy * d);
+        if (abs(cell.x - press.x) > 46) continue;
+        for (int i = 2; i >= 0; i--) {
+            float2 from = press + (i == 0 ? 0 : i == 1 ? float2(-12, 3) : float2(10, -2));
+            float h = hash(from + 8), level = floor(min(max(mk.y, 0.13), 0.13 + 0.05 * h) * d);
+            float drop = max(from.y - level, 0), lands = sqrt(drop / (0.8 * d)), a = floor(mk.z * 24) / 24 - i * 0.13;
+            if (a < lands) {
+                float2 o = cell - float2(from.x, from.y - floor(0.8 * d * max(a, 0) * max(a, 0)));
+                float r = i == 0 ? 4.2 : 3.0, far = length(o - 0.5);
+                float rough = r + 1.7 * (hash(floor((o + 8) / 3) + h * 9) - 0.5);
+                if (a >= 0 && far < rough) color = hex(far > rough - 1.2 ? 0x26343f : o.y - o.x > 1 ? 0xccc8a0 : o.y - o.x > -2 ? 0x8a8c7c : 0x566c69);
+            } else color = pixelSplash(color, cell - float2(from.x, level), a - lands, (i == 0 ? 1.0 : 0.65) + 0.2 * saturate(drop / (0.5 * d)), h * 23);
+        }
+    }
+    return color;
+}
+
+/// A hand held into the waterfall, at y0 for `long_` seconds since a press `a` seconds ago. x says that the water is gone at a dot, and y how white
+/// the water is that the hand throws aside. The water under the hand falls away, and when the hand is gone the gap falls after it.
+float2 parted(float2 q, float side, float broad, float a, float long_, float y0, float d) {
+    float t = a + 0.09, after = max(a - long_, 0);
+    float ragged = (hash(float2(floor(q.x * d), floor(a * 12))) - 0.5) * 5 / d;
+    float bottom = y0 - 1.5 * t * t + ragged, top = y0 - 1.5 * after * after + (after > 0 ? ragged : 0);
+    float2 found = 0;
+    if (side < broad + 0.5 / d && q.y < top && q.y > bottom) found.x = 1;
+    // Where it strikes it heaps up white.
+    float dy = (q.y - top) * d;
+    if (after <= 0 && side < broad + 3 / d && dy >= 0 && dy < 4 - side / broad * 2) found.y = 1;
+    // Two sheets to each side, arching out and down, thinner and more broken the farther they get.
+    for (int i = 0; i < 2; i++) {
+        float out_ = side - broad * 0.7, speed = i ? 0.17 : 0.30, gone = out_ / speed;
+        if (out_ < 0 || gone > 0.55 || gone > a + 0.05 || a - gone > long_) continue;
+        float y = y0 + (i ? 0.34 : 0.19) * gone - 0.9 * gone * gone;
+        float off = abs(q.y - y) * d, run = hash(float2(floor((out_ * d - time * 22 - i * 7) / 3), i + step(0, q.x - 0.5)));
+        if (off < 3.8 - gone * 5 && run > gone * 1.4) found.y = max(found.y, off < 0.9 ? 1 : 0.6);
+        // drops that leave it
+        float2 cell = floor(float2(out_ * d / 3, (q.y - y) * d / 3 + time * 9));
+        if (off < 14 * gone + 3 && hash(cell + i * 9) > 0.89) found.y = max(found.y, 0.6);
+    }
+    return found;
+}
+
 /// A waterfall in large dots on a clear day, with green cliffs, white clouds and a lake below.
 float3 pixelFall(float2 p, float wide) {
     float d = dots(), shore = floor(0.205 * d) / d;
@@ -4576,7 +4628,19 @@ float3 pixelFall(float2 p, float wide) {
         if (moss > 0.70 && under > hang) color = hex(moss > 0.76 ? 0x5fa854 : 0x3f8050);
     }
     float broad = 0.030 + 0.012 * smoothstep(0.66, 0.25, q.y) + 0.006 * (noise(float2(cell.y * 0.16 + floor(time * 9) * 0.4, 2)) - 0.5);
-    if (side < broad && under >= 0) {
+    float2 hand = 0;
+    [branch] if (marks[0].z < 3.5) {
+        [loop] for (int k = 0; k < 16; k++) {
+            float4 mk = marks[k];
+            if (mk.z > 3.5 || abs(mk.x - fall) > 0.22) continue;
+            float long_ = 0.45, y0 = mk.y;
+            if (k == 0 && held > 0.5) long_ = 99, y0 = pointer.y;
+            else if (k == 0 && freed <= mk.z) long_ = max(mk.z - freed, 0.45), y0 = freed_at.y;
+            hand = max(hand, parted(q, side, broad, mk.z, long_, clamp(y0, shore + 0.09, 0.60), d));
+        }
+        if (hand.x > 0 && side < broad && under >= 0) color *= 0.72; // wet where the water was
+    }
+    if (side < broad && under >= 0 && hand.x <= 0) {
         float lane = hash(float2(cell.x, 1)), run = floor((cell.y + floor(time * (42 + 26 * lane))) / (5 + floor(9 * lane)));
         float white = hash(float2(run, cell.x));
         color = hex(side > broad - 0.005 ? 0x8fd4f0 : white > 0.58 ? 0xffffff : white > 0.25 ? 0xd4f2fc : 0x9cdcf4);
@@ -4601,6 +4665,8 @@ float3 pixelFall(float2 p, float wide) {
     float foam = noise(float2(cell.x * 0.28, cell.y * 0.28 - time * 2.2)) + 0.4 * (m - 0.5), mist = exp(-length((q - float2(fall, shore + 0.006)) * float2(0.75, 1.7)) * 13);
     if (foam * 0.55 + mist > 0.98) color = hex(foam > 0.5 ? 0xffffff : 0xd8f2fc);
     else color = lerp(color, hex(0xf0fbff), step(m, mist * 0.85) * 0.50);
+    if (hand.y > 0) color = hex(hand.y > 0.9 ? 0xffffff : side > broad + 0.05 ? 0xbfe8fa : 0xd4f2fc);
+    [branch] if (marks[0].z < 3.5) color = pebbles(color, cell, d, fall);
     // Grass and flowers close to us.
     float near = floor((0.035 + 0.085 * pow(abs(q.x / wide - 0.52) * 2, 2) + 0.012 * noise(float2(q.x * 12, 8)) + 0.028 * hash(float2(cell.x, 2)) * hash(float2(cell.x, 7))) * d) / d;
     if (q.y < near) {
