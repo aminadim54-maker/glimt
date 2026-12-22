@@ -1072,8 +1072,6 @@ float4 halted(float2 at) {
 float3 code(float2 p, float wide) {
     float3 color = float3(0.002, 0.012, 0.007) + float3(0.0, 0.040, 0.022) * exp(-pow((p.x - wide / 2) * 1.2, 2));
     float2 lean = alive * (pointer - float2(wide / 2, 0.5));
-    float2 to = p - pointer;
-    float near = max(alive * exp(-dot(to, to) * 26), flow.z * 0.9);
     for (int k = 0; k < 4; k++) {
         float tall = 0.0150 + 0.0085 * k;
         float2 box = float2(tall * 0.66, tall), q = p - lean * 0.012 * k + k * 3.17;
@@ -1095,7 +1093,7 @@ float3 code(float2 p, float wide) {
             head = max(head, step(behind, box.y * 0.5));
         }
         // Where the hand has been, or a column has stopped, signs show that were not there.
-        light_ = max(light_, max(held_.w * 0.75, near * 0.55) * step(0.35, hash(float2(column, row) + k)));
+        light_ = max(light_, max(held_.w * 0.75, flow.z * 0.5) * step(0.35, hash(float2(column, row) + k)));
         if (light_ < 0.004) continue;
         // The signs are made of strokes on a small grid, and now and then one changes into another.
         float change = floor(now * (0.25 + 2.5 * step(0.90, hash(float2(column, row + 3)))) + hash(float2(column, row)) * 20);
@@ -1113,7 +1111,7 @@ float3 code(float2 p, float wide) {
         float white_ = max(held_.y, flow.z);
         tint = lerp(tint, float3(1.25, 1.55, 1.45) * (0.45 + 0.55 * light_), white_);
         float deep = 0.22 + 0.26 * k;
-        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + near + white_ * 0.8 + held_.z * 0.5);
+        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + white_ * 0.8 + held_.z * 0.5);
     }
     return color * (0.90 + 0.10 * sin(p.y * 900));
 }
