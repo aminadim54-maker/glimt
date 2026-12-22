@@ -17,7 +17,7 @@ use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{BOOL, HRESULT, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::draw::Picture;
 
@@ -427,9 +427,18 @@ pub fn preview(path: &str, size: i32) -> Result<Picture> {
 }
 
 fn shell_picture(path: &str, size: i32, what: SIIGBF) -> Result<Picture> {
+    const NOT_YET: HRESULT = HRESULT(0x8000_000A_u32 as i32); // E_PENDING
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None::<&IBindCtx>)?;
-        let bitmap = item.GetImage(SIZE { cx: size, cy: size }, what)?;
+        let mut again = 30;
+        let bitmap = loop {
+            match item.GetImage(SIZE { cx: size, cy: size }, what) {
+                // Another thread is fetching the same one just now. Taken for an answer it would leave a program without its icon.
+                Err(error) if error.code() == NOT_YET && again > 0 => again -= 1,
+                answer => break answer?,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         let mut about = BITMAP::default();
         GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut c_void));
         let (width, height) = (about.bmWidth, about.bmHeight.abs());
@@ -525,6 +534,14 @@ fn zones_found(city: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_can_ask_for_the_same_icon_at_once() {
+        std::thread::scope(|all| (0..8).for_each(|_| _ = all.spawn(|| {
+            _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            (0..10).for_each(|_| _ = icon(r"C:\Windows\explorer.exe", 256).unwrap());
+        })));
+    }
 
     #[test]
     fn a_pin_follows_to_the_newest_version() {
