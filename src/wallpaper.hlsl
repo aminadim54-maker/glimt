@@ -3515,9 +3515,78 @@ float crag(float2 q) {
     return ridged(w * float2(1.0, 0.85)) * 0.75 + 0.25 * ridged(w * float2(2.3, 1.9) + 3.1);
 }
 
-/// Snow on high peaks in the blue hour, under the moon, above a sea of clouds that thins out under a hand.
+// The summits of the three ranges: how far across, how high above the range, and how steep.
+static const float TOPS[27] = { 0.40, 0.46, 2.9,  0.60, 0.20, 5.0,  0.10, 0.16, 4.2,   0.90, 0.30, 4.2,  0.70, 0.12, 7.0,  0.14, 0.13, 5.0,   0.08, 0.22, 4.6,  0.36, 0.08, 8.0,  0.99, 0.12, 5.5 };
+
+/// How high range `i` stands at `at.x` (x), and where the summit of that side of it is (y, across the screen from 0 to 1).
+float2 ridgeAt(int i, float2 at, float wide) {
+    float x = at.x / wide, top = 0.30 - 0.085 * i, summit = 0, weights = 1e-4;
+    for (int j = 0; j < 3; j++) {
+        float away_ = abs(x - TOPS[(i * 3 + j) * 3] + 0.020 * (noise(float2(at.y * 14, i + j)) - 0.5)) * TOPS[(i * 3 + j) * 3 + 2];
+        float height = 0.30 - 0.085 * i + TOPS[(i * 3 + j) * 3 + 1] * exp(-away_ * (0.85 + 0.35 * away_));
+        float w = exp((height - 0.6) * 60);
+        summit += TOPS[(i * 3 + j) * 3] * w;
+        weights += w;
+        top = max(top, height);
+    }
+    return float2(top + 0.10 * (ridged(float2(at.x * (1.15 + 0.75 * i) * 2.2 + i * 11.3 + 2.4, i * 2.0)) - 0.62), summit / weights);
+}
+
+/// Powder snow that a press shakes loose: it runs down the face in billows, spreads and settles.
+float3 slides(float3 color, float2 p, float wide) {
+    [loop] for (int k = 15; k >= 0; k--) {
+        float4 m = marks[k];
+        float a = m.z;
+        if (a >= 8 || abs(p.x - m.x) > 0.66) continue;
+        // On the nearest range that the press hit; from a press on the sky or the clouds, on the ridge there.
+        float2 ridge0 = ridgeAt(0, m.xy, wide), ridge1 = ridgeAt(1, m.xy, wide), ridge2 = ridgeAt(2, m.xy, wide);
+        int on = m.y < ridge2.x ? 2 : m.y < ridge1.x ? 1 : 0;
+        bool low = m.y < 0.25 || (on == 0 && m.y >= ridge0.x);
+        if (low) on = ridge0.x >= max(ridge1.x, ridge2.x) ? 0 : ridge1.x >= ridge2.x ? 1 : 2;
+        float2 ridge = on == 2 ? ridge2 : on == 1 ? ridge1 : ridge0;
+        float2 from = float2(m.x, low ? ridge.x - 0.015 : min(m.y, ridge.x - 0.012));
+        float way = m.x / wide > ridge.y ? 1 : -1; // away from the summit, which is down
+        float run = 0.44 * (1 - exp(-a * a * 0.6)) + 0.03 * smoothstep(0.0, 0.15, a) + 0.012 * a, size_ = 1 - 0.18 * on * step(1.5, on);
+        float2 down = normalize(float2(way * 0.72, -0.70));
+        if (distance(p, from + down * run * 0.5) > run * 0.6 + 0.24) continue;
+        // Nearer ranges hide it.
+        float seen = 1;
+        if (on < 2) seen *= 1 - crisp(ridgeAt(2, p, wide).x - p.y);
+        if (on < 1) seen *= 1 - crisp(ridgeAt(1, p, wide).x - p.y);
+        float2 to = p - from;
+        float along = dot(to, down), aside = dot(to, float2(-down.y, down.x));
+        // Where the slab broke off there is a shadow, and a furrow where it went.
+        float rough = clouds(p * 70, 3) - 0.5;
+        float left = smoothstep(8.0, 4.0, a) * smoothstep(0.0, 0.25, a) * seen;
+        float furrow = smoothstep(0.017, 0.004, abs(aside + rough * 0.014 + 0.006 * sin(along * 38))) * smoothstep(-0.004, 0.012, along) * smoothstep(run, run * 0.6, along);
+        float crown_ = smoothstep(0.006, 0.0015, abs(along + 0.004 + rough * 0.012 + 3 * aside * aside)) * smoothstep(0.075, 0.020, abs(aside));
+        color = lerp(color, color * float3(0.55, 0.62, 0.85), saturate(furrow * 0.45 + crown_ * 0.55) * left);
+        if (a >= 5) continue;
+        // The billows: the biggest and thickest in front.
+        float2 q = p + (float2(clouds(p * 34 - down * a * 1.6 + k, 3), clouds(p * 34 - down * a * 1.6 + 9, 3)) - 0.44) * 0.050;
+        float body = 0, toward = 0, shade = 0;
+        for (int j = 0; j < 12; j++) {
+            float f = j / 11.0, h = hash(float2(j, floor(m.x * 83) + 5)), g = hash(float2(j, floor(m.y * 77) + 11));
+            float r = (0.022 + 0.030 * f * smoothstep(0.0, 0.7, a) + 0.014 * a * (0.3 + f)) * (0.7 + 0.6 * h) * size_;
+            float2 c = from + down * run * (0.06 + 0.94 * pow(f, 0.75)) + float2(-down.y, down.x) * (g - 0.5) * r * 1.7 + float2(0, r * 0.35);
+            float thick = (0.45 + 0.55 * f) * smoothstep(0.0, 0.07, a) * smoothstep(4.6 - 1.6 * h, 1.2 + f, a);
+            float one = smoothstep(1.15, 0.35, length(q - c) / r) * thick;
+            shade = lerp(shade, saturate(0.45 + 0.90 * dot((q - c) / r, float2(0.45, 0.72))), saturate(one * 1.8));
+            body = body + one * (1 - body);
+        }
+        float3 powder = lerp(hex(0x5f70b4), hex(0xf1f4ff), saturate(shade + (clouds(q * 70, 3) - 0.47) * 0.8));
+        color = lerp(color, powder, saturate(body * 1.05) * seen);
+        // Grains that fly ahead and catch the moon.
+        float2 grain = (p - down * run * 0.12) * 330, cell = floor(grain);
+        float tip = exp(-dot(to - down * run * 1.08, to - down * run * 1.08) / (0.0009 + 0.002 * a));
+        color += step(0.90, hash(cell + k)) * smoothstep(0.45, 0.2, length(frac(grain) - 0.5)) * tip * smoothstep(0.0, 0.1, a) * smoothstep(3.0, 1.0, a) * seen * 1.1;
+    }
+    return color;
+}
+
+/// Snow on high peaks in the blue hour, under the moon, above a sea of clouds.
 float3 peaks(float2 p, float wide) {
-    float x = p.x / wide, clear = saturate(flow.z);
+    float x = p.x / wide;
     float2 moon = float2(wide * 0.76, 0.82), m = p - moon;
     float3 color = lerp(hex(0x7f98d8), hex(0x0a1333), smoothstep(0.34, 1.0, p.y));
     color = lerp(color, hex(0xf4b4c4), 0.62 * exp(-pow((p.y - 0.40) / 0.15, 2)));
@@ -3525,16 +3594,15 @@ float3 peaks(float2 p, float wide) {
     color += hex(0xdfe8ff) * (exp(-length(m) * 6) * 0.26 + exp(-length(m) * 24) * 0.30);
     color = lerp(color, hex(0xfffaf0) * (0.78 + 0.40 * clouds(m * 40 + 3, 4)), crisp(0.034 - length(m)));
     // Three ranges. Each has its tops, and stands in the clouds that lie in front of it.
-    const float tops[27] = { 0.40, 0.46, 2.9,  0.60, 0.20, 5.0,  0.10, 0.16, 4.2,   0.90, 0.30, 4.2,  0.70, 0.12, 7.0,  0.14, 0.13, 5.0,   0.08, 0.22, 4.6,  0.36, 0.08, 8.0,  0.99, 0.12, 5.5 };
     for (int i = 0; i < 3; i++) {
         float k = i / 2.0, f = 1.15 + 0.75 * i, seed = i * 11.3 + 2.4, top = 0.30 - 0.085 * i;
         // Which top a place belongs to, blended softly: a hard choice leaves straight seams where two sides meet.
         float summit = 0, weights = 1e-4;
         for (int j = 0; j < 3; j++) {
-            float away_ = abs(x - tops[(i * 3 + j) * 3] + 0.020 * (noise(float2(p.y * 14, i + j)) - 0.5)) * tops[(i * 3 + j) * 3 + 2];
-            float height = 0.30 - 0.085 * i + tops[(i * 3 + j) * 3 + 1] * exp(-away_ * (0.85 + 0.35 * away_));
+            float away_ = abs(x - TOPS[(i * 3 + j) * 3] + 0.020 * (noise(float2(p.y * 14, i + j)) - 0.5)) * TOPS[(i * 3 + j) * 3 + 2];
+            float height = 0.30 - 0.085 * i + TOPS[(i * 3 + j) * 3 + 1] * exp(-away_ * (0.85 + 0.35 * away_));
             float w = exp((height - 0.6) * 60);
-            summit += tops[(i * 3 + j) * 3] * w;
+            summit += TOPS[(i * 3 + j) * 3] * w;
             weights += w;
             top = max(top, height);
         }
@@ -3567,9 +3635,10 @@ float3 peaks(float2 p, float wide) {
             float3 cloud = lerp(hex(0x2a3868), hex(0xe8ebff), smoothstep(0.08, 0.80, lit));
             cloud *= 1 - 0.22 * smoothstep(0.0, 0.10, body); // deeper in, the heaps are in their own shade
             cloud = lerp(cloud, hex(0xf6b9c6), 0.42 * smoothstep(0.22, 0.42, p.y) * smoothstep(0.2, 0.8, lit)); // pink from the sky
-            color = lerp(color, cloud, here_ * (1 - 0.75 * clear));
+            color = lerp(color, cloud, here_);
         }
     }
+    [branch] if (marks[0].z < 8) color = slides(color, p, wide);
     return color;
 }
 
