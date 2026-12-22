@@ -648,6 +648,8 @@ pub struct State {
     pub mine: String,
     /// Desktops that the user has saved: name and `worn`.
     pub presets: Vec<(String, String)>,
+    /// Programs and a volume under a name, started together. They stay on this computer: never part of a desktop, saved or shared.
+    pub modes: Vec<Mode>,
     /// When each program was last in front, in seconds since 1601 as Windows counts, and how many times. By name, or by its address in Start.
     pub used: BTreeMap<String, (u64, u32)>,
     /// The live wallpaper can be heard while the desktop is in focus.
@@ -708,7 +710,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -776,6 +778,7 @@ impl State {
                 "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
                 "preset" if state.presets.len() < PRESETS => state.presets.extend(rest.split_once('\t').map(|(name, worn)| (name.into(), worn.into()))),
+                "mode" if state.modes.len() < MODES => state.modes.extend(Mode::parse(rest)),
                 "dock_song" => state.dock_song = true,
                 "lights" => state.lights = true,
                 "game_load" => state.game_load = true,
@@ -997,6 +1000,10 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
+        for mode in &self.modes {
+            let volume = mode.volume.map_or("-".into(), |v| v.to_string());
+            text += &format!("mode {}\t{volume}{}\n", mode.name, mode.programs.iter().map(|p| format!("\t{p}")).collect::<String>());
+        }
         for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners), ("spotify_ads", self.ads)] {
             text += &format!("{word} {value}\n");
         }
@@ -1070,6 +1077,28 @@ pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
 
 /// As many saved desktops as the settings have room for.
 pub const PRESETS: usize = 9;
+pub const MODES: usize = 9;
+pub const MODE_PROGRAMS: usize = 20;
+pub const MODE_NAME: usize = 40;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mode {
+    pub name: String,
+    /// Percent, 0 for silent, None on a computer without a sound device.
+    pub volume: Option<u8>,
+    pub programs: Vec<String>,
+}
+
+impl Mode {
+    /// The name, the volume or "-", and the programs, with tabs between.
+    fn parse(line: &str) -> Option<Mode> {
+        let mut parts = line.split('\t');
+        let name: String = parts.next()?.chars().filter(|c| !c.is_control()).take(MODE_NAME).collect();
+        let volume = parts.next()?.parse().ok().filter(|v| *v <= 100);
+        let programs = parts.filter(|p| !p.is_empty()).take(MODE_PROGRAMS).map(String::from).collect();
+        (!name.trim().is_empty()).then_some(Mode { name, volume, programs })
+    }
+}
 
 /// How many clocks there are for the desktop.
 pub const CLOCKS: usize = 20;
@@ -1342,6 +1371,10 @@ mod tests {
         state.presets.push(("Kväll med te".into(), worn.clone()));
         let (saved, picture) = State::from_worn(&worn);
         assert!(saved.worn(None) == worn && picture.is_none() && worn.contains("place 2") && worn.contains("position -5 40 Ljusspåret"));
+        state.modes = vec![Mode { name: "jobb".into(), volume: Some(40), programs: vec![r"C:\a b\x.exe".into(), r"shell:AppsFolder\Y!App".into()] }, Mode { name: "tyst läge".into(), volume: None, programs: vec![] }];
+        assert_eq!(State::parse(&state.to_text()).modes, state.modes);
+        assert!(!state.worn(None).contains("mode ") && !state.worn(None).contains("jobb"), "modes are not part of a desktop");
+        assert!(State::parse("mode \nmode x\nmode \t5\t.").modes.is_empty());
         assert!(!worn.contains("chrome") && !worn.contains("lock_part") && !worn.contains("clips") && !worn.contains("auto_update") && !worn.contains("app ") && !worn.contains(".txt"), "only the look is saved");
         assert_eq!(State::from_worn(&State::new().worn(Some("Semester 1"))).1, Some("Semester 1"));
         let text = state.to_text();
@@ -1392,6 +1425,11 @@ mod tests {
         // What Glimt does not know is left out.
         let (_, odd) = read_shared("Glimt desktop 1\nX\nshelf C:\\secret\ncolour 2\n").unwrap();
         assert!(!odd.contains("shelf") && odd.contains("colour 2"));
+        // A shared file cannot bring a mode along, with tabs or without.
+        for line in ["mode X\t50\tC:\\evil.exe", "mode X", "mode X 50 C:\\evil.exe"] {
+            let (_, look) = read_shared(&format!("Glimt desktop 1\nX\n{line}\ncolour 2\n")).unwrap();
+            assert!(!look.contains("mode") && !look.contains("evil") && State::from_worn(&look).0.modes.is_empty(), "{line}: {look}");
+        }
     }
 
     #[test]

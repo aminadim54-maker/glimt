@@ -232,6 +232,8 @@ pub enum Action {
     /// The same, with the program at this place in the dock on the other half.
     Beside(Option<usize>, bool),
     HideProgram,
+    /// Keeps a small live picture of the window of the program in the menu on top.
+    PinWindow,
     Pin(bool),
     /// Choose an own icon, or take back the old one.
     Icon(bool),
@@ -787,6 +789,8 @@ pub struct App {
     pub windows: Vec<(HWND, String)>,
     /// It is open, so the dock does not write the name of the program in the same place.
     pub glancing: bool,
+    /// The window in the previews that the wheel has stopped at.
+    pub marked: Option<HWND>,
     /// The panels that are open, measured like the dock. They lie above it.
     pub over_dock: Vec<Rect>,
     pub tap: Option<Tap>,
@@ -976,6 +980,8 @@ const LOAD: f32 = 194.0;
 /// The shelf beside the island.
 const SHELF: f32 = 38.0;
 const ROW: f32 = 44.0;
+/// The most results that show at once in Start, the list of commands scrolls.
+const ROWS: usize = 12;
 const SEARCH: f32 = 720.0;
 /// The pinned programs beside each other, and all the programs from A to Z.
 pub const COLUMNS: usize = 7;
@@ -1306,6 +1312,7 @@ impl App {
             splash: None,
             windows: vec![],
             glancing: false,
+            marked: None,
             over_dock: vec![],
             tap: None,
             stood: None,
@@ -1671,6 +1678,27 @@ impl App {
             search.results.truncate(5);
             search.results.insert(0, Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" });
         }
+        // A command whose whole word is written comes after the programs whose names begin with it: "hell" means Helldivers before light mode.
+        // With a number or a name, and for a mode, only a program with just that name goes before it. Words only begun come last.
+        let open = crate::commands::savable(&self.items).len();
+        let known = crate::commands::Known { language: self.state.language, modes: &self.state.modes, desktops: &self.state.presets, open };
+        let typed = query.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let mut at = search.results.iter().position(|r| r.name.to_lowercase() == typed).map_or(0, |i| i + 1);
+        let mut after = search.results.iter().take_while(|r| r.name.to_lowercase().starts_with(&typed)).count().max(at);
+        for hit in crate::commands::find(&query, &known) {
+            let result = Found { name: hit.name, target: hit.target, icon: None, symbol: hit.symbol };
+            if !hit.first {
+                search.results.push(result);
+                continue;
+            }
+            if hit.gives_way {
+                search.results.insert(after, result);
+            } else {
+                search.results.insert(at, result);
+                at += 1;
+            }
+            after += 1;
+        }
         let address = encoded(&query);
         search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
         search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
@@ -1720,18 +1748,20 @@ impl App {
         let search = &mut self.search;
         if let Some(line) = search.lines.iter().position(|line| (line.first..line.first + line.count).contains(&chosen)) {
             search.scroll = search.scroll.clamp((line + 1).saturating_sub(LINES), line);
+        } else if !self.is_grid() {
+            self.search.scroll = self.search.scroll.clamp((chosen + 1).saturating_sub(ROWS), chosen);
         }
     }
 
     /// The line that all the programs begin with when they have been scrolled to their end.
     pub fn last_scroll(&self) -> usize {
-        self.search.lines.len().saturating_sub(LINES)
+        if self.is_grid() { self.search.lines.len().saturating_sub(LINES) } else { self.search.results.len().saturating_sub(ROWS) }
     }
 
     /// Returns true if it moved.
     pub fn scroll(&mut self, lines: isize) -> bool {
         let scroll = self.search.scroll.saturating_add_signed(lines).min(self.last_scroll());
-        self.is_grid() && std::mem::replace(&mut self.search.scroll, scroll) != scroll
+        std::mem::replace(&mut self.search.scroll, scroll) != scroll
     }
 
     /// The look of the desktop right now, see `State::worn`.
@@ -1842,7 +1872,7 @@ impl App {
             Kind::Dock if self.wide() => (self.room + 2.0 * SIDE, DOCK_TOP + self.look().depth()),
             Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + self.look().depth() + AIR),
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 80.0 + self.pin_area() + 28.0 + LINES as f32 * LINE_HIGH + SIDE),
-            Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().max(1) as f32 * ROW + SIDE),
+            Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().clamp(1, if self.is_grid() { usize::MAX } else { ROWS }) as f32 * ROW + SIDE),
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 128.0 + self.clean.found.len().div_ceil(2).clamp(1, CLEAN_ROWS) as f32 * ROW + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
@@ -2053,9 +2083,10 @@ impl App {
         let ink = |a: f32| if kind == Kind::Island { self.island_ink()(a) } else { white(a) };
         let pointed = on && self.pointed(kind, &area);
         let chosen = strong && on;
-        g.fill(area, 9.0, if chosen { tone(g.light, if pointed { 0.26 } else { 0.18 }) } else { ink(if pointed { 0.12 } else { 0.06 }) });
+        let radius = self.round().min(9.0);
+        g.fill(area, radius, if chosen { tone(g.light, if pointed { 0.26 } else { 0.18 }) } else { ink(if pointed { 0.12 } else { 0.06 }) });
         let frame = rect(area.left + 0.5, area.top + 0.5, area.right - area.left - 1.0, area.bottom - area.top - 1.0);
-        g.outline(frame, 8.5, if chosen { tone(g.light, 0.95) } else { ink(if pointed { 0.26 } else { 0.12 }) }, if chosen { 1.5 } else { 1.0 });
+        g.outline(frame, (radius - 0.5).max(0.0), if chosen { tone(g.light, 0.95) } else { ink(if pointed { 0.26 } else { 0.12 }) }, if chosen { 1.5 } else { 1.0 });
         let color = ink(if chosen { 1.0 } else if on { 0.92 } else { 0.4 });
         // Symbols have their place in a part of Unicode that no text uses.
         if text.starts_with(|c| ('\u{E000}'..'\u{F8FF}').contains(&c)) { g.symbol(text, area, if area.right - area.left > 30.0 { 14.0 } else { 11.0 }, color) } else { g.text(text, area, 13.0, 600, Align::Center, color) }
@@ -2555,8 +2586,8 @@ impl App {
         if self.is_grid() {
             self.grid(g, &mut hits, Rect { top: field.bottom, left: r.left - 4.0, right: r.right + 4.0, ..r });
         }
-        for (i, found) in search.results.iter().enumerate().filter(|_| !self.is_grid()) {
-            let row = rect(r.left - 4.0, field.bottom + 8.0 + i as f32 * ROW, r.right - r.left + 8.0, ROW);
+        for (i, found) in search.results.iter().enumerate().skip(search.scroll).take(ROWS).filter(|_| !self.is_grid()) {
+            let row = rect(r.left - 4.0, field.bottom + 8.0 + (i - search.scroll) as f32 * ROW, r.right - r.left + 8.0, ROW);
             if i == search.chosen || self.pointed(Kind::Search, &row) {
                 g.fill(rect(row.left, row.top + 1.0, row.right - row.left, ROW - 2.0), 10.0, white(if i == search.chosen { 0.11 } else { 0.06 }));
             }
@@ -2686,7 +2717,8 @@ impl App {
             let place = picture_place(i);
             let whole = rect(place.left - 5.0, place.top - 32.0, PICTURE.0 + 10.0, PICTURE.1 + 37.0);
             let close = rect(place.right - 22.0, place.top - 28.0, 24.0, 24.0);
-            let pointed = self.pointed(Kind::Windows, &whole);
+            // The mark of the wheel looks as the pointer does, and only one of them shows.
+            let pointed = self.marked.map_or_else(|| self.pointed(Kind::Windows, &whole), |marked| marked == *window);
             if pointed || *window == self.front {
                 g.fill(whole, 10.0, white(if pointed { 0.14 } else { 0.06 }));
             }
@@ -5092,7 +5124,10 @@ impl App {
                 self.button(g, Kind::Island, &mut hits, rect(right - 24.0, pill.top + 7.0, 24.0, 24.0), "\u{E711}", false, Some(Action::PeekAway));
             }
         });
-        g.outline(pill, LOOKS[0].radius + 5.0 * self.grow, tone(g.light, 0.75 * alpha), 1.8);
+        // The accent ring fits the glass plate only. The plate of every other style has an edge of its own.
+        if self.state.look == 0 {
+            g.outline(pill, LOOKS[0].radius + 5.0 * self.grow, tone(g.light, 0.75 * alpha), 1.8);
+        }
         hits.push((pill, if notice.target.is_empty() { Action::PeekAway } else { Action::Peek }));
         hits
     }
@@ -6760,7 +6795,33 @@ mod tests {
         app.search.query = "clip".into();
         app.find(&g, &programs);
         assert!(app.search.results.len() > 2 && app.search.results.iter().any(|r| r.target == CLIPS), "a beginning can be a program too");
-        (app.state.clips, app.clips, app.search.query) = (false, vec![], query);
+        app.state.clips = false;
+        // Commands leave the first result of a search for a program as it was, and a whole word comes before the programs.
+        for program in &programs {
+            app.search.query = program.name.clone();
+            app.find(&g, &programs);
+            // "Settings" has the settings of Windows first, as before.
+            let first = &app.search.results[0].target;
+            assert!(*first == program.target || first.starts_with(WINDOWS_SETTINGS), "{}: {first}", program.name);
+        }
+        app.search.query = "nattljus".into();
+        app.find(&g, &programs);
+        assert_eq!(app.search.results[0].target, "do:night");
+        let games = [Program { name: "Helldivers 2".into(), target: "test:hell".into(), icon: None }];
+        app.search.query = "hell".into();
+        app.find(&g, &games);
+        assert_eq!([app.search.results[0].target.as_str(), app.search.results[1].target.as_str()], ["test:hell", "do:light"]);
+        app.state.modes = vec![crate::logic::Mode { name: "jobb".into(), volume: Some(40), programs: vec!["a".into(), "b".into()] }];
+        app.search.query = "?".into();
+        app.find(&g, &programs);
+        let all = app.search.results.len();
+        app.choose(0, all as isize);
+        assert!(all > ROWS && app.search.chosen == all - 1 && app.search.scroll == all - ROWS, "the list follows the choice");
+        app.choose(0, -(all as isize));
+        assert!(app.search.scroll == 0 && app.scroll(2) && app.scroll(-9) && app.search.scroll == 0);
+        let hits = draw(&app, &g, Kind::Search, "glimt-start-kommandon.png");
+        assert!(hits.contains(&Action::Result(0)) && !hits.contains(&Action::Result(ROWS)));
+        (app.state.modes, app.search.query) = (vec![], query);
         app.find(&g, &programs);
 
         app.scenes = crate::wallpaper::PICTURES.iter().map(|p| g.bitmap(&g.picture_from_bytes(p, 376, 212).unwrap()).unwrap()).collect();
@@ -7359,6 +7420,13 @@ mod tests {
         app.grow = TOLD;
         let shown = draw(&app, &g, Kind::Island, "glimt-o-notis-stor.png");
         assert!(shown == [Action::PeekAway, Action::Peek], "a cross, and the rest opens it");
+        // In other styles the plate and the cross have the corners of the style.
+        let look = app.state.look;
+        for name in ["Windows 95", "Squircle", "Cyber"] {
+            app.state.look = LOOKS.iter().position(|l| l.name == name).unwrap();
+            assert_eq!(draw(&app, &g, Kind::Island, &format!("glimt-o-notis-stor-{name}.png")), shown, "{name}");
+        }
+        app.state.look = look;
         app.grow = 0.0;
         app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now(), battery: None, card: false });
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");

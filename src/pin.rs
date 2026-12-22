@@ -1,0 +1,400 @@
+//! A small live picture of a window that stays on top. Windows draws it (DWM), so no pixels are read or kept.
+//! The pins have their own window procedure on Glimt's thread and never touch what `Glimt` holds.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, w};
+
+use crate::shell;
+
+/// A fifth takes the place of the oldest.
+const MOST: usize = 4;
+const WIDE: i32 = 480;
+const CLOSEST: f32 = 8.0;
+/// The smallest side, the edge that resizes and the cross, in units of a screen at 100 %.
+const SMALLEST: i32 = 90;
+const EDGE: i32 = 7;
+const CROSS: i32 = 26;
+const WATCH: usize = 1;
+const LEFT_THE_WINDOW: u32 = 0x02A3; // WM_MOUSELEAVE
+
+#[derive(Clone, Copy)]
+struct Pin {
+    window: HWND,
+    source: HWND,
+    cross: HWND,
+    picture: isize,
+    /// Size of the source, as DWM tells it.
+    size: (i32, i32),
+    zoom: f32,
+    /// The middle of what shows, in parts of the source.
+    centre: (f32, f32),
+    /// What a button pulls: the right one the picture, the left one the window. Where the pointer was and, for the window, where it was.
+    pull: Option<(bool, POINT, POINT)>,
+}
+
+thread_local! {
+    static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
+}
+
+// ---------- the sums ----------
+
+/// The middle held so that the piece stays inside the source.
+fn held((x, y): (f32, f32), zoom: f32) -> (f32, f32) {
+    let half = 0.5 / zoom.max(1.0);
+    (x.max(half).min(1.0 - half), y.max(half).min(1.0 - half))
+}
+
+/// The piece of a source of this size that shows. Empty if the source is.
+fn piece((wide, high): (i32, i32), zoom: f32, centre: (f32, f32)) -> RECT {
+    if wide <= 0 || high <= 0 {
+        return RECT::default();
+    }
+    let zoom = zoom.max(1.0).min(CLOSEST);
+    let (x, y) = held(centre, zoom);
+    let along = |whole: i32, middle: f32| {
+        let part = ((whole as f32 / zoom).round() as i32).max(1).min(whole);
+        let from = ((middle * whole as f32 - part as f32 / 2.0).round() as i32).max(0).min(whole - part);
+        (from, from + part)
+    };
+    let ((left, right), (top, bottom)) = (along(wide, x), along(high, y));
+    RECT { left, top, right, bottom }
+}
+
+/// The wheel turned `notches` over the point at these parts of the pin: it stays where it is while the rest comes closer.
+fn zoomed(zoom: f32, centre: (f32, f32), at: (f32, f32), notches: f32) -> (f32, (f32, f32)) {
+    let new = (zoom * 1.25f32.powf(notches)).max(1.0).min(CLOSEST);
+    let along = |middle: f32, at: f32| middle + (at - 0.5) / zoom - (at - 0.5) / new;
+    (new, held((along(centre.0, at.0), along(centre.1, at.1)), new))
+}
+
+/// The height for each unit of width. Extreme shapes are bounded, or one side would vanish.
+fn shape((wide, high): (i32, i32)) -> f32 {
+    if wide <= 0 || high <= 0 { 1.0 } else { (high as f32 / wide as f32).max(0.1).min(10.0) }
+}
+
+/// What a pulled edge (`WMSZ_…`) gives, with the shape kept and neither side under `smallest`. The other side or corner stands still.
+fn shaped(r: RECT, edge: u32, shape: f32, smallest: i32) -> RECT {
+    let wide = if edge == WMSZ_TOP || edge == WMSZ_BOTTOM { (r.bottom - r.top) as f32 / shape } else { (r.right - r.left) as f32 };
+    let least = (smallest as f32).max(smallest as f32 / shape);
+    let wide = wide.max(least).round() as i32;
+    let high = (wide as f32 * shape).round() as i32;
+    let left = if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) { r.right - wide } else { r.left };
+    let top = if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) { r.bottom - high } else { r.top };
+    RECT { left, top, right: left + wide, bottom: top + high }
+}
+
+/// The first corner of the work area where no other pin is: bottom right, top right, bottom left, top left.
+fn corner(area: RECT, (wide, high): (i32, i32), gap: i32, taken: &[RECT]) -> (i32, i32) {
+    let (left, top, right, bottom) = (area.left + gap, area.top + gap, area.right - gap - wide, area.bottom - gap - high);
+    let corners = [(right, bottom), (right, top), (left, bottom), (left, top)];
+    *corners.iter().find(|(x, y)| taken.iter().all(|t| x + wide <= t.left || *x >= t.right || y + high <= t.top || *y >= t.bottom)).unwrap_or(&corners[0])
+}
+
+// ---------- the windows ----------
+
+fn pins() -> Vec<Pin> {
+    PINS.with_borrow(Clone::clone)
+}
+
+/// The pin that is this window, or has it as its cross.
+fn find(window: HWND) -> Option<Pin> {
+    PINS.with_borrow(|pins| pins.iter().find(|p| p.window == window || p.cross == window).copied())
+}
+
+/// Nothing may be borrowed while Windows is called, because it comes back into the window procedure.
+fn keep(pin: Pin) {
+    PINS.with_borrow_mut(|pins| pins.iter_mut().filter(|p| p.window == pin.window).for_each(|p| *p = pin));
+}
+
+/// Whether this window is one of the pins.
+pub fn is(window: HWND) -> bool {
+    !window.is_invalid() && find(window).is_some()
+}
+
+fn source_size(picture: isize) -> Option<(i32, i32)> {
+    unsafe { DwmQueryThumbnailSourceSize(picture) }.ok().filter(|s| s.cx > 0 && s.cy > 0).map(|s| (s.cx, s.cy))
+}
+
+fn scaled(window: HWND, units: i32) -> i32 {
+    units * unsafe { GetDpiForWindow(window) }.max(96) as i32 / 96
+}
+
+fn bounds(window: HWND) -> RECT {
+    let mut r = RECT::default();
+    _ = unsafe { GetWindowRect(window, &mut r) };
+    r
+}
+
+/// Pins a window that is in the taskbar. A test opens nothing.
+pub fn open(source: HWND) {
+    if cfg!(test) || !shell::app_windows().iter().any(|w| w.0 == source) {
+        return;
+    }
+    let old = pins();
+    let spare = old.iter().find(|p| p.source == source).or_else(|| (old.len() >= MOST).then(|| &old[0]));
+    if let Some(spare) = spare {
+        _ = unsafe { DestroyWindow(spare.window) };
+    }
+    unsafe {
+        let instance: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+        let class = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("GlimtPin"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
+        RegisterClassW(&class); // fails after the first time, which is fine
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(source, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
+            return;
+        }
+        let area = monitor.rcWork;
+        // A frame that nobody sees (`WM_NCCALCSIZE`) lets Windows do the resizing.
+        let Ok(window) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("GlimtPin"), w!("Glimt"), WS_POPUP | WS_THICKFRAME, area.left, area.top, WIDE, WIDE, None, None, Some(instance), None) else { return };
+        let Some((picture, size)) = DwmRegisterThumbnail(window, source).ok().and_then(|picture| Some((picture, source_size(picture)?))) else {
+            _ = DestroyWindow(window);
+            return;
+        };
+        let round = DWMWCP_ROUND;
+        _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4);
+        let cross = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GlimtPin"), None, WS_POPUP, 0, 0, scaled(window, CROSS), scaled(window, CROSS), Some(window), None, Some(instance), None).unwrap_or_default();
+        _ = DwmSetWindowAttribute(cross, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4);
+        let shape = shape(size);
+        let wide = (scaled(window, WIDE) as f32).min((area.right - area.left) as f32 * 0.8).min((area.bottom - area.top) as f32 * 0.8 / shape);
+        let box_size = (wide as i32, (wide * shape) as i32);
+        let taken: Vec<RECT> = pins().iter().map(|p| bounds(p.window)).collect();
+        let at = corner(area, box_size, scaled(window, 16), &taken);
+        PINS.with_borrow_mut(|pins| pins.push(Pin { window, source, cross, picture, size, zoom: 1.0, centre: (0.5, 0.5), pull: None }));
+        _ = SetWindowPos(window, Some(HWND_TOPMOST), at.0, at.1, box_size.0, box_size.1, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        paint_picture(window);
+        SetTimer(Some(window), WATCH, 1000, None);
+    }
+}
+
+/// The piece of the source over the whole pin.
+fn paint_picture(window: HWND) {
+    let Some(pin) = find(window) else { return };
+    let mut client = RECT::default();
+    _ = unsafe { GetClientRect(window, &mut client) };
+    let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: client, rcSource: piece(pin.size, pin.zoom, pin.centre), opacity: 255, fVisible: BOOL(1), ..Default::default() };
+    _ = unsafe { DwmUpdateThumbnailProperties(pin.picture, &look) };
+}
+
+/// The cross at the top right shows while the pointer is over the pin. Windows of its own, since the picture covers all that is painted in the pin.
+fn show_cross(pin: Pin, show: bool) {
+    let r = bounds(pin.window);
+    let (side, gap) = (scaled(pin.window, CROSS), scaled(pin.window, EDGE + 1));
+    unsafe {
+        if show {
+            _ = SetWindowPos(pin.cross, Some(HWND_TOPMOST), r.right - side - gap, r.top + gap, side, side, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            _ = ShowWindow(pin.cross, SW_HIDE);
+        }
+    }
+}
+
+fn pointer_inside(window: HWND) -> bool {
+    let (r, mut at) = (bounds(window), POINT::default());
+    _ = unsafe { GetCursorPos(&mut at) };
+    at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom
+}
+
+fn paint_cross(window: HWND) {
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(window, &mut paint);
+        let mut r = RECT::default();
+        _ = GetClientRect(window, &mut r);
+        let font = CreateFontW(r.bottom / 2, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe Fluent Icons"));
+        let before = SelectObject(dc, font.into());
+        SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, &mut [0xE711], &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, before);
+        _ = DeleteObject(font.into());
+        _ = EndPaint(window, &paint);
+    }
+}
+
+fn point(lparam: LPARAM) -> (i32, i32) {
+    (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32)
+}
+
+unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let pin = find(window);
+    if let Some(pin) = pin.filter(|p| p.cross == window) {
+        match message {
+            WM_PAINT => paint_cross(window),
+            WM_LBUTTONUP => _ = unsafe { DestroyWindow(pin.window) },
+            _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+        return LRESULT(0);
+    }
+    match message {
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0), // all of the window is picture
+        WM_NCACTIVATE => return LRESULT(1),                  // or a frame is painted when another takes the keyboard
+        _ => {}
+    }
+    let Some(mut pin) = pin else { return unsafe { DefWindowProcW(window, message, wparam, lparam) } };
+    let mut pointer = POINT::default();
+    _ = unsafe { GetCursorPos(&mut pointer) };
+    let r = bounds(window);
+    match message {
+        WM_NCHITTEST => {
+            let ((x, y), edge) = (point(lparam), scaled(window, EDGE));
+            let (left, right, top, bottom) = (x < r.left + edge, x >= r.right - edge, y < r.top + edge, y >= r.bottom - edge);
+            let hit = match (left, right, top, bottom) {
+                (true, _, true, _) => HTTOPLEFT,
+                (_, true, true, _) => HTTOPRIGHT,
+                (true, _, _, true) => HTBOTTOMLEFT,
+                (_, true, _, true) => HTBOTTOMRIGHT,
+                (true, ..) => HTLEFT,
+                (_, true, ..) => HTRIGHT,
+                (_, _, true, _) => HTTOP,
+                (_, _, _, true) => HTBOTTOM,
+                _ => HTCLIENT,
+            };
+            return LRESULT(hit as isize);
+        }
+        WM_SIZING => {
+            let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+            *rect = shaped(*rect, wparam.0 as u32, shape(pin.size), scaled(window, SMALLEST));
+            return LRESULT(1);
+        }
+        WM_SIZE => {
+            paint_picture(window);
+            if unsafe { IsWindowVisible(pin.cross) }.as_bool() {
+                show_cross(pin, true);
+            }
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            pin.pull = Some((message == WM_RBUTTONDOWN, pointer, POINT { x: r.left, y: r.top }));
+            keep(pin);
+            _ = unsafe { SetCapture(window) };
+        }
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+            _ = unsafe { TrackMouseEvent(&mut track) };
+            if !unsafe { IsWindowVisible(pin.cross) }.as_bool() {
+                show_cross(pin, true);
+            }
+            match pin.pull {
+                Some((false, from, at)) => {
+                    _ = unsafe { SetWindowPos(window, None, at.x + pointer.x - from.x, at.y + pointer.y - from.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+                    show_cross(pin, true);
+                }
+                Some((true, from, at)) => {
+                    let part = |moved: i32, across: i32| moved as f32 / across.max(1) as f32 / pin.zoom;
+                    pin.centre = held((pin.centre.0 - part(pointer.x - from.x, r.right - r.left), pin.centre.1 - part(pointer.y - from.y, r.bottom - r.top)), pin.zoom);
+                    pin.pull = Some((true, pointer, at));
+                    keep(pin);
+                    paint_picture(window);
+                }
+                None => {}
+            }
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP => _ = unsafe { ReleaseCapture() },
+        WM_CAPTURECHANGED => {
+            pin.pull = None;
+            keep(pin);
+        }
+        WM_MOUSEWHEEL => {
+            let notches = (wparam.0 >> 16) as i16 as f32 / 120.0;
+            let at = ((pointer.x - r.left) as f32 / (r.right - r.left).max(1) as f32, (pointer.y - r.top) as f32 / (r.bottom - r.top).max(1) as f32);
+            (pin.zoom, pin.centre) = zoomed(pin.zoom, pin.centre, (at.0.max(0.0).min(1.0), at.1.max(0.0).min(1.0)), notches);
+            keep(pin);
+            paint_picture(window);
+        }
+        WM_LBUTTONDBLCLK => shell::show_window(pin.source),
+        WM_MBUTTONUP => _ = unsafe { DestroyWindow(window) },
+        WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => _ = unsafe { DestroyWindow(window) },
+        LEFT_THE_WINDOW => {
+            if !pointer_inside(window) {
+                show_cross(pin, false);
+            }
+        }
+        WM_TIMER => {
+            // Gone, or hidden away by its program.
+            if !unsafe { IsWindow(Some(pin.source)).as_bool() && IsWindowVisible(pin.source).as_bool() } {
+                _ = unsafe { DestroyWindow(window) };
+                return LRESULT(0);
+            }
+            if !pointer_inside(window) {
+                show_cross(pin, false);
+            }
+            // A minimised window keeps its picture, and the size that it had.
+            if let Some(size) = source_size(pin.picture).filter(|size| *size != pin.size && !unsafe { IsIconic(pin.source) }.as_bool()) {
+                pin.size = size;
+                keep(pin);
+                let wide = r.right - r.left;
+                _ = unsafe { SetWindowPos(window, None, 0, 0, wide, (wide as f32 * shape(size)).round() as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+                paint_picture(window);
+            }
+        }
+        WM_DESTROY => {
+            _ = unsafe { DwmUnregisterThumbnail(pin.picture) };
+            PINS.with_borrow_mut(|pins| pins.retain(|p| p.window != window));
+        }
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+
+    #[test]
+    fn the_piece_stays_inside_the_source() {
+        assert_eq!(piece((1600, 900), 1.0, (0.9, 0.1)), r(0, 0, 1600, 900));
+        assert_eq!(piece((1600, 900), 8.0, (1.0, 1.0)), r(1400, 787, 1600, 900));
+        assert_eq!(piece((1600, 900), 80.0, (0.0, 0.0)), r(0, 0, 200, 113));
+        assert_eq!(piece((0, 900), 8.0, (0.5, 0.5)), RECT::default());
+        assert_eq!(piece((3, 100_000), 8.0, (1.0, 1.0)), r(2, 87_500, 3, 100_000));
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer() {
+        let (zoom, centre) = zoomed(1.0, (0.5, 0.5), (1.0, 1.0), 40.0);
+        assert!(zoom == 8.0 && piece((800, 800), zoom, centre) == r(700, 700, 800, 800));
+        let (zoom, centre) = zoomed(2.0, (0.5, 0.5), (0.25, 0.5), 1.0);
+        // What was under the pointer still is.
+        assert!((centre.0 - 0.25 / zoom - (0.5 - 0.25 / 2.0)).abs() < 1e-5);
+        assert_eq!(zoomed(8.0, centre, (0.0, 0.0), -40.0), (1.0, (0.5, 0.5)));
+        assert_eq!(held((f32::NAN, 2.0), 1.0), (0.5, 0.5));
+    }
+
+    #[test]
+    fn resizing_keeps_the_shape() {
+        let start = r(100, 100, 500, 300);
+        assert_eq!(shaped(r(100, 100, 700, 300), WMSZ_RIGHT, 0.5, 90), r(100, 100, 700, 400));
+        assert_eq!(shaped(r(0, 100, 500, 300), WMSZ_LEFT, 0.5, 90), r(0, 100, 500, 350));
+        assert_eq!(shaped(r(300, 200, 500, 300), WMSZ_TOPLEFT, 0.5, 90), r(300, 200, 500, 300));
+        assert_eq!(shaped(r(100, 100, 500, 400), WMSZ_BOTTOM, 0.5, 90), r(100, 100, 700, 400));
+        for shape in [shape((0, 0)), shape((1, 10_000)), shape((10_000, 1))] {
+            for edge in [WMSZ_LEFT, WMSZ_TOP, WMSZ_BOTTOMRIGHT] {
+                let out = shaped(r(100, 100, 100, 100), edge, shape, 90);
+                let (w, h) = (out.right - out.left, out.bottom - out.top);
+                assert!(w >= 90 && h >= 90 && (h as f32 / w as f32 - shape).abs() < 0.01, "{shape} {edge}: {w}x{h}");
+            }
+        }
+        assert_eq!(shaped(start, WMSZ_BOTTOMRIGHT, 0.5, 90), start);
+    }
+
+    #[test]
+    fn pins_take_free_corners() {
+        let area = r(0, 0, 1000, 800);
+        assert_eq!(corner(area, (400, 200), 10, &[]), (590, 590));
+        assert_eq!(corner(area, (400, 200), 10, &[r(590, 590, 990, 790)]), (590, 10));
+        assert_eq!(corner(area, (400, 200), 10, &[area]), (590, 590));
+    }
+}

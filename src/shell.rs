@@ -1061,6 +1061,27 @@ pub fn turn_volume(by: f32) -> Result<u8> {
     }
 }
 
+/// Sets the volume of the computer in percent, and says what it became.
+pub fn set_volume(percent: u8) -> Result<u8> {
+    unsafe {
+        let master: IAudioEndpointVolume = sound_part()?;
+        master.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, std::ptr::null())?;
+        if percent > 0 {
+            master.SetMute(false, std::ptr::null())?;
+        }
+    }
+    turn_volume(0.0)
+}
+
+/// Silent or not, without touching the level.
+pub fn set_mute(silent: bool) -> Result<u8> {
+    unsafe {
+        let master: IAudioEndpointVolume = sound_part()?;
+        master.SetMute(silent, std::ptr::null())?;
+    }
+    turn_volume(0.0)
+}
+
 /// Silent, or as loud as before. Says what it became.
 pub fn turn_mute() -> Result<u8> {
     unsafe {
