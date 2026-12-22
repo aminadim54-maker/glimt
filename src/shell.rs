@@ -61,6 +61,34 @@ fn is_app_window(window: HWND) -> bool {
     }
 }
 
+/// Brings the window chosen with Alt+Tab forward, and once more if Windows did not let it.
+pub fn switch_to(window: HWND) {
+    static LATEST: AtomicU32 = AtomicU32::new(0);
+    if cfg!(test) {
+        return; // a test must never send input or take the user's window
+    }
+    let turn = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let before = unsafe { GetForegroundWindow() };
+    take_the_turn();
+    show_window(window);
+    let (window, before) = (window.0 as isize, before.0 as isize);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let (window, front) = (HWND(window as _), unsafe { GetForegroundWindow() });
+        // Not if something else has come in front or been chosen meanwhile.
+        if front != window && (front.is_invalid() || front.0 as isize == before) && LATEST.load(Ordering::Relaxed) == turn {
+            take_the_turn();
+            show_window(window);
+        }
+    });
+}
+
+/// Windows lets the program that sent input last choose the window in front. An empty mouse event moves and presses nothing.
+fn take_the_turn() {
+    let nothing = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+    unsafe { SendInput(&[nothing], size_of::<INPUT>() as i32) };
+}
+
 pub fn show_window(window: HWND) {
     unsafe {
         if IsIconic(window).as_bool() {
@@ -1496,6 +1524,11 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let key = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode };
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         if takes_volume(key, down, VOLUME_TO.load(Ordering::Relaxed)) {
+            return LRESULT(1);
+        }
+        // Real keys only: Glimt's own presses come back here.
+        let flags = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags };
+        if !flags.contains(LLKHF_INJECTED) && crate::switch::hook_key(key, down, flags.contains(LLKHF_ALTDOWN)) {
             return LRESULT(1);
         }
         if alone(&LATEST, key, down) && OWN_START.load(Ordering::Relaxed) {
