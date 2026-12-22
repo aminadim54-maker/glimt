@@ -181,6 +181,13 @@ impl App {
             right-=30.;
             g.symbol("\u{E767}",add(right,30.,Action::Mixer),13.,white(1.));
         }
+        // A program that listens to the microphone, by name at first and then only as a dot.
+        if let Some((name, told)) = &self.mic && right>240. {
+            let w = if *told {g.width(name,12.,600).min(94.)+26.} else {20.};
+            right-=w;
+            g.fill(rect(right+6.,11.,8.,8.),4.,hex(MIC));
+            if *told { g.text(name,rect(right+18.,1.,w-20.,28.),12.,600,Align::Left,white(1.)); }
+        }
         let active = if self.prefs.active {t("Systeminställningar")} else { self.mac_app().map_or(t("Filhanteraren"),|i|i.name.as_str()) };
         let mut x = 40.;
         for (i,name) in [active,t("Arkiv"),t("Redigera"),t("Visning"),t("Gå"),t("Fönstermeny"),t("Hjälp")].into_iter().enumerate() {
@@ -371,6 +378,7 @@ pub fn mac_menu(index: usize, app: Option<&str>) -> Vec<Entry> {
             item("\u{E922}", t("Zooma"), Action::MacWindow(2)), line(),
             item("\u{E90C}", t("Till vänster halva"), Action::Half(true)),
             item("\u{E90D}", t("Till höger halva"), Action::Half(false)),
+            item("\u{E718}", t("Håll överst i litet format"), Action::PinWindow),
         ],
         (6, None) => vec![
             item("\u{E9E9}", t("Kontrollcenter"), Action::Quick),
@@ -395,6 +403,7 @@ pub fn dock_menu(item: &Item, own_icon: bool) -> Vec<Entry> {
     if !item.windows.is_empty() {
         menu.extend([
             line(), ("\u{E90C}", t("Till vänster halva").into(), Action::Half(true)), ("\u{E90D}", t("Till höger halva").into(), Action::Half(false)),
+            ("\u{E718}", t("Håll överst i litet format").into(), Action::PinWindow),
             line(), ("\u{E738}", t("Minimera").into(), Action::MacWindow(1)), ("\u{E711}", fill("Avsluta {}", &item.name), Action::CloseProgram),
         ]);
     }

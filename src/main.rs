@@ -5,6 +5,7 @@ mod ai;
 mod bright;
 mod calls;
 mod clean;
+mod commands;
 mod desktop;
 mod draw;
 mod film;
@@ -21,6 +22,7 @@ mod note;
 mod settings;
 mod shelf;
 mod shell;
+mod switch;
 mod sound;
 mod sys;
 mod tray;
@@ -35,6 +37,7 @@ mod watch;
 mod web;
 mod ads;
 mod apps;
+mod pin;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -48,6 +51,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::PtInRect;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -76,10 +80,16 @@ const DANCE: usize = 6;
 const WAVE: usize = 7;
 const GLANCE: usize = 8;
 const GLIDE: usize = 9;
+/// Its step while the played part is a wave: 25 pictures a second.
+const RIPPLE: u32 = 40;
 const LATE: usize = 10;
 const FULL: usize = 11;
 /// The rest of what `draw` did not have the time for.
 const REST: usize = 12;
+/// The wheel has been still over the windows of a program.
+const MARK: usize = 13;
+/// Every few milliseconds while Glimt's Alt+Tab is open.
+const SWITCH: usize = 14;
 const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
@@ -234,6 +244,8 @@ struct Glimt {
     /// The island has moved aside for the pointer.
     aside: bool,
     glance: Glance,
+    /// Glimt's Alt+Tab, while it is open.
+    switching: Option<switch::Session>,
     /// The island has become a window, and a new one comes at this time.
     reborn: Option<Instant>,
     /// The island fades where it is and grows out of its middle, instead of sliding in from above.
@@ -304,6 +316,8 @@ struct Glimt {
     late: bool,
     /// How far the bar of the song had come when it was drawn. See `glide`.
     glided: f32,
+    /// How often the timer for that runs, in milliseconds.
+    gliding: Option<u32>,
     cpu: sys::Cpu,
     media: Sender<Option<media::Command>>,
     song: media::Shared,
@@ -331,6 +345,7 @@ struct Glimt {
     waving: bool,
     heard: calls::Shared,
     calls: calls::Calls,
+    recorders: calls::Others,
     /// The microphone that Glimt has turned off, see `calls::note_file`.
     hushed: Option<String>,
     /// How loud the microphone and the speakers are during a call.
@@ -365,6 +380,8 @@ struct Glimt {
     screen: (i32, i32),
     reload: bool,
     wheel: i32,
+    /// Whether the wheel moved between windows (or else changed the volume) a moment ago, and when.
+    wheel_for: Option<(bool, Instant)>,
     cleaned: clean::Shared,
     /// Without the guard the taskbar is never hidden, because nobody could bring it back after a crash.
     guarded: bool,
@@ -410,10 +427,16 @@ struct Glimt {
 enum After {
     Nothing,
     Launch(String),
+    /// The programs of a mode.
+    LaunchAll(Vec<String>),
+    /// A small picture of the window on top, and the window to give the keyboard back to.
+    Pin(HWND, Option<HWND>),
     JumpTo(String),
     ShowParts,
     Focus(HWND),
     Show(HWND),
+    /// The window chosen with Glimt's Alt+Tab, which may have to insist.
+    Switch(HWND),
     Minimise(HWND),
     /// Presses a key for a window, see `Action::MacKeys`.
     Keys(HWND, u16, u8),
@@ -685,6 +708,8 @@ fn main() -> Result<()> {
         }
         shell::OWN_START.store(!glimt.app.state.windows_start, Ordering::Relaxed);
         pointer::wear(glimt.app.state.mac_pointer(), glimt.scale);
+        switch::TO.store(main_window.0 as isize, Ordering::Relaxed);
+        switch::ON.store(glimt.app.state.alt_tab, Ordering::Relaxed);
         glimt.load_shelf();
         _ = shelf::listen(glimt.surface(Kind::Island).window, on_files);
         let (gaming, clips) = (glimt.app.game, glimt.app.state.clips);
@@ -758,7 +783,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     // A click here must not take the user out of a game.
                     Kind::Island => WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                     Kind::Splash => WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                    Kind::Windows => WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                    Kind::Windows | Kind::Switch => WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                     popup if popup.is_popup() => WS_EX_TOPMOST,
                     Kind::Dock => WS_EX_TOPMOST | WS_EX_NOACTIVATE, // a click on the dock must not take over from the user's window
                     _ => Default::default(),
@@ -846,6 +871,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             over_window: false,
             aside: false,
             glance: Glance::default(),
+            switching: None,
             reborn: None,
             pops: false,
             tray: None,
@@ -885,6 +911,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             sliding: None,
             sought: None,
             glided: 0.0,
+            gliding: None,
             on_desktop: None,
             late: false,
             cpu: Default::default(),
@@ -906,6 +933,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             waving: false,
             heard,
             calls: Default::default(),
+            recorders: Default::default(),
             hushed,
             ears: vec![],
             quiet: 0,
@@ -928,6 +956,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             screen: (1, 1),
             reload: true,
             wheel: 0,
+            wheel_for: None,
             cleaned: Default::default(),
             guarded: shell::start_guard("--guard", std::process::id()).is_ok(),
             full_screen: false,
@@ -997,8 +1026,12 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         }),
         WM_LBUTTONUP => with(|g| g.released()),
         WM_RBUTTONUP => with(|g| g.open_menu(window, point)),
+        WM_MBUTTONUP if with(|g| g.kind_of(window)) == Some(Some(Kind::Switch)) => with(|g| {
+            g.switch_middle(point);
+            After::Nothing
+        }),
         WM_MOUSEWHEEL => with(|g| g.wheel_turned((wparam.0 >> 16) as i16 as i32)),
-        WM_MOUSEACTIVATE if matches!(with(|g| g.kind_of(window)), Some(Some(Kind::Dock | Kind::Island | Kind::Windows))) => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if matches!(with(|g| g.kind_of(window)), Some(Some(Kind::Dock | Kind::Island | Kind::Windows | Kind::Switch))) => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
         WM_SYSCHAR => return LRESULT(0), // Windows looks for a menu to every key with Alt, and makes its sound because there is none
@@ -1065,6 +1098,15 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
         WM_TIMER if wparam.0 == GLIDE => with(|g| g.glide()),
         WM_TIMER if wparam.0 == GLANCE => with(|g| g.glance_step()),
+        WM_TIMER if wparam.0 == SWITCH => with(|g| g.switch_tick()),
+        switch::KEY => {
+            let handled = with(|g| g.switch_key(wparam.0, lparam.0 as u32));
+            if handled.is_some() {
+                switch::answered(); // only now: a Glimt that is stuck lets Windows have the keys
+            }
+            handled
+        }
+        WM_TIMER if wparam.0 == MARK => with(|g| g.take_mark()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
         ICON_DONE => with(|g| {
             let programs = g.app.finish_programs();
@@ -1240,6 +1282,8 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
 fn run(after: Option<After>) {
     match after {
         Some(After::Launch(path)) => sys::launch(&path),
+        Some(After::LaunchAll(paths)) => paths.iter().for_each(|path| sys::launch(path)),
+        Some(After::Pin(window, back)) => commands::pin(window, back),
         Some(After::EmptyBin(owner)) => {
             // A large bin takes minutes, and Glimt would look as if it hung.
             let owner = owner.0 as isize;
@@ -1257,6 +1301,7 @@ fn run(after: Option<After>) {
         Some(After::ShowParts) => show_parts(),
         Some(After::Focus(window)) => focus(window),
         Some(After::Show(window)) => shell::show_window(window),
+        Some(After::Switch(window)) => shell::switch_to(window),
         Some(After::Fly(window, icon, out, style, pace)) => shell::fly(window, icon, out, style, pace, None),
         Some(After::Unfold(window, pill, island, style, pace)) => shell::fly(window, pill, true, style, pace, Some(island)),
         Some(After::Minimise(window)) => shell::minimise(window),
@@ -1736,9 +1781,11 @@ impl Glimt {
             }
             Kind::Splash => (self.app.splash, self.app.mac_boot) = (None, None),
             Kind::Windows => self.app.windows.clear(),
+            Kind::Switch => self.app.switch = Default::default(), // no titles are kept
             Kind::Settings => {
                 let app = &mut self.app;
                 (app.scenes, app.stills, app.pictures, app.picture_before) = Default::default();
+                app.colour = None;
             }
             _ => {}
         }
@@ -1752,6 +1799,7 @@ impl Glimt {
     /// A menu on a search result and its pin checks belong to the same search.
     fn open_panel(&mut self, kind: Kind, over_search: bool) -> After {
         self.end_glance();
+        self.switch_end();
         for other in Kind::ALL.into_iter().filter(|k| k.is_popup() && *k != kind && !(over_search && *k == Kind::Search)) {
             self.close(other);
         }
@@ -1795,6 +1843,7 @@ impl Glimt {
             return;
         }
         match kind {
+            Kind::Switch => self.switch_forget(),
             Kind::Mixer => {
                 self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
                 (self.app.page, self.app.joining) = (None, None);
@@ -2143,8 +2192,8 @@ impl Glimt {
             let zoom = self.zoom(Kind::Search);
             let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
             let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
-            if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) {
-                return After::Nothing; // the answer to a sum, or what has been copied
+            if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) || target.starts_with(commands::DO) {
+                return After::Nothing; // the answer to a sum, what has been copied, or a command
             }
             let pinned = self.app.items.iter().any(|item| item.pinned && item.launch == target);
             self.app.menu = vec![if pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", fill("Lägg {} i dockan", &name), Action::Pin(true)) }];
@@ -2177,6 +2226,7 @@ impl Glimt {
                 menu.push(("\u{E711}", fill("Stäng {}", &item.name), Action::CloseProgram));
                 menu.push(("\u{E90C}", t("Till vänster halva").into(), Action::Half(true)));
                 menu.push(("\u{E90D}", t("Till höger halva").into(), Action::Half(false)));
+                menu.push(("\u{E718}", t("Håll överst i litet format").into(), Action::PinWindow));
             }
             menu.push(if item.pinned { ("\u{E77A}", t("Ta bort från dockan").into(), Action::Pin(false)) } else { ("\u{E718}", t("Fäst i dockan").into(), Action::Pin(true)) });
             menu.push(("\u{E70F}", t("Byt ikon…").into(), Action::Icon(true)));
@@ -2325,9 +2375,7 @@ impl Glimt {
         self.close(Kind::Menu);
         desktop::TURNS.store(!cfg!(test), Ordering::Relaxed);
         self.start_moving(); // follows the pointer
-        if self.app.scenes.is_empty() {
-            self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
-        }
+        self.app.load_scenes(&self.g);
         // Every slice starts at the wallpaper of today if it is of its kind.
         let now = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
         let shown = std::array::from_fn(|slice| now.and_then(|scene| view::ring_scenes(slice).iter().position(|s| *s == scene)).unwrap_or(0));
@@ -2979,7 +3027,7 @@ impl Glimt {
             self.stale(Kind::Island);
         }
         self.own_front = self.kind_of(front).is_some() || panel;
-        self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
+        self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) { self.last_front } else { front });
         self.take_volume_keys();
         shell::bent_flights(self.app.state.mac() && !self.full_screen);
         mark();
@@ -2990,9 +3038,11 @@ impl Glimt {
             }
         }
         if !self.own_front {
-            self.last_front = front;
-            if std::mem::replace(&mut self.app.last, front) != front && self.app.state.mac() {
-                self.stale(Kind::Island);
+            if !pin::is(front) {
+                self.last_front = front; // a clicked pin is not the window that a command means
+                if std::mem::replace(&mut self.app.last, front) != front && self.app.state.mac() {
+                    self.stale(Kind::Island);
+                }
             }
             // Games are left alone completely. A look at their size now and then tells when they leave the full screen.
             self.follow(if self.full_screen || !self.replaces_taskbar() { HWND::default() } else { front });
@@ -3410,6 +3460,10 @@ impl Glimt {
         self.wheel += turn;
         let rows = self.wheel / NOTCH;
         self.wheel %= NOTCH;
+        if self.switching.is_some() {
+            let step = if rows > 0 { switch::Step::Back } else { switch::Step::Next };
+            return (0..rows.abs()).fold(After::Nothing, |_, _| self.switch_key(step as usize, unsafe { GetTickCount() }));
+        }
         if let Some(strip) = &self.app.strip {
             let to = strip.chosen - rows;
             if rows != 0 {
@@ -3424,8 +3478,18 @@ impl Glimt {
             self.draw();
             return After::Nothing;
         }
+        // It goes on with what it began with until it has rested. The windows of a program can open over the dock while the volume is turned, and close while the wheel still goes.
+        const RESTED: Duration = Duration::from_secs(1);
+        let windows = self.wheel_for.filter(|w| w.1.elapsed() < RESTED).map(|w| w.0);
+        if rows != 0 && windows != Some(false) && self.turn_mark(rows) {
+            self.wheel_for = Some((true, Instant::now()));
+            return After::Nothing;
+        }
         if rows != 0 && !self.app.state.no_wheel && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
-            self.turn_volume(rows);
+            if windows != Some(true) {
+                self.turn_volume(rows);
+            }
+            self.wheel_for = Some((windows == Some(true), Instant::now()));
             return After::Nothing;
         }
         if rows != 0 && self.surface(Kind::Search).visible && self.app.scroll(if self.app.state.mac() { -rows } else { -2 * rows } as isize) {
@@ -3437,6 +3501,35 @@ impl Glimt {
             self.draw();
         }
         After::Nothing
+    }
+
+    /// Over a program with several windows showing, or over their pictures, the wheel moves a mark between them instead.
+    fn turn_mark(&mut self, rows: i32) -> bool {
+        let count = self.app.windows.len() as i32;
+        if self.glance.open.is_none() || count < 2 || !(self.app.pointer.is_some_and(|p| p.0 == Kind::Windows) || self.glanced() == self.glance.open) {
+            return false;
+        }
+        let place = |window: HWND| self.app.windows.iter().position(|w| w.0 == window).map(|i| i as i32);
+        let to = match self.app.marked.and_then(place) {
+            Some(here) => here - rows,
+            // The first notch goes to the one after that in front.
+            None => self.app.items.iter().find(|i| Some(&i.launch) == self.glance.open.as_ref()).and_then(|i| place(*i.windows.first()?)).unwrap_or(0) + 1,
+        };
+        self.app.marked = Some(self.app.windows[to.rem_euclid(count) as usize].0);
+        _ = unsafe { SetTimer(Some(self.surfaces[0].window), MARK, 350, None) };
+        self.stale(Kind::Windows);
+        self.draw();
+        true
+    }
+
+    /// Brings the marked window forward, as a click on its picture does.
+    fn take_mark(&mut self) -> After {
+        _ = unsafe { KillTimer(Some(self.surfaces[0].window), MARK) };
+        let marked = self.app.marked.take();
+        match marked.and_then(|window| self.app.windows.iter().position(|w| w.0 == window)) {
+            Some(i) => self.act(Action::Window(i)),
+            None => After::Nothing,
+        }
     }
 
     /// The wheel over the dock or the island. The island tells how loud it became.
@@ -3474,6 +3567,7 @@ impl Glimt {
     /// The keys go to Glimt only while the island can show what they do.
     fn take_volume_keys(&mut self) {
         let shows = self.surface(Kind::Island).visible && !self.full_screen && !self.app.state.mac(); // the menu bar has no bar for the volume
+        switch::FULL.store(self.full_screen, Ordering::Relaxed); // a game keeps Windows' own Alt+Tab
         shell::VOLUME_TO.store(if shows { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
     }
 
@@ -3989,6 +4083,7 @@ impl Glimt {
         let items = &self.app.items;
         self.calls.step(&heard, Instant::now(), &|program| items.iter().filter(|i| i.program.eq_ignore_ascii_case(program)).flat_map(|i| &i.windows).map(|w| media::title_of(*w)).collect());
         calls::CALLING.store(self.calls.now.is_some(), Ordering::Relaxed);
+        self.mic_dot(&heard);
         let Some(call) = self.calls.now.clone() else {
             if self.calls.none() {
                 self.hear_again();
@@ -4029,6 +4124,20 @@ impl Glimt {
             }
         }
         self.stale(Kind::Island);
+    }
+
+    /// The dot in the island for a program that uses the microphone and is no call.
+    fn mic_dot(&mut self, heard: &calls::Heard) {
+        let now = Instant::now();
+        let own = std::env::current_exe().unwrap_or_default();
+        self.recorders.step(heard, now, &own.to_string_lossy(), &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), &sys::display_name);
+        let told = |since: Instant| now - since < Duration::from_secs(4);
+        let dot = self.recorders.shown(now).filter(|_| !self.app.state.no_news && !self.full_screen).map(|(name, since)| (name.to_string(), told(since)));
+        if dot != self.app.mic {
+            self.app.mic = dot;
+            self.stale(Kind::Island);
+            self.start_moving();
+        }
     }
 
     /// Turns the microphone off or on for every program, because only the program itself could do it for the call alone.
@@ -4103,11 +4212,9 @@ impl Glimt {
             self.load_pictures();
             let app = &mut self.app;
             app.gallery = (app.state.wallpaper.is_empty() && app.still_now.is_none() && app.picture_now.is_some()) as usize;
-            app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
+            app.load_stills(&self.g);
+            app.load_scenes(&self.g);
             app.show_chosen();
-            if self.app.scenes.is_empty() {
-                self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
-            }
         }
     }
 
@@ -4181,7 +4288,7 @@ impl Glimt {
     }
 
     /// Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
-    /// A colour and a dock style that suit a live wallpaper: its own colour,
+    /// A colour, glass and a dock style that suit a live wallpaper: its own colour, dark glass on a dark one,
     /// and one of the three styles nearest to it, so that it is never the same but always fits.
     fn suiting(&self, picture: Option<Picture>) -> Option<(usize, usize, usize)> {
         let picture = picture?;
@@ -4375,6 +4482,10 @@ impl Glimt {
             }
             Setting::Kinds(kinds) => {
                 (self.app.kinds, self.app.adjusting) = (kinds, false);
+                self.app.show_chosen();
+            }
+            Setting::Hue(colour) => {
+                (self.app.colour, self.app.adjusting) = ((self.app.colour != Some(colour)).then_some(colour), false);
                 self.app.show_chosen();
             }
             Setting::Scroll(down) => _ = self.app.scroll_page(if down { 4 } else { -4 }),
@@ -4758,6 +4869,7 @@ impl Glimt {
                 state.clips ^= true;
                 let on = state.clips;
                 self.app.clips.clear();
+                self.app.pinned_clips.clear();
                 shell::keep_clips(self.surfaces[0].window, on);
             }
             Setting::Glance => state.no_glance ^= true,
@@ -4806,6 +4918,13 @@ impl Glimt {
                 state.windows_start ^= true;
                 shell::OWN_START.store(!state.windows_start, Ordering::Relaxed);
             }
+            Setting::AltTab => {
+                state.alt_tab ^= true;
+                switch::ON.store(state.alt_tab, Ordering::Relaxed);
+                if !state.alt_tab {
+                    self.switch_end();
+                }
+            }
             Setting::Start => {
                 _ = settings::set_starts(!self.app.starts);
                 self.read_tweaks();
@@ -4827,7 +4946,9 @@ impl Glimt {
                 } else if let Ok(before) = settings::turn_on(settings::REAL, tweak) {
                     state.before.insert(tweak.id.into(), before);
                 }
-                self.read_tweaks();
+                if self.surface(Kind::Settings).visible {
+                    self.read_tweaks(); // it can come from Start as well
+                }
                 if tweak.id == "dark" {
                     settings::announce();
                 }
@@ -5139,16 +5260,36 @@ impl Glimt {
     /// The bar of the song moves on between the seconds too, while somebody can see it.
     fn update_glide(&mut self) {
         let seen = (self.app.player || self.surface(Kind::Music).visible) && !self.full_screen && self.animated();
-        let window = Some(self.surfaces[0].window);
-        unsafe { if seen && self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some()) { SetTimer(window, GLIDE, 100, None); } else { _ = KillTimer(window, GLIDE); } }
+        let playing = self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some());
+        // The wave of what has been played moves while the song does, and goes down when it stops. Otherwise it is straight at once.
+        let ripples = seen && !self.app.status.saver && (self.app.player || !wallpaper::covered());
+        if !ripples {
+            self.app.swell = 0.0;
+        }
+        let every = if ripples && (playing || self.app.swell > 0.0) { Some(RIPPLE) } else { (seen && playing).then_some(100) };
+        if every != self.gliding {
+            self.gliding = every;
+            let window = Some(self.surfaces[0].window);
+            unsafe { if let Some(every) = every { SetTimer(window, GLIDE, every, None); } else { _ = KillTimer(window, GLIDE); } }
+        }
     }
 
     /// Draws it again only when it has come half a pixel further, so a few times a second for an ordinary song.
     fn glide(&mut self) -> After {
         const WIDE: f32 = 420.0; // about as wide as the larger of the two bars
+        let rippling = self.gliding == Some(RIPPLE);
+        if rippling {
+            let playing = self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some());
+            // All the way up or down in a little over a quarter of a second.
+            self.app.swell = (self.app.swell + if playing { 0.13 } else { -0.13 }).clamp(0.0, 1.0);
+            self.app.ripple = (self.app.ripple + 0.16) % std::f32::consts::TAU;
+            if self.app.swell == 0.0 {
+                self.update_glide();
+            }
+        }
         let Some((now, length)) = self.app.song.as_ref().and_then(|s| s.position()).filter(|p| p.1 > 0.0) else { return After::Nothing };
         let at = now / length * WIDE;
-        if (at - self.glided).abs() >= 0.5 && self.app.scrub.is_none() {
+        if rippling || (at - self.glided).abs() >= 0.5 && self.app.scrub.is_none() {
             self.glided = at;
             if self.app.player {
                 self.stale(Kind::Island);
@@ -5275,7 +5416,7 @@ impl Glimt {
                 continue;
             }
             let (w, h) = self.pixels(kind);
-            if !self.surface(kind).visible || matches!(kind, Kind::Splash | Kind::Windows) {
+            if !self.surface(kind).visible || matches!(kind, Kind::Splash | Kind::Windows | Kind::Switch) {
                 continue;
             }
             let dock_right = dock_left + dock_wide;
@@ -5388,6 +5529,10 @@ impl Glimt {
             return self.reach();
         }
         let Some(kind) = self.kind_of(window) else { return After::Nothing };
+        if kind == Kind::Switch {
+            self.switch_pointed((x, y));
+            return After::Nothing;
+        }
         if self.app.ring.is_some() {
             // Whatever part of Glimt lies under the pointer, it still belongs to the ring.
             let place = self.surface(kind).at;
@@ -5524,7 +5669,7 @@ impl Glimt {
         if self.glance.done.is_some() && self.glance.done != at {
             self.glance.done = None;
         }
-        let busy = self.app.state.no_glance || self.full_screen || self.holding.is_some() || self.drag.is_some() || self.surfaces.iter().any(|s| s.visible && s.kind.is_popup());
+        let busy = self.app.state.no_glance || self.full_screen || self.holding.is_some() || self.drag.is_some() || self.switching.is_some() || self.surfaces.iter().any(|s| s.visible && s.kind.is_popup());
         if busy || at.is_none() && self.glance.open.is_none() {
             self.glance.waits = None;
             self.end_glance();
@@ -5535,6 +5680,9 @@ impl Glimt {
             return After::Nothing;
         }
         let now = Instant::now();
+        if self.app.marked.is_some() && at.is_some() && at != self.glance.open {
+            return self.take_mark(); // on to another program
+        }
         match at {
             Some(program) if self.glance.open.as_ref() == Some(&program) => (self.glance.left, self.glance.waits) = (None, None),
             Some(program) if self.glance.done.as_ref() != Some(&program) => {
@@ -5554,6 +5702,9 @@ impl Glimt {
                 if self.app.pointer.is_some_and(|p| p.0 == Kind::Windows) {
                     self.glance.left = None;
                 } else if now - left > Duration::from_millis(250) {
+                    if self.app.marked.is_some() {
+                        return self.take_mark();
+                    }
                     self.end_glance(); // there is time to come from the icon to the windows
                 }
             }
@@ -5627,11 +5778,12 @@ impl Glimt {
         if let Some(pictures) = &self.glance.pictures {
             pictures.show((t - 0.6) / 0.4);
         }
+        self.switch_fade();
     }
 
     fn end_glance(&mut self) {
         if self.glance.open.take().is_some() {
-            (self.glance.pictures, self.glance.left, self.app.glancing) = (None, None, false);
+            (self.glance.pictures, self.glance.left, self.app.glancing, self.app.marked) = (None, None, false, None);
             self.stale(Kind::Dock);
             self.close(Kind::Windows);
             self.start_moving();
@@ -6219,6 +6371,17 @@ impl Glimt {
                     (after, _) => after,
                 };
             }
+            Action::PinWindow => {
+                let window = self.app.items.iter().find(|i| i.launch == self.menu_program).and_then(|i| i.windows.first().copied());
+                if let Some(window) = window.filter(|_| !cfg!(test)) {
+                    return After::Pin(window, None);
+                }
+            }
+            Action::Switch(i) => {
+                self.switch_choose(i);
+                return self.switch_pick();
+            }
+            Action::SwitchClose(i) => self.switch_close(i),
             Action::Window(i) => {
                 let Some(window) = self.app.windows.get(i).map(|w| w.0) else { return After::Nothing };
                 self.glance.done = self.glance.open.clone();
@@ -6232,6 +6395,21 @@ impl Glimt {
                 }
             }
             Action::Letter(line) => self.app.search.scroll = line.min(self.app.last_scroll()),
+            Action::PinClip(i) => {
+                let Some(text) = self.app.search.results.get(i).and_then(|r| r.target.strip_prefix(view::COPY)) else { return After::Nothing };
+                if let Some(back) = shell::pin_clip(&mut self.app.pinned_clips, text) {
+                    shell::add_clip(&mut self.app.clips, back.clone());
+                    if !cfg!(test) {
+                        shell::add_clip(&mut shell::CLIPS.lock().unwrap(), back);
+                    }
+                }
+                // The next click must not hit another text than the one that lies there.
+                let scroll = self.app.search.scroll;
+                self.find();
+                self.app.search.scroll = scroll.min(self.app.last_scroll());
+                self.arrange_windows(true);
+                self.draw();
+            }
             Action::Result(i) => {
                 let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
                 if let Some(answer) = target.strip_prefix(view::COPY) {
@@ -6243,6 +6421,9 @@ impl Glimt {
                 if target == view::FORGET {
                     shell::CLIPS.lock().unwrap().clear();
                     self.app.clips.clear();
+                }
+                if let Some(what) = target.strip_prefix(commands::DO) {
+                    return self.command(what);
                 }
                 if target.starts_with(view::CLIPS) {
                     if !self.app.state.clips {
@@ -6848,6 +7029,9 @@ mod tests {
     thread_local! {
         pub static POINTER: Cell<Option<POINT>> = const { Cell::new(None) };
         pub static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+        /// What Alt+Tab is told: whether Alt is down and which windows there are.
+        pub static ALT: Cell<bool> = const { Cell::new(false) };
+        pub static LISTED: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
         /// How much longer every frame takes.
         pub static SLOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     }
@@ -6856,7 +7040,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }
     }
@@ -7253,6 +7437,272 @@ mod tests {
         set(g, &[Setting::DropPreset(0)]);
         g.answer(true);
         assert!(g.app.state.presets.is_empty());
+        // Wearing a desktop never touches the modes, not even one that claims to have some.
+        let mine = vec![logic::Mode { name: "Mitt".into(), volume: None, programs: vec![] }];
+        g.app.state.modes = mine.clone();
+        g.wear(&format!("{saved}\tmode Annat"));
+        assert_eq!(g.app.state.modes, mine);
+        g.app.state.modes.clear();
+    }
+
+    /// Glimt's Alt+Tab with made-up windows: opening, stepping, letting go and every way to give up.
+    fn alt_tab(g: &mut Glimt) {
+        use switch::Step::*;
+        let w = |i: usize| HWND(i as _);
+        let step = |g: &mut Glimt, step: switch::Step| _ = g.switch_key(step as usize, unsafe { GetTickCount() });
+        let was = (g.app.state.alt_tab, std::mem::replace(&mut g.full_screen, false), FRONT.get(), POINTER.get());
+        LISTED.set(vec![w(101), w(102), w(103)]);
+        (g.app.state.alt_tab, _) = (false, FRONT.set(w(101)));
+        ALT.set(true);
+        step(g, Next);
+        assert!(g.switching.is_none(), "off");
+        g.app.state.alt_tab = true;
+
+        // A quick one goes to the window before, and shows nothing.
+        step(g, Next);
+        ALT.set(false);
+        assert!(matches!(g.switch_tick(), After::Switch(window) if window == w(102)));
+        assert!(g.switching.is_none() && !g.surface(Kind::Switch).visible);
+
+        // Held, it shows after a moment.
+        ALT.set(true);
+        let open = |g: &mut Glimt, first: switch::Step| {
+            step(g, first);
+            g.switching.as_mut().unwrap().since -= Duration::from_millis(100);
+            assert!(matches!(g.switch_tick(), After::Nothing));
+            assert!(g.surface(Kind::Switch).visible && g.switching.as_ref().unwrap().shown);
+        };
+        open(g, Next);
+        let chosen = |g: &Glimt| g.switching.as_ref().unwrap().chosen;
+        assert!(chosen(g) == 1 && g.app.switch.cards.len() == 3 && g.app.switch.chosen == 1);
+        for (key, after) in [(Next, 2), (Next, 0), (Back, 2), (Left, 1), (Right, 2), (Up, 2)] {
+            step(g, key);
+            assert_eq!((chosen(g), g.app.switch.chosen), (after, after), "{key:?}");
+        }
+        step(g, Cancel);
+        ALT.set(false);
+        assert!(g.switching.is_none() && !g.surface(Kind::Switch).visible && matches!(g.switch_tick(), After::Nothing));
+
+        // Shift+Tab begins at the other end, and a click chooses.
+        ALT.set(true);
+        open(g, Back);
+        assert_eq!(chosen(g), 2);
+        assert!(matches!(g.act(Action::Switch(0)), After::Switch(window) if window == w(101)));
+        assert!(g.switching.is_none());
+
+        // The pointer marks nothing until it moves.
+        POINTER.set(Some(POINT { x: 5, y: 5 }));
+        open(g, Next);
+        let window = g.surface(Kind::Switch).window;
+        let zoom = g.zoom(Kind::Switch);
+        let third = g.surface(Kind::Switch).hits.iter().find(|h| h.1 == Action::Switch(2)).unwrap().0;
+        let at = (((third.left + third.right) / 2.0 * zoom) as i32, ((third.top + third.bottom) / 2.0 * zoom) as i32);
+        _ = g.pointer_moved(window, at);
+        assert_eq!(chosen(g), 1, "the panel came under the pointer");
+        POINTER.set(Some(POINT { x: 6, y: 5 }));
+        _ = g.pointer_moved(window, at);
+        assert_eq!(chosen(g), 2);
+
+        // Windows that close leave the panel, and the last one takes it with it.
+        g.switch_remove(0);
+        assert!(chosen(g) == 1 && g.app.switch.cards.len() == 2);
+        g.switch_remove(1);
+        g.switch_remove(0);
+        assert!(g.switching.is_none() && !g.surface(Kind::Switch).visible);
+
+        // Whatever goes wrong cancels, also when Alt reads as let go: nothing is pulled forward.
+        open(g, Next);
+        FRONT.set(w(200));
+        ALT.set(false);
+        assert!(matches!(g.switch_tick(), After::Nothing) && g.switching.is_none(), "another window came in front");
+        FRONT.set(w(101));
+        ALT.set(true);
+        open(g, Next);
+        FRONT.set(HWND::default());
+        assert!(matches!(g.switch_tick(), After::Nothing) && g.switching.is_some(), "nothing in front for a moment");
+        ALT.set(false);
+        assert!(matches!(g.switch_tick(), After::Nothing) && g.switching.is_none(), "the lock screen");
+        FRONT.set(w(101));
+        ALT.set(true);
+        open(g, Next);
+        g.full_screen = true;
+        assert!(matches!(g.switch_tick(), After::Nothing) && g.switching.is_none(), "a game");
+        g.full_screen = false;
+        open(g, Next);
+        g.switching.as_mut().unwrap().used -= Duration::from_secs(61);
+        assert!(matches!(g.switch_tick(), After::Nothing) && g.switching.is_none(), "left alone");
+        open(g, Next);
+        g.close(Kind::Switch);
+        assert!(g.switching.is_none(), "closed from outside");
+        open(g, Next);
+        _ = g.set(Setting::AltTab);
+        assert!(g.switching.is_none() && !g.app.state.alt_tab, "switched off");
+        g.app.state.alt_tab = true;
+        _ = g.switch_key(Next as usize, unsafe { GetTickCount() }.wrapping_sub(1000));
+        assert!(g.switching.is_some(), "slow, but Windows got nothing: the press counts");
+        g.switch_end();
+        let now = unsafe { GetTickCount() };
+        switch::LET_GO.store(now.wrapping_sub(100), Ordering::Relaxed);
+        _ = g.switch_key(Next as usize, now.wrapping_sub(1000));
+        assert!(g.switching.is_none(), "Windows has had an Alt+Tab since");
+        switch::LET_GO.store(0, Ordering::Relaxed);
+        _ = g.switch_key(Next as usize, now.wrapping_sub(2000));
+        assert!(g.switching.is_none(), "far too old");
+
+        // The command in Start turns it, and the island says so.
+        _ = g.command("altab");
+        assert!(!g.app.state.alt_tab && g.app.peek.as_ref().and_then(|p| p.notice.as_ref()).is_some_and(|n| n.title == switch::state_line(false)));
+        g.app.peek = None;
+        (g.app.state.alt_tab, g.full_screen) = (was.0, was.1);
+        FRONT.set(was.2);
+        POINTER.set(was.3);
+        ALT.set(false);
+    }
+
+    /// Commands and modes, written in Start and chosen with Enter or a click.
+    fn commands_and_modes(g: &mut Glimt, window: HWND) {
+        let run = |g: &mut Glimt, query: &str, target: &str| {
+            g.open(Kind::Search);
+            g.app.search.query = query.into();
+            g.find();
+            let i = g.app.search.results.iter().position(|r| r.target == target).unwrap_or_else(|| panic!("{query}: no {target}"));
+            g.act(Action::Result(i))
+        };
+        let kept = (g.app.timer.take(), g.app.status.volume, g.app.peek.take(), g.app.state.night);
+        let items: Vec<Vec<HWND>> = g.app.items.iter().map(|item| item.windows.clone()).collect();
+        for (i, item) in g.app.items.iter_mut().enumerate() {
+            item.windows = if i < 2 { vec![window] } else { vec![] };
+        }
+        // The star pins a copied text, and turning the history off forgets that one too.
+        let had = (g.app.state.clips, std::mem::replace(&mut g.app.clips, vec!["x".into(), "y".into()]));
+        (g.app.state.clips, g.app.search.query) = (true, "urklipp".into());
+        g.open(Kind::Search);
+        g.app.search.query = "urklipp".into();
+        g.find();
+        _ = g.act(Action::PinClip(1));
+        assert!(g.app.pinned_clips == ["y"] && g.app.search.results[0].target == "copy:y");
+        _ = g.act(Action::PinClip(0));
+        assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == "y", "kept with the others again");
+        // The list stays where it is.
+        let few = std::mem::replace(&mut g.app.clips, (0..9).map(|i| format!("text {i}")).collect());
+        g.app.pinned_clips = (0..9).map(|i| format!("mine {i}")).collect();
+        g.search();
+        assert!(g.app.scroll(1));
+        _ = g.act(Action::PinClip(10));
+        assert!(g.app.search.scroll == 1 && g.app.pinned_clips.last().is_some_and(|text| text == "text 1"), "{:?}", g.app.pinned_clips);
+        (g.app.pinned_clips, g.app.clips) = (vec![], few);
+        g.search();
+        _ = g.act(Action::PinClip(0));
+        _ = g.set(Setting::Clips);
+        assert!(!g.app.state.clips && g.app.clips.is_empty() && g.app.pinned_clips.is_empty());
+        (g.app.state.clips, g.app.clips) = had;
+        assert!(matches!(run(g, "lock", "do:lock"), After::Power(Power::Lock)));
+        _ = run(g, "restart", "do:restart");
+        assert!(g.surface(Kind::Ask).visible && !g.surface(Kind::Search).visible, "it asks first");
+        _ = g.answer(false);
+        _ = run(g, "volume 40", "do:volume:40");
+        assert!(g.app.status.volume == Some(40) && !g.surface(Kind::Search).visible);
+        _ = run(g, "save mode jobb", "do:save:jobb");
+        let mode = g.app.state.modes[0].clone();
+        assert_eq!((mode.name.as_str(), mode.volume, mode.programs.len()), ("jobb", Some(40), 2));
+        _ = run(g, "mute", "do:mute");
+        assert_eq!(g.app.status.volume, Some(0));
+        assert!(!matches!(run(g, "jobb", "do:mode:jobb"), After::LaunchAll(_)), "what is open is not opened again");
+        assert_eq!(g.app.status.volume, Some(40));
+        g.app.items.iter_mut().for_each(|item| item.windows.clear());
+        assert!(matches!(run(g, "läge jobb", "do:mode:jobb"), After::LaunchAll(programs) if programs == mode.programs));
+        _ = run(g, "timer 10", "do:timer:10");
+        assert_eq!(g.app.timer.as_ref().map(|t| t.total), Some(Duration::from_secs(600)));
+        _ = run(g, "timer stop", "do:timer:0");
+        assert!(g.app.timer.is_none());
+        _ = run(g, "night light", "do:night");
+        assert_ne!(g.app.state.night, kept.3);
+        _ = run(g, "nattljus", "do:night");
+        // A look from Start can be taken back like one from the settings, and leaves none of their pictures in memory.
+        _ = g.set(Setting::Wallpaper(3));
+        let (worn, undo) = (g.app.worn(), std::mem::take(&mut g.app.undo));
+        _ = run(g, "surprise me", "do:surprise");
+        assert!(g.app.undo.len() == 1 && g.app.worn() != worn && g.app.pictures.is_empty() && g.app.stills.is_empty());
+        _ = g.set(Setting::Undo);
+        assert_eq!(g.app.worn(), worn);
+        g.app.undo = undo;
+        // A word to be finished stays in Start, and a right click on a command gives no menu to pin it with.
+        _ = run(g, "?", "do:type:volume 40");
+        assert!(g.surface(Kind::Search).visible && g.app.search.query == "volume 40" && g.app.search.results[0].target == "do:volume:40");
+        let row = g.place_of(Kind::Search, Action::Result(0)).unwrap();
+        let (search, at) = (g.surface(Kind::Search).window, g.surface(Kind::Search).at);
+        _ = g.open_menu(search, (row.left - at.0 + 5, row.top - at.1 + 5));
+        assert!(!g.surface(Kind::Menu).visible);
+        _ = run(g, "delete mode jobb", "do:drop:jobb");
+        assert!(g.app.state.modes.is_empty());
+        g.close(Kind::Search);
+        for (item, windows) in g.app.items.iter_mut().zip(items) {
+            item.windows = windows;
+        }
+        (g.app.timer, g.app.status.volume, g.app.peek, g.app.state.night) = kept;
+        g.stale(Kind::Island);
+        g.draw();
+    }
+
+    /// The wheel moves a mark between the windows of a program that show, and the marked one comes forward.
+    fn wheel_between_windows(g: &mut Glimt, item: usize, open: HWND, other: HWND) {
+        let program = g.app.items[item].launch.clone();
+        let show = |g: &mut Glimt| {
+            let over = |g: &mut Glimt| g.surface(Kind::Dock).hits = vec![(draw::rect(0.0, 0.0, 50.0, 30.0), Action::Item(item))];
+            over(g);
+            g.app.pointer = Some((Kind::Dock, 10.0, 10.0));
+            g.start_glance(program.clone());
+            over(g); // drawn again meanwhile
+        };
+        g.app.items[item].windows = vec![open, other];
+        let kept = (g.app.status.volume, std::mem::replace(&mut g.app.state.no_wheel, true));
+        g.wheel_for = None;
+        show(g);
+        _ = g.wheel_turned(-120);
+        assert_eq!(g.app.marked, Some(other), "the one after that in front");
+        _ = g.wheel_turned(-120);
+        assert_eq!(g.app.marked, Some(open), "it goes round");
+        _ = g.wheel_turned(120);
+        assert!(matches!(g.take_mark(), After::Show(window) if window == other));
+        assert!(g.glance.open.is_none() && g.app.marked.is_none() && g.app.status.volume == kept.0);
+        // Leaving shows it as well.
+        g.glance.done = None;
+        show(g);
+        _ = g.wheel_turned(-120);
+        g.app.pointer = None;
+        assert!(matches!(g.glance_step(), After::Nothing), "there is time to come to the pictures");
+        g.glance.left = Some(Instant::now() - Duration::from_millis(300));
+        assert!(matches!(g.glance_step(), After::Show(window) if window == other));
+        // With one window the wheel is the volume's again.
+        g.glance.done = None;
+        g.app.items[item].windows = vec![open];
+        show(g);
+        (g.app.state.no_wheel, g.wheel_for, g.app.status.volume) = (false, None, Some(7));
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked.is_none() && g.app.status.volume != Some(7));
+        // Until it has rested it stays the volume's, although the windows of another program show now.
+        g.end_glance();
+        g.glance.done = None;
+        g.app.items[item].windows = vec![open, other];
+        show(g);
+        g.app.status.volume = Some(7);
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked.is_none() && g.app.status.volume != Some(7));
+        // And the other way around: the volume is left alone while the wheel still goes after a window has come forward.
+        g.end_glance();
+        g.glance.done = None;
+        show(g);
+        (g.wheel_for, g.app.status.volume) = (None, Some(7));
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked == Some(other) && matches!(g.take_mark(), After::Show(_)));
+        g.app.pointer = Some((Kind::Dock, 10.0, 10.0));
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked.is_none() && g.app.status.volume == Some(7));
+        g.wheel_for = None;
+        g.end_glance();
+        g.glance.done = None;
+        (g.app.status.volume, g.app.state.no_wheel) = kept;
+        g.app.peek = None;
     }
 
     /// The size of the dock follows the pointer, and all of it is one step to take back.
@@ -7560,6 +8010,11 @@ mod tests {
         g.app.pointer = Some((Kind::Dock, 10.0, 10.0));
         _ = g.glance_step();
         assert!(g.glance.waits.is_none(), "used, so it waits until the pointer has been elsewhere");
+        g.glance.done = None;
+        let other = g.surface(Kind::Clock).window;
+        let windows = g.app.items[item].windows.clone();
+        wheel_between_windows(g, item, open, other);
+        g.app.items[item].windows = windows;
         g.full_screen = was_full;
         g.app.pointer = Some((Kind::Island, 10.0, 10.0));
         _ = g.glance_step();
@@ -7593,6 +8048,26 @@ mod tests {
         g.app.pointer = None;
         rest(g);
         assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // The wave of the song's bar has a timer only while there is something to move.
+        if g.animated() {
+            let had = (g.app.song.take(), g.app.player, g.app.status.saver);
+            let song = |playing| Some(media::Song { title: "a".into(), artist: String::new(), playing, cover: vec![], source: "x".into(), time: Some(media::Time { at: 5.0, seen: Instant::now(), length: 100.0 }) });
+            (g.app.song, g.app.player, g.app.status.saver) = (song(true), true, false);
+            g.update_glide();
+            assert_eq!(g.gliding, Some(RIPPLE));
+            (0..20).for_each(|_| _ = g.glide());
+            assert_eq!(g.app.swell, 1.0);
+            g.app.song = song(false);
+            g.update_glide();
+            assert_eq!(g.gliding, Some(RIPPLE), "on its way down");
+            (0..8).for_each(|_| _ = g.glide());
+            assert!(g.app.swell == 0.0 && g.gliding.is_none(), "no timer when paused");
+            (g.app.song, g.app.status.saver) = (song(true), true);
+            g.update_glide();
+            assert!(g.gliding == Some(100) && g.app.swell == 0.0, "straight while Windows saves battery");
+            (g.app.song, g.app.player, g.app.status.saver) = had;
+            g.update_glide();
+        }
         // A call comes to the island by itself, can be silenced there, and tells how long it was.
         let was = (std::mem::replace(&mut g.full_screen, false), g.app.peek.take(), std::mem::take(&mut g.app.state.no_news), g.app.pointer.take(), g.app.player, g.days_wanted, g.shelf_wanted);
         (g.app.player, g.days_wanted, g.shelf_wanted) = (false, false, false);
@@ -7613,6 +8088,26 @@ mod tests {
         (g.calls.now, g.calls) = (None, Default::default());
         g.look_for_calls();
         assert!(g.app.talk.is_none() && g.hushed.is_none(), "the microphone is on again");
+        // Another program on the microphone gets a dot, not in a full-screen game and not when news are off.
+        let recorder = |g: &mut Glimt, since: u64| {
+            let heard = calls::Heard { listens: vec![(r"C:\nowhere\rec.exe".into(), "mic".into())], ..Default::default() };
+            g.recorders = Default::default();
+            g.recorders.step(&heard, Instant::now() - Duration::from_secs(since + 2), "", r"C:\Windows", &|_| "Rec".into());
+            *g.heard.lock().unwrap() = Some(heard);
+            g.look_for_calls();
+        };
+        let narrow = g.app.closed_pill();
+        recorder(g, 0);
+        assert!(g.app.mic == Some(("Rec".into(), true)) && g.app.closed_pill() == narrow + 112.0 && g.app.talk.is_none());
+        recorder(g, 9);
+        assert!(g.app.mic == Some(("Rec".into(), false)) && g.app.closed_pill() == narrow + 16.0);
+        g.full_screen = true;
+        recorder(g, 9);
+        assert!(g.app.mic.is_none());
+        (g.full_screen, g.app.state.no_news) = (false, true);
+        recorder(g, 9);
+        assert!(g.app.mic.is_none());
+        g.recorders = Default::default();
         *g.heard.lock().unwrap() = None;
         (g.full_screen, g.app.peek, g.app.state.no_news, g.app.pointer, g.app.player, g.days_wanted, g.shelf_wanted) = was;
         // The ring lights up what the pointer is turned to, also outside of it.
@@ -8016,6 +8511,8 @@ mod tests {
         assert!(!matches!(g.released(), After::Nothing), "a click starts the app");
         g.draw();
         saved_desktops(&mut g);
+        commands_and_modes(&mut g, small);
+        alt_tab(&mut g);
         welcome_and_update(&mut g);
         everything_once(&mut g);
         let mut latest: Vec<String> = vec![];

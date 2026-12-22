@@ -836,10 +836,10 @@ impl Gfx {
 
     /// A shape with straight sides between these points.
     fn path(&self, points: &[(f32, f32)]) -> Result<ID2D1PathGeometry> {
-        self.paths(&[points])
+        self.paths(&[points], D2D1_FIGURE_END_CLOSED)
     }
 
-    fn paths(&self, all: &[&[(f32, f32)]]) -> Result<ID2D1PathGeometry> {
+    fn paths(&self, all: &[&[(f32, f32)]], end: D2D1_FIGURE_END) -> Result<ID2D1PathGeometry> {
         unsafe {
             let path = self.factory.CreatePathGeometry()?;
             let sink = path.Open()?;
@@ -847,7 +847,7 @@ impl Gfx {
                 let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
                 sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
                 sink.AddLines(&points[1..]);
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.EndFigure(end);
             }
             sink.Close()?;
             Ok(path)
@@ -869,7 +869,7 @@ impl Gfx {
         let (first, last) = all.iter().flatten().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
         _ = (|| unsafe {
             let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: 0.0, y: first }, endPoint: Vector2 { x: 0.0, y: last } };
-            let path = self.paths(&all.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+            let path = self.paths(&all.iter().map(Vec::as_slice).collect::<Vec<_>>(), D2D1_FIGURE_END_CLOSED)?;
             self.target.FillGeometry(&path, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?, None);
             Ok::<(), windows::core::Error>(())
         })();
@@ -887,6 +887,18 @@ impl Gfx {
             self.target.FillGeometry(&path, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?, None);
             Ok::<(), windows::core::Error>(())
         })();
+    }
+
+    /// A line through the points that does not go back to the first, with round ends.
+    pub fn line(&self, points: &[(f32, f32)], color: Color, width: f32) {
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return };
+        _ = (|| unsafe {
+            self.target.DrawGeometry(&self.paths(&[points], D2D1_FIGURE_END_OPEN)?, &self.solid(color)?, width, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+        for (x, y) in [first, last] {
+            self.fill(rect(x - width / 2.0, y - width / 2.0, width, width), width / 2.0, color);
+        }
     }
 
     pub fn shape_line(&self, points: &[(f32, f32)], color: Color, width: f32) {

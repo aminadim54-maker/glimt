@@ -114,6 +114,43 @@ impl Calls {
     }
 }
 
+/// A voice search flickers on and off, so a program must have listened this long before it shows, and be gone this long before it hides.
+const FLICKER: Duration = Duration::from_secs(2);
+
+/// A program that listens to the microphone and is nothing that people talk in.
+struct Other {
+    program: String,
+    name: String,
+    /// When it was heard first and last.
+    since: Instant,
+    heard: Instant,
+}
+
+/// All of them that listen now, the latest last. Some listen all day, and must not hide one that begins.
+#[derive(Default)]
+pub struct Others(Vec<Other>);
+
+impl Others {
+    /// Takes in who listens. `own` is Glimt's program and `windows` the folder of Windows, whose services can listen all the time: neither shows. `name` is asked once, when a program begins.
+    pub fn step(&mut self, heard: &Heard, now: Instant, own: &str, windows: &str, name: &dyn Fn(&str) -> String) {
+        let windows = format!(r"{}\", windows.to_lowercase());
+        for (program, _) in &heard.listens {
+            if let Some(known) = self.0.iter_mut().find(|o| o.program.eq_ignore_ascii_case(program)) {
+                known.heard = now;
+            } else if !PROGRAMS.iter().any(|p| p.0 == stem(program)) && !is_browser(program) && !program.eq_ignore_ascii_case(own) && !program.to_lowercase().starts_with(&windows) {
+                self.0.push(Other { program: program.clone(), name: name(program), since: now, heard: now });
+            }
+        }
+        // One that shows is still there after a moment of silence.
+        self.0.retain(|o| o.heard == now || o.heard - o.since >= FLICKER && now - o.heard <= FLICKER);
+    }
+
+    /// The name of the one to show, and since when it has.
+    pub fn shown(&self, now: Instant) -> Option<(&str, Instant)> {
+        self.0.iter().rev().map(|o| (o.name.as_str(), o.since + FLICKER)).find(|o| o.1 <= now)
+    }
+}
+
 /// Whether a notification is somebody who calls right now.
 pub fn rings(title: &str, text: &str) -> bool {
     const WORDS: [&str; 14] = ["inkommande samtal", "inkommande videosamtal", "inkommande röstsamtal", "ringer dig", "incoming call", "incoming voice call", "incoming video call", "incoming audio call", "is calling", "eingehender anruf", "eingehender videoanruf", "ruft dich an", "llamada entrante", "videollamada entrante"];
@@ -225,6 +262,33 @@ mod tests {
             println!("{:?}: listens {:?} plays {:?}", at.elapsed(), short(&heard.listens), short(&heard.plays));
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn another_program_on_the_microphone_shows_after_a_moment() {
+        let start = Instant::now();
+        let mut others = Others::default();
+        let mut hear = |second: u64, listens: &[&str]| {
+            let heard = Heard { listens: listens.iter().map(|p| (p.to_string(), "mic".to_string())).collect(), ..Default::default() };
+            let now = start + Duration::from_secs(second);
+            others.step(&heard, now, r"C:\g\Glimt.exe", r"C:\WINDOWS", &|p| stem(p).to_uppercase());
+            others.shown(now).map(|(name, since)| (name.to_string(), (since - start).as_secs()))
+        };
+        // Calls, browsers, Glimt and Windows' own are not for this.
+        let never = [r"C:\x\Discord.exe", r"C:\x\chrome.exe", r"c:\g\glimt.exe", r"C:\Windows\SystemApps\a\SearchHost.exe"];
+        assert!((0..5).all(|s| hear(s, &never).is_none()));
+        // A flicker is not shown.
+        assert_eq!((hear(10, &[r"C:\x\audacity.exe"]), hear(11, &[]), hear(12, &[r"C:\x\audacity.exe"]), hear(13, &[r"C:\x\audacity.exe"])), (None, None, None, None));
+        let shown = Some(("AUDACITY".to_string(), 14));
+        assert_eq!(hear(14, &[r"C:\x\obs.exe", r"C:\x\audacity.exe"]), shown, "the one that was first");
+        // A moment without it is no end, two seconds are.
+        assert_eq!((hear(15, &[]), hear(16, &[r"C:\x\audacity.exe"]), hear(17, &[]), hear(18, &[])), (shown.clone(), shown.clone(), shown.clone(), shown));
+        assert_eq!(hear(19, &[]), None);
+        // One that listens all day does not hide another that begins, and is not told about again when that one is done.
+        let (mixer, obs) = (r"C:\x\mixer.exe", r"C:\x\obs.exe");
+        let all_day = Some(("MIXER".to_string(), 32));
+        assert_eq!((hear(30, &[mixer]), hear(32, &[mixer]), hear(40, &[mixer, obs])), (None, all_day.clone(), all_day.clone()));
+        assert_eq!((hear(42, &[obs, mixer]), hear(43, &[mixer]), hear(45, &[mixer])), (Some(("OBS".to_string(), 42)), Some(("OBS".to_string(), 42)), all_day));
     }
 
     #[test]

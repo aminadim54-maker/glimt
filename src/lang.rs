@@ -73,7 +73,7 @@ mod tests {
             assert!(parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.matches("{}").count() == parts[0].matches("{}").count()), "line {}: {line}", i + 1);
         }
         // Texts with Swedish letters in the code that nobody has put in the list.
-        let sources = [include_str!("main.rs"), include_str!("mac.rs"), include_str!("mac_settings.rs"), include_str!("mac_icons.rs"), include_str!("view.rs"), include_str!("note.rs"), include_str!("lock.rs"), include_str!("net.rs"), include_str!("trust.rs"), include_str!("clean.rs"), include_str!("logic.rs"), include_str!("settings.rs"), include_str!("sys.rs")];
+        let sources = [include_str!("main.rs"), include_str!("mac.rs"), include_str!("mac_settings.rs"), include_str!("mac_icons.rs"), include_str!("view.rs"), include_str!("note.rs"), include_str!("lock.rs"), include_str!("net.rs"), include_str!("trust.rs"), include_str!("clean.rs"), include_str!("logic.rs"), include_str!("settings.rs"), include_str!("sys.rs"), include_str!("commands.rs"), include_str!("pin.rs"), include_str!("switch.rs"), include_str!("mac_controls.rs")];
         let mut missing = vec![];
         for source in sources {
             for line in source.split("#[cfg(test)]").next().unwrap().lines().filter(|l| !l.trim_start().starts_with("//")) {
@@ -96,7 +96,7 @@ mod tests {
                 }
             }
         }
-        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::wallpaper::FAMILIES).chain(crate::wallpaper::KINDS).chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
+        let tables = crate::wallpaper::SCENES.into_iter().chain(crate::wallpaper::FAMILIES).chain(crate::wallpaper::KINDS).chain(crate::wallpaper::COLOURS.map(|c| c.0)).chain(crate::logic::READY.iter().map(|r| r.0)).chain(crate::logic::TWEAKS.iter().flat_map(|t| [t.name, t.detail])).chain(crate::view::Kind::ALL.iter().map(|k| k.name())).chain(crate::view::page_words());
         missing.extend(tables.filter(|text| !words().contains_key(text) && !["Ö", "Fråga", "Öppnar", "Glimt", "Windows", "Meny"].contains(text)).map(String::from));
         assert!(missing.is_empty(), "{missing:#?}");
     }

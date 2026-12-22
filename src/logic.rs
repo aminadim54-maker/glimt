@@ -672,6 +672,8 @@ pub struct State {
     pub mine: String,
     /// Desktops that the user has saved: name and `worn`.
     pub presets: Vec<(String, String)>,
+    /// Programs and a volume under a name, started together. They stay on this computer: never part of a desktop, saved or shared.
+    pub modes: Vec<Mode>,
     /// When each program was last in front, in seconds since 1601 as Windows counts, and how many times. By name, or by its address in Start.
     pub used: BTreeMap<String, (u64, u32)>,
     /// The live wallpaper can be heard while the desktop is in focus.
@@ -721,6 +723,8 @@ pub struct State {
     pub no_desktop_icons: bool,
     /// The Windows key opens the Start of Windows instead of Glimt's.
     pub windows_start: bool,
+    /// Glimt's own Alt+Tab. Off until it is asked for.
+    pub alt_tab: bool,
     /// Icons that the user has chosen, by what the dock opens.
     pub icons: BTreeMap<String, String>,
     /// What Windows had before Glimt changed it, per entry in `TWEAKS`. None for a value that did not exist.
@@ -732,7 +736,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -806,6 +810,7 @@ impl State {
                 "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
                 "preset" if state.presets.len() < PRESETS => state.presets.extend(rest.split_once('\t').map(|(name, worn)| (name.into(), worn.into()))),
+                "mode" if state.modes.len() < MODES => state.modes.extend(Mode::parse(rest)),
                 "dock_song" => state.dock_song = true,
                 "lights" => state.lights = true,
                 "game_load" => state.game_load = true,
@@ -862,6 +867,7 @@ impl State {
                 "no_apps" => state.no_apps = true,
                 "no_desktop_icons" => state.no_desktop_icons = true,
                 "windows_start" => state.windows_start = true,
+                "alt_tab" => state.alt_tab = true,
                 "icon" => _ = rest.split_once('|').map(|(program, icon)| state.icons.insert(program.into(), icon.into())), // a path never has this sign
                 "before" => {
                     let mut words = rest.split(' ');
@@ -1111,7 +1117,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -1133,6 +1139,10 @@ impl State {
         }
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
+        }
+        for mode in &self.modes {
+            let volume = mode.volume.map_or("-".into(), |v| v.to_string());
+            text += &format!("mode {}\t{volume}{}\n", mode.name, mode.programs.iter().map(|p| format!("\t{p}")).collect::<String>());
         }
         for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", saved_size(self.dock, DOCK_STEPS)), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", saved_size(self.panels, PANEL_STEPS)), ("corners", self.corners), ("spotify_ads", self.ads)] {
             text += &format!("{word} {value}\n");
@@ -1207,6 +1217,28 @@ pub fn dropped_at((x, y): (i32, i32), (wide, high): (i32, i32)) -> usize {
 
 /// As many saved desktops as the settings have room for.
 pub const PRESETS: usize = 9;
+pub const MODES: usize = 9;
+pub const MODE_PROGRAMS: usize = 20;
+pub const MODE_NAME: usize = 40;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mode {
+    pub name: String,
+    /// Percent, 0 for silent, None on a computer without a sound device.
+    pub volume: Option<u8>,
+    pub programs: Vec<String>,
+}
+
+impl Mode {
+    /// The name, the volume or "-", and the programs, with tabs between.
+    fn parse(line: &str) -> Option<Mode> {
+        let mut parts = line.split('\t');
+        let name: String = parts.next()?.chars().filter(|c| !c.is_control()).take(MODE_NAME).collect();
+        let volume = parts.next()?.parse().ok().filter(|v| *v <= 100);
+        let programs = parts.filter(|p| !p.is_empty()).take(MODE_PROGRAMS).map(String::from).collect();
+        (!name.trim().is_empty()).then_some(Mode { name, volume, programs })
+    }
+}
 
 /// How many clocks there are for the desktop.
 pub const CLOCKS: usize = 20;
@@ -1339,7 +1371,7 @@ mod tests {
             let worn = old.worn(None);
             assert_eq!(State::parse(&old.to_text()).through, text.contains("through"));
             for state in [&old, &State::parse(&old.to_text()), &State::from_worn(&worn).0] {
-                assert_eq!((state.dock, state.place, state.flight, state.play, state.wide), (line("dock "), line("place "), line("flight "), line("play "), line("bar ")));
+                assert_eq!((state.dock, state.place, state.flight, state.play, state.wide), (DOCK_STEPS[line("dock ")], line("place "), line("flight "), line("play "), line("bar ")));
                 assert_eq!((state.no_hover, state.liquid()), (false, false));
             }
             assert!(!worn.contains("glass_dock"));
@@ -1497,14 +1529,18 @@ mod tests {
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
         (state.clock, state.mine) = (4, "Rymden|0|1|Glimt|1".into());
         (state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, 3, true, true, ["Klocka".into()].into());
-        (state.through, state.lights, state.auto_update) = (true, true, true);
+        (state.through, state.lights, state.auto_update, state.alt_tab) = (true, true, true, true);
         (state.dock_song, state.game_load, state.ads, state.tiles, state.shelf) = (true, true, 2, true, vec![r"C:\en fil.txt".into()]);
         state.use_program("Google Chrome", 77);
         (state.no_quiet, state.clips, state.lock_parts) = (true, true, [Kind::Moon.name().into()].into());
         let worn = state.worn(Some("Semester"));
         state.presets.push(("Kväll med te".into(), worn.clone()));
         let (saved, picture) = State::from_worn(&worn);
-        assert!(saved.worn(None) == worn && picture.is_none() && worn.contains("place 2") && worn.contains("position -5 40 Ljusspåret"));
+        assert!(!worn.contains("alt_tab") && saved.worn(None) == worn && picture.is_none() && worn.contains("place 2") && worn.contains("position -5 40 Ljusspåret"));
+        state.modes = vec![Mode { name: "jobb".into(), volume: Some(40), programs: vec![r"C:\a b\x.exe".into(), r"shell:AppsFolder\Y!App".into()] }, Mode { name: "tyst läge".into(), volume: None, programs: vec![] }];
+        assert_eq!(State::parse(&state.to_text()).modes, state.modes);
+        assert!(!state.worn(None).contains("mode ") && !state.worn(None).contains("jobb"), "modes are not part of a desktop");
+        assert!(State::parse("mode \nmode x\nmode \t5\t.").modes.is_empty());
         assert!(!worn.contains("chrome") && !worn.contains("lock_part") && !worn.contains("clips") && !worn.contains("auto_update") && !worn.contains("app ") && !worn.contains(".txt"), "only the look is saved");
         assert_eq!(State::from_worn(&State::new().worn(Some("Semester 1"))).1, Some("Semester 1"));
         let text = state.to_text();
@@ -1572,6 +1608,11 @@ mod tests {
         // What Glimt does not know is left out.
         let (_, odd) = read_shared("Glimt desktop 1\nX\nshelf C:\\secret\ncolour 2\n").unwrap();
         assert!(!odd.contains("shelf") && odd.contains("colour 2"));
+        // A shared file cannot bring a mode along, with tabs or without.
+        for line in ["mode X\t50\tC:\\evil.exe", "mode X", "mode X 50 C:\\evil.exe"] {
+            let (_, look) = read_shared(&format!("Glimt desktop 1\nX\n{line}\ncolour 2\n")).unwrap();
+            assert!(!look.contains("mode") && !look.contains("evil") && State::from_worn(&look).0.modes.is_empty(), "{line}: {look}");
+        }
     }
 
     #[test]
