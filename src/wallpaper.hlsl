@@ -1395,6 +1395,47 @@ float3 meadow(float2 p, float wide) {
 // ---------- Bläck ----------
 
 float3 ink(float2 p, float wide) {
+    // A drop of ink lets itself down into the water: it shoves the colours aside in rings, as in marbling,
+    // lies there with a feathered edge and is drawn out into the swirl. The newest drop is on top.
+    float2 place = p + flow.xy, moved = 0, bead_ = 0;
+    float3 falling = 0;
+    float4 drop = 0; // what the ink here takes away, and how much of the water it covers
+    float rim = 0, veins = 0;
+    [branch] if (marks[0].z < 14) {
+        float2 here = place;
+        [loop] for (int k = 0; k < 16 && marks[k].z < 14; k++) {
+            float age = marks[k].z, seed = hash(marks[k].xy);
+            float2 v = here - marks[k].xy;
+            float far = length(v) + 1e-5;
+            float2 off = 0; // how the water has drawn this drop out of round
+            float grown = smoothstep(0.06, 0.45, age), radius = grown * (0.075 + 0.07 * sqrt(min(age, 7)));
+            [branch] if (drop.w < 0.98 && far < radius * 3 + 0.15) {
+                float swirl = smoothstep(0.1, 8, age);
+                off = float2(clouds(v * 8 + seed * 40, 3), clouds(v * 8 + seed * 40 + 17, 3)) - 0.44;
+                float2 carried = v + off * (0.06 + 0.26 * swirl);
+                float d = length(carried) + (noise(v * 40 + seed * 9) - 0.5) * 0.026;
+                // Small drops are thrown off around it.
+                float turn = atan2(v.y, v.x + 1e-5) / (2 * PI) * 11 + seed * 11, one = hash(float2(floor(turn), seed * 30));
+                float2 fleck = float2((frac(turn) - 0.5) * far * 0.571, far - radius * (1.25 + 0.45 * one));
+                d = min(d, radius + (length(fleck) - 0.011 * step(0.35, one) * (0.4 + one) * grown) * step(age, 9));
+                float cover = smoothstep(radius + 0.004 + 0.03 * swirl, radius - 0.004 - 0.02 * swirl, d) * smoothstep(11.5, 3.5, age);
+                float3 takes = seed < 0.34 ? float3(5.0, 3.1, 0.55) : seed < 0.67 ? float3(0.35, 4.2, 1.3) : float3(4.4, 0.75, 1.1);
+                float middle = lerp(0.55, 1.15, smoothstep(0.2, 1.0, d / (radius + 0.001))); // pale in the middle, gathered at the edge
+                drop.rgb += takes * middle * cover * (1 - drop.w);
+                [branch] if (cover > 0) veins += clouds(carried * 6 + off * 5 + seed * 30, 3) * cover * (1 - drop.w);
+                rim += exp(-pow((d - radius) * 130, 2)) * cover * (1 - drop.w) * 2;
+                drop.w += cover * (1 - drop.w);
+            }
+            // Falling: large and near at first.
+            [flatten] if (age < 0.12) falling = seed < 0.34 ? float3(0.02, 0.05, 0.35) : seed < 0.67 ? float3(0.45, 0.01, 0.18) : float3(0.01, 0.22, 0.24);
+            bead_ = max(bead_, float2(smoothstep(1.0, 0.7, far / (0.052 - 0.26 * age)) * step(age, 0.12),
+                smoothstep(0.012, 0.0, length(v - float2(-0.012, 0.014))) * step(age, 0.12)));
+            float push = radius * (1 - smoothstep(2.5, 9, age)) * smoothstep(radius * 3 + 0.15, radius, far);
+                        here = marks[k].xy + v * sqrt(max(1 - push * push / max(dot(v + off * 0.1, v + off * 0.1), 1e-5), 0.0004));
+        }
+        moved = here - place;
+    }
+    p += moved;
     float t = time * 0.014;
     float2 q = p * 1.15 + float2(3, 1);
     float2 a = float2(clouds(q * 1.3 + float2(t, -t * 1.4), 4), clouds(q * 1.3 + float2(5.2, 1.3) - t, 4));
@@ -1414,7 +1455,16 @@ float3 ink(float2 p, float wide) {
     color += float3(1.35, 0.80, 0.22) * edge * smoothstep(0.50, 0.68, fine) * 0.62 * (0.6 + 0.4 * sin(time * 0.9 + fine * 60)); // gold in the edges
     float2 slope = float2(clouds((w + float2(0.02, 0)) * 4.5 + 3 * b, 5), clouds((w + float2(0, 0.02)) * 4.5 + 3 * b, 5)) - fine;
     color *= 1 + clamp(dot(slope, float2(-0.6, 0.8)) * 3.2, -0.22, 0.28);
-    return color;
+    [branch] if (drop.w > 0) {
+        // The fresh ink has veins of its own, and the light lies on it as on the rest.
+        float thick = 0.3 + 0.9 * smoothstep(0.34, 0.66, veins / max(drop.w, 1e-4)) + 0.45 * rim;
+        float3 water = float3(2.00, 1.90, 1.74) * exp(-drop.rgb / max(drop.w, 1e-4) * thick);
+        water *= 1 + clamp(dot(slope, float2(-0.6, 0.8)) * 3.2, -0.22, 0.28);
+        color = lerp(color, water, drop.w * 0.94);
+        color += float3(1.35, 0.80, 0.22) * rim * smoothstep(0.45, 0.66, fine) * 0.5;
+    }
+    color = lerp(color, falling, bead_.x);
+    return color + bead_.y * 1.6;
 }
 
 // ---------- Dimskog ----------
