@@ -238,6 +238,10 @@ pub fn roomy(side: i32) -> i32 {
 /// Whether there is memory for a picture of so many bytes, and for what is painted on it. Windows takes the whole drawing away for good
 /// when it gets no memory, see `lost`, so as much is asked for first in a way that only fails.
 fn spare(bytes: usize) -> Result<()> {
+    #[cfg(test)]
+    if tests::CARELESS.get() {
+        return Ok(());
+    }
     let mut room: Vec<u8> = vec![];
     room.try_reserve_exact(bytes + (32 << 20)).map_err(|_| E_OUTOFMEMORY)?;
     drop(std::hint::black_box(room));
@@ -1616,6 +1620,11 @@ mod tests {
         assert!(unsafe { GetCurrentObject(dc, OBJ_BITMAP) }.is_invalid());
     }
 
+    thread_local! {
+        /// Memory is not asked for before a picture, as it once was.
+        pub static CARELESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// Runs alone, in a job that allows the program little memory. Without one it stops at 2 GB, and the computer must have more than that to spare.
     #[test]
     #[ignore]
@@ -1627,30 +1636,43 @@ mod tests {
         _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
         let paint = |g: &Gfx, side: i32| g.canvas(side, side, 1.0, |g| g.fill(rect(0.0, 0.0, 50.0, 50.0), 4.0, white(1.0)), |_, pixels| Ok(pixels[4 * (25 * side as usize + 25)]));
-        let take_all = || {
-            let mut held: Vec<Vec<u8>> = vec![];
-            loop {
-                let mut piece = vec![];
-                if piece.try_reserve_exact(4 << 20).is_err() {
-                    held.pop(); // a little for what is written here
-                    return std::hint::black_box(held);
+        // Takes all there is but so many MB, down to the crumbs.
+        let take = |left: usize| {
+            let mut held: Vec<Vec<u8>> = Vec::with_capacity(200_000);
+            for size in [1 << 20, 1 << 16, 1 << 12, 1 << 8] {
+                while held.len() < held.capacity() {
+                    let mut piece = vec![];
+                    if piece.try_reserve_exact(size).is_err() {
+                        break;
+                    }
+                    held.push(std::hint::black_box(piece));
+                    assert!(size < 1 << 20 || held.len() < 2000, "no job holds it back");
                 }
-                held.push(std::hint::black_box(piece));
-                assert!(held.len() < 500, "no job holds it back");
             }
+            drop(held.drain(..left));
+            held
         };
         assert_eq!(paint(&g, 100).unwrap(), 255);
-        let held = take_all();
-        assert_eq!(paint(&g, 1500).unwrap_err().code(), E_OUTOFMEMORY);
-        assert!(!g.lost() && paint(&g, 100).is_ok(), "what has its canvas is drawn all the same");
-        drop(held);
+        for left in 2..24 {
+            let held = take(left);
+            assert_eq!(paint(&g, 1500).unwrap_err().code(), E_OUTOFMEMORY, "{left}");
+            assert!(!g.lost() && paint(&g, 100).is_ok(), "what has its canvas is drawn all the same, {left}");
+            drop(held);
+        }
         assert_eq!(paint(&g, 1500).unwrap(), 255, "and the rest as soon as there is memory");
-        // Without asking for the memory first the drawing is gone for good.
-        let held = take_all();
-        let look = D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
-        assert!(unsafe { g.context.CreateBitmap(D2D_SIZE_U { width: 3000, height: 3000 }, None, 0, &look) }.is_err());
-        drop(held);
-        assert!(g.lost() && paint(&g, 100).is_err() && paint(&g, 200).is_err());
+        // Without asking for the memory first the drawing goes for good with some of these amounts left, and `lost` tells.
+        let lost: Vec<(usize, Gfx)> = (1..24).filter_map(|left| {
+            let g = Gfx::new().unwrap();
+            paint(&g, 100).unwrap();
+            CARELESS.set(true);
+            let held = take(left);
+            _ = (paint(&g, 1300), paint(&g, 100));
+            drop(held);
+            CARELESS.set(false);
+            g.lost().then_some((left, g))
+        }).collect();
+        println!("lost with so many MB left: {:?}", lost.iter().map(|l| l.0).collect::<Vec<_>>());
+        assert!(!lost.is_empty() && lost.iter().all(|(_, g)| paint(g, 100).is_err() && paint(g, 200).is_err()));
         assert!(Gfx::new().is_ok_and(|new| !new.lost() && paint(&new, 100).is_ok()), "a new one draws");
     }
 

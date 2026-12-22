@@ -876,9 +876,9 @@ fn main() -> Result<()> {
         glimt.app.watch_on = watch::on();
         glimt.watch_since = std::fs::read_to_string(glimt.folder.join(WATCH_SEEN)).ok().map(|t| t.trim().to_string());
         let main_window = glimt.surfaces[0].window;
-        glimt.load_programs(true); // in the background, so that Start has its icons when it first opens
         glimt.set_light();
         glimt.second();
+        glimt.load_programs(true); // in the background, so that Start has its icons when it first opens, in the size that suits the screen
         glimt.paint_old_pictures();
         let pins = glimt.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect();
         trust::start(main_window, TRUST_DONE, glimt.trust.clone(), pins);
@@ -6602,7 +6602,13 @@ impl Glimt {
     fn place_everything(&mut self) {
         let scale = unsafe { GetDpiForWindow(self.surfaces[0].window) }.max(96) as f32 / 96.0;
         if scale != self.scale || self.reload {
-            (self.scale, self.reload) = (scale, false);
+            if scale != std::mem::replace(&mut self.scale, scale) {
+                // The icons of Start come again in the new size.
+                self.programs.lock().unwrap().iter_mut().for_each(|p| p.icon = None);
+                self.last_scan = None;
+                self.load_programs(true);
+            }
+            self.reload = false;
             self.app.icon_cache.clear(); // another size or look, or an icon of the user's own
             let before = self.app.load_pins(&self.g, self.zoom(Kind::Dock));
             self.app.items.retain(|i| !self.blocked.contains(&i.launch));

@@ -1162,8 +1162,9 @@ pub fn watch_status(shared: SharedStatus, load: Arc<Mutex<(f32, f32)>>, window: 
     std::thread::Builder::new().name("load".into()).spawn(move || {
         let mut cpu = sys::Cpu::default();
         cpu.read(); // the first reading is the average since start-up, so it is thrown away
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
+        // The first figures are there when the first second is drawn.
+        for wait in std::iter::once(100).chain(std::iter::repeat(1000)) {
+            std::thread::sleep(Duration::from_millis(wait));
             let now = (cpu.read().round(), sys::ram().round());
             *load.lock().unwrap() = now;
         }
