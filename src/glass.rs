@@ -373,8 +373,8 @@ pub struct Eyes {
     looks: HashMap<isize, Looking>,
     /// The latest picture of each, soft and sharp.
     pictures: HashMap<isize, Vec<Picture>>,
-    /// Those that cannot be looked at.
-    refused: HashSet<isize>,
+    /// Those that could not be looked at, and since when. They are tried again after a while.
+    refused: HashMap<isize, Instant>,
     /// Where strips of windows are made smaller and fetched, by their size. Making them anew takes longer than using them.
     strips: Vec<((u32, u32), Strip)>,
     /// The windows that had something new at the latest look.
@@ -419,7 +419,7 @@ impl Eyes {
 
     /// Windows will not let this one be looked at.
     pub fn is_refused(&self, window: isize) -> bool {
-        self.refused.contains(&window)
+        self.refused.get(&window).is_some_and(|since| since.elapsed() < Duration::from_secs(5))
     }
 
     /// Begins anew with a window, which gives a whole new picture of it.
@@ -430,6 +430,7 @@ impl Eyes {
     /// Looks at nothing any more, and gives the memory back.
     pub fn rest(&mut self) {
         self.looks.clear();
+        self.refused.clear();
         self.parts.clear();
         self.pictures.clear();
         self.strips.clear();
@@ -441,7 +442,7 @@ impl Eyes {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let device: ID3D11Device = device.unwrap();
             let maker = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
-            Ok(Eyes { device, context: context.unwrap(), wake: None, maker, looks: HashMap::new(), pictures: HashMap::new(), refused: HashSet::new(), strips: vec![], fresh: HashSet::new(), skip: None, parts: HashMap::new() })
+            Ok(Eyes { device, context: context.unwrap(), wake: None, maker, looks: HashMap::new(), pictures: HashMap::new(), refused: HashMap::new(), strips: vec![], fresh: HashSet::new(), skip: None, parts: HashMap::new() })
         }
     }
 
@@ -451,10 +452,10 @@ impl Eyes {
         self.pictures.retain(|window, _| wanted.contains(window));
         self.fresh.clear();
         for &window in wanted {
-            if !self.looks.contains_key(&window) && !self.refused.contains(&window) {
+            if !self.looks.contains_key(&window) && !self.is_refused(window) {
                 match self.begin(window) {
                     Ok(look) => _ = self.looks.insert(window, look),
-                    Err(_) => _ = self.refused.insert(window),
+                    Err(_) => _ = self.refused.insert(window, Instant::now()),
                 }
             }
             if self.looks.get(&window).is_some_and(|look| look.whole.is_none()) {
