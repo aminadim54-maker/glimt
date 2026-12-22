@@ -29,7 +29,7 @@ static float4 flow = 0;
 static const float PI = 3.14159265;
 
 // Every scene answers the hand in a way of its own. In these few the whole picture is also pulled along with it.
-#define PULLS (SCENE == 2 || SCENE == 17 || SCENE == 29 || SCENE == 33 || SCENE == 38)
+#define PULLS (SCENE == 2 || SCENE == 17 || SCENE == 29 || SCENE == 38)
 
 float4 corners(uint i : SV_VertexID) : SV_Position {
     return float4(float2((i << 1) & 2, i & 2) * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -2575,23 +2575,48 @@ float3 shadow_(float2 p, float wide) {
 // ---------- Veck ----------
 
 /// Sheets of dark cloth lying over each other, each with a thin light on its edge.
+/// Where the edges of the four sheets are at the height `height`.
+float4 foldEdges(float height, float wide) {
+    float4 i = float4(0, 1, 2, 3), seed = float4(hash(float2(0, 3)), hash(float2(1, 3)), hash(float2(2, 3)), hash(float2(3, 3)));
+    float4 slow = time * 0.035 + i * 1.3, y = height + 0.04 * sin(slow);
+    return wide * (0.05 + 0.30 * i) - 0.75 + (0.9 + 0.5 * seed) * y + (0.20 + 0.18 * seed) * sin(y * (2.2 + 1.6 * seed) + i * 1.9 + 0.25 * sin(slow * 0.7));
+}
+
 float3 folds(float2 p, float wide) {
     float3 color = float3(0.016, 0.015, 0.034);
+    // A press takes hold of the nearest edge and lifts it, and it falls back. Held, it stays up and follows the hand.
+    float4 lifts = 0;
+    [branch] if (marks[0].z < 6) [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+        float4 m = marks[k];
+        float2 at = m.xy;
+        float falling = max(m.z - 0.35, 0);
+        if (k == 0 && held > 0.5) { at = pointer; falling = 0; }
+        else if (k == 0 && freed <= m.z) { at = freed_at; falling = min(freed, falling + 0.35 * step(m.w, 1.5)); }
+        float up = smoothstep(0.0, 0.16, m.z) * exp(-falling * 1.3) * smoothstep(6.0, 4.0, m.z) * (1 + 0.16 * sin(falling * 11) * exp(-falling * 2));
+        float4 away = abs(m.x - foldEdges(m.y, wide));
+        float dy = p.y - at.y;
+        lifts += step(away, min(min(away.x, away.y), min(away.z, away.w))) * up * exp(-dy * dy * 24);
+    }
+    lifts = min(lifts, 1.25);
     for (int i = 0; i < 4; i++) {
         float k = i / 3.0, slow = time * 0.035 + i * 1.3, seed = hash(float2(i, 3));
         // The edge goes from the top to the bottom in a long S, each its own, and breathes slowly.
         float y = p.y + 0.04 * sin(slow);
         float edge = wide * (0.05 + 0.30 * i) - 0.75 + (0.9 + 0.5 * seed) * y + (0.20 + 0.18 * seed) * sin(y * (2.2 + 1.6 * seed) + i * 1.9 + 0.25 * sin(slow * 0.7));
-        float d = p.x - edge;
+        float lift = dot(lifts, float4(i == 0, i == 1, i == 2, i == 3));
+        float d = p.x - edge - 0.11 * lift;
         color *= 1 - 0.55 * exp(min(d, 0) * 9) * step(d, 0); // the sheet casts a shadow on the one under it
         float3 tint = lerp(float3(0.075, 0.066, 0.16), float3(0.17, 0.15, 0.36), k);
         float light = smoothstep(-0.3, 1.3, y * 0.7 + p.x / wide * 0.6); // from the upper right
         float3 sheet = tint * (0.18 + 0.82 * exp(-d * 3.2)) * (0.35 + 0.85 * light) + float3(0.10, 0.10, 0.22) * exp(-d * 18) * 0.5;
+        // Light from under the lifted edge, on the sheet below and along the curl of this one.
+        float under = min(d, 0), over = max(d, 0);
+        color += lift * step(d, 0) * (float3(1.35, 0.75, 1.15) * exp(under * 38) + float3(0.30, 0.20, 0.80) * exp(under * 9));
+        sheet += lift * float3(0.30, 0.24, 0.62) * exp(-over * 13);
         color = lerp(color, sheet, smoothstep(-0.0012, 0.0012, d));
-        color += float3(0.40, 0.40, 0.95) * (exp(-abs(d) * 1100) * 0.75 + exp(-abs(d) * 160) * 0.06) * (0.55 + 0.45 * y);
+        color += float3(0.40, 0.40, 0.95) * (exp(-abs(d) * 1100) * 0.75 + exp(-abs(d) * 160) * 0.06) * (0.55 + 0.45 * y) * (1 + 2.2 * lift);
     }
-    // The cloth shines where a hand has stroked it.
-    return color * (1 + saturate(flow.z) * 1.4) + float3(0.10, 0.10, 0.26) * saturate(flow.z) * 0.5;
+    return color;
 }
 
 // ---------- Dalen ----------
