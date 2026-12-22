@@ -3,7 +3,7 @@
 
 use std::arch::x86_64::*;
 use std::ffi::c_void;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};

@@ -3911,18 +3911,18 @@ impl App {
                 self.switch(g, &mut hits, area, state.full_dock, Setting::FullDock);
             }
             page::LOOK => {
-                let (gap, high) = (8.0, 56.0);
+                let (gap, high) = (8.0, 58.0);
                 let wide = (r.right - left + gap) / LOOKS_WIDE as f32;
                 // On a piece of the wallpaper, because much of it is see-through. All of them take three times as long as the rest of the page.
-                let row = |group: usize| top.get() + 12.0 + group as f32 * (high + 21.0);
+                let row = |group: usize| top.get() + 12.0 + group as f32 * (high + 20.0);
                 let samples = || for (group, _) in look::GROUPS.iter().enumerate() {
                     for (n, look) in LOOKS.iter().filter(|l| l.group == group).enumerate() {
-                        let picture = rect(left + n as f32 * wide + 5.0, row(group) + 5.0, wide - gap - 10.0, 37.0);
+                        let picture = rect(left + n as f32 * wide + 4.0, row(group) + 4.0, wide - gap - 8.0, 33.0);
                         style_back(g, picture);
-                        look.sample(g, rect(picture.left + 7.0, picture.top + 6.0, wide - gap - 24.0, 25.0));
+                        look.sample(g, rect(picture.left + 8.0, picture.top + 4.0, wide - gap - 24.0, 25.0));
                     }
                 };
-                // The plates, then the docks on them, and last the words, which reach in over the docks.
+                // The plates, then the docks on them, and last the words, so that no dock's shadow falls on its name.
                 for (group, _) in look::GROUPS.iter().enumerate() {
                     for (n, (i, _)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, row(group), wide - gap, high);
@@ -3931,12 +3931,12 @@ impl App {
                 }
                 g.kept(Rect { left, top: row(0), right: r.right, bottom: row(look::GROUPS.len() - 1) + high }, samples);
                 for (group, name) in look::GROUPS.into_iter().enumerate() {
-                    let y = top.get() - 8.0 + group as f32 * (high + 21.0);
+                    let y = top.get() - 8.0 + group as f32 * (high + 20.0);
                     g.text(t(name), rect(left + 2.0, y, 300.0, 18.0), 12.0, 600, Align::Left, white(0.75));
                     for (n, (i, look)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, y + 20.0, wide - gap, high);
                         let chosen = state.look == i;
-                        g.text(look.name, rect(card.left + 3.0, card.bottom - 22.0, wide - gap - 6.0, 19.0), 12.0, if chosen { 600 } else { 500 }, Align::Center, white(0.95));
+                        g.text(look.name, rect(card.left + 3.0, card.bottom - 20.0, wide - gap - 6.0, 18.0), 12.0, if chosen { 600 } else { 500 }, Align::Center, white(0.95));
                         if chosen {
                             g.outline(rect(card.left + 1.0, card.top + 1.0, wide - gap - 2.0, high - 2.0), 9.0, tone(g.light, 1.0), 2.0);
                         }
