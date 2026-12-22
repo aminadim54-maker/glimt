@@ -147,7 +147,8 @@ const _: () = assert!(size_of::<Now>().is_multiple_of(16));
 /// How many of the latest presses are kept, and how many marks in all.
 pub const PRESSES: usize = 16;
 pub const MARKS: usize = 64;
-/// How far the pointer moves before a drag leaves the next point, in heights.
+/// How far the pointer moves before a drag leaves the next point, in heights. Half of it is within the reach of a finger on the drops of Bladverk.
+// shortcut: the points are 1.68 heights of drags in all and the oldest go at once, keep more when a scene shows it
 const STEP: f32 = 0.035;
 /// Seconds for a mark that is not there, or for a button that was never let go.
 const NEVER: f32 = 99.0;
@@ -272,6 +273,11 @@ impl Touch {
         }
         if was && !held || tapped {
             (self.freed_at, self.freed) = (self.pointer, 0.0);
+            // A last point where a drag was let go. Its age says for how long, also when there have been other presses since.
+            if self.marks[0][3] == 2.0 {
+                self.marks[PRESSES..].rotate_right(1);
+                self.marks[PRESSES] = [self.pointer[0], self.pointer[1], 0.0, 0.0];
+            }
         }
         self.hold(held, time);
         way[0].abs() + way[1].abs()
@@ -663,13 +669,13 @@ pub fn sharpness((width, height): (u32, u32), scene: usize) -> (u32, u32) {
 }
 
 /// Asks Windows to tell the window when the screen goes dark. It answers at once with how it is now.
-fn follow_screen(window: HWND) -> Result<()> {
+pub(crate) fn follow_screen(window: HWND) -> Result<()> {
     unsafe { RegisterPowerSettingNotification(HANDLE(window.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE)? };
     Ok(())
 }
 
 /// Whether the screen is dark, if that is what the message is about.
-unsafe fn dark(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<bool> {
+pub(crate) unsafe fn dark(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<bool> {
     if message != WM_POWERBROADCAST || wparam.0 as u32 != PBT_POWERSETTINGCHANGE || lparam.0 == 0 {
         return None;
     }
@@ -969,10 +975,15 @@ mod tests {
         let m = finger.touch.marks;
         assert!((m[PRESSES][0] - 0.305).abs() < 1e-4 && (m[PRESSES + 1][0] - 0.270).abs() < 1e-4 && (m[PRESSES + 2][0] - 0.235).abs() < 1e-4, "{m:?}");
         assert!(m[PRESSES][3] == 0.0 && m[PRESSES + 3][2] == NEVER && m[0][3] == 2.0 && m[0][2] > m[PRESSES][2]);
+        // Held still for two seconds: the last point is as old as the release, however long ago the hand moved.
+        (0..60).for_each(|_| _ = finger.go([0.31, 0.2], false, true));
+        assert!(finger.touch.marks[PRESSES][2] > 1.9);
         finger.go([0.31, 0.2], false, false);
+        assert!(finger.touch.marks[PRESSES] == [finger.touch.freed_at[0], finger.touch.freed_at[1], 0.0, 0.0]);
         finger.go([0.6, 0.7], true, true);
         let m = finger.touch.marks;
-        assert!(m[0] == [0.6, 0.7, 0.0, 1.0] && m[1][0] == 0.2 && m[1][2] > 0.09 && m[2][2] == NEVER);
+        assert!(m[0] == [0.6, 0.7, 0.0, 1.0] && m[1][0] == 0.2 && m[1][2] > 2.09 && m[2][2] == NEVER);
+        assert!(m[PRESSES][2] == finger.touch.freed && m[PRESSES + 1][2] > 1.9);
         // A very long drag pushes out old points and no presses.
         for i in 0..100 {
             finger.go([0.6 + i as f32 * 0.05, 0.7], false, true);
@@ -1240,6 +1251,49 @@ mod tests {
                         wrong.push(format!("{scene} {size:?} at {time} {hour}: {mean:.1} {spread:.1}"));
                     }
                 }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Nothing times infinity, or a power of less than nothing, is no number, and it is painted black. For a third of the time the whole sky above the rainy road was such a hole.
+    /// GLIMT_MOMENTS looks at more pictures of each scene.
+    #[test]
+    fn no_picture_has_holes() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        const SMALL: (u32, u32) = (480, 270);
+        let many = std::env::var("GLIMT_MOMENTS").map_or(40, |n| n.parse().unwrap());
+        let mut wrong = vec![];
+        for scene in 0..SCENES.len() + STILLS.len() {
+            let painter = painter(scene);
+            let canvas = canvas(&painter.device, SMALL).unwrap();
+            let mut found = vec![];
+            let mut look = |what: &str, time: f32, hour: f32, touch: Touch| {
+                painter.paint(&canvas, SMALL, time, hour, (touch, 1.0 / 30.0), [-1.0, 0.0, 0.0, 0.0]).unwrap();
+                match read_back(&painter.device, &painter.context, &canvas, SMALL).unwrap().chunks(4).filter(|p| p[0] > 0).count() {
+                    0 => {}
+                    dots => found.push((dots, format!("{what} at {time:.2} s, {hour:.1} h: {dots} dots"))),
+                }
+            };
+            if let Some(family) = scene.checked_sub(SCENES.len()) {
+                (0..STILLS[family]).for_each(|number| look("still", number as f32, 12.0, Touch::default()));
+            } else {
+                // Moments of the first minutes, every hour, and a computer that has been on for long.
+                (0..many).for_each(|i| look("left alone", i as f32 * 7.13 + (i % 4 / 3) as f32 * 30_000.0, i as f32 * 5.3 % 24.0, Touch::default()));
+                // Pressed here and there, and pulled across.
+                let mut finger = Finger::new([0.2, 0.3]);
+                for i in 0..many * 5 {
+                    let (turn, at) = (i / 25, i % 25);
+                    let from = [0.1 + turn as f32 * 0.37 % 1.6, 0.1 + turn as f32 * 0.29 % 0.8];
+                    let far = if turn % 2 == 0 { 0.0 } else { at.min(12) as f32 * 0.05 };
+                    finger.go([from[0] + far, from[1] + far * 0.4], at == 0, at < 13);
+                    if i % 5 == 1 {
+                        look("touched", 60.0 + i as f32 / 30.0, 18.0, finger.touch);
+                    }
+                }
+            }
+            if let Some(worst) = found.iter().max_by_key(|f| f.0) {
+                wrong.push(format!("{scene} {}: {} pictures, the worst {}", SCENES.get(scene).unwrap_or(&"stills"), found.len(), worst.1));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");

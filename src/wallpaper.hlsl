@@ -17,7 +17,7 @@ cbuffer Now : register(b0) {
     float2 freed_at; // where it was let go
     float freed;    // seconds since, 99 when never
     float pace;     // seconds of the scene in a second
-    float4 marks[64]; // x, y, age in seconds (99 is none) and kind: 0-15 the latest presses (1, or 2 once it became a drag), 16-63 points along drags (0)
+    float4 marks[64]; // x, y, age in seconds (99 is none) and kind: 0-15 the latest presses (1, or 2 once it became a drag), 16-63 points along drags (0), the last one where it was let go
     float4 look;    // how light it is, how far the colours are turned in radians, 1 for right to left, and 1 when drawn in letters
 };
 
@@ -48,7 +48,7 @@ float hash(float2 p) {
 
 float noise(float2 p) {
     float2 i = floor(p), f = frac(p);
-    f = f * f * f * (f * (f * 6 - 15) + 10);
+    f = saturate(f * f * f * (f * (f * 6 - 15) + 10)); // a hair over 1 would give less than nothing, which has no root and no power
     return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + 1), f.x), f.y);
 }
 
@@ -87,6 +87,19 @@ float4 pressed(float2 at, float reach) {
         if (marks[k].z < 98 && distance(marks[k].xy, at) < reach) found = marks[k];
     }
     return found;
+}
+
+/// The drag before the latest press, if it was let go less than `most` seconds ago: how far it went (xy), and how long ago that was (z).
+float3 lastDrag(float most) {
+    [loop] for (int k = 16; k < 64 && marks[k].z < most; k++) {
+        if (marks[k].z <= marks[0].z) continue; // a point along this one
+        [loop] for (int j = 1; j < 16; j++) {
+            // A point belongs to the newest press that is older than it.
+            if (marks[j].z >= marks[k].z) return marks[j].w > 1.5 ? float3(marks[k].xy - marks[j].xy, marks[k].z) : float3(0, 0, 99);
+        }
+        break;
+    }
+    return float3(0, 0, 99);
 }
 
 /// Small sparks where the pointer has been pulled.
@@ -2900,17 +2913,8 @@ float coast(float age) {
 float2 handled() {
     // It takes hold while the pointer is on its way there, so that nothing jumps.
     float2 turn = held > 0 ? (pointer - spot) * smoothstep(0.0, 0.4, marks[0].z) : (lerp(pointer, freed_at, smoothstep(0.0, 0.3, freed)) - spot) * coast(freed);
-    // What is left of the drag before, when the globe is caught again.
-    if (marks[1].w > 1.5 && marks[1].z < 9) {
-        [loop] for (int k = 16; k < 64; k++) {
-            if (marks[k].z > marks[0].z + 0.02) {
-                // How long ago it was let go is known exactly until this one is let go too.
-                float age = held > 0 ? lerp(min(freed, marks[k].z), marks[k].z, smoothstep(0.0, 0.5, marks[0].z)) : marks[k].z;
-                turn += (marks[k].xy - marks[1].xy) * step(marks[k].z, marks[1].z) * coast(age);
-                break;
-            }
-        }
-    }
+    float3 last = lastDrag(9);
+    turn += last.xy * coast(last.z); // what is left of it, when the globe is caught again
     // A tap flicks it, away from the side that was touched.
     [loop] for (int i = 0; i < 16; i++) {
         float age = marks[i].z;
@@ -2960,7 +2964,7 @@ float3 porthole(float2 p, float wide) {
         color += float3(0.10, 0.07, 0.17) * band * pow(clouds(q * 5 + 2, 5), 1.6) * 1.2;
         float2 e = q - mid - float2(0.10, -0.26);
         float3 globe;
-        [branch] if (marks[0].z < 98) globe = earth(e, 0.34, handled());
+        [branch] if (held > 0 || marks[0].z < 98) globe = earth(e, 0.34, handled());
         else globe = earth(e, 0.34, 0);
         color = length(e) < 0.34 ? globe : color + globe;
         // The pane: a faint reflection of the room.
@@ -4908,14 +4912,8 @@ float wound(float wide) {
     [branch] if (alive > 0 && (held > 0.5 || min(marks[0].z, freed) < 30)) {
         float4 m = marks[0];
         shift = held > 0.5 ? (pointer.x - m.x) * smoothstep(0, 0.25, m.z) : (freed_at.x - spot.x) * exp(-1.2 * freed);
-        // The drag before this one goes on gliding home.
-        bool found = false;
-        [loop] for (int k = 16; k < 64 && !found; k++) {
-            [branch] if (marks[k].z > m.z + 0.01 && marks[k].z < 30) {
-                found = true;
-                if (marks[1].w > 1.5 && marks[1].z < 30) shift += (marks[k].x - marks[1].x) * exp(-1.2 * marks[k].z);
-            }
-        }
+        float3 last = lastDrag(30);
+        shift += last.x * exp(-1.2 * last.z); // the drag before this one goes on gliding home
         shift *= perUnit;
         // A tap calls the sun a little way towards it.
         float sun = wide * (0.14 + 0.72 * frac((sin((hour - 6) / 12 * PI) < -0.08 ? hour + 6 : hour - 6) / 24) * 2);
@@ -6922,7 +6920,8 @@ float3 christmasTree(float2 p, float wide) {
     float2 q = (p - foot) / high;
     float2 from_[5]; // where on the string each press began, and how long ago
     bool chasing = alive > 0 && marks[0].z < 6;
-    for (int k = 0; k < 5; k++) from_[k] = float2(alongString((marks[k].xy - foot) / high), marks[k].z);
+    [branch] if (chasing) for (int k = 0; k < 5; k++) from_[k] = float2(alongString((marks[k].xy - foot) / high), marks[k].z);
+    else for (int none = 0; none < 5; none++) from_[none] = float2(0, 99);
     [branch] if (abs(q.x) < 0.50 && q.y > -0.10 && q.y < 1.22) {
         color = lerp(color, float3(0.070, 0.034, 0.018) * (0.6 + 0.8 * noise(q * float2(160, 14))), smoothstep(0.0015, -0.0015, abs(q.x) - 0.024) * step(-0.012, q.y) * step(q.y, 0.14));
         // The lower boughs first, and the ones above over them.
@@ -7051,7 +7050,7 @@ float3 yearAt(float2 at) {
         // shortcut: only the 16 latest presses are kept, so a seventeenth within a minute takes the first one's season back at once
         [loop] for (int k = 0; k < 16; k++) {
             float age = marks[k].z;
-            if (age > 98 || marks[k].w > 1.5) continue;
+            if (age > 98) continue;
             float far = max(distance(at, marks[k].xy) + uneven, 0.001), ahead, back;
             float on = coming(age, far, ahead), off = coming(age - 60, far, back);
             v += on - off;
@@ -7727,6 +7726,8 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #if SCENE == 4
     color += dust(p, float3(1.10, 0.85, 0.65));
 #endif
+    // Only for the test that looks for holes: white where the colour is no number.
+    if (look.x < 0) return any((asuint(color) & 0x7fffffff) > 0x7f800000);
     float2 edge = at.xy / size - 0.5;
     color = color * (1 - 0.38 * dot(edge, edge));
     color = pow(saturate(1 - exp(-color * 1.55)), 1 / 1.22);

@@ -1187,6 +1187,13 @@ pub const MENU_PLAY: usize = 3;
 pub const MENU_UNFOLD: usize = 4;
 pub const MENU_TUCK: usize = 5;
 pub const MENU_ALT: usize = 6;
+/// Seconds between the steps in the pictures of the looks of Alt+Tab.
+const ALT_TURN: f32 = 0.73;
+
+/// How far such a step has come: it takes a third of the time, and then they lie still.
+pub fn alt_step(seconds: f32) -> f32 {
+    ((seconds / ALT_TURN).fract() / 0.35).min(1.0)
+}
 pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
 const TUCK_NAMES: [&str; TUCKS] = ["Fälls ihop", "Våg", "Sugs in", "Hoppar", "Smulas", "Glider", "Tona"];
 
@@ -4081,9 +4088,9 @@ impl App {
                 let area = row(t("Windows-knappen öppnar Glimts Start"), t("Även i spel och helskärm"));
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
                 let area = row(t("Glimts Alt+Tab"), t("Stora levande bilder av fönstren. Spel i helskärm behåller Windows egen"));
-                self.switch(g, &mut hits, area, state.alt_tab, Setting::AltTab);
-                // In the same row: the page has no room for one more.
+                // In the same row, as the page has no room for one more. Before the switch, which answers in the whole row.
                 self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 120.0, 32.0), t(crate::stage::NAMES[state.alt_look]), self.list_open == MENU_ALT, Setting::Menu(MENU_ALT));
+                self.switch(g, &mut hits, area, state.alt_tab, Setting::AltTab);
                 if self.list_open == MENU_ALT {
                     let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
                     g.fill(plate, 11.0, white(0.05));
@@ -4277,10 +4284,8 @@ impl App {
         use crate::stage::{self, Scene, Seat};
         const COUNT: usize = 6;
         let (wide, high) = (stage.right - stage.left, stage.bottom - stage.top);
-        // A step every third of the time, and then it lies still.
-        let turn = seconds / 0.73;
-        let step = ((turn.fract() / 0.35).min(1.0)).powi(2) * (3.0 - 2.0 * (turn.fract() / 0.35).min(1.0));
-        let mut glide = turn.floor() + step;
+        let step = alt_step(seconds);
+        let mut glide = (seconds / ALT_TURN).floor() + step * step * (3.0 - 2.0 * step);
         let grey = |light: f32| Color { r: light, g: light, b: light, a: 1.0 };
         let window = |r: Rect, light: f32| {
             let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -4410,6 +4415,8 @@ impl App {
             Flight(_) => Some(Flight(s.flight)),
             Unfold(_) => Some(Unfold(s.unfold)),
             Tuck(_) => Some(Tuck(s.tuck)),
+            // To choose a look turns Alt+Tab on.
+            AltLook(_) if !s.alt_tab => return Some(Back { settings: vec![AltLook(s.alt_look), AltTab], worn: None }),
             AltLook(_) => Some(AltLook(s.alt_look)),
             Picker(_) => Some(Picker(s.picker)),
             Ads(_) => Some(Ads(s.ads)),
@@ -7013,6 +7020,11 @@ mod tests {
             let mut hits = vec![];
             g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, kind), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
             assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "everything fits in {file}");
+            // The first one at a place answers, so what lies wholly under an earlier one could never be pressed.
+            for (i, (r, action)) in hits.iter().enumerate() {
+                let over = hits[..i].iter().find(|(o, other)| other != action && o.left <= r.left && o.top <= r.top && o.right >= r.right && o.bottom >= r.bottom);
+                assert!(over.is_none(), "{file}: {action:?} lies under {over:?}");
+            }
             hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
         };
 

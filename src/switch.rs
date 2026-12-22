@@ -556,13 +556,8 @@ impl Glimt {
                 self.switch_end();
                 return After::Nothing;
             }
-            let silent = if s.asked.is_some() { stage::silent() } else { 0 };
-            if silent > 500 {
-                self.stalls = self.stalls.saturating_add(1);
-                if self.stalls > 1 || silent > 3000 {
-                    stage::broken();
-                }
-                self.stage_failed();
+            if s.asked.is_some() && stage::silent() > 500 {
+                self.stage_stuck();
             }
         }
         let Some(s) = &mut self.switching else {
@@ -614,6 +609,9 @@ impl Glimt {
         if self.switching.is_some() {
             self.stage_end(false);
             self.switching = None;
+            if !self.surface(Kind::Switch).shown {
+                self.app.switch = Default::default(); // let go before the first frame, so nothing fades out and forgets it
+            }
             OPEN.store(false, Ordering::Relaxed);
             _ = unsafe { KillTimer(Some(self.surfaces[0].window), crate::SWITCH) };
         }
@@ -799,6 +797,8 @@ impl Glimt {
         match s.asked {
             _ if s.look == 0 => self.switch_layout(),
             None => self.stage_ask(),
+            // The thread turns at once when it is asked, so one that has not since then is stuck and not only slow. Its clock takes steps of 16 ms.
+            Some(asked) if asked.elapsed() >= PATIENT && stage::silent() as u128 > asked.elapsed().as_millis() + 40 => self.stage_stuck(),
             Some(asked) if asked.elapsed() >= PATIENT => self.stage_failed(),
             Some(_) => {}
         }
@@ -807,8 +807,7 @@ impl Glimt {
     /// Asks the thread to draw the first frame. Nothing is seen until it has.
     fn stage_ask(&mut self) {
         let zoom = self.zoom(Kind::Switch);
-        let Some(s) = &mut self.switching else { return };
-        s.asked = Some(Instant::now());
+        let Some(s) = &self.switching else { return };
         let (windows, chosen, look, area) = (s.windows.clone(), s.chosen, s.look, s.whole);
         let cards = self.switch_cards(&windows, (96.0f32).max(48.0 * zoom).round());
         let icons: Vec<Arc<Vec<u8>>> = cards.iter().map(|card| {
@@ -828,10 +827,14 @@ impl Glimt {
             wide_glow: seven,
         };
         let (backdrop, pace) = (self.g.backdrop.clone(), logic::PACES.get(self.app.state.pace).copied().unwrap_or(1.0));
+        stage::beat(); // the icons may have taken a while
         stage::set(|w| {
             w.guests.iter_mut().zip(icons).for_each(|(g, icon)| g.icon = icon);
             (w.style, w.backdrop, w.pace, w.phase) = (style, backdrop, pace, stage::Phase::Shown);
         });
+        if let Some(s) = &mut self.switching {
+            s.asked = Some(Instant::now());
+        }
     }
 
     /// News from the graphics thread. News of an old turn says nothing.
@@ -857,7 +860,10 @@ impl Glimt {
                 self.switch_open((x - w / 2, y - ((view::TOP + PILL.1 / 2.0) * zoom) as i32));
                 self.start_moving();
             }
-            stage::GONE => self.stage_hide(),
+            stage::GONE => {
+                self.stalls = 0; // drawn to the last frame
+                self.stage_hide();
+            }
             stage::FAILED => self.stage_failed(),
             _ => {}
         }
@@ -873,6 +879,15 @@ impl Glimt {
         if stage::wish().phase != stage::Phase::Idle {
             stage::set(|w| w.phase = stage::Phase::Idle);
         }
+    }
+
+    /// Its thread stands still. The second time in a row is the last one in this run.
+    fn stage_stuck(&mut self) {
+        self.stalls = self.stalls.saturating_add(1);
+        if self.stalls > 1 {
+            stage::broken();
+        }
+        self.stage_failed();
     }
 
     /// The stage cannot: the grid for the rest of this Alt+Tab.

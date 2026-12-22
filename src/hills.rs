@@ -480,6 +480,11 @@ fn run(window: HWND, (at, size, scale): Place, shared: &Shared) {
         if hill.flat() && heard.elapsed() > Duration::from_secs(2) {
             break;
         }
+        // A sound too faint for a hill is only listened to, now and then.
+        if hill.flat() && !first_time && before == canvas.high {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         let light = shared.light.load(Relaxed);
         let light = [16, 8, 0].map(|at| (light >> at & 255) as f32 / 255.0);
         hill.columns(canvas.wide, scale, &mut columns);

@@ -244,8 +244,10 @@ struct Glimt {
     switching: Option<switch::Session>,
     /// The window as large as the screen that the looks in three dimensions are shown on, see `stage`.
     stage: HWND,
-    /// How many times its thread has been stuck.
+    /// How many times in a row its thread has been stuck.
     stalls: u8,
+    /// The screen is off, so nobody sees what moves.
+    dark: bool,
     /// The island has become a window, and a new one comes at this time.
     reborn: Option<Instant>,
     /// The island fades where it is and grows out of its middle, instead of sliding in from above.
@@ -461,15 +463,15 @@ thread_local! {
     static STEP: std::cell::Cell<(Instant, u32, Duration)> = std::cell::Cell::new((Instant::now(), 0, Duration::ZERO));
 }
 
-/// None while Glimt is already busy with another message.
+/// None while Glimt is already busy with another message, and when it is gone: Windows may have one left to give while the thread ends.
 #[track_caller]
 fn with<R>(run: impl FnOnce(&mut Glimt) -> R) -> Option<R> {
     let (began, line) = (Instant::now(), std::panic::Location::caller().line());
-    let result = GLIMT.with(|cell| {
+    let result = GLIMT.try_with(|cell| {
         let mut cell = cell.try_borrow_mut().ok()?;
         STEP.set((began, 0, Duration::ZERO));
         cell.as_mut().map(run)
-    });
+    }).ok().flatten();
     slow(line, began.elapsed());
     result
 }
@@ -792,6 +794,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         let marking = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, w!("Glimt"), w!("Glimt – Marking"), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance), None)?;
 
         let main_window = surfaces[0].window;
+        _ = wallpaper::follow_screen(main_window);
         let (media, song) = media::start(main_window, SONG_CHANGED);
         let arrived = net::Arrived::default();
         if !cfg!(test) {
@@ -868,6 +871,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             switching: None,
             stage,
             stalls: 0,
+            dark: false,
             reborn: None,
             pops: false,
             tray: None,
@@ -988,6 +992,12 @@ extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32,
 
 extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let point = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+    if let Some(dark) = unsafe { wallpaper::dark(message, wparam, lparam) } {
+        with(|g| {
+            g.dark = dark;
+            g.update_hills();
+        });
+    }
     let after = match message {
         WM_MOUSEMOVE => with(|g| {
             // Windows never tells when something else has taken the pointer in the middle of a drag.
@@ -1704,6 +1714,8 @@ impl Glimt {
             }
             Kind::Splash => self.app.splash = None,
             Kind::Windows => self.app.windows.clear(),
+            // The panel of the time before has faded out, and this one waits for its first frame with its cards in place.
+            Kind::Switch if self.switching.as_ref().is_some_and(|s| s.asked.is_some() && !s.shown) => {}
             Kind::Switch => self.app.switch = Default::default(), // no titles are kept
             Kind::Settings => {
                 let app = &mut self.app;
@@ -3732,8 +3744,11 @@ impl Glimt {
             self.meter = shell::meter();
         }
         let level = self.meter.as_ref().map(|m| unsafe { m.GetPeakValue() });
-        if level.as_ref().is_some_and(|l| l.is_err()) {
-            self.meter = None; // another speaker, found again next second
+        match level {
+            Some(Err(_)) => self.meter = None, // another speaker, found again next second
+            // One that is no longer the chosen output gives no error, only silence. Never None here: a wave that runs reads it too.
+            Some(Ok(silent)) if silent == 0.0 && self.app.now.wSecond % 5 == 0 => self.meter = shell::meter(),
+            _ => {}
         }
         level.and_then(|l| l.ok()).unwrap_or(0.0)
     }
@@ -3742,10 +3757,12 @@ impl Glimt {
     fn update_hills(&mut self) {
         let surface = self.surface(Kind::Hills);
         let (wanted, window) = (surface.wanted, surface.window);
-        let shown = wanted && !cfg!(test) && self.animated() && !wallpaper::covered();
+        let seen = !self.dark && !wallpaper::covered() && unsafe { GetSystemMetrics(SM_REMOTESESSION) } == 0;
+        let shown = wanted && !cfg!(test) && self.animated() && seen;
         let size = self.pixels(Kind::Hills);
-        // Not where the surface is, which `arrange` may not have said yet when the widget is turned on.
-        let place = ((0, self.screen.1 - size.1), size, self.scale);
+        // Not where the surface is, which `arrange` may not have said yet when the widget is turned on. Windows' own taskbar would hide their feet.
+        let floor = if self.replaces_taskbar() { self.screen.1 } else { sys::work_area().bottom };
+        let place = ((0, floor - size.1), size, self.scale);
         if let Some(hills) = &self.hills {
             if !shown || hills.place != place { hills.stop() } else { hills.set_light(self.g.light) }
             if hills.ended() {
@@ -5095,7 +5112,8 @@ impl Glimt {
         let meets = dock_left + side < middle(island) + island && dock_left + dock_wide - side > middle(island);
         let island_top = if edge == 1 && !(dock_up && meets) { whole.top } else { area.top };
         let layer = if replaces { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        if !search_only {
+        // The stage of Alt+Tab lies over the dock, also when a window closes under it.
+        if !search_only && !self.switching.as_ref().is_some_and(|s| s.look > 0 && s.shown) {
             _ = unsafe { SetWindowPos(self.surfaces[0].window, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
         let (mut right, mut top) = (area.right, area.top);
@@ -5115,7 +5133,7 @@ impl Glimt {
             let saved = self.app.state.positions.get(kind.name()).copied();
             let at = match (kind, saved) {
                 (Kind::Dock, _) => (dock_left, dock_top),
-                (Kind::Hills, _) => (0, self.screen.1 - h), // the edge of the screen, whatever is saved
+                (Kind::Hills, _) => (0, floor - h), // the edge of the screen, whatever is saved
                 (Kind::Island, _) => (middle(w), island_top),
                 (Kind::Search, _) if stands => (if edge == 2 { first } else { last - w }, area.top),
                 (Kind::Search, _) => ([first, middle(w), last - w][if self.app.wide() { self.app.state.wide - 1 } else { along }], if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
@@ -6392,9 +6410,13 @@ impl Glimt {
             }
         // The little pictures of the looks of Alt+Tab take a step now and then.
         } else if self.app.list_open == view::MENU_ALT && self.surface(Kind::Settings).shown {
-            self.app.preview.2 = (self.app.preview.2 + time) % view::PREVIEW;
+            let before = self.app.preview.2;
+            self.app.preview.2 = (before + time) % view::PREVIEW;
             moving = true;
-            self.stale(Kind::Settings);
+            // While they move and once when they have come to rest, as all of the settings are painted again.
+            if view::alt_step(before) < 1.0 || self.app.preview.2 < before {
+                self.stale(Kind::Settings);
+            }
         // The moving icon in the settings: the pointer comes to it again and again.
         } else if self.app.list_open == view::MENU_TUCK && self.surface(Kind::Settings).shown {
             let preview = &mut self.app.preview;
@@ -6957,6 +6979,13 @@ mod tests {
         ALT.set(false);
         assert!(matches!(g.switch_tick(), After::Switch(window) if window == w(102)));
         assert_eq!(stage::wish().phase, stage::Phase::Idle);
+        // To try a look turns Alt+Tab on, and Undo takes back both.
+        g.app.state.alt_tab = false;
+        _ = g.act(Action::Set(Setting::AltLook(stage::FAN)));
+        assert!(g.app.state.alt_tab && g.app.state.alt_look == stage::FAN);
+        _ = g.act(Action::Set(Setting::Undo));
+        assert!(!g.app.state.alt_tab && g.app.state.alt_look == stage::ORBIT);
+        g.app.state.alt_tab = true;
 
         ALT.set(true);
         let asked = |g: &mut Glimt| {
@@ -6974,6 +7003,13 @@ mod tests {
             assert!(g.switching.as_ref().unwrap().shown && g.surface(Kind::Switch).visible);
         };
         let chosen = |g: &Glimt| g.switching.as_ref().unwrap().chosen;
+        // The panel of the time before may fade out while this one waits for its first frame. Let go before that, no title is kept.
+        asked(g);
+        g.surface(Kind::Switch).shown = false; // it has faded out now
+        g.forget(Kind::Switch);
+        assert_eq!(g.app.switch.cards.len(), 3);
+        g.switch_end();
+        assert!(g.switching.is_none() && g.app.switch.cards.is_empty());
         open(g);
         assert!(chosen(g) == 1 && g.app.switch.look == stage::ORBIT && g.app.switch.cards.len() == 3);
         step(g, Next);

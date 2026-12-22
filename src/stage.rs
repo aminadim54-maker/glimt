@@ -741,13 +741,13 @@ impl Play {
         let n = self.cards.len();
         let mut near: Vec<(f32, usize)> = (0..n).map(|i| (offset(wish.look, n as f32, i as f32, wish.goal).abs(), i)).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // While the glide moves nothing is made live: it would be for a window that is only passing.
+        // While the glide moves nothing is made live, as it would be for a window that is only passing. What is live stays so until it is far away.
         let still = self.goal.1.elapsed() >= Duration::from_millis(120) && wish.phase == Phase::Shown;
         let cap = if n > 12 { 960 } else { 1280 };
         let (mut open, mut new) = (self.cards.iter().filter(|c| c.look.is_some()).count(), false);
         for (rank, &(distance, i)) in near.iter().enumerate() {
             let Some(card) = self.cards.get_mut(i) else { continue };
-            let live = if wish.phase == Phase::Ending { i == wish.chosen } else { still && distance <= 1.5 };
+            let live = if wish.phase == Phase::Ending { i == wish.chosen } else { distance <= 1.5 && (still || card.large) };
             if !live && card.large && let Some(picture) = &card.picture {
                 if let Ok(Some(small)) = gpu.shrink(picture, cap) {
                     card.picture = Some(small);
@@ -976,24 +976,36 @@ pub fn work(shared: &'static Shared) {
                 if wish.phase != Phase::Idle && wish.turn != done {
                     break;
                 }
-                if play.take().is_some() && let Some(gpu) = &gpu {
-                    drop(wish); // it takes a moment, and main must not wait for it
-                    gpu.rest(false);
+                // To give things back takes a moment, and main must not wait for it: never while the wish is locked.
+                if let Some(old) = play.take() {
+                    drop(wish);
+                    drop(old);
+                    if let Some(gpu) = &gpu {
+                        gpu.rest(false);
+                    }
                     wish = shared.lock();
                     continue;
                 }
                 if !wish.keep {
-                    (screen, gpu) = (None, None);
                     shared.ready.store(false, Relaxed);
+                    if screen.is_some() || gpu.is_some() {
+                        drop(wish);
+                        (screen, gpu) = (None, None);
+                        wish = shared.lock();
+                        continue;
+                    }
                 } else if gpu.is_none() && !shared.broken.load(Relaxed) {
                     break;
                 }
                 if screen.is_some() {
                     let (next, waited) = shared.changed.wait_timeout(wish, Duration::from_secs(30)).unwrap_or_else(|p| p.into_inner());
                     wish = next;
-                    if waited.timed_out() && screen.take().is_some() && let Some(gpu) = &gpu {
+                    if waited.timed_out() {
                         drop(wish);
-                        gpu.rest(true);
+                        screen = None;
+                        if let Some(gpu) = &gpu {
+                            gpu.rest(true);
+                        }
                         wish = shared.lock();
                     }
                 } else {
@@ -1034,6 +1046,7 @@ pub fn work(shared: &'static Shared) {
                     }
                 }
                 Ok(Frame::Gone) => {
+                    failures = 0;
                     done = wish.turn;
                     post(wish.main, GONE, wish.turn);
                 }
