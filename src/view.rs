@@ -1720,11 +1720,12 @@ impl App {
     /// The icon the dock shows, in the look of `State::icon_look`.
     pub fn dock_icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
         let picture = Self::icon_picture(g, path, size, self.state.icons.get(path), &Default::default())?;
-        self.dock_bitmap(g, picture)
+        self.dock_bitmap(g, &picture)
     }
 
-    fn dock_bitmap(&self, g: &Gfx, picture: Picture) -> Option<ID2D1Bitmap> {
-        g.bitmap(&if self.state.icon_look > 0 { g.styled(&picture, self.state.icon_look).unwrap_or(picture) } else { picture }).ok()
+    fn dock_bitmap(&self, g: &Gfx, picture: &Picture) -> Option<ID2D1Bitmap> {
+        let styled = if self.state.icon_look > 0 { g.styled(picture, self.state.icon_look).ok() } else { None };
+        g.bitmap(styled.as_ref().unwrap_or(picture)).ok()
     }
 
     /// Windows takes its time with an icon, and the same ones are asked for again for every notification, call and program that starts.
@@ -1760,10 +1761,7 @@ impl App {
             _ = send.send((place, file, picture));
         });
         match &self.icon_loader {
-            // The thread ends at once when it cannot draw, for want of memory. Then it is made here.
-            Some(loader) => if let Err(back) = loader.send((!matches!(place, Late::Cached(..)), job)) {
-                (back.0.1)(g);
-            },
+            Some(loader) => _ = loader.send((!matches!(place, Late::Cached(..)), job)),
             None => job(g),
         }
     }
@@ -1779,10 +1777,10 @@ impl App {
 
     /// Puts the pictures that have come in their places. Returns the parts that look different.
     pub fn take_late(&mut self, g: &Gfx) -> Vec<Kind> {
-        let mut changed = vec![];
+        let (mut changed, mut again) = (vec![], vec![]);
         while let Ok((place, file, picture)) = self.late.1.try_recv() {
             if let Late::Cached(size, dock) = place {
-                let picture = picture.and_then(|p| if dock { self.dock_bitmap(g, p) } else { g.bitmap(&p).ok() });
+                let picture = picture.and_then(|p| if dock { self.dock_bitmap(g, &p) } else { g.bitmap(&p).ok() });
                 let key = (file, size, dock);
                 self.icons_awaited.retain(|(about, icon)| {
                     let this = *about == key;
@@ -1797,9 +1795,10 @@ impl App {
                 changed.extend([Kind::Island, Kind::Buddy, Kind::Splash, Kind::Mixer]);
                 continue;
             }
-            let made = picture.map(|p| g.bitmap(&p));
-            if matches!((place, &made), (Late::Small, Some(Err(_)))) {
-                self.small_icons.remove(&file); // there was no memory for it, so it is asked for again
+            let made = picture.as_ref().map(|p| g.bitmap(p));
+            if matches!((place, &made), (Late::Small | Late::Boxed | Late::Shelf, Some(Err(_)))) {
+                again.push((place, file, picture)); // no memory for it just now, and these are asked for only once
+                continue;
             }
             let Some(picture) = made.and_then(Result::ok) else {
                 // The symbol stays where it is. Only a frame loses the picture that has gone.
@@ -1835,6 +1834,7 @@ impl App {
                 Late::Cached(..) => {}
             }
         }
+        again.into_iter().for_each(|late| _ = self.late.0.send(late));
         changed
     }
 
@@ -1905,21 +1905,27 @@ impl App {
         }
     }
 
-    /// Puts in the icons that have come. Returns true if any has.
+    /// Puts in the icons that have come. One that there is no memory for just now is tried again the next time. Returns true if any has come.
     pub fn finish_icons(&mut self, g: &Gfx) -> bool {
         let mut changed = false;
         for i in 0..self.items.len() {
             if let Some(reply) = &self.items[i].pending && let Ok((name, small, large)) = reply.try_recv() {
-                self.items[i].pending = None;
-                self.items[i].name = name;
+                self.items[i].name.clone_from(&name);
                 // When Windows had none to give, the one it had is better than an empty sheet.
-                if let Some(icon) = small.and_then(|p| self.dock_bitmap(g, p)) {
+                let [icon, big] = [&small, &large].map(|picture| picture.as_ref().map(|p| self.dock_bitmap(g, p)));
+                let refused = matches!(icon, Some(None)) || matches!(big, Some(None));
+                if let Some(Some(icon)) = icon {
                     self.items[i].icon = Some(icon);
                 }
-                if let Some(icon) = large.and_then(|p| self.dock_bitmap(g, p)) {
-                    self.items[i].big = Some(icon);
+                if let Some(Some(big)) = big {
+                    self.items[i].big = Some(big);
                 }
-                changed = true;
+                self.items[i].pending = refused.then(|| {
+                    let (send, reply) = std::sync::mpsc::channel();
+                    _ = send.send((name, small, large));
+                    reply
+                });
+                changed |= !refused;
             }
         }
         changed
@@ -7679,9 +7685,13 @@ mod tests {
             save_png(&g.images, &format!("glimt-visa-{file}.png"), SIZE.0 as u32, SIZE.1 as u32, &picture).unwrap();
             _ = std::fs::remove_file(path);
         }
-        // The pages of the settings, on the last wallpaper, with every small picture in them.
+        // The pages of the settings, over the northern lights, with every small picture in them.
         app.load_scenes(&g);
-        g.light = COLOURS[5];
+        app.load_stills(&g);
+        app.state.wallpaper = "Norrsken".into();
+        g.load_wallpaper(&path_of(r"bilder
+orrsken.jpg"));
+        g.light = COLOURS[1];
         (app.state.look, app.state.clock) = (0, 1);
         for (tab, file) in [(page::HOME, "settings"), (page::WALLPAPER, "backgrounds"), (page::CLOCK, "clocks"), (page::LOOK, "styles")] {
             app.tab = tab;
@@ -7821,21 +7831,25 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_comes_though_its_thread_or_the_memory_was_gone() {
+    fn an_icon_that_there_was_no_memory_for_is_tried_again() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let (g, mut app) = (Gfx::new().unwrap(), App::new(State::new(), sys::now()));
-        app.icon_loader = Some(std::sync::mpsc::channel().0);
-        let file = r"C:\Windows\explorer.exe";
-        app.small_icons.insert(file.into(), None);
-        app.late_icon(&g, Late::Small, file, 18.0);
-        assert!(app.take_late(&g).contains(&Kind::Hogs) && app.small_icons[file].is_some(), "the thread is gone");
         // A picture that is not whole is refused, as one is that there is no memory for.
-        app.small_icons.insert(file.into(), None);
-        app.late.0.send((Late::Small, file.into(), Some(Picture { width: 9, height: 9, pixels: vec![] }))).unwrap();
+        let half = || Some(Picture { width: 9, height: 9, pixels: vec![] });
+        app.late.0.send((Late::Small, "half.exe".into(), half())).unwrap();
         app.late.0.send((Late::Small, "none.exe".into(), None)).unwrap();
-        app.small_icons.insert("none.exe".into(), None);
-        app.take_late(&g);
-        assert!(!app.small_icons.contains_key(file) && app.small_icons.contains_key("none.exe"), "only one that has an icon is asked for again");
+        assert!(app.take_late(&g).is_empty());
+        assert!(matches!(app.late.1.try_recv(), Ok((Late::Small, file, Some(_))) if file == "half.exe") && app.late.1.try_recv().is_err(), "only one that has an icon");
+        app.set_windows(&g, 1.0, &[(HWND(1 as _), r"C:\Windows\explorer.exe".into())], HWND::default());
+        let answer = |app: &mut App, small| {
+            let (send, reply) = std::sync::mpsc::channel();
+            send.send(("Explorer".into(), small, None)).unwrap();
+            app.items[0].pending = Some(reply);
+        };
+        answer(&mut app, half());
+        assert!(!app.finish_icons(&g) && app.items[0].pending.is_some() && app.items[0].icon.is_some(), "it keeps the one it had meanwhile");
+        answer(&mut app, Some(Picture { width: 1, height: 1, pixels: vec![255; 4] }));
+        assert!(app.finish_icons(&g) && app.items[0].pending.is_none() && app.items[0].icon.is_some());
     }
 
     /// Every way to move lies still at rest, the old ones as before, and the new ones move.

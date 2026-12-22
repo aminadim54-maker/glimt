@@ -1094,19 +1094,24 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         let window = main_window.0 as isize;
         std::thread::Builder::new().name("icons".into()).spawn(move || {
             _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            if let Ok(g) = Gfx::new() {
-                let mut waiting: Vec<(bool, view::LoadIcon)> = vec![];
-                loop {
-                    if waiting.is_empty() {
-                        let Ok(job) = jobs.recv() else { break };
-                        waiting.push(job);
-                    }
-                    waiting.extend(jobs.try_iter());
-                    // The icons of the dock before the small pictures of files, each kind in its own order.
-                    let next = waiting.iter().position(|(can_wait, _)| !can_wait).unwrap_or(0);
-                    (waiting.remove(next).1)(&g);
-                    _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
+            // Without memory for a drawing of its own it waits, and what is asked for stands in the queue meanwhile.
+            let g = loop {
+                match Gfx::new() {
+                    Ok(g) => break g,
+                    Err(_) => std::thread::sleep(Duration::from_secs(1)),
                 }
+            };
+            let mut waiting: Vec<(bool, view::LoadIcon)> = vec![];
+            loop {
+                if waiting.is_empty() {
+                    let Ok(job) = jobs.recv() else { break };
+                    waiting.push(job);
+                }
+                waiting.extend(jobs.try_iter());
+                // The icons of the dock before the small pictures of files, each kind in its own order.
+                let next = waiting.iter().position(|(can_wait, _)| !can_wait).unwrap_or(0);
+                (waiting.remove(next).1)(&g);
+                _ = PostMessageW(Some(HWND(window as _)), ICON_DONE, WPARAM(0), LPARAM(0));
             }
         }).unwrap();
         Ok(Glimt {
@@ -1475,18 +1480,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_TIMER if wparam.0 == MARK => with(|g| g.take_mark()),
         WM_TIMER if wparam.0 == WAVE => with(|g| g.wave_step()),
         ICON_DONE => with(|g| {
-            let programs = g.app.finish_programs();
-            if programs {
-                g.stale(Kind::Screen);
-                g.stale(Kind::Trail);
-            }
-            let icons = g.app.finish_icons(&g.g);
-            if icons {
-                g.stale(Kind::Dock);
-                g.stale(Kind::Settings);
-                g.stale(Kind::Island);
-            }
-            if g.take_late() || programs || icons {
+            if g.take_icons() {
                 g.draw();
             }
             After::Nothing
@@ -3210,7 +3204,7 @@ impl Glimt {
         }
 
         mark();
-        self.take_late(); // also an answer whose message was lost
+        self.take_icons(); // also an answer whose message was lost, and what there was no memory for
         self.take_status();
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
@@ -3445,6 +3439,21 @@ impl Glimt {
             }).collect();
             self.stale(Kind::Box(b));
         }
+    }
+
+    /// Puts in what the thread of the icons has made. True if something looks different.
+    fn take_icons(&mut self) -> bool {
+        let (programs, icons) = (self.app.finish_programs(), self.app.finish_icons(&self.g));
+        if programs {
+            self.stale(Kind::Screen);
+            self.stale(Kind::Trail);
+        }
+        if icons {
+            self.stale(Kind::Dock);
+            self.stale(Kind::Settings);
+            self.stale(Kind::Island);
+        }
+        self.take_late() || programs || icons
     }
 
     /// Puts the pictures in that have come from the thread of the icons. Returns true if any has.
@@ -4094,7 +4103,8 @@ impl Glimt {
     fn drop_program(&mut self, target: &str, out: bool) {
         let at = self.app.pointer.filter(|p| p.0 == Kind::Search);
         let (wide, high) = self.app.size(Kind::Search);
-        let inside = at.is_some_and(|(_, x, y)| (0.0..wide).contains(&x) && (0.0..high).contains(&y));
+        let card = rect(view::SIDE, view::TOP, wide - 2.0 * view::SIDE, high - view::TOP - view::SIDE); // not the shadow around it
+        let inside = at.is_some_and(|(_, x, y)| contains(&card, x, y));
         let under = at.and_then(|(kind, x, y)| self.hit(kind, x, y)).map(|hit| hit.1);
         let place = match under {
             Some(Action::Result(i)) => Some(i),
@@ -4152,8 +4162,8 @@ impl Glimt {
                 }
                 free
             }
-            // The name of one that is there already means that one. It can be without a program, and so not be shown.
-            None => match self.app.state.own_folder(&naming.text).or_else(|| self.app.state.new_folder(&naming.text)) {
+            // One without a program that is installed is not shown, and its name means that one. The name of one that is shown is taken.
+            None => match self.app.state.own_folder(&naming.text).filter(|id| !self.app.search.folders.iter().any(|shown| shown.id == *id)).or_else(|| self.app.state.new_folder(&naming.text)) {
                 Some(id) => {
                     for target in &naming.programs {
                         self.move_program(target, Some(&id));
@@ -9608,11 +9618,23 @@ mod tests {
             write(&mut g, " 2");
             g.key(window, VK_RETURN);
             assert_eq!(g.app.state.folders[0].1, "Mina saker 2");
-            // Its name means that folder again. It would not be shown if its programs were gone, and then nothing else could have the name.
-            g.start_naming(None, vec![r"shell:AppsFolder\Excel".into()]);
-            write(&mut g, "mina SAKER 2");
-            g.key(window, VK_RETURN);
-            assert_eq!((inside(&g, "u1"), g.app.state.folders.len()), (3, 1));
+            // The name of a folder that is shown is taken. One whose programs are gone is not shown, and its name means that folder again.
+            let name = |g: &mut Glimt| {
+                g.start_naming(None, vec![r"shell:AppsFolder\Excel".into()]);
+                write(g, "mina SAKER 2");
+                g.key(window, VK_RETURN);
+            };
+            name(&mut g);
+            assert!(g.app.search.naming.as_ref().is_some_and(|n| n.bad) && inside(&g, "u1") == 2);
+            g.key(window, VK_ESCAPE);
+            let (gone, left) = std::mem::take(&mut *g.programs.lock().unwrap()).into_iter().partition(|p| ["Comfy", "Discord"].contains(&p.name.as_str()));
+            *g.programs.lock().unwrap() = left;
+            g.refind();
+            assert!(!ids(&g).contains(&"u1".to_string()));
+            name(&mut g);
+            assert_eq!((inside(&g, "u1"), g.app.state.folders.len()), (1, 1));
+            g.programs.lock().unwrap().extend::<Vec<_>>(gone);
+            g.programs.lock().unwrap().sort_by(|a, b| a.name.cmp(&b.name));
             g.move_program(r"shell:AppsFolder\Excel", None);
             assert_eq!(inside(&g, "u1"), 2);
             // A program moved out of the open folder leaves it open with the other, and the last one takes the folder with it.
