@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::*;
@@ -374,8 +374,14 @@ struct Glimt {
     heard: calls::Shared,
     calls: calls::Calls,
     recorders: calls::Others,
-    /// The microphone that Glimt has turned off, see `calls::note_file`.
-    hushed: Option<String>,
+    /// The microphones that Glimt has turned off.
+    hush: calls::Hush,
+    /// To the thread that listens, and how many have been sent: a look from before the last one says nothing.
+    mic_orders: mpsc::Sender<calls::Order>,
+    mic_told: u32,
+    /// The microphones at the last look, and whether a press on "off" still waits for them to answer.
+    mics: calls::Mics,
+    mic_asked: bool,
     /// How loud the microphone and the speakers are during a call.
     ears: Vec<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>,
     quiet: u32,
@@ -943,9 +949,10 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         }
         let work_wanted = Arc::new(AtomicBool::new(!state.no_work));
         let work = ai::start(main_window, WORK_CHANGED, work_wanted.clone());
-        let (heard, hushed) = (calls::Shared::default(), std::fs::read_to_string(calls::note_file(&folder)).ok());
+        let (heard, hush) = (calls::Shared::default(), calls::Hush::read(&std::fs::read_to_string(calls::note_file(&folder)).unwrap_or_default()));
+        let (mic_orders, orders) = mpsc::channel();
         if !cfg!(test) {
-            calls::start(heard.clone());
+            calls::start(heard.clone(), orders);
         }
         let heard_status = shell::SharedStatus::default();
         if !cfg!(test) {
@@ -1096,7 +1103,11 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             heard,
             calls: Default::default(),
             recorders: Default::default(),
-            hushed,
+            hush,
+            mic_orders,
+            mic_told: 0,
+            mics: vec![],
+            mic_asked: false,
             ears: vec![],
             quiet: 0,
             meter: None,
@@ -1567,7 +1578,7 @@ fn run(after: Option<After>) {
             None => {
                 _ = with(|g| {
                     g.stop_skipping_ads();
-                    g.hear_again();
+                    g.leave_mic(RENEWED.load(Ordering::Relaxed) && !remove);
                     After::Nothing
                 });
                 unsafe { PostQuitMessage(remove as i32) }
@@ -2377,6 +2388,9 @@ impl Glimt {
             }
         }
         if kind == Kind::Island {
+            if self.app.has_mic {
+                menu.push(if self.app.mic_off { ("\u{E720}", t("Sätt på mikrofonen").into(), Action::Mic) } else { ("\u{EC54}", t("Stäng av mikrofonen").into(), Action::Mic) });
+            }
             if self.app.timer.is_some() {
                 menu.push(("\u{E71A}", t("Stoppa timern").into(), Action::Timer(0)));
             }
@@ -4536,9 +4550,11 @@ impl Glimt {
         self.calls.step(&heard, Instant::now(), &|program| items.iter().filter(|i| i.program.eq_ignore_ascii_case(program)).flat_map(|i| &i.windows).map(|w| media::title_of(*w)).collect());
         calls::CALLING.store(self.calls.now.is_some(), Ordering::Relaxed);
         self.mic_dot(&heard);
+        self.watch_mics(&heard);
         let Some(call) = self.calls.now.clone() else {
-            if self.calls.none() {
-                self.hear_again();
+            // An "off" from the button of a call ends with the call.
+            if self.calls.none() && !self.hush.stays && !self.hush.noted.is_empty() {
+                self.mic_switch(false, false);
             }
             self.ears.clear();
             if self.app.talk.take().is_some() {
@@ -4554,7 +4570,8 @@ impl Glimt {
             return;
         };
         // While the program itself has let go of the microphone it is as it was.
-        let muted = heard.muted.iter().find(|m| m.0 == call.device).map_or_else(|| self.app.talk.as_ref().is_some_and(|t| t.muted), |m| m.1);
+        let known = heard.muted.iter().find(|m| m.0 == call.device).filter(|_| heard.told >= self.mic_told);
+        let muted = known.map_or_else(|| self.app.talk.as_ref().map_or(self.app.mic_off, |t| t.muted), |m| m.1);
         if self.app.talk.as_ref().is_none_or(|t| t.call.device != call.device) {
             self.ears = calls::meter(&call.device).into_iter().chain(shell::meter()).collect();
         }
@@ -4593,32 +4610,123 @@ impl Glimt {
         }
     }
 
-    /// Turns the microphone off or on for every program, because only the program itself could do it for the call alone.
-    fn hush(&mut self) {
-        let Some(talk) = &mut self.app.talk else { return };
-        let (device, muted) = (talk.call.device.clone(), !talk.muted);
-        if !cfg!(test) {
-            if muted && std::fs::write(calls::note_file(&self.folder), &device).is_err() {
-                return; // it could stay off after a crash
+    /// Follows the microphones: what Windows says is what shows, and what Glimt keeps off stays off.
+    fn watch_mics(&mut self, heard: &calls::Heard) {
+        if heard.told < self.mic_told {
+            return;
+        }
+        let before = std::mem::replace(&mut self.mics, heard.muted.clone());
+        let has = !heard.muted.is_empty();
+        if std::mem::replace(&mut self.app.has_mic, has) != has {
+            self.stale(Kind::Mixer);
+            self.arrange();
+        }
+        let asked = std::mem::take(&mut self.mic_asked);
+        if !self.hush.noted.is_empty() && (self.hush.stays || !self.calls.none()) {
+            // Nothing is asked of one that refused.
+            let noted = self.hush.noted.len();
+            self.hush.noted.retain(|id| !heard.refused.contains(id));
+            let failed = asked && self.hush.noted.is_empty();
+            match calls::keep_off(&before, &heard.muted, &heard.refused) {
+                None => self.hush = Default::default(), // turned on somewhere else
+                Some(new) if !new.is_empty() => {
+                    self.hush.noted.extend(new.iter().filter(|id| !self.hush.noted.contains(id)).cloned().collect::<Vec<_>>());
+                    _ = self.hush.write(&self.folder);
+                    self.order_mics(new, true);
+                    return;
+                }
+                Some(_) => {}
             }
-            if calls::mute(&device, muted).is_err() {
+            if self.hush.noted.len() != noted {
+                _ = self.hush.write(&self.folder);
+            }
+            if failed {
+                self.set_mic_off(false);
+                self.mic_said(t("Mikrofonen gick inte att stänga av"));
                 return;
             }
         }
-        talk.muted = muted;
-        if let Some(heard) = self.heard.lock().unwrap().as_mut() {
-            heard.muted.iter_mut().filter(|m| m.0 == device).for_each(|m| m.1 = muted);
+        self.set_mic_off(calls::all_off(&heard.muted, &heard.refused));
+    }
+
+    /// Shows that the microphones are off or on, and says so in the island when that is news.
+    fn set_mic_off(&mut self, off: bool) {
+        if std::mem::replace(&mut self.app.mic_off, off) == off {
+            return;
         }
-        if muted { self.hushed = Some(device) } else { self.hear_again() }
+        // A call has the sign of its own.
+        if self.app.talk.is_none() && !self.app.state.no_news && !self.quiet() {
+            self.mic_said(if off { t("Mikrofonen är av") } else { t("Mikrofonen är på") });
+        }
+        self.stale(Kind::Island);
+        self.stale(Kind::Mixer);
+        self.start_moving();
+        self.draw();
+    }
+
+    fn mic_said(&mut self, words: &str) {
+        self.peek(Some(settings::Notice::own(t("Mikrofon"), words.into())));
+        self.stale(Kind::Island);
+        self.start_moving();
+        self.draw();
+    }
+
+    /// The thread that listens is told, and what it last heard says so at once.
+    fn order_mics(&mut self, ids: Vec<String>, muted: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        let change = |mics: &mut calls::Mics| mics.iter_mut().filter(|m| ids.contains(&m.0)).for_each(|m| m.1 = muted);
+        change(&mut self.mics);
+        if let Some(heard) = self.heard.lock().unwrap().as_mut() {
+            change(&mut heard.muted);
+        }
+        self.mic_told += 1;
+        _ = self.mic_orders.send((ids, muted));
+    }
+
+    /// Turns every microphone off or on, for all programs: only a program itself could do it for its call alone. `for_call`: it ends with the call.
+    fn mic_switch(&mut self, off: bool, for_call: bool) {
+        let Some(heard) = self.heard.lock().unwrap().clone() else { return };
+        if off {
+            let ids = calls::to_hush(&heard.muted);
+            if heard.muted.is_empty() {
+                return self.mic_said(t("Ingen mikrofon hittades"));
+            }
+            if !ids.is_empty() {
+                let hush = calls::Hush { noted: ids.clone(), stays: !for_call };
+                if hush.write(&self.folder).is_err() {
+                    return self.mic_said(t("Mikrofonen gick inte att stänga av")); // it could stay off after a crash
+                }
+                (self.hush, self.mic_asked) = (hush, true);
+                self.order_mics(ids, true);
+            }
+        } else {
+            let mut ids = calls::to_wake(&heard.muted, &self.hush.noted, &heard.usual);
+            // The one of a call that was turned off somewhere else.
+            if let Some(talk) = self.app.talk.as_ref().filter(|talk| self.hush.noted.is_empty() && !ids.contains(&talk.call.device)) {
+                ids.push(talk.call.device.clone());
+            }
+            self.hush = Default::default();
+            _ = self.hush.write(&self.folder);
+            self.order_mics(ids, false);
+        }
+        if let Some(talk) = &mut self.app.talk {
+            talk.muted = off;
+        }
+        self.set_mic_off(off);
         self.stale(Kind::Island);
         self.draw();
     }
 
-    /// Turns on the microphone that Glimt has turned off.
-    fn hear_again(&mut self) {
-        if let Some(device) = self.hushed.take_if(|device| cfg!(test) || calls::mute(device, false).is_ok()) && !device.is_empty() && !cfg!(test) {
-            _ = std::fs::remove_file(calls::note_file(&self.folder));
+    /// Glimt ends: what it turned off is on again, because nothing would say that it is off. Not at an update, where the new one takes over.
+    fn leave_mic(&mut self, renewed: bool) {
+        if renewed || self.hush.noted.is_empty() {
+            return;
         }
+        // Those that cannot be reached stay noted for the next start.
+        self.hush.noted.retain(|id| !cfg!(test) && calls::mute(id, false).is_err());
+        _ = self.hush.write(&self.folder);
     }
 
     fn update_beat(&mut self) {
@@ -6823,7 +6931,12 @@ impl Glimt {
                 self.stale(Kind::Island);
                 self.start_moving();
             }
-            Action::CallMic => self.hush(),
+            Action::CallMic => {
+                if let Some(muted) = self.app.talk.as_ref().map(|t| t.muted) {
+                    self.mic_switch(!muted, true);
+                }
+            }
+            Action::Mic => self.mic_switch(!self.app.mic_off, false),
             Action::CallOpen => {
                 let Some(call) = self.app.talk.as_ref().map(|t| t.call.clone()) else { return After::Nothing };
                 // The window with the call itself, when a browser has more than one.
@@ -7324,7 +7437,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }
     }
@@ -9051,12 +9164,12 @@ mod tests {
         (g.app.player, g.days_wanted, g.shelf_wanted) = (false, false, false);
         let discord = (r"C:\nowhere\Discord.exe".to_string(), "mic".to_string());
         g.calls.now = Some(calls::Call { program: discord.0.clone(), name: "Discord".into(), since: Instant::now(), device: "mic".into() });
-        *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![discord], plays: vec![], muted: vec![("mic".into(), false)] });
+        *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![discord], muted: vec![("mic".into(), false)], ..Default::default() });
         g.look_for_calls();
         assert!(g.app.talk.as_ref().is_some_and(|t| t.call.name == "Discord" && !t.muted) && g.app.talks());
         _ = g.act(Action::CallMic);
         g.look_for_calls();
-        assert!(g.app.talk.as_ref().is_some_and(|t| t.muted) && g.hushed.is_some());
+        assert!(g.app.talk.as_ref().is_some_and(|t| t.muted) && g.app.mic_off && g.hush.noted == ["mic"] && !g.hush.stays, "a look from before the press says nothing");
         g.app.talk.as_mut().unwrap().until = Instant::now();
         rest(g);
         assert!(g.app.open == 0.0 && g.app.grow == 0.0 && g.app.talk.is_some(), "small again, with the call in it");
@@ -9065,7 +9178,46 @@ mod tests {
         assert!(g.app.talk.is_some(), "it may only be a moment");
         (g.calls.now, g.calls) = (None, Default::default());
         g.look_for_calls();
-        assert!(g.app.talk.is_none() && g.hushed.is_none(), "the microphone is on again");
+        assert!(g.app.talk.is_none() && g.hush.noted.is_empty() && !g.app.mic_off, "the microphone is on again");
+        // Off by hand: every microphone, noted in a file first, and it stays without any call.
+        let (orders, ordered) = std::sync::mpsc::channel();
+        g.mic_orders = orders;
+        let note = calls::note_file(&g.folder);
+        let look = |g: &mut Glimt, muted: &[(&str, bool)], refused: &[&str]| {
+            let muted = muted.iter().map(|m| (m.0.to_string(), m.1)).collect();
+            *g.heard.lock().unwrap() = Some(calls::Heard { muted, usual: vec!["desk".into()], told: g.mic_told, refused: refused.iter().map(|r| r.to_string()).collect(), ..Default::default() });
+            g.look_for_calls();
+        };
+        let order = |ids: &[&str], muted| (ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(), muted);
+        look(g, &[("desk", false), ("cam", false)], &[]);
+        assert!(g.app.has_mic && !g.app.mic_off);
+        _ = g.act(Action::Mic);
+        assert!(g.app.mic_off && g.hush.stays && ordered.try_recv() == Ok(order(&["desk", "cam"], true)));
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "desk\ncam\nkvar");
+        look(g, &[("desk", true), ("cam", true), ("head", false)], &[]);
+        assert!(g.app.mic_off && ordered.try_recv() == Ok(order(&["head"], true)), "one that is connected while off is turned off too");
+        look(g, &[("desk", false), ("cam", true), ("head", true)], &[]);
+        assert!(!g.app.mic_off && g.hush.noted.is_empty() && !note.exists() && ordered.try_recv().is_err(), "turned on somewhere else");
+        // One that will not: the others are off all the same.
+        look(g, &[("desk", false), ("cam", false)], &[]);
+        _ = g.act(Action::Mic);
+        look(g, &[("desk", true), ("cam", false)], &["cam"]);
+        assert!(g.app.mic_off && g.hush.noted == ["desk"] && ordered.try_iter().count() == 1);
+        // An update leaves them off, any other end turns them on.
+        g.leave_mic(true);
+        assert!(note.exists());
+        g.leave_mic(false);
+        assert!(!note.exists() && g.hush.noted.is_empty());
+        look(g, &[("desk", false)], &[]);
+        _ = g.act(Action::Mic);
+        look(g, &[("desk", false)], &["desk"]);
+        assert!(!g.app.mic_off && !note.exists() && g.app.peek.take().is_some(), "none would, and that is said");
+        _ = ordered.try_iter().count();
+        _ = g.act(Action::Mic);
+        _ = g.act(Action::Mic);
+        assert!(ordered.try_iter().map(|o| o.1).eq([true, false]) && !g.app.mic_off && !note.exists());
+        *g.heard.lock().unwrap() = None;
+        g.app.has_mic = false;
         // Another program on the microphone gets a dot, not in a full-screen game and not when news are off.
         let recorder = |g: &mut Glimt, since: u64| {
             let heard = calls::Heard { listens: vec![(r"C:\nowhere\rec.exe".into(), "mic".into())], ..Default::default() };

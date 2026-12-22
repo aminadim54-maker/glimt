@@ -208,6 +208,8 @@ pub enum Action {
     Days,
     /// Turns the microphone of the call off or on.
     CallMic,
+    /// Turns every microphone off or on.
+    Mic,
     /// Shows the program of the call.
     CallOpen,
     /// Turns the calendar so many months, 0 back to today.
@@ -274,6 +276,7 @@ enum Quick {
     Bright,
     Timer,
     Tools,
+    Switches,
     Power,
 }
 
@@ -907,6 +910,9 @@ pub struct App {
     pub talk: Option<Talk>,
     /// A program that uses the microphone and is no call, and whether its name is still shown beside the dot.
     pub mic: Option<(String, bool)>,
+    /// Every microphone is turned off, and whether there is one at all.
+    pub mic_off: bool,
+    pub has_mic: bool,
     pub work: Work,
     pub work_since: Option<Instant>,
     /// Shows for a moment that the work is done.
@@ -1451,6 +1457,8 @@ impl App {
             used: HWND::default(),
             talk: None,
             mic: None,
+            mic_off: false,
+            has_mic: false,
             work: Work::default(),
             dance: 0,
             timer: None,
@@ -4856,7 +4864,9 @@ impl App {
         let sound = self.mixer.first().is_some_and(|c| c.sound.program == MASTER);
         let rows = [
             (Quick::Radios, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
-            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true), (Quick::Power, 56.0, true),
+            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true),
+            (Quick::Switches, 48.0, self.has_mic),
+            (Quick::Power, 56.0, true),
         ];
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
     }
@@ -4976,6 +4986,23 @@ impl App {
                 for (area, (symbol, name, on, action)) in places(tools.len()).zip(tools) {
                     tile(area, on, symbol, name);
                     hits.push((area, action));
+                }
+            }
+            Quick::Switches => {
+                // As the radios, with a press on all of it: the symbol, what it is, how it stands and the fill it has when it is not as usual.
+                let mic = self.has_mic.then(|| if self.mic_off { ("\u{EC54}", t("Mikrofon"), t("Avstängd").to_string(), Some(hex(MUTED)), Action::Mic) } else { ("\u{E720}", t("Mikrofon"), t("Påslagen").to_string(), None, Action::Mic) });
+                let switches: Vec<_> = mic.into_iter().collect();
+                for (tile, (symbol, name, state, lit, action)) in places(switches.len()).zip(switches) {
+                    match lit {
+                        Some(color) => g.fill(tile, 13.0, color),
+                        None => back(&tile),
+                    }
+                    let color = |alpha: f32| if lit.is_some() { Color { a: alpha, ..INK } } else { white(alpha) };
+                    let wide = tile.right - tile.left - 50.0;
+                    g.symbol(symbol, rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, color(1.0));
+                    g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide, 18.0), 13.0, 600, Align::Left, color(1.0));
+                    g.text(&state, rect(tile.left + 44.0, tile.top + 24.0, wide, 16.0), 11.5, 400, Align::Left, color(0.75));
+                    hits.push((tile, action));
                 }
             }
             Quick::Power => {
@@ -5346,7 +5373,12 @@ impl App {
 
     /// What the microphone's dot, and the name beside it, take at the end of the closed island.
     fn mic_room(&self) -> f32 {
-        match self.mic { Some((_, true)) => 112.0, Some(_) => 16.0, None => 0.0 }
+        match self.mic { Some((_, true)) => 112.0, Some(_) => 16.0, None if self.shows_mic_off() => 16.0, None => 0.0 }
+    }
+
+    /// A call has the sign of its own.
+    fn shows_mic_off(&self) -> bool {
+        self.mic_off && self.talk.is_none()
     }
 
     pub fn shows_load(&self) -> bool {
@@ -5358,7 +5390,7 @@ impl App {
         // Wider with the sentence about the microphone, which would run into whoever works.
         const SHORT: f32 = 320.0;
         const TOLD_OF_MIC: f32 = 400.0;
-        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else if self.mic.is_some() { TOLD_OF_MIC } else { SHORT }
+        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else if self.mic.is_some() || self.mic_off { TOLD_OF_MIC } else { SHORT }
     }
 
     /// Whether the open island is about the call and nothing else.
@@ -5466,11 +5498,16 @@ impl App {
                 }
             });
         }
-        if let Some((name, told)) = self.mic.as_ref().filter(|_| shown < 0.98) {
+        if (self.mic.is_some() || self.shows_mic_off()) && shown < 0.98 {
             g.clipped(pill, || {
                 let x = edge + self.pill - self.mic_room() - 6.0;
-                g.fill(rect(x, pill.top + 15.0, 8.0, 8.0), 4.0, Color { a: 1.0 - shown, ..hex(MIC) });
-                if *told {
+                // The red sign of a microphone that is off stands where the dot of one in use does.
+                if self.shows_mic_off() {
+                    g.symbol("\u{EC54}", rect(x - 4.0, pill.top + 11.0, 16.0, 16.0), 12.0, self.talk_color(true, 1.0 - shown));
+                } else {
+                    g.fill(rect(x, pill.top + 15.0, 8.0, 8.0), 4.0, Color { a: 1.0 - shown, ..hex(MIC) });
+                }
+                if let Some((name, true)) = &self.mic {
                     g.text(name, rect(x + 14.0, pill.top, 94.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
                 }
             });
@@ -5544,17 +5581,27 @@ impl App {
                     Some(bitmap) => g.picture(bitmap, cover, 8.0, shown),
                     None => g.symbol("\u{E8D6}", cover, 15.0, tone(g.light, shown)),
                 }
-                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, if self.mic.is_some() { 168.0 } else { 132.0 }, h), size, weight, Align::Left, ink(alpha * shown));
-                // What the dot means has the lower line, and the artist goes up beside the title.
-                let (first, below) = match &self.mic {
-                    Some((name, _)) => (if song.artist.is_empty() { song.title.clone() } else { format!("{} · {}", song.title, song.artist) }, fill("Mikrofon: {}", name)),
-                    None => (song.title.clone(), song.artist.clone()),
+                let off = self.mic_off_words();
+                let room = if self.mic.is_some() || off.is_some() { 168.0 } else { 132.0 };
+                let place = |y, h| rect(left + 41.0, pill.top + y, room, h);
+                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, place(y, h), size, weight, Align::Left, ink(alpha * shown));
+                // What the sign means has the lower line, and the artist goes up beside the title.
+                let told = off.is_some() || self.mic.is_some();
+                let first = if told && !song.artist.is_empty() { format!("{} · {}", song.title, song.artist) } else { song.title.clone() };
+                let below = match (&off, &self.mic) {
+                    (Some(words), _) => words.clone(),
+                    (None, Some((name, _))) => fill("Mikrofon: {}", name),
+                    (None, None) => song.artist.clone(),
                 };
                 if below.is_empty() {
                     text(0.0, 38.0, 12.5, 600, &first, 1.0);
                 } else {
                     text(4.0, 16.0, 12.0, 600, &first, 1.0);
-                    text(19.0, 15.0, 11.0, 400, &below, 0.75);
+                    if off.is_some() {
+                        g.text(&below, place(19.0, 15.0), 11.0, 400, Align::Left, self.talk_color(true, 0.9 * shown));
+                    } else {
+                        text(19.0, 15.0, 11.0, 400, &below, 0.75);
+                    }
                 }
             } else {
                 let date = format!("{} {} {}", capitalised(WEEKDAYS[self.now.wDayOfWeek as usize % 7]), self.now.wDay, lang::inside(MONTHS[(self.now.wMonth as usize + 11) % 12]));
@@ -5567,9 +5614,10 @@ impl App {
                     Some((name, false)) => fill("{} är klar", name),
                     None => date,
                 };
-                if let Some((name, _)) = &self.mic {
+                let off = self.mic_off_words();
+                if let Some((below, color)) = off.map(|words| (words, self.talk_color(true, 0.9 * shown))).or_else(|| self.mic.as_ref().map(|(name, _)| (fill("{} använder mikrofonen", name), ink(0.75 * shown)))) {
                     g.text(&text, rect(left + 18.0, pill.top + 3.0, 212.0, 17.0), 12.5, 500, Align::Left, ink(0.9 * shown));
-                    g.text(&fill("{} använder mikrofonen", name), rect(left + 18.0, pill.top + 19.0, 212.0, 15.0), 11.0, 400, Align::Left, ink(0.75 * shown));
+                    g.text(&below, rect(left + 18.0, pill.top + 19.0, 212.0, 15.0), 11.0, 400, Align::Left, color);
                 } else {
                     g.text(&text, rect(left + 18.0, pill.top, 164.0, 38.0), 13.0, 400, Align::Left, ink(0.8 * shown));
                 }
@@ -5587,6 +5635,14 @@ impl App {
             }
         });
         hits
+    }
+
+    /// What the open island says while the microphones are off, with whoever listens meanwhile.
+    fn mic_off_words(&self) -> Option<String> {
+        self.shows_mic_off().then(|| match &self.mic {
+            Some((name, _)) => format!("{} · {name}", t("Mikrofonen är av")),
+            None => t("Mikrofonen är av").into(),
+        })
     }
 
     /// The files that wait in the island, or a place to drop them.
@@ -7534,8 +7590,20 @@ mod tests {
         (app.layouts, app.layout) = (vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into()), (2, "English (United States) · Svenska".into(), "EN-US".into())], 2);
         app.outside = Some(Report { wifi: Some(true), bluetooth: Some(true), allowed: true, notices: vec![] });
         app.bright = Some(0.9);
+        app.has_mic = true;
         for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
             lang::choose(language);
+            // The microphones off: the tile, and the open island with a song and without, also while somebody listens.
+            let was = (app.open, app.pill, app.mic.clone(), app.song.take());
+            (app.mic_off, app.open) = (true, 1.0);
+            draw(&app, &g, Kind::Mixer, &format!("glimt-snabbval-mik-av-{name}.png"));
+            for (i, (mic, song)) in [(None, false), (Some("Audacity"), false), (None, true), (Some("Audacity"), true)].into_iter().enumerate() {
+                app.mic = mic.map(|m| (m.into(), false));
+                app.song = song.then(|| Song { title: "Creep".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None });
+                app.pill = app.open_pill();
+                draw(&app, &g, Kind::Island, &format!("glimt-o-mik-av-{name}-{i}.png"));
+            }
+            (app.mic_off, app.open, app.pill, app.mic, app.song) = (false, was.0, was.1, was.2, was.3);
             for step in 0..GUIDE {
                 app.guide = Some(step);
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
@@ -8084,6 +8152,15 @@ mod tests {
             }
             (app.mixer, app.state.look, app.state.square) = before;
             (app.speakers, app.routes, app.routing) = (vec![], None, None);
+            // The tile of the microphone, on and off.
+            (app.quick, app.has_mic) = (true, true);
+            for (name, look, off) in [("", before.1, false), ("-av", before.1, true), ("-av-95", look::named("Windows 95").unwrap(), true), ("-av-ljus", 5, true)] {
+                (app.state.look, app.mic_off) = (look, off);
+                let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-mik{name}.png"));
+                assert!(hits.contains(&Action::Mic));
+            }
+            (app.state.look, app.mic_off, app.has_mic, app.quick) = (before.1, false, false, false);
+            assert!(!draw(&app, &g, Kind::Mixer, "glimt-ljud-utan-mik.png").contains(&Action::Mic));
         }
 
         app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
@@ -8360,6 +8437,13 @@ mod tests {
             app.pill = app.closed_pill();
             draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
         }
+        // The microphones off: the red sign closed, the sentence open.
+        for (name, look, open, mic) in [("av", 0, 0.0, None), ("av-oppen", 0, 1.0, None), ("av-lyssnar", 0, 0.0, Some(true)), ("av-95", LOOKS.iter().position(|l| l.name == "Windows 95").unwrap(), 0.0, None), ("av-ljus", 5, 0.0, None), ("av-ljus-oppen", 5, 1.0, Some(false))] {
+            (app.mic_off, app.mic, app.state.look, app.open) = (true, mic.map(|told| ("Audacity".into(), told)), look, open);
+            app.pill = if open > 0.0 { app.open_pill() } else { app.closed_pill() };
+            draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
+        }
+        app.mic_off = false;
         // Nothing of what the island otherwise says is lost meanwhile.
         (app.mic, app.state.look, app.open, app.song) = (Some(("Audacity".into(), false)), 0, 1.0, Some(Song { title: "Everything In Its Right Place".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None }));
         draw(&app, &g, Kind::Island, "glimt-o-mik-lat.png");
