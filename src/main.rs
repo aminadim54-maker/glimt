@@ -2337,6 +2337,7 @@ impl Glimt {
                 (self.app.search.carried, self.app.search.naming) = (None, None);
             }
             Kind::Switch => self.switch_forget(),
+            Kind::Toolbox => self.app.tools.entry.clear(),
             Kind::Mixer => {
                 self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
                 (self.app.page, self.app.joining) = (None, None);
@@ -2583,7 +2584,11 @@ impl Glimt {
                 self.ask_windows(Job::Look);
             }
             Kind::Notices => self.ask_windows(Job::Look),
-            Kind::Toolbox => self.read_tool(),
+            Kind::Toolbox => {
+                (self.app.tools.chosen, self.app.tools.scroll) = (None, 0);
+                self.caret_on();
+                self.read_tool();
+            }
             Kind::Settings => {
                 self.read_tweaks();
                 mark();
@@ -4109,6 +4114,9 @@ impl Glimt {
             moved.then_some(Kind::Search)
         } else if self.surface(Kind::Clean).visible && self.kind_of(front_window()) != Some(Kind::Settings) {
             self.app.scroll_clean(-2 * rows as isize).then_some(Kind::Clean)
+        } else if self.surface(Kind::Toolbox).visible {
+            self.tool_wheel(rows);
+            None
         } else if self.surface(Kind::Mixer).visible && !self.app.quick && self.app.page.is_none() {
             self.app.scroll_mixer(-rows as isize).then_some(Kind::Mixer)
         } else {
@@ -4247,6 +4255,11 @@ impl Glimt {
             // A space presses the button that the keyboard has reached.
             (Some(Kind::Mixer), Some(_)) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
             (Some(Kind::Mixer), Some((_, password))) => password,
+            (Some(Kind::Toolbox), _) if self.app.keyboard.is_some() && code == ' ' as u32 => return After::Nothing,
+            (Some(Kind::Toolbox), _) => {
+                let Some(words) = self.app.tools.field() else { return After::Nothing };
+                words
+            }
             (Some(Kind::Settings), _) => {
                 let Some((i, all)) = self.app.naming else { return self.find_typed(code) };
                 let Some((name, _)) = self.app.state.presets.get_mut(i) else { return After::Nothing };
@@ -4282,6 +4295,12 @@ impl Glimt {
             return After::Nothing;
         }
         self.app.caret = true;
+        if kind == Some(Kind::Toolbox) {
+            (self.app.keyboard, self.app.tools.chosen, self.app.tools.scroll) = (None, None, 0);
+            self.stale(Kind::Toolbox);
+            self.draw();
+            return After::Nothing;
+        }
         self.stale(Kind::Dock); // its field shows the same words
         if kind == Some(Kind::Mixer) {
             self.app.keyboard = None;
@@ -5325,9 +5344,10 @@ impl Glimt {
     }
 
     fn blink(&mut self) -> After {
-        if self.surface(Kind::Search).visible {
+        let tools = self.surface(Kind::Toolbox).visible && self.app.tools.field().is_some();
+        if self.surface(Kind::Search).visible || tools {
             self.app.caret ^= true;
-            self.stale(Kind::Search);
+            self.stale(if tools { Kind::Toolbox } else { Kind::Search });
             self.draw();
         } else {
             _ = unsafe { KillTimer(Some(self.surfaces[0].window), CARET) };
@@ -6183,6 +6203,9 @@ impl Glimt {
     /// Handed to a thread, for nothing would move while a busy disk takes its time. `saved` waits for it.
     fn save(&mut self) {
         self.unsaved |= self.save_failed.swap(false, Ordering::AcqRel); // tries again
+        if self.app.tools.unsaved {
+            self.write_todo();
+        }
         if !self.unsaved {
             return;
         }
@@ -7251,6 +7274,7 @@ impl Glimt {
             Action::Close(kind) => return self.dismiss(kind),
             Action::Toolbox => return self.toggle(Kind::Toolbox),
             Action::Tool(tab) => self.show_tool(tab),
+            Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile => return self.todo_act(action),
             Action::Set(setting) => {
                 const MOST: usize = 40;
                 let animated = self.animated() && self.surface(Kind::Settings).visible;
@@ -8257,7 +8281,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
         }
     }
@@ -8280,19 +8304,65 @@ mod tests {
             };
             g.close(Kind::Note);
             _ = g.act(Action::Toolbox);
-            assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Timer);
+            assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Todo, "the first time");
+            answered(&mut g);
+            // Typed, added with Enter, and a second Enter ticks nothing.
+            let window = g.surface(Kind::Toolbox).window;
+            "Köp mjölk".chars().for_each(|letter| _ = g.typed(window, letter as u32));
+            assert_eq!((g.app.tools.entry.as_str(), g.app.search.query.as_str()), ("Köp mjölk", ""));
+            _ = g.key(window, VK_RETURN);
+            _ = g.key(window, VK_RETURN);
+            _ = g.key(window, VK_DELETE);
+            answered(&mut g);
+            let file = || std::fs::read_to_string(folder.join("todo.txt")).unwrap();
+            assert_eq!(file(), "[ ] Köp mjölk\n");
+            _ = g.key(window, VK_DOWN);
+            _ = g.key(window, VK_RETURN);
+            answered(&mut g);
+            assert_eq!(file(), "[x] Köp mjölk\n");
+            _ = g.act(Action::TodoClear);
+            answered(&mut g);
+            assert_eq!(file(), "");
+            "x".chars().for_each(|letter| _ = g.typed(window, letter as u32));
+            _ = g.key(window, VK_ESCAPE);
+            assert!(g.app.tools.entry.is_empty() && g.surface(Kind::Toolbox).visible, "the words go first");
+            // A file that cannot be read is never written over.
+            std::fs::write(folder.join("todo.txt"), [0xf6, 0x0a]).unwrap();
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            answered(&mut g);
+            assert_eq!(g.app.tools.todo_file, toolbox::File::Broken);
+            "nej".chars().for_each(|letter| _ = g.typed(window, letter as u32));
+            _ = g.key(window, VK_RETURN);
+            _ = g.act(Action::Todo(0));
+            answered(&mut g);
+            assert_eq!(std::fs::read(folder.join("todo.txt")).unwrap(), [0xf6, 0x0a]);
+            // One that cannot be written is said so, and tried again.
+            std::fs::remove_file(folder.join("todo.txt")).unwrap();
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            answered(&mut g);
+            std::fs::create_dir(folder.join("todo.txt")).unwrap();
+            g.app.tools.entry = "kvar".into();
+            _ = g.key(window, VK_RETURN);
+            answered(&mut g);
+            assert!(g.app.tools.unsaved && g.app.tools.todo.len() == 1);
+            std::fs::remove_dir(folder.join("todo.txt")).unwrap();
+            g.save();
+            answered(&mut g);
+            assert!(!g.app.tools.unsaved && file() == "[ ] kvar\n");
             _ = g.act(Action::Tool(toolbox::Tab::Note));
             answered(&mut g);
             assert_eq!(g.app.note, "Mjölk", "read without a note on the desktop");
             assert!(matches!(g.act(Action::OpenNote), After::OpenNote(_, None)), "nothing to open beside");
             assert!(g.tool_key(VK_TAB, true, false, true).is_none() && g.app.tools.tab == toolbox::Tab::Note);
-            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::Timer);
+            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::Todo);
             _ = g.act(Action::Toolbox);
             assert!(!g.surface(Kind::Toolbox).visible);
             _ = g.command("tools:note");
             assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note);
             _ = g.command("tools");
             assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note, "a command never closes it");
+            _ = g.command("tools:todo");
+            assert_eq!(g.app.tools.tab, toolbox::Tab::Todo);
             g.close(Kind::Toolbox);
             _ = std::fs::remove_dir_all(folder);
         }).join().unwrap();

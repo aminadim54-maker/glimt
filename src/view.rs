@@ -180,6 +180,12 @@ pub enum Action {
     /// The panel of the small tools, and one of its tabs.
     Toolbox,
     Tool(toolbox::Tab),
+    /// A task, by its place in the list: ticked, moved up or taken away. Then all that are done, and the file itself.
+    Todo(usize),
+    TodoUp(usize),
+    TodoDrop(usize),
+    TodoClear,
+    TodoFile,
     Mute(usize),
     Level(usize),
     Wifi,
@@ -8681,6 +8687,14 @@ mod tests {
             for kind in Kind::ASKED_FOR {
                 draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
             }
+            // The tasks: the fullest foot, the full list and the two states without rows.
+            app.tools.tab = toolbox::Tab::Todo;
+            for (state, todo, file, unsaved) in [("-full", 100, toolbox::File::Ready, true), ("-nagra", 3, toolbox::File::Ready, false), ("-tom", 0, toolbox::File::Ready, false), ("-trasig", 0, toolbox::File::Broken, false)] {
+                (app.tools.todo, app.tools.todo_file, app.tools.unsaved) = ((0..todo).map(|i| (i > 1, format!("Sak {i}"))).collect(), file, unsaved);
+                app.tools.chosen = (todo > 0).then_some(1);
+                draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-Todo{state}-{name}.png"));
+            }
+            (app.tools.todo, app.tools.chosen) = (vec![], None);
             for tab in toolbox::Tab::ALL {
                 app.tools.tab = *tab;
                 app.timer = (language % 2 == 0).then(|| Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(1500), work: true, pause: false });
@@ -9600,6 +9614,19 @@ mod tests {
                 app.tools.tab = tab;
                 draw(app, &g, Kind::Toolbox, &format!("glimt-verktyg-{tab:?}{state}{style}.png"))
             };
+            app.tools.todo_file = toolbox::File::Ready;
+            assert!(page(&mut app, toolbox::Tab::Todo, "-tom").iter().all(|a| !matches!(a, Action::Todo(_))));
+            app.tools.todo = (0..200).map(|i| (i > 4, if i == 1 { "En lång text som inte får plats på raden hur man än vänder och vrider på den, och den bara fortsätter".to_string() } else { format!("Sak {}", i + 1) })).collect();
+            app.tools.todo[3].0 = true;
+            app.tools.todo.sort_by_key(|task| task.0);
+            (app.tools.chosen, app.caret, app.tools.entry) = (Some(1), true, "Något nytt som är så långt att fältet inte räcker till för hela raden utan visar slutet".into());
+            let hits = page(&mut app, toolbox::Tab::Todo, "");
+            assert!(hits.contains(&Action::TodoUp(1)) && hits.contains(&Action::TodoDrop(1)) && hits.contains(&Action::TodoClear) && !hits.contains(&Action::Todo(8)));
+            (app.tools.chosen, app.tools.entry, app.tools.unsaved, app.tools.scroll) = (None, String::new(), true, 192);
+            page(&mut app, toolbox::Tab::Todo, "-sist");
+            app.tools.todo_file = toolbox::File::Broken;
+            assert!(page(&mut app, toolbox::Tab::Todo, "-trasig").contains(&Action::TodoFile));
+            (app.tools.todo, app.tools.todo_file, app.tools.unsaved, app.tools.scroll, app.caret) = (vec![], toolbox::File::Ready, false, 0, false);
             assert!(page(&mut app, toolbox::Tab::Timer, "").contains(&Action::Timer(POMODORO)));
             app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(35_999), total: Duration::from_secs(36_000), work: false, pause: false });
             assert!(page(&mut app, toolbox::Tab::Timer, "-gar").contains(&Action::Timer(0)));

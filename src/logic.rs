@@ -1589,9 +1589,35 @@ pub fn fall(at: &mut (f32, f32), speed: &mut (f32, f32), room: [f32; 4], gravity
     Some(hit)
 }
 
+/// The lines of `todo.txt`: whether each is done, and what it says. A line without a box is a task that is left.
+pub fn todo_from(text: &str) -> Vec<(bool, String)> {
+    text.trim_start_matches('\u{feff}').lines().filter_map(|line| {
+        let line = line.trim();
+        let (done, words) = match line.get(..3) {
+            Some("[ ]") => (false, &line[3..]),
+            Some("[x]" | "[X]") => (true, &line[3..]),
+            _ => (false, line),
+        };
+        let words = words.trim();
+        (!words.is_empty()).then(|| (done, words.to_string()))
+    }).collect()
+}
+
+pub fn todo_text(list: &[(bool, String)]) -> String {
+    list.iter().map(|(done, words)| format!("[{}] {words}\n", if *done { 'x' } else { ' ' })).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_is_read_as_it_was_written_and_also_as_typed_by_hand() {
+        let list: Vec<(bool, String)> = vec![(false, "Köp [x] mjölk".into()), (true, "Ring".into())];
+        assert_eq!(todo_from(&todo_text(&list)), list);
+        assert_eq!(todo_from("\u{feff}\r\nå\r\n\r\n[X]klar\r\n[ ]  \n"), [(false, "å".to_string()), (true, "klar".to_string())]);
+        assert_eq!(todo_from(&"a\n".repeat(150)).len(), 150);
+    }
 
     #[test]
     fn folders_of_the_users_own_are_made_renamed_and_removed() {

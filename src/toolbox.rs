@@ -4,31 +4,40 @@ use std::path::Path;
 use std::time::Instant;
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
 
 use crate::draw::*;
 use crate::lang::{fill, t};
+use crate::logic;
+use crate::sys;
 use crate::view::{self, Action, App, Kind};
-use crate::{After, Glimt, TOOL_READ};
+use crate::{After, CARET, Glimt, TOOL_READ};
 
 /// Width and height of the panel, the same for every page, so that nothing jumps.
 pub const SIZE: (f32, f32) = (420.0, 520.0);
 /// What a note can show, here and in its widget.
 const NOTE_MOST: usize = 2000;
+/// No more tasks are added after these.
+const TODO_MOST: usize = 100;
+const TODO_ROWS: usize = 8;
+const TODO_HIGH: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Tab {
+    /// Where the panel opens the first time: it says by itself what the panel is for.
     #[default]
+    Todo,
     Timer,
     Note,
 }
 
 impl Tab {
     /// In the order of the panel.
-    pub const ALL: &[Tab] = &[Tab::Timer, Tab::Note];
+    pub const ALL: &[Tab] = &[Tab::Todo, Tab::Timer, Tab::Note];
 
     pub fn name(self) -> &'static str {
         match self {
+            Tab::Todo => t("Att göra"),
             Tab::Timer => t("Timer"),
             Tab::Note => t("Anteckning"),
         }
@@ -36,6 +45,7 @@ impl Tab {
 
     fn symbol(self) -> &'static str {
         match self {
+            Tab::Todo => "\u{E9D5}",
             Tab::Timer => "\u{E916}",
             Tab::Note => "\u{E70B}",
         }
@@ -44,6 +54,7 @@ impl Tab {
     /// What the command in Start calls it.
     pub fn from_id(id: &str) -> Option<Tab> {
         match id {
+            "todo" => Some(Tab::Todo),
             "timer" => Some(Tab::Timer),
             "note" => Some(Tab::Note),
             _ => None,
@@ -61,11 +72,109 @@ impl Tab {
 pub struct Tools {
     /// The page that was used last.
     pub tab: Tab,
+    /// The tasks, those left to do first. `todo.txt` in Glimt's folder.
+    pub todo: Vec<(bool, String)>,
+    pub todo_file: File,
+    /// The last change is not on the disk.
+    pub unsaved: bool,
+    /// What is written in the field of the page.
+    pub entry: String,
+    /// The row that the arrows are on. None until one is pressed, so that Enter and Delete never act on a row nobody chose.
+    pub chosen: Option<usize>,
+    pub scroll: usize,
+}
+
+/// How far Glimt has come with a file of the user's: nothing is written over one that has not been read.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum File {
+    #[default]
+    Reading,
+    Ready,
+    Broken,
+}
+
+impl Tools {
+    /// The field of the page that is shown, if it has one.
+    pub fn field(&mut self) -> Option<&mut String> {
+        match self.tab {
+            Tab::Todo if self.todo_file != File::Broken => Some(&mut self.entry),
+            _ => None,
+        }
+    }
+
+    fn rows(&self) -> usize {
+        match self.tab {
+            Tab::Todo => self.todo.len(),
+            _ => 0,
+        }
+    }
+
+    fn page_rows(&self) -> usize {
+        TODO_ROWS
+    }
+
+    /// Chooses the row above or below, and scrolls until it is seen.
+    fn choose(&mut self, by: isize) {
+        let Some(last) = self.rows().checked_sub(1) else { return };
+        let to = self.chosen.map_or(if by > 0 { 0 } else { last }, |at| (at as isize + by).clamp(0, last as isize) as usize);
+        self.chosen = Some(to);
+        self.scroll = self.scroll.min(to).max((to + 1).saturating_sub(self.page_rows()));
+    }
+
+    /// True if it moved.
+    pub fn scroll_by(&mut self, rows: isize) -> bool {
+        let to = (self.scroll as isize + rows).clamp(0, self.rows().saturating_sub(self.page_rows()) as isize) as usize;
+        std::mem::replace(&mut self.scroll, to) != to
+    }
+
+    /// First in the list. False when there is nothing to add or no room for it.
+    fn add(&mut self) -> bool {
+        let words = self.entry.trim();
+        if words.is_empty() || self.todo.len() >= TODO_MOST || self.todo_file != File::Ready {
+            return false;
+        }
+        self.todo.insert(0, (false, words.into()));
+        (self.entry, self.scroll, self.chosen) = (String::new(), 0, None);
+        true
+    }
+
+    /// Ticked goes to the top of those that are done, unticked last among those left: the same place.
+    fn tick(&mut self, i: usize) {
+        let (done, text) = self.todo.remove(i);
+        let at = self.todo.iter().position(|task| task.0).unwrap_or(self.todo.len());
+        self.todo.insert(at, (!done, text));
+    }
+
+    /// One step among those of its own kind. True if it moved.
+    fn shift(&mut self, i: usize, by: isize) -> bool {
+        let to = i.wrapping_add_signed(by);
+        let can = self.todo.get(to).zip(self.todo.get(i)).is_some_and(|(there, here)| there.0 == here.0);
+        if can {
+            self.todo.swap(i, to);
+        }
+        can
+    }
 }
 
 /// What a thread has read from the disk for a page.
 pub enum News {
     Note(String),
+    /// The tasks, or None when the file is there but cannot be read.
+    Todo(Option<Vec<(bool, String)>>),
+    /// Whether the tasks were written.
+    Saved(bool),
+}
+
+/// A missing file is an empty list. One that cannot be read, or is in another writing than UTF-8, is left alone.
+fn todo_read(path: &Path) -> Option<Vec<(bool, String)>> {
+    // A folder of that name is not a missing file, whatever the reading of it answers.
+    if path.is_dir() {
+        return None;
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).ok().map(|text| logic::todo_from(&text)),
+        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+    }
 }
 
 /// The text of the note, or nothing when there is none.
@@ -94,10 +203,107 @@ impl App {
         }
         let page = rect(r.left, r.top + 88.0, r.right - r.left, r.bottom - r.top - 88.0);
         match self.tools.tab {
+            Tab::Todo => self.todo_page(g, page, &mut hits),
             Tab::Timer => self.timer_page(g, page, &mut hits),
             Tab::Note => self.note_page(g, page, &mut hits),
         }
         hits
+    }
+
+    /// The field that letters go to, see `typed`.
+    fn tool_field(&self, g: &Gfx, page: Rect, symbol: &str, empty: &str, words: &str) {
+        let f = rect(page.left, page.top, page.right - page.left, 36.0);
+        let radius = self.corner(18.0);
+        g.fill(f, radius, white(0.10));
+        g.outline(rect(f.left + 0.75, f.top + 0.75, f.right - f.left - 1.5, 34.5), (radius - 0.75).max(0.0), tone(g.light, 0.85), 1.5);
+        g.symbol(symbol, rect(f.left + 8.0, f.top, 26.0, 36.0), 14.0, tone(g.light, 1.0));
+        let text = rect(f.left + 40.0, f.top, f.right - f.left - 50.0, 36.0);
+        if words.is_empty() {
+            g.text(empty, text, 14.0, 400, Align::Left, white(0.55));
+            if self.caret {
+                g.fill(rect(text.left - 3.0, f.top + 9.0, 2.0, 18.0), 0.0, tone(g.light, 1.0));
+            }
+            return;
+        }
+        let shown = format!("{words}{}", if self.caret { "|" } else { "" });
+        let wide = g.width(&shown, 14.0, 400) + 1.0;
+        // Longer than the field, its end is what is seen: that is where the typing goes on.
+        let place = if wide > text.right - text.left { Rect { left: text.right - wide, ..text } } else { text };
+        g.clipped(text, || g.text(&shown, place, 14.0, 400, Align::Left, white(1.0)));
+    }
+
+    /// One plain line, or two, in the middle of where the rows would be.
+    fn tool_empty(&self, g: &Gfx, page: Rect, top: f32, words: &str) {
+        let (first, second) = g.two_lines(words, page.right - page.left - 40.0, 13.0, 400);
+        for (i, line) in [first, second].into_iter().enumerate() {
+            g.text(line, rect(page.left, top + i as f32 * 20.0, page.right - page.left, 20.0), 13.0, 400, Align::Center, white(0.75));
+        }
+    }
+
+    /// The thin mark beside a list that has more rows than are seen.
+    fn tool_mark(&self, g: &Gfx, x: f32, top: f32, high: f32, rows: usize, seen: usize) {
+        if rows > seen {
+            let part = high / rows as f32;
+            g.fill(rect(x, top + self.tools.scroll as f32 * part, 3.0, (seen as f32 * part).max(8.0)), 1.5, white(0.3));
+        }
+    }
+
+    fn todo_page(&self, g: &Gfx, page: Rect, hits: &mut Vec<(Rect, Action)>) {
+        let kind = Kind::Toolbox;
+        let tools = &self.tools;
+        if tools.todo_file == File::Broken {
+            self.tool_empty(g, page, page.top + 140.0, t("Listan kan inte läsas"));
+            self.button(g, kind, hits, rect(page.left + 92.0, page.top + 184.0, 200.0, 34.0), t("Öppna filen"), true, Some(Action::TodoFile));
+            return;
+        }
+        let full = tools.todo.len() >= TODO_MOST;
+        self.tool_field(g, page, "\u{E710}", if full { t("Listan är full") } else { t("Lägg till och tryck Enter") }, &tools.entry);
+        let top = page.top + 44.0;
+        if tools.todo.is_empty() {
+            self.tool_empty(g, page, top + 100.0, t("Skriv något du ska göra, till exempel Köp mjölk"));
+        }
+        let ready = tools.todo_file == File::Ready;
+        for (i, (done, text)) in tools.todo.iter().enumerate().skip(tools.scroll).take(TODO_ROWS) {
+            let row = rect(page.left - 4.0, top + (i - tools.scroll) as f32 * TODO_HIGH, page.right - page.left + 8.0, TODO_HIGH);
+            let (chosen, pointed) = (tools.chosen == Some(i), self.pointed(kind, &row));
+            if chosen || pointed {
+                g.fill(rect(row.left, row.top + 1.0, row.right - row.left, TODO_HIGH - 2.0), self.corner(10.0), white(if chosen { 0.11 } else { 0.06 }));
+            }
+            let tick = rect(row.left + 10.0, row.top + 10.0, 20.0, 20.0);
+            if *done {
+                g.fill(tick, self.corner(6.0), tone(g.light, 1.0));
+                g.symbol("\u{E73E}", tick, 12.0, INK);
+            } else {
+                g.outline(tick, self.corner(6.0), white(0.45), 1.5);
+            }
+            let room = if chosen || pointed { 280.0 } else { 340.0 };
+            let place = rect(row.left + 42.0, row.top, room, TODO_HIGH);
+            g.text(text, place, 13.5, 400, Align::Left, white(if *done { 0.5 } else { 0.97 }));
+            if *done {
+                g.fill(rect(place.left, row.top + 20.0, g.width(text, 13.5, 400).min(room), 1.0), 0.0, white(0.5));
+            }
+            if chosen || pointed {
+                // Up only where there is a task of the same kind above.
+                if !*done && i > 0 {
+                    self.button(g, kind, hits, rect(row.right - 66.0, row.top + 6.0, 28.0, 28.0), "\u{E74A}", false, ready.then_some(Action::TodoUp(i)));
+                }
+                self.button(g, kind, hits, rect(row.right - 34.0, row.top + 6.0, 28.0, 28.0), "\u{E711}", false, ready.then_some(Action::TodoDrop(i)));
+            }
+            hits.push((row, Action::Todo(i)));
+        }
+        self.tool_mark(g, page.right + 6.0, top, TODO_ROWS as f32 * TODO_HIGH, tools.todo.len(), TODO_ROWS);
+        let foot = page.top + 372.0;
+        let left = tools.todo.iter().filter(|task| !task.0).count();
+        if tools.unsaved {
+            g.text(t("Kunde inte spara"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, view::hex(0xffb86a));
+        } else if !tools.todo.is_empty() {
+            g.text(&fill("{} kvar", left), rect(page.left, foot, 180.0, 32.0), 12.0, 400, Align::Left, white(0.65));
+        }
+        if left < tools.todo.len() {
+            let words = t("Ta bort klara");
+            let wide = g.width(words, 13.0, 600) + 24.0;
+            self.button(g, kind, hits, rect(page.right - wide, foot, wide, 32.0), words, false, ready.then_some(Action::TodoClear));
+        }
     }
 
     /// The timer of the island: how far it has come, and what starts and stops it.
@@ -136,8 +342,8 @@ impl App {
 impl Glimt {
     /// Opens the panel on this page, or turns to it when it is open already.
     pub(crate) fn open_tools(&mut self, tab: Option<Tab>) -> After {
-        if let Some(tab) = tab {
-            self.app.tools.tab = tab;
+        if let Some(tab) = tab.filter(|tab| *tab != self.app.tools.tab) {
+            (self.app.tools.tab, self.app.tools.chosen, self.app.tools.scroll) = (tab, None, 0);
         }
         if self.surface(Kind::Toolbox).visible {
             self.show_tool(self.app.tools.tab);
@@ -147,7 +353,10 @@ impl Glimt {
     }
 
     pub(crate) fn show_tool(&mut self, tab: Tab) {
-        self.app.tools.tab = tab;
+        if tab != self.app.tools.tab {
+            (self.app.tools.tab, self.app.tools.chosen, self.app.tools.scroll) = (tab, None, 0);
+        }
+        self.caret_on();
         self.read_tool();
         self.stale(Kind::Toolbox);
         self.draw();
@@ -160,7 +369,75 @@ impl Glimt {
                 let path = self.folder.join("note.txt");
                 self.ask_disk(move || News::Note(note_of(&path)));
             }
+            // What could not be written is newer than the file.
+            Tab::Todo if self.app.tools.unsaved => self.write_todo(),
+            Tab::Todo => {
+                if self.app.tools.todo_file == File::Ready {
+                    self.app.tools.todo_file = File::Reading;
+                }
+                let path = self.folder.join("todo.txt");
+                self.ask_disk(move || News::Todo(todo_read(&path)));
+            }
             Tab::Timer => {}
+        }
+    }
+
+    /// The bar of the field blinks while a page with a field is shown.
+    pub(crate) fn caret_on(&mut self) {
+        if self.app.tools.field().is_some() {
+            self.app.caret = true;
+            _ = unsafe { SetTimer(Some(self.surfaces[0].window), CARET, 530, None) };
+        }
+    }
+
+    /// Written to the side first, so that a crash never leaves half a list behind.
+    pub(crate) fn write_todo(&self) {
+        let (text, folder) = (logic::todo_text(&self.app.tools.todo), self.folder.clone());
+        self.ask_disk(move || {
+            let temporary = folder.join("todo.tmp");
+            News::Saved(std::fs::write(&temporary, text).and_then(|_| std::fs::rename(&temporary, folder.join("todo.txt"))).is_ok())
+        });
+    }
+
+    /// Changes the tasks, writes them and shows it. Nothing happens while the file has not been read.
+    pub(crate) fn change_todo(&mut self, change: impl FnOnce(&mut Tools)) {
+        if self.app.tools.todo_file != File::Ready {
+            return;
+        }
+        let before = self.app.tools.todo.clone();
+        change(&mut self.app.tools);
+        self.app.tools.chosen = self.app.tools.chosen.filter(|_| !self.app.tools.todo.is_empty()).map(|i| i.min(self.app.tools.todo.len() - 1));
+        self.app.tools.scroll_by(0);
+        if before != self.app.tools.todo {
+            self.write_todo();
+        }
+        self.stale(Kind::Toolbox);
+        self.draw();
+    }
+
+    /// The buttons and rows of the tasks.
+    pub(crate) fn todo_act(&mut self, action: Action) -> After {
+        match action {
+            Action::Todo(i) if i < self.app.tools.todo.len() => self.change_todo(|tools| tools.tick(i)),
+            Action::TodoUp(i) if i < self.app.tools.todo.len() => self.change_todo(|tools| _ = tools.shift(i, -1)),
+            Action::TodoDrop(i) if i < self.app.tools.todo.len() => self.change_todo(|tools| _ = tools.todo.remove(i)),
+            Action::TodoClear => self.change_todo(|tools| tools.todo.retain(|task| !task.0)),
+            Action::TodoFile => {
+                if !cfg!(test) {
+                    sys::launch(&self.folder.join("todo.txt").to_string_lossy());
+                }
+                return self.dismiss(Kind::Toolbox);
+            }
+            _ => {}
+        }
+        After::Nothing
+    }
+
+    /// The wheel over the panel.
+    pub(crate) fn tool_wheel(&mut self, rows: i32) {
+        if self.app.tools.scroll_by(-rows as isize) {
+            self.stale(Kind::Toolbox);
+            self.draw();
         }
     }
 
@@ -178,6 +455,18 @@ impl Glimt {
         let news = std::mem::take(&mut *self.tool_news.lock().unwrap());
         for answer in news {
             match answer {
+                News::Todo(read) => match read {
+                    // A change made since it was asked for is newer.
+                    _ if self.app.tools.unsaved => {}
+                    Some(mut todo) => {
+                        todo.sort_by_key(|task| task.0);
+                        (self.app.tools.todo, self.app.tools.todo_file) = (todo, File::Ready);
+                        self.app.tools.scroll_by(0);
+                        self.app.tools.chosen = self.app.tools.chosen.filter(|i| *i < self.app.tools.todo.len());
+                    }
+                    None => (self.app.tools.todo, self.app.tools.todo_file, self.app.tools.chosen, self.app.tools.scroll) = (vec![], File::Broken, None, 0),
+                },
+                News::Saved(written) => self.app.tools.unsaved = !written,
                 News::Note(text) => {
                     if self.app.note != text {
                         self.app.note = text;
@@ -195,6 +484,42 @@ impl Glimt {
     pub(crate) fn tool_key(&mut self, key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool) -> Option<After> {
         match tool_key(key.0, ctrl, shift, alt, self.app.keyboard.is_some())? {
             Key::Turn(by) => self.show_tool(self.app.tools.tab.next(by)),
+            Key::Choose(by) => {
+                self.app.tools.choose(by);
+                self.stale(Kind::Toolbox);
+                self.draw();
+            }
+            Key::Shift(by) => {
+                if let Some(i) = self.app.tools.chosen.filter(|_| self.app.tools.tab == Tab::Todo) {
+                    self.change_todo(|tools| {
+                        if tools.shift(i, by) {
+                            tools.choose(by);
+                        }
+                    });
+                }
+            }
+            Key::Enter => {
+                if self.app.tools.tab == Tab::Todo {
+                    let chosen = self.app.tools.chosen;
+                    match chosen {
+                        _ if !self.app.tools.entry.trim().is_empty() => self.change_todo(|tools| _ = tools.add()),
+                        Some(i) => self.change_todo(|tools| tools.tick(i)),
+                        None => {}
+                    }
+                }
+            }
+            Key::Delete => {
+                if let Some(i) = self.app.tools.chosen.filter(|_| self.app.tools.tab == Tab::Todo) {
+                    self.change_todo(|tools| _ = tools.todo.remove(i));
+                }
+            }
+            // The words go first, and only then the panel.
+            Key::Escape => {
+                let field = self.app.tools.field().filter(|words| !words.is_empty())?;
+                field.clear();
+                self.stale(Kind::Toolbox);
+                self.draw();
+            }
         }
         Some(After::Nothing)
     }
@@ -205,15 +530,34 @@ impl Glimt {
 enum Key {
     /// To the next page or the one before.
     Turn(isize),
+    /// The row above or below.
+    Choose(isize),
+    /// Moves the chosen task.
+    Shift(isize),
+    Enter,
+    Delete,
+    Escape,
 }
 
 /// AltGr, which writes @ and brackets on many keyboards, arrives as Ctrl and Alt: nothing happens while Alt is down.
 /// `walking` is whether Tab has put the keyboard on a button, which then has the arrows and Enter.
-fn tool_key(key: u16, ctrl: bool, shift: bool, alt: bool, _walking: bool) -> Option<Key> {
+fn tool_key(key: u16, ctrl: bool, shift: bool, alt: bool, walking: bool) -> Option<Key> {
     const TAB: u16 = 9;
+    const ENTER: u16 = 13;
+    const ESCAPE: u16 = 27;
+    const UP: u16 = 38;
+    const DOWN: u16 = 40;
+    const DELETE: u16 = 46;
+    let by = if key == UP { -1 } else { 1 };
     match key {
         _ if alt => None,
         TAB if ctrl => Some(Key::Turn(if shift { -1 } else { 1 })),
+        ESCAPE => Some(Key::Escape),
+        _ if walking => None,
+        UP | DOWN if ctrl => Some(Key::Shift(by)),
+        UP | DOWN => Some(Key::Choose(by)),
+        ENTER => Some(Key::Enter),
+        DELETE => Some(Key::Delete),
         _ => None,
     }
 }
@@ -229,6 +573,53 @@ mod tests {
         let mut tab = Tab::ALL[0];
         (0..Tab::ALL.len()).for_each(|_| tab = tab.next(1));
         assert!(tab == Tab::ALL[0] && tab.next(-1) == *Tab::ALL.last().unwrap());
+    }
+
+    #[test]
+    fn the_arrows_and_enter_belong_to_a_button_the_keyboard_has_reached() {
+        for key in [38, 40, 13, 46] {
+            assert!(tool_key(key, false, false, false, false).is_some() && tool_key(key, false, false, false, true).is_none() && tool_key(key, false, false, true, false).is_none(), "{key}");
+        }
+        assert_eq!(tool_key(38, true, false, false, false), Some(Key::Shift(-1)));
+    }
+
+    #[test]
+    fn tasks_are_added_ticked_and_moved_and_nothing_is_written_before_the_file_is_read() {
+        let mut tools = Tools { entry: "  Köp mjölk ".into(), ..Default::default() };
+        assert!(!tools.add(), "still being read");
+        tools.todo_file = File::Ready;
+        assert!(tools.add() && !tools.add() && tools.entry.is_empty() && tools.chosen.is_none());
+        tools.entry = "Ring".into();
+        assert!(tools.add());
+        let names = |tools: &Tools| tools.todo.iter().map(|task| format!("{}{}", if task.0 { "x " } else { "" }, task.1)).collect::<Vec<_>>();
+        tools.tick(0);
+        assert_eq!(names(&tools), ["Köp mjölk", "x Ring"]);
+        assert!(!tools.shift(0, 1) && !tools.shift(1, -1) && !tools.shift(0, -1), "not across the done ones");
+        tools.tick(1);
+        assert_eq!(names(&tools), ["Köp mjölk", "Ring"]);
+        assert!(tools.shift(1, -1));
+        assert_eq!(names(&tools), ["Ring", "Köp mjölk"]);
+        (0..200).for_each(|_| {
+            tools.entry = "en till".into();
+            tools.add();
+        });
+        assert_eq!((tools.todo.len(), tools.entry.as_str()), (TODO_MOST, "en till"));
+        (0..20).for_each(|_| tools.choose(1));
+        assert_eq!((tools.chosen, tools.scroll), (Some(19), 20 - TODO_ROWS));
+        tools.choose(-19);
+        assert_eq!((tools.chosen, tools.scroll), (Some(0), 0));
+        assert!(!tools.scroll_by(-1) && tools.scroll_by(500) && tools.scroll == TODO_MOST - TODO_ROWS);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+        let file = std::env::temp_dir().join(format!("glimt-verktyg-todo-{}.txt", std::process::id()));
+        _ = std::fs::remove_file(&file);
+        assert_eq!(todo_read(&file), Some(vec![]));
+        std::fs::write(&file, b"[ ] K\xf6p").unwrap();
+        assert_eq!(todo_read(&file), None, "another writing than UTF-8");
+        assert_eq!(todo_read(&std::env::temp_dir()), None, "a folder");
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
