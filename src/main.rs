@@ -2324,7 +2324,7 @@ impl Glimt {
             let zoom = self.zoom(Kind::Search);
             let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
             let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
-            if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) || target.starts_with(commands::DO) {
+            if target.starts_with(view::COPY) || target.starts_with(view::CLIPS) || target.starts_with(commands::DO) || target.starts_with(view::FOLDER) {
                 return After::Nothing; // the answer to a sum, what has been copied, or a command
             }
             let pinned = self.app.items.iter().any(|item| item.pinned && item.launch == target);
@@ -3514,6 +3514,13 @@ impl Glimt {
         self.app.find(&self.g, &self.programs.lock().unwrap());
     }
 
+    /// Opens a folder of Start over the rest of it, or closes the one that is open.
+    fn open_folder(&mut self, id: Option<String>) {
+        self.app.open_folder(id);
+        self.stale(Kind::Search);
+        self.draw();
+    }
+
     /// The texts that were copied last, in Start.
     fn show_clips(&mut self) -> After {
         self.app.search.query = view::CLIP_WORDS[self.app.state.language].into();
@@ -3564,7 +3571,8 @@ impl Glimt {
             return After::Nothing;
         }
         let turned = if self.surface(Kind::Search).visible {
-            self.app.scroll(-2 * rows as isize).then_some(Kind::Search)
+            let moved = if self.app.search.open.is_some() { self.app.scroll_folder(-rows as isize) } else { self.app.scroll(-2 * rows as isize) };
+            moved.then_some(Kind::Search)
         } else if self.surface(Kind::Clean).visible && self.kind_of(front_window()) != Some(Kind::Settings) {
             self.app.scroll_clean(-2 * rows as isize).then_some(Kind::Clean)
         } else {
@@ -5018,6 +5026,7 @@ impl Glimt {
                 }
             }
             Setting::Corners(corners) => state.corners = corners,
+            Setting::StartView(view) => state.start_list = view == 1,
             Setting::StyleAll => state.style_all ^= true,
             Setting::Through => {
                 state.through ^= true;
@@ -6631,8 +6640,14 @@ impl Glimt {
                 self.arrange_windows(true);
                 self.draw();
             }
+            Action::CloseFolder => self.open_folder(None),
+            Action::Sheet => {}
             Action::Result(i) => {
                 let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
+                if let Some(id) = target.strip_prefix(view::FOLDER) {
+                    self.open_folder(Some(id.into()));
+                    return After::Nothing;
+                }
                 if let Some(answer) = target.strip_prefix(view::COPY) {
                     if !cfg!(test) {
                         _ = ocr::set_clipboard_text(answer); // a test leaves what the user has copied alone
@@ -6897,7 +6912,11 @@ impl Glimt {
         if self.kind_of(window) == Some(Kind::Search) {
             let app = &mut self.app;
             let grid = app.is_grid();
+            let open = app.search.open.is_some();
             match key {
+                // Out of an open folder first, and only then out of Start.
+                VK_ESCAPE if open => app.open_folder(None),
+                VK_UP if app.on_top() => app.open_folder(None),
                 VK_DOWN => app.choose(1, 0),
                 VK_UP => app.choose(-1, 0),
                 VK_LEFT if grid => app.choose(0, -1),
@@ -7276,7 +7295,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet => true,
             _ => false,
         }
     }

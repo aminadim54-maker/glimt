@@ -1,5 +1,6 @@
 //! Pure logic: the light of the day, Ljusspåret and what is saved. No Windows calls here.
 
+use crate::folders::Folder;
 use crate::view::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -732,6 +733,11 @@ pub fn free_place(wanted: Area, taken: &[Area], screen: Area, gap: i32) -> Area 
 
 // ---------- saved state ----------
 
+/// The folder of a program that the user has taken out of its folder.
+pub const NO_FOLDER: &str = "none";
+/// Only so that a damaged file cannot grow without end: nobody moves this many programs.
+const MOST_OWN: usize = 500;
+
 pub struct State {
     pub positions: BTreeMap<String, (i32, i32)>,
     pub hidden: BTreeSet<String>,
@@ -891,11 +897,15 @@ pub struct State {
     /// None until the user changes the dock; until then it follows the pins of the Windows taskbar.
     pub pins: Option<Vec<String>>,
     pub trail: Trail,
+    /// Start shows only the list from A to Z, and no folders.
+    pub start_list: bool,
+    /// Where the user has put programs in Start: the folder's id or "none", what `folders::key` makes of the program, and its name.
+    pub own: Vec<(String, String, String)>,
 }
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, start_list: false, own: vec![] }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -1008,6 +1018,15 @@ impl State {
                     }
                 }
                 "square" => state.square = true,
+                "start_list" => state.start_list = true,
+                "own" => {
+                    let mut parts = rest.splitn(3, '\t');
+                    if let (Some(folder), Some(key), Some(name)) = (parts.next(), parts.next(), parts.next())
+                        && !key.is_empty() && state.own.len() < MOST_OWN && !name.contains('\t')
+                    {
+                        state.own.push((folder.into(), key.into(), name.into()));
+                    }
+                }
                 "no_game_island" => state.no_game_island = true,
                 "no_news" => state.no_news = true,
                 "no_boxes" => state.no_boxes = true,
@@ -1054,6 +1073,7 @@ impl State {
         if no_sheet && crate::look::LOOKS[state.look].parts != crate::look::Parts::Loose {
             state.look = crate::look::BARE;
         }
+        state.own.retain(|own| own.0 == NO_FOLDER || Folder::ALL.iter().any(|f| f.id() == own.0));
         let known = state.trail.apps.len() as u16;
         state.trail.minutes.iter_mut().filter(|m| **m > known).for_each(|m| *m = 0);
         state
@@ -1144,6 +1164,18 @@ impl State {
         READY.iter().position(|(_, look, manners)| *look == outfit && *manners == self.manners())
     }
 
+    /// Puts a program in a folder of Start, or in none, and with `None` lets it sort itself again. `only` when no other listed program has its name:
+    /// then what was said about that name before an update moved it goes too.
+    pub fn put(&mut self, key: &str, name: &str, folder: Option<&str>, only: bool) {
+        let lower = name.to_lowercase();
+        self.own.retain(|own| own.1 != key && !(only && own.2.to_lowercase() == lower));
+        if let Some(folder) = folder
+            && self.own.len() < MOST_OWN
+        {
+            self.own.push((folder.into(), key.into(), name.replace(char::is_control, " ")));
+        }
+    }
+
     /// A program came to the front, or was started from Start.
     pub fn use_program(&mut self, name: &str, time: u64) {
         const MOST: usize = 300;
@@ -1174,7 +1206,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -1187,6 +1219,9 @@ impl State {
         }
         if self.icon_look > 1 {
             text += &format!("icon_look {}\n", self.icon_look);
+        }
+        for (folder, key, name) in &self.own {
+            text += &format!("own {folder}\t{key}\t{name}\n");
         }
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
@@ -1471,6 +1506,22 @@ pub fn is_newer(tag: &str, this: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_moved_in_start_is_kept() {
+        let mut state = State::new();
+        state.put("chrome", "Google Chrome", Some("web"), true);
+        state.put("x\\y.exe", "Y\tZ", Some(NO_FOLDER), true);
+        state.start_list = true;
+        let text = state.to_text();
+        assert!(text.contains("own web\tchrome\tGoogle Chrome\n") && text.contains("own none\tx\\y.exe\tY Z\n") && text.contains("start_list\n"), "{text}");
+        let read = State::parse(&text);
+        assert_eq!((read.own.clone(), read.start_list), (state.own.clone(), true));
+        assert_eq!(read.to_text(), text);
+        assert!(State::parse("own nowhere\ta\tb\nown web\tonly\nown web\t\tb\nown web\ta\tb\tc\nown\n").own.is_empty(), "damaged lines are skipped");
+        state.put("chrome", "Google Chrome", None, true);
+        assert_eq!(state.own.len(), 1);
+    }
 
     #[test]
     fn only_a_window_let_go_in_motion_is_thrown() {
