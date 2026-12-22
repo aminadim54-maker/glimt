@@ -1341,14 +1341,37 @@ float letter(float2 p, float2 box, float bright) {
 
 // ---------- Ögat ----------
 
-float shut() {
-    float beat = frac(time / 6.7) * 6.7, own = (beat - 0.4) / 0.09, asked = (since - 0.13) / 0.09;
-    return max(exp(-own * own), alive * exp(-asked * asked));
+/// What presses do to the eye at `u` from its middle: how far the lids close, how much the pupil widens,
+/// how sore it is, and the tear that runs from a poke.
+float4 felt(float2 u, float2 mid) {
+    float4 f = 0;
+    [loop] for (int k = 0; k < 16; k++) {
+        [branch] if (marks[k].z < 12) {
+            float age = marks[k].z;
+            float2 at = marks[k].xy - mid;
+            float poked = step(length(at / float2(0.58, 0.26)), 1);
+            // A quick blink, or after a poke a long squeeze and one more blink.
+            float closed = smoothstep(0, 0.09, age) * (1 - smoothstep(0.14 + 0.36 * poked, 0.40 + 0.65 * poked, age));
+            float again = (age - 1.4) / 0.09;
+            f.x = max(f.x, max(closed, poked * exp(-again * again)));
+            f.y = max(f.y, bump(age, 0.15, 0.5));
+            f.z = max(f.z, poked * bump(age, 0.2, 1.8));
+            float x = clamp(at.x, -0.42, 0.42), lid = -0.235 * pow(1 - x * x / 0.50, 0.85) + 0.05 * x;
+            float t = max(age - 0.8, 0), y = lid - 0.015 - 0.03 * t - 0.040 * t * t, path = x + 0.012 * sin(u.y * 38 + x * 20);
+            float2 d = float2(u.x - x - 0.012 * sin(y * 38 + x * 20), u.y - y);
+            d.y *= d.y > 0 ? 0.55 : 1;
+            float drop = smoothstep(0.024, 0.016, length(d)) * smoothstep(0.0, 0.5, t);
+            float wet = smoothstep(0.008, 0.003, abs(u.x - path)) * step(y, u.y) * step(u.y, lid) * smoothstep(0.0, 0.5, t) * smoothstep(9.0, 3.0, age);
+            f.w = max(f.w, poked * max(drop, wet * 0.35));
+        }
+    }
+    return f;
 }
 
 float3 eyeAt(float2 p, float wide) {
     float2 u = p - float2(wide / 2, 0.5);
-    float open = 1 - shut(), arch = saturate(1 - u.x * u.x / 0.50);
+    float4 touched = felt(u, float2(wide / 2, 0.5));
+    float own = (frac(time / 6.7) * 6.7 - 0.4) / 0.09, open = 1 - max(exp(-own * own), touched.x), arch = saturate(1 - u.x * u.x / 0.50);
     float low = -0.235 * pow(arch, 0.85) + 0.05 * u.x, high = lerp(low, 0.335 * pow(arch, 0.62) + 0.05 * u.x, open);
     float inside = min(high - u.y, u.y - low);
     // It looks around by itself, and at the pointer when there is one.
@@ -1363,13 +1386,22 @@ float3 eyeAt(float2 p, float wide) {
     float3 color = float3(0.30, 0.42, 0.62) * (0.80 + 0.35 * clouds(u * 9, 3)) * smoothstep(0.78, 0.15, length(u)); // the white
     float vein = noise(float2(u.x * 5 + noise(u * 17) * 1.4, u.y * 34));
     color *= 1 - 0.35 * smoothstep(0.62, 0.80, vein) * smoothstep(0.24, 0.5, r);
+    [branch] if (touched.z > 0) {
+        // Fine red veins that creep in from the corners, and the white around them turns pink.
+        float thin = min(abs(noise(u * float2(9, 24) + noise(u * 21) * 2.2) - 0.5), abs(noise(u * float2(14, 33) + noise(u * 29 + 5) * 2.4 + 7) - 0.5) * 1.4);
+        float from_ = smoothstep(0.24, 0.50, abs(u.x) + abs(u.y) * 0.6);
+        color = lerp(color, color * float3(1.35, 0.62, 0.78), touched.z * from_);
+        color = lerp(color, float3(0.80, 0.02, 0.12), touched.z * from_ * smoothstep(0.085, 0.030, thin));
+    }
     float rays = 0.55 * noise(way * 13 + r * 5) + 0.45 * noise(way * 34 - r * 9);
     float deep = r / size_;
     float3 iris = lerp(float3(0.02, 0.20, 0.75), float3(0.20, 0.85, 1.75), saturate(rays * 1.7 - 0.35));
     iris += float3(0.35, 0.85, 1.0) * exp(-pow((deep - 0.50 - 0.10 * rays) * 7, 2)) * 0.75; // the bright wreath
     iris *= lerp(0.10, 1, smoothstep(1.0, 0.80, deep));
     color = lerp(color, iris, smoothstep(1.02, 0.98, deep));
-    float pupil = 0.094 + 0.006 * sin(time * 1.3) + 0.030 * held + 0.022 * alive * exp(-since * 2);
+    // It widens while the button is down, and startles at every press.
+    float down = smoothstep(0, 0.4, marks[0].z - (held > 0 ? 0 : freed)) * (held > 0 ? 1 : exp(-freed * 4));
+    float pupil = 0.094 + 0.006 * sin(time * 1.3) + max(0.030 * down, 0.026 * touched.y);
     color *= smoothstep(pupil - 0.004, pupil + 0.010, r);
     float2 shine = v - float2(-0.062, 0.070), small = v - float2(0.070, -0.060);
     color += float3(1.6, 1.9, 2.2) * (smoothstep(0.034, 0.018, length(shine * float2(1, 1.15))) + 0.35 * smoothstep(0.016, 0.006, length(small)));
@@ -1386,7 +1418,8 @@ float3 eyeAt(float2 p, float wide) {
     float2 block = floor(float2(p.x * 26, p.y * 60));
     float blocks = smoothstep(0.56, 0.80, noise(block * float2(0.16, 0.10) + float2(0, time * 0.10))) * step(0.35, hash(block + floor(time * 0.7 + hash(block) * 9)));
     skin += float3(0.05, 0.36, 0.95) * blocks * smoothstep(0.10, 0.40, out_ + abs(u.x) * 0.12) * 0.85;
-    return lerp(skin, color, smoothstep(-0.003, 0.004, inside) * step(0.001, arch));
+    color = lerp(skin, color, smoothstep(-0.003, 0.004, inside) * step(0.001, arch));
+    return lerp(color, float3(0.55, 1.35, 2.1), touched.w);
 }
 
 float3 eye(float2 p, float wide) {
@@ -1398,8 +1431,6 @@ float3 eye(float2 p, float wide) {
     float slip = broken * step(0.86, hash(float2(row, when))) * (hash(float2(when, row + 9)) - 0.5) * 0.16;
     middle.x += slip;
     float3 color = eyeAt(middle, wide);
-    float wave = length(middle - spot) - since * 0.75, hit = alive * exp(-wave * wave * 420) * exp(-since * 1.6);
-    color += float3(0.12, 0.60, 1.20) * hit * (0.4 + hash(cell + when));
     float bright = saturate(dot(color, float3(0.35, 0.45, 0.30)) * 1.05);
     bright = saturate(pow(bright, 0.62) + (hash(cell + floor(time * 3 + hash(cell) * 7)) - 0.5) * 0.10);
     float3 sharp = color / max(max(color.r, max(color.g, color.b)), 0.06);
