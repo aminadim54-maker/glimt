@@ -1985,7 +1985,17 @@ float3 leaves(float2 p, float wide) {
                 [branch] if (marks[o].z > m.z && marks[o].z < 45 && distance(was.xy, marks[o].xy) < CARRIED)
                     gone = distance(dropAt(i, l, cell, time - marks[o].z * pace).xy, marks[o].xy) < was.z + REACH;
             }
-            if (!gone) color = splash(color, p, was.xy, r, m.z);
+            // A leaf that is pulled hides what bursts on those below it.
+            bool hidden = false;
+            [branch] if (!gone && i < grabbed) {
+                Leaf top = leaf_(grabbed, wide);
+                float sway = sway_(grabbed, top.a, time, lift);
+                float3 give = yields(top, pulled, sway);
+                float2 on = turned(p - top.at, -(top.angle + sway + give.x)) / (top.long_ * give.z);
+                float x = saturate(on.x);
+                hidden = on.x > 0 && on.x < 1 && abs(on.y + bend_(top.b, x) - give.y * x * x) < broad_(x);
+            }
+            if (!gone && !hidden) color = splash(color, p, was.xy, r, m.z);
         }
     }
 
