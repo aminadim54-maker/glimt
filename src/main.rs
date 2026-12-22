@@ -6868,11 +6868,12 @@ mod tests {
         _ = g.act(Action::PinClip(0));
         assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == "y", "kept with the others again");
         // The list stays where it is.
-        let few = std::mem::replace(&mut g.app.clips, (0..30).map(|i| format!("text {i}")).collect());
+        let few = std::mem::replace(&mut g.app.clips, (0..9).map(|i| format!("text {i}")).collect());
+        g.app.pinned_clips = (0..9).map(|i| format!("mine {i}")).collect();
         g.search();
-        g.app.search.scroll = 7;
-        _ = g.act(Action::PinClip(9));
-        assert!(g.app.search.scroll == 7 && g.app.pinned_clips == ["text 9"], "{:?}", g.app.pinned_clips);
+        assert!(g.app.scroll(1));
+        _ = g.act(Action::PinClip(10));
+        assert!(g.app.search.scroll == 1 && g.app.pinned_clips.last().is_some_and(|text| text == "text 1"), "{:?}", g.app.pinned_clips);
         (g.app.pinned_clips, g.app.clips) = (vec![], few);
         g.search();
         _ = g.act(Action::PinClip(0));
@@ -6931,6 +6932,7 @@ mod tests {
         };
         g.app.items[item].windows = vec![open, other];
         let kept = (g.app.status.volume, std::mem::replace(&mut g.app.state.no_wheel, true));
+        g.wheel_for = None;
         show(g);
         _ = g.wheel_turned(-120);
         assert_eq!(g.app.marked, Some(other), "the one after that in front");
