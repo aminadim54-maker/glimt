@@ -1440,7 +1440,9 @@ mod tests {
         keep(&g, &mut shot, "glimt-klipp-skyddat.png");
         // The pointer and the frame against every edge and corner.
         for (name, x, y) in [("uppe-vanster", 0, 0), ("uppe-hoger", 959, 0), ("nere-vanster", 0, 599), ("nere-hoger", 959, 599), ("uppe", 480, 0), ("nere", 480, 599), ("vanster", 0, 300), ("hoger", 959, 300)] {
-            shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pulling { from: (480, 300), pulled: true }));
+            // Against one edge the pull starts off the middle, so that the frame has a width.
+            let from = (if x == 480 { 240 } else { 480 }, if y == 300 { 150 } else { 300 });
+            shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pulling { from, pulled: true }));
             keep(&g, &mut shot, &format!("glimt-klipp-kant-{name}.png"));
             shot.change(&g, |s| (s.at, s.stage) = ((x, y), Stage::Pointing));
         }

@@ -235,7 +235,6 @@ pub enum Action {
     /// The page of Windows with Do not disturb.
     /// The notification in the island goes away without being opened.
     PeekAway,
-    /// Text from a piece of the screen, with Windows' snipping tool and its reader.
     /// Glimt's own snip, with this tool lit.
     Snip(snip::Tool),
     /// The menu that Windows itself has for the desktop.
@@ -7500,7 +7499,6 @@ mod tests {
         }
     }
 
-    /// No text is cut or lies on another one in any language, where the words are not the same.
     /// The bar of the snip with each tool lit and each tile pointed, drawn as it is shown. Gives back the texts that had no room.
     fn snip_bars(app: &App, g: &Gfx, file: &str) -> Vec<String> {
         use crate::snip::{BAR, Bar, Tile, Tool};
@@ -7543,6 +7541,7 @@ mod tests {
         }
     }
 
+    /// No text is cut or lies on another one in any language, where the words are not the same.
     #[test]
     fn every_language_has_room() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
