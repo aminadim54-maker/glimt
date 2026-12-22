@@ -154,7 +154,8 @@ pub struct Gfx {
     pub typed: Cell<bool>,
     /// For the few words that are not in the usual letters.
     pub face: Cell<Face>,
-    /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
+    /// The latest canvases, the oldest first: making a new one for every picture takes as long as much of the painting.
+    /// The small ones are those of the widgets, which are painted again and again, so they live on.
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
     /// How many canvases have been made, for the tests.
     #[cfg(test)]
@@ -186,9 +187,16 @@ struct Looks {
     numbers: [f32; 12],
 }
 
+/// Up to this many bytes a canvas is small.
+const SMALL: i32 = 1 << 20;
+
+fn bytes(canvas: &(i32, i32, HBITMAP, *mut c_void)) -> i32 {
+    canvas.0 * canvas.1 * 4
+}
+
 impl Drop for Gfx {
     fn drop(&mut self) {
-        self.rest();
+        self.canvases.borrow_mut().drain(..).for_each(|c| _ = unsafe { DeleteObject(c.2.into()) });
         _ = unsafe { DeleteDC(self.dc) };
     }
 }
@@ -289,16 +297,29 @@ impl Gfx {
             SelectObject(self.dc, old);
             let mut canvases = self.canvases.borrow_mut();
             canvases.push((width, height, bitmap, bits));
-            if canvases.len() > 3 {
-                _ = DeleteObject(canvases.remove(0).2.into());
+            // At most eight small ones, 4 MB of them in all, and three large ones.
+            loop {
+                let (count, all) = canvases.iter().map(bytes).filter(|b| *b <= SMALL).fold((0, 0), |(count, all), b| (count + 1, all + b));
+                let small = count > 8 || all > 4 * SMALL;
+                if !small && canvases.len() - count <= 3 {
+                    break;
+                }
+                let Some(oldest) = canvases.iter().position(|c| (bytes(c) <= SMALL) == small) else { break };
+                _ = DeleteObject(canvases.remove(oldest).2.into());
             }
             result
         }
     }
 
-    /// Gives back the memory of the canvases, when nothing moves any more.
+    /// Gives back the memory of the large canvases, when nothing moves any more: Start, the settings, Alt+Tab.
     pub fn rest(&self) {
-        self.canvases.borrow_mut().drain(..).for_each(|c| _ = unsafe { DeleteObject(c.2.into()) });
+        self.canvases.borrow_mut().retain(|c| {
+            let small = bytes(c) <= SMALL;
+            if !small {
+                _ = unsafe { DeleteObject(c.2.into()) };
+            }
+            small
+        });
     }
 
     pub fn show(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self)) -> Result<()> {
@@ -531,9 +552,15 @@ impl Gfx {
     }
 
     pub fn bitmap(&self, picture: &Picture) -> Result<ID2D1Bitmap> {
+        self.bitmap_of(picture.width, picture.height, &picture.pixels)
+    }
+
+    /// The same from pixels that are not a picture of their own, so that they are not copied first.
+    pub fn bitmap_of(&self, width: u32, height: u32, pixels: &[u8]) -> Result<ID2D1Bitmap> {
+        assert!(pixels.len() >= (width * height * 4) as usize);
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0 };
-        let size = D2D_SIZE_U { width: picture.width, height: picture.height };
-        unsafe { self.target.CreateBitmap(size, Some(picture.pixels.as_ptr() as *const c_void), picture.width * 4, &properties) }
+        let size = D2D_SIZE_U { width, height };
+        unsafe { self.target.CreateBitmap(size, Some(pixels.as_ptr() as *const c_void), width * 4, &properties) }
     }
 
     // shortcut: assumes the "Fill" mode on the main screen
@@ -1392,6 +1419,32 @@ mod tests {
         drop(g);
         assert!(!exists());
         assert!(unsafe { GetCurrentObject(dc, OBJ_BITMAP) }.is_invalid());
+    }
+
+    #[test]
+    fn small_canvases_live_on_and_large_ones_rest() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let paint = |width, height| g.canvas(width, height, 1.0, |_| {}, |_, _| Ok(())).unwrap();
+        let sizes = || g.canvases.borrow().iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
+        for _ in 0..3 {
+            [32, 40, 48, 56, 64].into_iter().for_each(|side| paint(side, side));
+            g.rest();
+        }
+        assert_eq!(g.made.get(), 5, "each is made once");
+        paint(600, 600);
+        g.rest();
+        paint(600, 600);
+        assert_eq!(g.made.get(), 7, "a large one is given back");
+        g.rest();
+        (100..110).for_each(|side| paint(side, side));
+        assert_eq!(sizes(), (102..110).map(|side| (side, side)).collect::<Vec<_>>(), "the eight latest");
+        (500..505).for_each(|width| paint(width, 500));
+        assert_eq!(sizes().len(), 4, "4 MB in all");
+        (600..605).for_each(|width| paint(width, 600));
+        assert_eq!(sizes().iter().filter(|s| s.1 == 600).map(|s| s.0).collect::<Vec<_>>(), [602, 603, 604]);
+        assert_eq!(sizes().len(), 7, "the small ones stay");
     }
 
     #[test]

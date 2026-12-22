@@ -1574,16 +1574,21 @@ impl Glimt {
                 self.sheet_at(at, zoom);
                 self.g.glassy.set(false);
                 let mut hits = vec![];
-                let picture = self.g.canvas(size.0, size.1, zoom, |g| hits = self.app.paint(g, kind), |_, pixels| Ok(Picture { width: size.0 as u32, height: size.1 as u32, pixels: pixels.to_vec() }));
+                let picture = self.g.canvas(size.0, size.1, zoom, |g| hits = self.app.paint(g, kind), |_, pixels| {
+                    let (width, height) = (size.0 as u32, size.1 as u32);
+                    let bitmap = self.g.bitmap_of(width, height, pixels);
+                    mark();
+                    // Only a dock that comes apart has to know where it ends.
+                    Ok((tucks.then(|| Picture { width, height, pixels: pixels.to_vec() }), bitmap))
+                });
                 let edge = self.app.state.edge();
                 let surface = &mut self.surfaces[i];
                 surface.glassy = self.g.glassy.get();
-                if tucks && let Ok(picture) = &picture {
+                if let Ok((Some(picture), _)) = &picture {
                     surface.ends = ends(picture, edge >= 2, zoom);
                 }
                 mark();
-                surface.snapshot = picture.and_then(|picture| self.g.bitmap(&picture)).ok();
-                mark();
+                surface.snapshot = picture.and_then(|picture| picture.1).ok();
                 surface.stale = false;
                 if wanted {
                     surface.hits = hits;
@@ -6580,6 +6585,22 @@ mod tests {
         g.update_glide();
     }
 
+    /// What is stretched while it opens is made without a picture in between, except for a dock that comes apart.
+    fn a_snapshot_is_made_from_the_canvas(g: &mut Glimt) {
+        for (kind, tuck) in [(Kind::Mixer, 0), (Kind::Dock, 1)] {
+            let was = std::mem::replace(&mut g.app.state.tuck, tuck);
+            let s = g.surface(kind);
+            let had = (s.visible, s.shown, s.wanted, s.stale, s.progress, s.ends, s.snapshot.take());
+            (s.visible, s.shown, s.wanted, s.stale, s.progress, s.ends) = (true, true, true, true, Spring::resting(0.5), (0.0, 0.0));
+            g.draw();
+            let s = g.surface(kind);
+            assert!(s.snapshot.is_some(), "{kind:?}");
+            assert_eq!(s.ends.1 > s.ends.0, tuck != logic::GLIDE && kind == Kind::Dock, "{kind:?} {:?}", s.ends);
+            (s.visible, s.shown, s.wanted, s.stale, s.progress, s.ends, s.snapshot) = had;
+            g.app.state.tuck = was;
+        }
+    }
+
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
     /// GLIMT_SEED repeats a run.
     #[test]
@@ -7590,8 +7611,9 @@ mod tests {
         (g.patience, g.app.pointer) = (Duration::MAX, pointer);
         // An open panel covers the place of a name in the dock, which then is not shown.
         g.close(Kind::Settings);
+        g.close(Kind::Splash); // of a program started a moment ago, which a quick run finds still there
         g.draw();
-        assert!(g.app.over_dock.is_empty());
+        assert!(g.app.over_dock.is_empty(), "{:?}", g.app.over_dock);
         _ = g.act(Action::SettingsAt(None));
         g.draw();
         let (dock, panel) = (g.dock_area(), g.surface(Kind::Settings).at);
@@ -7884,6 +7906,7 @@ mod tests {
         saved_desktops(&mut g);
         commands_and_modes(&mut g, small);
         what_is_covered_rests(&mut g, game, small);
+        a_snapshot_is_made_from_the_canvas(&mut g);
         alt_tab(&mut g);
         welcome_and_update(&mut g);
         everything_once(&mut g);
