@@ -3036,10 +3036,34 @@ float ridged(float2 p) {
 
 /// Pearl white satin that breathes. It gives way under the pointer, and shines where a hand has stroked it.
 float3 silk(float2 p, float wide) {
-    float2 to = pointer - p;
+    float2 place = p + flow.xy, to = pointer - p, drawn = 0; // presses are places on the screen
     p -= to * alive * 0.10 * exp(-dot(to, to) * 12);
-    float3 color = satin(p, wide, hex(0x7486ae), hex(0xfafcff), hex(0x5b6cb4), hex(0xffffff), 2.2, time * 1.5);
-    return color * 0.92 + hex(0xdfe8ff) * saturate(flow.z) * 0.35;
+    float light_ = 1;
+    [branch] if (marks[0].z < 6) {
+        [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+            float age = marks[k].z;
+            float2 v = place - marks[k].xy;
+            float q = sqrt(dot(v, v) + 0.0006);
+            [branch] if (q < 0.36) {
+                // A finger's dent: the cloth is drawn down into it, pleats run out from it, and it wobbles back.
+                float deep = smoothstep(0, 0.08, age) * spring(max(age - 0.12, 0), 3.6, 3), g = exp(-q * 8);
+                float wall = dot(v / q, float2(0.6, -0.8)) * exp(-q * 6.5) * smoothstep(0.02, 0.07, q);
+                float angle = atan2(v.y, v.x + 1e-5), seed = hash(marks[k].xy) * 6;
+                float pleat = sin(angle * 7 + seed + 1.6 * sin(angle * 3 + seed * 2) + sin(q * 21) * 1.2); // no two pleats alike
+                pleat *= (0.65 + 0.35 * sin(angle * 2 - seed)) * smoothstep(0.02, 0.09, q) * exp(-q * q * 17);
+                deep *= smoothstep(0.36, 0.2, q);
+                drawn += v * deep * 0.9 * g + float2(-v.y, v.x) / q * pleat * deep * 0.012;
+                light_ += deep * (1.0 * wall - 0.45 * exp(-q * 17) + 0.22 * pleat);
+            }
+        }
+    }
+    float3 color = satin(p + drawn, wide, hex(0x7486ae), hex(0xfafcff), hex(0x5b6cb4), hex(0xffffff), 2.2, time * 1.5);
+    color = color * 0.92 + hex(0xdfe8ff) * saturate(flow.z) * 0.35;
+    [branch] if (light_ != 1) {
+        color *= exp(min(light_ - 1, 0) * float3(2.6, 2.2, 1.35)); // shadow on white silk has to be deep to be seen
+        color = lerp(color, 2.8, saturate((light_ - 1) * 0.9));
+    }
+    return color;
 }
 
 /// One broad leaf: how much of it is here in w, and its colour.
