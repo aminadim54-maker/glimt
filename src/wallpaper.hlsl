@@ -4438,18 +4438,29 @@ float3 folded(float2 p, float base, float high, float w, float seed) {
 /// A sun in stripes going down behind folded mountains, over a mirror with lines of light that come towards you.
 float3 retroSun(float2 p, float wide) {
     const float horizon = 0.36, r = 0.255;
-    float2 sun = float2(wide * 0.5, horizon + 0.215);
-    float bright = 1 + saturate(flow.z) * 1.5;
+    // A press lets the sun sink, heavily, and after a while it floats up again.
+    float set = 0;
+    [branch] if (marks[0].z < 6) {
+        [loop] for (int k = 0; k < 16; k++) {
+            float a = marks[k].z;
+            set = max(set, (1 - (1 + 5 * a) * exp(-5 * a)) * (1 - smoothstep(1.4, 5.5, a)));
+        }
+    }
+    float2 sun = float2(wide * 0.5, horizon + 0.215 - 0.33 * set);
+    float bright = 1 + 0.9 * set; // the neon takes over while it is down
     float2 q = float2(p.x, p.y < horizon ? 2 * horizon - p.y : p.y); // the floor mirrors what is above it
     float up = saturate((q.y - horizon) / (1 - horizon));
     float3 color = lerp(lerp(hex(0xff8a5c), hex(0xd02a86), smoothstep(0.0, 0.40, up)), hex(0x2c0f5e), smoothstep(0.25, 0.75, up));
-    color = lerp(color, hex(0x0b0524), smoothstep(0.60, 1.05, up)) + (stars(q) + 0.6 * stars(q * 1.8 + 3)) * smoothstep(0.40, 0.75, up) * 0.9;
+    color = lerp(color, hex(0x0b0524), smoothstep(0.60, 1.05, up));
+    color += (stars(q) + 0.6 * stars(q * 1.8 + 3)) * smoothstep(0.40 - 0.28 * set, 0.75 - 0.35 * set, up) * (0.9 + 0.8 * set);
     float strip = clouds(float2(q.x * 1.3 + time * 0.006, q.y * 13), 5);
     color = lerp(color, hex(0xff7a9c), smoothstep(0.50, 0.70, strip) * smoothstep(0.10, 0.3, up) * smoothstep(0.75, 0.4, up) * 0.45);
-    float d = length(q - sun), along = (sun.y + 0.05 - q.y) / r, band = frac((q.y - horizon) * 23 - time * 0.10);
+    color = lerp(color, color * float3(0.30, 0.22, 0.66), set * smoothstep(-0.08, 0.36, up)); // dusk comes down from above
+    float d = length(q - sun), along = (horizon + 0.265 - q.y) / r, band = frac((q.y - horizon) * 23 - time * 0.10);
     float cut = along > 0 ? smoothstep(0.02, -0.02, band - saturate(along * 0.62)) : 0;
-    color += hex(0xff4f9a) * exp(-max(d - r, 0) * 6) * 0.34 * bright;
-    float3 lit = lerp(hex(0xff2d8a), hex(0xffe45c), smoothstep(-0.85, 0.85, (q.y - sun.y) / r));
+    color += hex(0xff4f9a) * exp(-max(d - r, 0) * 6) * 0.34;
+    color += hex(0xff7a4a) * exp(-abs(q.x - sun.x) * 2.6 - (q.y - horizon) * 9) * set * 0.75; // the afterglow where it went down
+    float3 lit = lerp(hex(0xff2d8a), hex(0xffe45c), smoothstep(-0.85, 0.85, (q.y - sun.y) / r - 1.3 * set)); // redder as it sinks
     color = lerp(color, lit * 1.15, crisp(r - d) * (1 - cut));
     float aside = smoothstep(0.12, 0.62, abs(q.x - sun.x));
     for (int i = 0; i < 2; i++) {
