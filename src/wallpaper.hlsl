@@ -2422,7 +2422,7 @@ float3 shattered(float2 p, float wide) {
             float loose = still + kick * (0.025 + 0.17 * other * other);
             float at = 0.285 + (l - 1.2) * 0.013 + loose + 0.004 * sin(time * 0.6 + seed * 40);
             float2 q = float2((a - (id + k + 0.5)) / many * 2 * PI * at, r - at);
-            q = turned(q, (seed - 0.5) * (2.0 + 22 * loose) + time * 0.10 * (other - 0.5) * min(still * 60, 1));
+            q = turned(q, (seed - 0.5) * (2.0 + 22 * loose) + time * 0.10 * (other - 0.5) * min((kick > 0 ? still : loose) * 60, 1));
             // A splinter with four uneven sides.
             float2 s = float2(0.010 + 0.014 * other, 0.004 + 0.008 * hash(float2(n, l + 77)));
             float shape = max(abs(q.x + q.y * (other - 0.5) * 1.6) - s.x, abs(q.y - q.x * (seed - 0.5) * 0.9) - s.y);
@@ -2432,9 +2432,11 @@ float3 shattered(float2 p, float wide) {
             color += (cold + 0.5) * smoothstep(0.0017, 0.0, abs(shape)) * lit * 1.15;
         }
     }
-    float ring_ = abs(r - 0.283 - oval_), flare = 1 + struck * 1.5;
-    color += cold * (exp(-ring_ * 26) * 0.34 + exp(-ring_ * 7.5) * 0.11) * beat * (0.7 + 0.6 * noise(float2(turn * 3, time * 0.3))) * flare;
-    color += float3(1.3, 1.4, 1.7) * exp(-ring_ * ring_ * 90000) * (0.35 + 0.65 * noise(float2(turn * 9, time * 0.2))) * beat * flare;
+    float ring_ = abs(r - 0.283 - oval_);
+    float3 before_ = color;
+    color += cold * (exp(-ring_ * 26) * 0.34 + exp(-ring_ * 7.5) * 0.11) * beat * (0.7 + 0.6 * noise(float2(turn * 3, time * 0.3)));
+    color += float3(1.3, 1.4, 1.7) * exp(-ring_ * ring_ * 90000) * (0.35 + 0.65 * noise(float2(turn * 9, time * 0.2))) * beat;
+    [branch] if (struck > 0) color += (color - before_) * struck * 1.5; // the struck side flares
     // Splinters as fine as dust, thrown outwards.
     for (int g = 0; g < 3; g++) {
         float2 polar_ = float2(turn / (2 * PI) * (60 + 40 * g), log(max(r, 0.02)) * (11 + 6 * g) - time * (0.05 + 0.02 * g) - struck * 1.2), cell = floor(polar_);
@@ -2478,13 +2480,13 @@ float3 blade(float2 p, float wide) {
                 float force = 0.050 * (0.65 + 0.35 * struck) * exp(-age * 1.7) * (at.y > 0 ? -1 : 1);
                 swing += force * (sin(age * 47) + 0.16 * sin(age * 119) * sin(u * 9) * exp(-age * 3));
                 reach += abs(force);
-                glint += 2.0 * exp(-age * 1.1) * exp(-pow((u - struck - age * 1.3) * 11, 2)) * smoothstep(0.0, 0.05, age);
+                glint += 1.1 * exp(-age * 1.1) * exp(-pow((u - struck - age * 1.3) * 18, 2)) * smoothstep(0.0, 0.05, age);
                 arrive += bump(age - (1 - struck) / 1.3, 0.06, 0.22);
             }
         }
         reach *= bend;
         swing *= bend;
-        glint = min(glint, 1.5);
+        glint = min(glint, 1.0);
     }
     float still = q.y; // where the blade lies when it is quiet
     q.y -= swing;
@@ -2603,7 +2605,7 @@ float3 shadow_(float2 p, float wide) {
     cloth += (float3(3.2, 0.45, 0.28) * smoothstep(0.0125, 0.0070, lamp) + float3(1.5, 0.06, 0.04) * exp(-length(a) * 62) * blink * 0.75) * glow_;
     color = lerp(color, cloth, inside);
     [branch] if (veil > 0.003) {
-        float roll = clouds(p * 5 + drift * 3.5 + float2(0, -time * 0.22), 5), thick = saturate(veil * (2.6 * roll - 0.35));
+        float roll = clouds(p * 5 + drift * 3.5 + float2(0, -time * 0.22), 5), thick = saturate(min(veil, 1.25) * (2.6 * roll - 0.35));
         float3 murk = float3(0.012, 0.001, 0.002) + float3(0.55, 0.020, 0.018) * pow(saturate(roll * 1.7 - 0.45), 2);
         murk += float3(0.75, 0.055, 0.03) * thick * (1 - thick) * 1.3; // lit where it is thin
         color = lerp(color, murk, thick * 0.96);
@@ -3186,6 +3188,12 @@ float3 jungle(float2 p, float wide) {
         [loop] for (int m = 15; m >= 0; m--) {
             float age = marks[m].z;
             float2 at = marks[m].xy, off = (p - at) / 1.3;
+            [branch] if (age < 5 && p.y > at.y && abs(p.x - at.x) < 0.05) { // the liana it hangs from
+                float up_ = p.y - at.y, sway = 0.016 * sin(up_ * 11 + m) * saturate(up_ * 5) + 0.004 * sin(time * 0.7 + up_ * 4);
+                float down = (1 - exp(-age * 9)) * (1 - smoothstep(4.2, 4.8, age));
+                float line_ = smoothstep(0.0016, -0.0006, abs(p.x - at.x - sway) - 0.0035) * step(1.05 - p.y, (1.05 - at.y) * down);
+                color = lerp(color, lerp(hex(0x02151e), hex(0x0d4a36), saturate(0.5 + (p.x - at.x - sway) * 140)), line_);
+            }
             [branch] if (age < 5 && dot(off, off) < 0.05) {
                 float grow = (1 - (1 + 12 * age) * exp(-12 * age)) * (1 - smoothstep(4.2, 4.9, age));
                 [loop] for (int n = 0; n < m; n++) { // it folds away when a new one unfolds on the same spot
