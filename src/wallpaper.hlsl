@@ -902,15 +902,37 @@ float3 cabin(float2 p, float wide) {
 
 // ---------- Krom ----------
 
-float metal(float3 p) {
+// The latest presses: a bead of the metal left there, and the small drops that are flung out of it (and whether they are still out).
+static float4 bead[3], flung[12];
+static float4 spray[3]; // where the press was, whether drops are out, and how the bead quivers
+static int beads = 0;
+static float3 great[6]; // where the great drops are, worked out once for a ray that is marched past a bead
+
+float3 blobAt(int i) {
+    float t = time * (0.11 + 0.017 * i) + i * 2.4;
+    return float3(sin(t * 1.1 + i) * 1.75, cos(t * 0.9 + i * 1.7) * 0.78, sin(t * 0.7 + i * 2.1) * 0.65);
+}
+
+float metal(float3 p, uniform bool touched) {
     float d = 9;
     for (int i = 0; i < 6; i++) {
-        float t = time * (0.11 + 0.017 * i) + i * 2.4;
-        float3 at = float3(sin(t * 1.1 + i) * 1.75, cos(t * 0.9 + i * 1.7) * 0.78, sin(t * 0.7 + i * 2.1) * 0.65);
+        float3 at;
+        if (touched) at = great[i];
+        else at = blobAt(i);
         d = blend(d, length(p - at) - 0.46 - 0.16 * sin(i * 2.3), 0.85);
     }
     float2 aim = (pointer - float2(size.x / size.y / 2, 0.5)) * 3.1;
     if (alive > 0) d = blend(d, length(p - float3(aim, 0.1)) - 0.24, 0.80); // a drop that follows the pointer
+    if (touched) {
+        [loop] for (int k = 0; k < beads; k++) {
+            // It quivers as liquid does, drawn out one way and then the other.
+            float3 v = p - bead[k].xyz;
+            d = blend(d, length(v * float3(1 - spray[k].w, 1 + spray[k].w, 1)) - bead[k].w, 0.42);
+            [branch] if (spray[k].z > 0 && length(p.xy - spray[k].xy) < d + 1.2) {
+                for (int n = 0; n < 4; n++) d = blend(d, length(p - flung[k * 4 + n].xyz) - flung[k * 4 + n].w, 0.22);
+            }
+        }
+    }
     return d + 0.018 * sin(p.x * 4.1 + time * 0.5) * sin(p.y * 4.7 - time * 0.4) * sin(p.z * 3.9);
 }
 
@@ -924,24 +946,20 @@ float3 studio(float3 v) {
     return color;
 }
 
-float3 chrome(float2 p, float wide) {
-    float2 q = (p - float2(wide / 2, 0.5)) * 2;
-    float3 back = lerp(float3(0.030, 0.016, 0.085), float3(0.12, 0.045, 0.24), smoothstep(1.3, -0.2, length(q - float2(-0.5, 0.4))));
-    back += float3(0.04, 0.16, 0.34) * smoothstep(1.5, 0.0, length(q - float2(1.1, -0.6)));
-    back += float3(0.34, 0.06, 0.22) * smoothstep(1.2, 0.0, length(q - float2(-1.3, -0.8))) * 0.7;
-    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.24));
+/// What the ray finds: the metal, or the dark behind it.
+float3 liquid(float3 from, float3 way, float3 back, uniform bool touched) {
     float far = 2.2, near = 9;
     float3 at = from;
     for (int i = 0; i < 64; i++) {
         at = from + way * far;
-        float d = metal(at);
+        float d = metal(at, touched);
         near = min(near, d);
         if (d < 0.002 || far > 7) break;
         far += d * 0.82;
     }
     if (far > 7 || near > 0.01) return back + float3(0.30, 0.16, 0.60) * exp(-near * 7) * 0.30;
     const float2 e = float2(0.004, 0);
-    float3 normal = normalize(float3(metal(at + e.xyy) - metal(at - e.xyy), metal(at + e.yxy) - metal(at - e.yxy), metal(at + e.yyx) - metal(at - e.yyx)));
+    float3 normal = normalize(float3(metal(at + e.xyy, touched) - metal(at - e.xyy, touched), metal(at + e.yxy, touched) - metal(at - e.yxy, touched), metal(at + e.yyx, touched) - metal(at - e.yyx, touched)));
     float facing = saturate(-dot(normal, way)), rim = pow(1 - facing, 3);
     float3 reflection = reflect(way, normal);
     float3 color = studio(reflection);
@@ -953,8 +971,42 @@ float3 chrome(float2 p, float wide) {
     float3 rainbow = 0.55 + 0.45 * cos(2 * PI * (film + float3(0.0, 0.33, 0.67)));
     color *= lerp(1.0, rainbow * 1.45, 0.38);
     color += lerp(rainbow, 1.0, 0.45) * rim * 0.65 + float3(0.07, 0.06, 0.12) * rainbow;
-    float inner = saturate(metal(at + normal * 0.35) / 0.35);
+    float inner = saturate(metal(at + normal * 0.35, touched) / 0.35);
     return color * (0.40 + 0.60 * inner);
+}
+
+float3 chrome(float2 p, float wide) {
+    float2 q = (p - float2(wide / 2, 0.5)) * 2;
+    float3 back = lerp(float3(0.030, 0.016, 0.085), float3(0.12, 0.045, 0.24), smoothstep(1.3, -0.2, length(q - float2(-0.5, 0.4))));
+    back += float3(0.04, 0.16, 0.34) * smoothstep(1.5, 0.0, length(q - float2(1.1, -0.6)));
+    back += float3(0.34, 0.06, 0.22) * smoothstep(1.2, 0.0, length(q - float2(-1.3, -0.8))) * 0.7;
+    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.24));
+    [branch] if (marks[0].z < 4) for (int j = 0; j < 6; j++) great[j] = blobAt(j);
+    [loop] for (int k = 0; k < 16 && beads < 3 && marks[k].z < 4; k++) {
+        float age = marks[k].z, seed = hash(marks[k].xy) * 40;
+        float3 home = float3((marks[k].xy - float2(wide / 2, 0.5)) * 3.1, 0.1), to = great[0];
+        for (int i = 1; i < 6; i++) {
+            if (distance(great[i].xy, home.xy) < distance(to.xy, home.xy)) to = great[i];
+        }
+        // It splashes, hangs a moment, and then flows to the nearest of the great drops, which swallows it.
+        float size_ = lerp(-0.45, 0.27, smoothstep(0, 0.12, age)) - 0.8 * smoothstep(2.9, 3.9, age);
+        float3 at = lerp(home, to, smoothstep(0.7, 3.2, age));
+        // Only what this ray can meet is kept: marching past all of them would be dear.
+        bool out_now = age < 1.5 && length(cross(home - from, way)) < 1.4;
+        if (!out_now && length(cross(at - from, way)) > size_ + 0.75) continue;
+        bead[beads] = float4(at, size_);
+        spray[beads] = float4(home.xy, out_now, 0.36 * spring(age, 2.4, 4) * smoothstep(0, 0.07, age));
+        [branch] if (out_now) for (int n = 0; n < 4; n++) {
+            float one = hash(float2(seed, n)), two = hash(float2(n + 7, seed));
+            float turn = n * 1.5708 + seed + (one - 0.5) * 0.8, u = age / (0.85 + 0.45 * two);
+            float fly = sin(PI * saturate(u));
+            float3 drop = home + float3(cos(turn), sin(turn), -0.2) * (0.45 + 0.4 * one) * fly - float3(0, 0.22 * fly * fly, 0);
+            flung[beads * 4 + n] = float4(drop, lerp(-0.3, 0.07 + 0.07 * two, smoothstep(0, 0.07, age)) - 0.45 * smoothstep(0.85, 1.2, u));
+        }
+        beads++;
+    }
+    [branch] if (beads > 0) return liquid(from, way, back, true);
+    return liquid(from, way, back, false);
 }
 
 // ---------- Pastell ----------
