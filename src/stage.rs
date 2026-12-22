@@ -131,8 +131,13 @@ pub fn pose(look: usize, count: f32, d: f32, shape: (f32, f32), stage: (f32, f32
             let gap = if n > 360.0 / 28.0 { ((28.0 * n - 360.0) / (n - 2.0)).to_radians() } else { 0.0 };
             let phi = gap * d.clamp(-1.0, 1.0) + (2.0 * PI - 2.0 * gap) * d / n;
             let small = (w * (1.9 / n).clamp(0.16, 0.30), h * (2.1 / n).clamp(0.18, 0.32));
-            let back = (1.0 - phi.cos()) / 2.0;
-            Pose { at: [0.50 * w * phi.sin(), 0.23 * h - 0.37 * h * phi.cos(), 0.9 * h * (1.0 - phi.cos())], size: fit(shape, between(small)), roll: 0.0, yaw: 0.30 * phi.sin(), light: (1.0 - 0.45 * back) * (0.82 + 0.18 * near), clear: 1.0 }
+            // Few windows make a shallow ring, or the ones behind would be too small to tell apart.
+            let deep = (0.2 + 0.11 * n).min(1.0);
+            let back = (1.0 - phi.cos()) / 2.0 * deep;
+            let (far, z) = (0.9 * h * (1.0 - phi.cos()), 0.9 * h * (1.0 - phi.cos()) * deep);
+            // Brought nearer along the line of sight: it stays where it was on the screen and only grows.
+            let k = (eye(stage) + z) / (eye(stage) + far);
+            Pose { at: [0.50 * w * phi.sin() * k, (0.23 * h - 0.37 * h * phi.cos()) * k, z], size: fit(shape, between(small)), roll: 0.0, yaw: 0.30 * phi.sin(), light: (1.0 - 0.45 * back) * (0.82 + 0.18 * near), clear: 1.0 }
         }
         FAN => {
             let alpha = 42f32.to_radians() * d / (d.abs() + 1.5);
@@ -1323,6 +1328,14 @@ mod tests {
                     Ok(())
                 }).unwrap();
             }
+            // Half-way the stage is see-through: laid over the wallpaper, as over the screen.
+            if open < 1.0 {
+                for (i, p) in pixels.chunks_mut(4).enumerate() {
+                    let under = &wallpaper[(i / 1600 / 5 * 320 + i % 1600 / 5) * 4..][..4];
+                    let through = 255 - p[3] as u32;
+                    (0..4).for_each(|c| p[c] = (p[c] as u32 + under[c] as u32 * through / 255).min(255) as u8);
+                }
+            }
             save_png(&g.images, &file, 1600, 900, &pixels).unwrap();
         }
         // Not lifted off at all: only the windows, and the desktop around them.
@@ -1363,7 +1376,10 @@ mod tests {
             _ = crate::wallpaper::read_back(&gpu.device, &gpu.context, &onto, (2560, 1440)).unwrap();
             println!("look {look}: {:.2} ms a frame", began.elapsed().as_secs_f32() * 1000.0 / 120.0);
         }
-        println!("{before} MB before, {} MB with all of it", memory());
+        let all = memory();
+        // What the driver still holds of the large pictures is let go.
+        unsafe { gpu.context.Flush() };
+        println!("{before} MB before, {all} MB with all of it, {} MB after a flush", memory());
     }
 
     /// The stage on the real screen for about three seconds, with three windows of its own. Run by hand:
