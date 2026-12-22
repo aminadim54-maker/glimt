@@ -6815,17 +6815,21 @@ impl App {
     fn storage(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Disks);
         self.heading(g, r, t("Lagring"));
-        for (i, (letter, used, free)) in self.disks.iter().take(DISKS).enumerate() {
-            let y = r.top + 24.0 + i as f32 * 36.0;
-            let size = *free as f64 / (1u64 << 30) as f64;
-            let size = if size >= 1024.0 { format!("{:.1} TB", size / 1024.0) } else { format!("{size:.0} GB") };
-            g.text(&format!("{letter}:"), rect(r.left, y, 30.0, 20.0), 13.0, 600, Align::Left, white(0.95));
-            g.text(&fill("{} ledigt", &size), rect(r.left + 30.0, y, r.right - r.left - 30.0, 20.0), 12.0, 400, Align::Right, white(0.75));
-            g.fill(rect(r.left, y + 22.0, r.right - r.left, 6.0), 3.0, white(0.14));
-            let color = if *used > 0.92 { hex(0xff6a5a) } else { tone(g.light, 1.0) };
-            g.fill(rect(r.left, y + 22.0, ((r.right - r.left) * used).max(6.0), 6.0), 3.0, color);
+        for (i, disk) in self.disks.iter().take(DISKS).enumerate() {
+            self.disk_row(g, r, r.top + 24.0 + i as f32 * 36.0, disk);
         }
         vec![]
+    }
+
+    /// The letter of a disk, what is free on it, and how full it is.
+    pub(crate) fn disk_row(&self, g: &Gfx, r: Rect, y: f32, (letter, used, free): &(char, f32, u64)) {
+        let size = *free as f64 / (1u64 << 30) as f64;
+        let size = if size >= 1024.0 { format!("{:.1} TB", size / 1024.0) } else { format!("{size:.0} GB") };
+        g.text(&format!("{letter}:"), rect(r.left, y, 30.0, 20.0), 13.0, 600, Align::Left, white(0.95));
+        g.text(&fill("{} ledigt", &size), rect(r.left + 30.0, y, r.right - r.left - 30.0, 20.0), 12.0, 400, Align::Right, white(0.75));
+        g.fill(rect(r.left, y + 22.0, r.right - r.left, 6.0), 3.0, white(0.14));
+        let color = if *used > 0.92 { hex(0xff6a5a) } else { tone(g.light, 1.0) };
+        g.fill(rect(r.left, y + 22.0, ((r.right - r.left) * used).max(6.0), 6.0), 3.0, color);
     }
 
     fn world(&self, g: &Gfx) -> Hits {
@@ -8646,6 +8650,7 @@ mod tests {
                 draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-Copied{state}-{name}.png"));
             }
             (app.state.clips, app.clips, app.tools.kind) = (true, vec![], 0);
+            (app.tools.memory, app.tools.up, app.disks) = (((31 << 30) + (900 << 20), 128 << 30), 99 * 86_400 + 23 * 3600, ['C', 'D', 'E'].map(|letter| (letter, 0.5, 999 << 30)).into());
             // The tasks: the fullest foot, the full list and the two states without rows.
             app.tools.tab = toolbox::Tab::Todo;
             for (state, todo, file, unsaved) in [("-full", 100, toolbox::File::Ready, true), ("-nagra", 3, toolbox::File::Ready, false), ("-tom", 0, toolbox::File::Ready, false), ("-trasig", 0, toolbox::File::Broken, false)] {
@@ -9580,6 +9585,13 @@ mod tests {
             page(&mut app, toolbox::Tab::Copied, "-fasta");
             app.tools.thumbs.clear();
             (app.tools.kind, app.state.clips, app.clips, app.pinned_clips) = (0, clips.0, clips.1, clips.2);
+            let was_system = (app.cpu, app.gpu, std::mem::take(&mut app.disks));
+            (app.cpu, app.gpu, app.tools.memory, app.tools.up) = (100.0, 87.0, ((31 << 30) + (900 << 20), 32 << 30), 273_600);
+            app.disks = vec![('C', 0.41, 611 << 30), ('D', 0.96, 1400 << 30), ('E', 0.0, 2000 << 30), ('F', 0.5, 1 << 30)];
+            page(&mut app, toolbox::Tab::System, "");
+            (app.tools.no_gpu, app.tools.memory, app.tools.up, app.disks) = (true, (4 << 30, 16 << 30), 40, vec![]);
+            page(&mut app, toolbox::Tab::System, "-utan");
+            (app.cpu, app.gpu, app.disks, app.tools.no_gpu) = (was_system.0, was_system.1, was_system.2, false);
             app.tools.todo_file = toolbox::File::Ready;
             assert!(page(&mut app, toolbox::Tab::Todo, "-tom").iter().all(|a| !matches!(a, Action::Todo(_))));
             app.tools.todo = (0..200).map(|i| (i > 4, if i == 1 { "En lång text som inte får plats på raden hur man än vänder och vrider på den, och den bara fortsätter".to_string() } else { format!("Sak {}", i + 1) })).collect();

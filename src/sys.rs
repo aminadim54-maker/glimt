@@ -138,6 +138,18 @@ pub fn ram() -> f32 {
     status.dwMemoryLoad as f32
 }
 
+/// Bytes of memory that are used, and all there are.
+pub fn memory() -> (u64, u64) {
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    _ = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (status.ullTotalPhys - status.ullAvailPhys, status.ullTotalPhys)
+}
+
+/// Seconds since the computer started. After "Shut down" with Fast Startup on, Windows goes on counting, as Task Manager does.
+pub fn up() -> u64 {
+    unsafe { GetTickCount64() / 1000 }
+}
+
 // ---------- programs ----------
 
 /// Store apps live inside a window of ApplicationFrameHost, so for those the program of the inner window is used.

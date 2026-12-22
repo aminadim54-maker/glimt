@@ -3127,6 +3127,10 @@ impl Glimt {
             self.read_sounds();
             mark();
         }
+        if self.system_shown() {
+            self.read_system();
+            self.stale(Kind::Toolbox);
+        }
         if self.surface(Kind::Toolbox).visible && self.app.tools.tab == toolbox::Tab::Timer && self.app.timer.is_some() {
             self.stale(Kind::Toolbox);
         }
@@ -3188,17 +3192,26 @@ impl Glimt {
 
     /// The thread that opens the query reads it and closes it, every other second for as long as the load is shown.
     fn update_graphics(&mut self) {
-        let wanted = self.app.shows_load();
+        let wanted = self.app.shows_load() || self.system_shown();
         self.load_wanted.store(wanted, Ordering::Release);
         if !wanted {
             return;
         }
-        let gpu = self.load_read.load(Ordering::Relaxed) as f32;
+        // Running already, or about to be started: then there is nothing to read yet.
+        let starts = self.graphics.as_ref().is_none_or(|thread| thread.is_finished());
+        let read = self.load_read.load(Ordering::Relaxed);
+        self.app.tools.no_gpu = read == u32::MAX;
+        let gpu = if read == u32::MAX { 0.0 } else { read as f32 };
         if std::mem::replace(&mut self.app.gpu, gpu) != gpu {
             self.stale(Kind::Island);
         }
         // One that has not yet seen that it was not wanted goes on, so there are never two.
-        if self.graphics.as_ref().is_none_or(|thread| thread.is_finished()) {
+        if starts {
+            // Nothing is read for two seconds, and nothing ever without a counter.
+            if self.graphics.is_none() {
+                self.load_read.store(u32::MAX, Ordering::Relaxed);
+                self.app.tools.no_gpu = true;
+            }
             let (wanted, read) = (self.load_wanted.clone(), self.load_read.clone());
             self.graphics = std::thread::Builder::new().name("load".into()).spawn(move || {
                 let Some(graphics) = sys::Graphics::new() else { return };
@@ -8332,9 +8345,18 @@ mod tests {
             assert_eq!(g.app.note, "Mjölk", "read without a note on the desktop");
             assert!(matches!(g.act(Action::OpenNote), After::OpenNote(_, None)), "nothing to open beside");
             assert!(g.tool_key(VK_TAB, true, false, true).is_none() && g.app.tools.tab == toolbox::Tab::Note);
-            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::Copied, "round");
+            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::System, "the next one");
+            // The system is read while it is shown and at no other time.
+            _ = g.act(Action::Tool(toolbox::Tab::System));
+            let (done, wait) = std::sync::mpsc::channel();
+            _ = g.files.send(Box::new(move || _ = done.send(())));
+            _ = wait.recv();
+            _ = g.tool_read();
+            assert!(g.system_shown() && g.app.tools.memory.1 > 0 && !g.app.disks.is_empty() && g.load_wanted.load(Ordering::Acquire));
             _ = g.act(Action::Toolbox);
             assert!(!g.surface(Kind::Toolbox).visible);
+            g.update_graphics();
+            assert!(!g.load_wanted.load(Ordering::Acquire) || g.app.shows_load());
             _ = g.command("tools:note");
             assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note);
             _ = g.command("tools");

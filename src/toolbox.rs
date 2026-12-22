@@ -9,7 +9,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
 
 use crate::draw::*;
-use crate::lang::{fill, t};
+use crate::lang::{self, fill, t};
 use crate::logic;
 use crate::shell::{self, Clip, Shot};
 use crate::sys;
@@ -35,6 +35,7 @@ const PINNED: u8 = 3;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Tab {
+    System,
     Copied,
     /// Where the panel opens the first time: it says by itself what the panel is for.
     #[default]
@@ -45,10 +46,11 @@ pub enum Tab {
 
 impl Tab {
     /// In the order of the panel.
-    pub const ALL: &[Tab] = &[Tab::Copied, Tab::Todo, Tab::Timer, Tab::Note];
+    pub const ALL: &[Tab] = &[Tab::Copied, Tab::Todo, Tab::Timer, Tab::Note, Tab::System];
 
     pub fn name(self) -> &'static str {
         match self {
+            Tab::System => t("System"),
             Tab::Copied => t("Kopierat"),
             Tab::Todo => t("Att göra"),
             Tab::Timer => t("Timer"),
@@ -58,6 +60,7 @@ impl Tab {
 
     fn symbol(self) -> &'static str {
         match self {
+            Tab::System => "\u{E9D9}",
             Tab::Copied => "\u{E77F}",
             Tab::Todo => "\u{E9D5}",
             Tab::Timer => "\u{E916}",
@@ -68,6 +71,7 @@ impl Tab {
     /// What the command in Start calls it.
     pub fn from_id(id: &str) -> Option<Tab> {
         match id {
+            "system" => Some(Tab::System),
             "copied" => Some(Tab::Copied),
             "todo" => Some(Tab::Todo),
             "timer" => Some(Tab::Timer),
@@ -102,6 +106,11 @@ pub struct Tools {
     pub kind: u8,
     /// Small pictures of the copied ones, by their key, for as long as the list is shown.
     pub thumbs: Vec<(u64, ID2D1Bitmap)>,
+    /// Bytes of memory used and in all, and seconds since the computer started. Read while the system is shown.
+    pub memory: (u64, u64),
+    pub up: u64,
+    /// There is no reading of the graphics card: none yet, or the computer has no counter for it.
+    pub no_gpu: bool,
 }
 
 /// One row of what has been copied.
@@ -171,6 +180,19 @@ pub enum News {
     Todo(Option<Vec<(bool, String)>>),
     /// Whether the tasks were written.
     Saved(bool),
+    Disks(Vec<(char, f32, u64)>),
+}
+
+/// How long it has been, in the two largest units of it.
+fn since(seconds: u64) -> String {
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
+    if days > 0 {
+        format!("{days} d {hours} h")
+    } else if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else {
+        format!("{minutes} min")
+    }
 }
 
 /// A missing file is an empty list. One that cannot be read, or is in another writing than UTF-8, is left alone.
@@ -277,6 +299,7 @@ impl App {
             Tab::Todo => self.todo_page(g, page, &mut hits),
             Tab::Timer => self.timer_page(g, page, &mut hits),
             Tab::Note => self.note_page(g, page, &mut hits),
+            Tab::System => self.system_page(g, page),
         }
         hits
     }
@@ -480,6 +503,39 @@ impl App {
         }
     }
 
+    /// How the computer is doing, from what Glimt reads already.
+    fn system_page(&self, g: &Gfx, page: Rect) {
+        let wide = page.right - page.left;
+        let half = (wide - 10.0) / 2.0;
+        for (i, (name, value)) in [(t("Processor"), Some(self.cpu)), (t("Grafik"), (!self.tools.no_gpu).then_some(self.gpu))].into_iter().enumerate() {
+            let plate = rect(page.left + i as f32 * (half + 10.0), page.top, half, 124.0);
+            g.fill(plate, self.corner(13.0), white(0.06));
+            let x = plate.left + half / 2.0;
+            g.ring(x, plate.top + 52.0, 34.0, value.unwrap_or(0.0) / 100.0);
+            let number = value.map_or("\u{2013}".into(), |value| format!("{value:.0}%"));
+            g.text(&number, rect(x - 30.0, plate.top + 41.0, 60.0, 22.0), 16.0, 600, Align::Center, white(1.0));
+            g.text(name, rect(plate.left, plate.top + 96.0, half, 18.0), 12.0, 500, Align::Center, white(0.75));
+        }
+        let (used, all) = self.tools.memory;
+        let gigabytes = |bytes: u64| {
+            let size = format!("{:.1}", bytes as f64 / (1u64 << 30) as f64);
+            if lang::comma() { size.replace('.', ",") } else { size }
+        };
+        let y = page.top + 136.0;
+        g.text(t("Minne"), rect(page.left, y, 120.0, 20.0), 13.0, 600, Align::Left, white(0.95));
+        g.text(&format!("{} / {} GB", gigabytes(used), gigabytes(all)), rect(page.left + 120.0, y, wide - 120.0, 20.0), 12.0, 400, Align::Right, white(0.75));
+        let part = used as f32 / all.max(1) as f32;
+        g.fill(rect(page.left, y + 24.0, wide, 6.0), 3.0, white(0.14));
+        g.fill(rect(page.left, y + 24.0, (wide * part).clamp(6.0, wide), 6.0), 3.0, if part > 0.92 { view::hex(0xff6a5a) } else { tone(g.light, 1.0) });
+        let disks = &self.disks[..self.disks.len().min(3)];
+        for (i, disk) in disks.iter().enumerate() {
+            self.disk_row(g, page, page.top + 176.0 + i as f32 * 36.0, disk);
+        }
+        let y = page.top + 188.0 + disks.len() as f32 * 36.0;
+        g.text(t("Igång"), rect(page.left, y, 120.0, 20.0), 13.0, 600, Align::Left, white(0.95));
+        g.text(&since(self.tools.up), rect(page.left + 120.0, y, wide - 120.0, 20.0), 12.0, 400, Align::Right, white(0.75));
+    }
+
     /// The note in one plate. All of it opens the window that the note is written in.
     fn note_page(&self, g: &Gfx, page: Rect, hits: &mut Vec<(Rect, Action)>) {
         g.fill(page, self.corner(13.0), white(if self.pointed(Kind::Toolbox, &page) { 0.10 } else { 0.06 }));
@@ -540,7 +596,22 @@ impl Glimt {
                 self.ask_disk(move || News::Todo(todo_read(&path)));
             }
             Tab::Timer => {}
+            Tab::System => {
+                self.read_system();
+                // A sleeping disk wakes up to answer.
+                self.ask_thread(&self.files, || News::Disks(sys::disks()));
+            }
         }
+    }
+
+    /// What the page of the system reads by itself each second. The processor is read for the whole of Glimt.
+    pub(crate) fn read_system(&mut self) {
+        (self.app.tools.memory, self.app.tools.up) = (sys::memory(), sys::up());
+        self.update_graphics();
+    }
+
+    pub(crate) fn system_shown(&mut self) -> bool {
+        self.surface(Kind::Toolbox).visible && self.app.tools.tab == Tab::System
     }
 
     /// The bar of the field blinks while a page with a field is shown.
@@ -665,8 +736,12 @@ impl Glimt {
 
     /// Runs `read` after what is still to be written, and posts the answer.
     fn ask_disk(&self, read: impl FnOnce() -> News + Send + 'static) {
+        self.ask_thread(&self.disk, read);
+    }
+
+    fn ask_thread(&self, thread: &shell::Jobs, read: impl FnOnce() -> News + Send + 'static) {
         let (news, window) = (self.tool_news.clone(), self.surfaces[0].window.0 as isize);
-        _ = self.disk.send(Box::new(move || {
+        _ = thread.send(Box::new(move || {
             let answer = read();
             news.lock().unwrap().push(answer);
             _ = unsafe { PostMessageW(Some(windows::Win32::Foundation::HWND(window as _)), TOOL_READ, WPARAM(0), LPARAM(0)) };
@@ -689,6 +764,13 @@ impl Glimt {
                     None => (self.app.tools.todo, self.app.tools.todo_file, self.app.tools.chosen, self.app.tools.scroll) = (vec![], File::Broken, None, 0),
                 },
                 News::Saved(written) => self.app.tools.unsaved = !written,
+                News::Disks(disks) => {
+                    // The widget with the disks is as high as it has to be.
+                    if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
+                        self.rearrange = true;
+                    }
+                    self.stale(Kind::Disks);
+                }
                 News::Note(text) => {
                     if self.app.note != text {
                         self.app.note = text;
@@ -846,6 +928,13 @@ mod tests {
         assert_eq!(todo_read(&file), None, "another writing than UTF-8");
         assert_eq!(todo_read(&std::env::temp_dir()), None, "a folder");
         std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_time_since_the_start_is_told_in_two_units() {
+        for (seconds, told) in [(0, "0 min"), (59, "0 min"), (60, "1 min"), (3600, "1 h 0 min"), (86_399, "23 h 59 min"), (86_400, "1 d 0 h"), (273_600, "3 d 4 h")] {
+            assert_eq!(since(seconds), told);
+        }
     }
 
     #[test]
