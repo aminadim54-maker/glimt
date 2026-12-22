@@ -374,6 +374,8 @@ struct Glimt {
     heard: calls::Shared,
     calls: calls::Calls,
     recorders: calls::Others,
+    /// When the last second was, while the computer is kept awake.
+    awake_seen: u64,
     /// The microphones that Glimt has turned off.
     hush: calls::Hush,
     /// To the thread that listens, and how many have been sent: a look from before the last one says nothing.
@@ -1103,6 +1105,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             heard,
             calls: Default::default(),
             recorders: Default::default(),
+            awake_seen: 0,
             hush,
             mic_orders,
             mic_told: 0,
@@ -2618,6 +2621,7 @@ impl Glimt {
         self.look_for_update();
         self.update_hills();
         self.tick_timer();
+        self.tick_awake(sys::seconds());
         mark();
         // Windows changes the wallpaper a moment after it has been asked to, so the still that is marked can be an old one.
         if self.surface(Kind::Settings).visible && self.app.tab == view::page::WALLPAPER && self.app.gallery == 0 {
@@ -4727,6 +4731,45 @@ impl Glimt {
         // Those that cannot be reached stay noted for the next start.
         self.hush.noted.retain(|id| !cfg!(test) && calls::mute(id, false).is_err());
         _ = self.hush.write(&self.folder);
+    }
+
+    /// Keeps the computer and screen awake: None lets them rest, 0 goes on until told otherwise, and any other number is so many minutes.
+    fn keep_awake(&mut self, minutes: Option<u16>) {
+        self.awake_seen = sys::seconds();
+        self.app.awake = minutes.map(|minutes| match minutes {
+            0 => (None, String::new()),
+            _ => {
+                let end = (self.app.now.wHour * 60 + self.app.now.wMinute + minutes) % 1440;
+                (Some(self.awake_seen + minutes as u64 * 60), format!("{:02}:{:02}", end / 60, end % 60))
+            }
+        });
+        sys::keep_awake(minutes.is_some());
+        if let Some((until, clock)) = &self.app.awake && !self.app.state.no_news {
+            let mut notice = settings::Notice::own(t("Håll vaken"), t("Datorn och skärmen hålls vakna").into());
+            if until.is_some() {
+                notice.text = fill("till {}", clock);
+            }
+            self.peek(Some(notice));
+        }
+        self.stale(Kind::Island);
+        self.stale(Kind::Mixer);
+        self.start_moving();
+        self.draw();
+    }
+
+    /// Lets the computer rest when the time is up, and when it has slept: whoever pressed Sleep wanted it to.
+    fn tick_awake(&mut self, now: u64) {
+        let Some((until, _)) = self.app.awake else { return };
+        let slept = now > std::mem::replace(&mut self.awake_seen, now) + 30;
+        if slept || until.is_some_and(|until| now >= until) {
+            self.keep_awake(None);
+            if !slept && !self.app.state.no_news {
+                self.peek(Some(settings::Notice::own(t("Håll vaken"), t("Tiden är ute").into())));
+                self.stale(Kind::Island);
+                self.start_moving();
+                self.draw();
+            }
+        }
     }
 
     fn update_beat(&mut self) {
@@ -6937,6 +6980,7 @@ impl Glimt {
                 }
             }
             Action::Mic => self.mic_switch(!self.app.mic_off, false),
+            Action::Awake(minutes) => self.keep_awake(minutes),
             Action::CallOpen => {
                 let Some(call) = self.app.talk.as_ref().map(|t| t.call.clone()) else { return After::Nothing };
                 // The window with the call itself, when a browser has more than one.
@@ -7437,7 +7481,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }
     }
@@ -9218,6 +9262,25 @@ mod tests {
         assert!(ordered.try_iter().map(|o| o.1).eq([true, false]) && !g.app.mic_off && !note.exists());
         *g.heard.lock().unwrap() = None;
         g.app.has_mic = false;
+        // Kept awake for an hour, until the time is up, until the computer has slept, or until told otherwise.
+        _ = g.act(Action::Awake(Some(60)));
+        let until = g.app.awake.as_ref().and_then(|a| a.0).unwrap();
+        g.app.peek = None;
+        g.tick_awake(g.awake_seen + 1);
+        assert!(g.app.awake.is_some() && g.app.peek.is_none());
+        g.awake_seen = until - 1;
+        g.tick_awake(until);
+        assert!(g.app.awake.is_none() && g.app.peek.take().is_some());
+        _ = g.act(Action::Awake(Some(0)));
+        g.app.peek = None;
+        g.tick_awake(g.awake_seen + 25);
+        assert!(g.app.awake == Some((None, String::new())), "no end of its own");
+        g.tick_awake(g.awake_seen + 3600);
+        assert!(g.app.awake.is_none() && g.app.peek.is_none(), "the computer slept: nothing is said");
+        _ = g.act(Action::Awake(Some(0)));
+        _ = g.act(Action::Awake(None));
+        g.app.peek = None;
+        assert!(g.app.awake.is_none());
         // Another program on the microphone gets a dot, not in a full-screen game and not when news are off.
         let recorder = |g: &mut Glimt, since: u64| {
             let heard = calls::Heard { listens: vec![(r"C:\nowhere\rec.exe".into(), "mic".into())], ..Default::default() };

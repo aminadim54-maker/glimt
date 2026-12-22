@@ -60,6 +60,8 @@ const COMMANDS: &[(&str, &str, &str, &str, bool)] = &[
     ("clean", "clean up|rensa|aufräumen|limpiar|clean|debloat|rensa windows", "Rensa Windows", "\u{E74D}", false),
     ("micoff", "microphone off|mikrofon av|mikrofon aus|micrófono apagado|mic off|mik av", "Stäng av mikrofonen", "\u{EC54}", false),
     ("micon", "microphone on|mikrofon på|mikrofon an|micrófono encendido|mic on|mik på", "Sätt på mikrofonen", "\u{E720}", false),
+    ("awake", "keep awake|håll vaken|wach halten|mantener activo|awake|vaken", "Håll vaken", "\u{EC32}", false),
+    ("rest", "stop keep awake|sluta hålla vaken|nicht mehr wach halten|no mantener activo|awake stop|vaken stopp", "Sluta hålla vaken", "\u{EC32}", false),
     // Only in the list of all commands, see `find`: these need a number or a name.
     ("", "commands|kommandon|befehle|comandos|?", "", "", true),
 ];
@@ -231,6 +233,7 @@ impl Glimt {
             "off" => return self.carry_out(Action::Power(Power::Off)),
             "micoff" | "micon" if !self.app.has_mic => self.mic_said(t("Ingen mikrofon hittades")),
             "micoff" | "micon" => self.mic_switch(what == "micoff", false),
+            "awake" | "rest" => _ = self.carry_out(Action::Awake((what == "awake").then_some(0))),
             "timer" => _ = self.carry_out(Action::Timer(number.min(600) as u16)),
             "pomodoro" => _ = self.carry_out(Action::Timer(view::POMODORO)),
             "volume" => {
@@ -345,7 +348,7 @@ mod tests {
         let only = |query: &str, id: &str| assert_eq!(targets(query, &known), [(true, format!("do:{id}"))], "{query}");
         for (query, id) in [
             ("  MÖRKT ", "dark"), ("dark   mode", "dark"), ("claro", "light"), ("nattljus", "night"), ("lås", "lock"), ("neu starten", "restart"), ("shut down", "off"),
-            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("volume 40", "volume:40"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
+            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("volume 40", "volume:40"), ("håll vaken", "awake"), ("sluta hålla vaken", "rest"), ("mikrofon av", "micoff"), ("micrófono encendido", "micon"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
             ("überrasch mich", "surprise"), ("debloat", "clean"), ("Rensa", "clean"), ("clean", "clean"), ("semester", "desktop:0"), ("jobb", "mode:Jobb"), ("läge jobb", "mode:Jobb"), ("modo JOBB", "mode:Jobb"),
             ("spara läge Kväll med te", "save:Kväll med te"), ("save mode jobb", "save:jobb"), ("ta bort läge jobb", "drop:Jobb"), ("delete mode JOBB", "drop:Jobb"), ("alt tab orbit", "altlook:1"),
         ] {

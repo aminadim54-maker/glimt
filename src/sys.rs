@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows::Win32::System::Performance::*;
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::Foundation::*;
@@ -362,6 +363,14 @@ fn launch_here(path: &str) {
         if result.0 as isize <= 32 && GetLastError() != ERROR_CANCELLED {
             could_not_open(path);
         }
+    }
+}
+
+/// Keeps the computer and the screen from going to sleep, or lets them again. It holds for the thread that says it, and Windows takes it back
+/// when that thread ends: only Glimt's main thread calls this.
+pub fn keep_awake(on: bool) {
+    if !cfg!(test) {
+        unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS }) };
     }
 }
 

@@ -210,6 +210,8 @@ pub enum Action {
     CallMic,
     /// Turns every microphone off or on.
     Mic,
+    /// Keeps the computer awake: None lets it rest, 0 goes on until told otherwise, any other number is so many minutes.
+    Awake(Option<u16>),
     /// Shows the program of the call.
     CallOpen,
     /// Turns the calendar so many months, 0 back to today.
@@ -913,6 +915,8 @@ pub struct App {
     /// Every microphone is turned off, and whether there is one at all.
     pub mic_off: bool,
     pub has_mic: bool,
+    /// Kept awake: until this second of `sys::seconds`, if it ends by itself, and that time as the clock shows it.
+    pub awake: Option<(Option<u64>, String)>,
     pub work: Work,
     pub work_since: Option<Instant>,
     /// Shows for a moment that the work is done.
@@ -1459,6 +1463,7 @@ impl App {
             mic: None,
             mic_off: false,
             has_mic: false,
+            awake: None,
             work: Work::default(),
             dance: 0,
             timer: None,
@@ -4865,7 +4870,7 @@ impl App {
         let rows = [
             (Quick::Radios, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
             (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true),
-            (Quick::Switches, 48.0, self.has_mic),
+            (Quick::Switches, 48.0, true),
             (Quick::Power, 56.0, true),
         ];
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
@@ -4991,7 +4996,14 @@ impl App {
             Quick::Switches => {
                 // As the radios, with a press on all of it: the symbol, what it is, how it stands and the fill it has when it is not as usual.
                 let mic = self.has_mic.then(|| if self.mic_off { ("\u{EC54}", t("Mikrofon"), t("Avstängd").to_string(), Some(hex(MUTED)), Action::Mic) } else { ("\u{E720}", t("Mikrofon"), t("Påslagen").to_string(), None, Action::Mic) });
-                let switches: Vec<_> = mic.into_iter().collect();
+                // A press goes on to the next: off, one hour, on, off.
+                let (stands, next) = match &self.awake {
+                    None => (t("Avstängd").to_string(), Some(60)),
+                    Some((Some(_), clock)) => (fill("till {}", clock), Some(0)),
+                    Some((None, _)) => (t("Påslagen").to_string(), None),
+                };
+                let awake = ("\u{EC32}", t("Håll vaken"), stands, self.awake.is_some().then(|| tone(g.light, 1.0)), Action::Awake(next));
+                let switches: Vec<_> = mic.into_iter().chain([awake]).collect();
                 for (tile, (symbol, name, state, lit, action)) in places(switches.len()).zip(switches) {
                     match lit {
                         Some(color) => g.fill(tile, 13.0, color),
@@ -5368,12 +5380,17 @@ impl App {
 
     /// Width that the closed island wants: the clock, the program in use and any AI at work.
     pub fn closed_pill(&self) -> f32 {
-        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 } + self.mic_room()
+        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 } + self.mic_room() + self.awake_room()
     }
 
     /// What the microphone's dot, and the name beside it, take at the end of the closed island.
     fn mic_room(&self) -> f32 {
         match self.mic { Some((_, true)) => 112.0, Some(_) => 16.0, None if self.shows_mic_off() => 16.0, None => 0.0 }
+    }
+
+    /// What the cup takes, which stands for a computer that is kept awake.
+    fn awake_room(&self) -> f32 {
+        if self.awake.is_some() { 20.0 } else { 0.0 }
     }
 
     /// A call has the sign of its own.
@@ -5492,11 +5509,14 @@ impl App {
         if self.shows_load() && shown < 0.98 {
             g.clipped(pill, || {
                 for (i, (name, value)) in [("CPU", self.cpu), ("GPU", self.gpu), ("RAM", self.ram)].into_iter().enumerate() {
-                    let place = rect(edge + self.pill - self.mic_room() - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
+                    let place = rect(edge + self.pill - self.mic_room() - self.awake_room() - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
                     g.text(name, rect(place.left - 4.0, pill.top, 28.0, 38.0), 10.5, 600, Align::Right, tone(g.light, 1.0 - shown));
                     g.text(&format!("{value:.0}%"), rect(place.left + 30.0, pill.top, 32.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
                 }
             });
+        }
+        if self.awake.is_some() && shown < 0.98 {
+            g.clipped(pill, || g.symbol("\u{EC32}", rect(edge + self.pill - self.mic_room() - 26.0, pill.top + 11.0, 16.0, 16.0), 12.0, tone(g.light, 1.0 - shown)));
         }
         if (self.mic.is_some() || self.shows_mic_off()) && shown < 0.98 {
             g.clipped(pill, || {
@@ -7604,6 +7624,9 @@ mod tests {
                 draw(&app, &g, Kind::Island, &format!("glimt-o-mik-av-{name}-{i}.png"));
             }
             (app.mic_off, app.open, app.pill, app.mic, app.song) = (false, was.0, was.1, was.2, was.3);
+            app.awake = Some((Some(0), "15:30".into()));
+            draw(&app, &g, Kind::Mixer, &format!("glimt-snabbval-vaken-{name}.png"));
+            app.awake = None;
             for step in 0..GUIDE {
                 app.guide = Some(step);
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
@@ -8159,7 +8182,15 @@ mod tests {
                 let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-mik{name}.png"));
                 assert!(hits.contains(&Action::Mic));
             }
-            (app.state.look, app.mic_off, app.has_mic, app.quick) = (before.1, false, false, false);
+            for (name, look, awake) in [("", before.1, Some((Some(0), "15:30".to_string()))), ("-pa", before.1, Some((None, String::new()))), ("-95", look::named("Windows 95").unwrap(), Some((Some(0), "15:30".to_string()))), ("-ljus", 5, Some((None, String::new())))] {
+                (app.state.look, app.awake, app.mic_off) = (look, awake, name == "-95");
+                let next = if app.awake.as_ref().is_some_and(|a| a.0.is_some()) { Some(0) } else { None };
+                assert!(draw(&app, &g, Kind::Mixer, &format!("glimt-center-vaken{name}.png")).contains(&Action::Awake(next)));
+            }
+            app.awake = None;
+            (app.state.look, app.mic_off, app.has_mic, app.quick) = (before.1, false, false, true);
+            assert!(draw(&app, &g, Kind::Mixer, "glimt-center-utan-mik.png").contains(&Action::Awake(Some(60))), "it has the row for itself");
+            app.quick = false;
             assert!(!draw(&app, &g, Kind::Mixer, "glimt-ljud-utan-mik.png").contains(&Action::Mic));
         }
 
@@ -8444,6 +8475,13 @@ mod tests {
             draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
         }
         app.mic_off = false;
+        // The cup of a computer that is kept awake, alone and with the microphone's sign, and beside the load.
+        for (name, look, off, mic) in [("vaken", 0, false, None), ("vaken-mik", 0, true, None), ("vaken-lyssnar", 0, false, Some(true)), ("vaken-mik-95", LOOKS.iter().position(|l| l.name == "Windows 95").unwrap(), true, None), ("vaken-mik-ljus", 5, true, None)] {
+            (app.awake, app.mic_off, app.mic, app.state.look, app.open) = (Some((None, String::new())), off, mic.map(|told| ("Audacity".into(), told)), look, 0.0);
+            app.pill = app.closed_pill();
+            draw(&app, &g, Kind::Island, &format!("glimt-o-{name}.png"));
+        }
+        (app.awake, app.mic_off, app.mic, app.state.look, app.open) = (None, false, None, 0, 1.0);
         // Nothing of what the island otherwise says is lost meanwhile.
         (app.mic, app.state.look, app.open, app.song) = (Some(("Audacity".into(), false)), 0, 1.0, Some(Song { title: "Everything In Its Right Place".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None }));
         draw(&app, &g, Kind::Island, "glimt-o-mik-lat.png");
