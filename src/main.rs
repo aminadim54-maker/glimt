@@ -6763,6 +6763,7 @@ mod tests {
         for (look, play) in [(0, 1), (wide, view::NO_PLAY), (wide, 1)] {
             (g.app.state.look, g.app.state.play, g.app.pointer) = (look, play, None);
             painted(g);
+            g.app.start_play = Spring::resting(0.0); // the swing before this one may take longer
             g.app.pointer = middle(start);
             g.step(0.016);
             assert_eq!(g.app.start_play != Spring::resting(0.0), look == 0, "the Start of look {look} swings with {play}");
