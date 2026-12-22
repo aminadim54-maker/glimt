@@ -278,6 +278,13 @@ float glowing(float2 c, float far) {
     return sum;
 }
 
+static const float FALL = 3.2; // seconds a thrown star takes to reach the hole
+
+/// How far from the hole a thrown star is when `part` of its fall has passed, having started `out_` away.
+float4 fallen(float4 part, float4 out_) {
+    return 1.6 + (out_ - 1.6) * pow(max(1 - part, 0.0001), 0.55);
+}
+
 float3 hole(float2 p, float wide) {
     float2 lean = alive * (pointer - float2(wide / 2, 0.5));
     float2 q = turned(p - float2(wide * 0.5, 0.5), 0.24);
@@ -289,6 +296,21 @@ float3 hole(float2 p, float wide) {
     float pull = 1.5 * dot(momentum, momentum);
     float3 color = 0;
     float clear_ = 1, nearest = 99;
+    // A press throws a star in where it points. The four latest are followed at once, one in each part of these:
+    // its angle around the hole, how far out it began, how much of the fall has passed, and how long ago it was thrown.
+    float4 ages = float4(marks[0].z, marks[1].z, marks[2].z, marks[3].z), parts = saturate(ages / FALL), outs, angles;
+    float flash = 0, shown = 0, halo = 0, trail = 0, heat_ = 0;
+    [unroll] for (int k = 0; k < 4; k++) {
+        float2 m = turned(marks[k].xy - float2(wide * 0.5, 0.5), 0.24);
+        float2 to = (m.x * right.xz + m.y * 2.4 * normalize(ahead.xz)) * 12.5;
+        outs[k] = clamp(length(to), 5.0, 9.5);
+        angles[k] = atan2(to.y, to.x);
+    }
+    angles += 4.5 * parts + 6.5 * parts * parts * parts;
+    [loop] for (int j = 0; j < 16; j++) {
+        if (marks[j].z > 8) break;
+        flash = max(flash, bump(marks[j].z - FALL + 0.15, 0.15, 0.45));
+    }
     // Light bends around the hole, so every ray is followed step by step.
     for (int i = 0; i < 120; i++) {
         float far = length(x);
@@ -301,6 +323,27 @@ float3 hole(float2 p, float wide) {
         if (next.y * x.y < 0 && clear_ > 0.02) {
             float3 c = lerp(x, next, x.y / (x.y - next.y));
             float out_ = length(c.xz);
+            [branch] if (ages.x < FALL + 0.7 && out_ < 13) {
+                // The stars themselves: how near the ray goes past each, where it goes through their plane.
+                float3 line_of = normalize(next - x);
+                float4 radii = fallen(parts, outs), off_x = cos(angles) * radii - c.x, off_z = sin(angles) * radii - c.z;
+                float4 along = off_x * line_of.x + off_z * line_of.z, d = off_x * off_x + off_z * off_z - along * along;
+                float4 there = step(ages, FALL) * smoothstep(1.0, 0.82, parts) * clear_, core = exp(-d * 15) * there, round_ = exp(-d * 5) * there;
+                [unroll] for (int j = 0; j < 4; j++) {
+                    if (core[j] > shown) heat_ = parts[j];
+                    shown = max(shown, core[j]);
+                }
+                halo = max(halo, max(max(round_.x, round_.y), max(round_.z, round_.w)));
+                // Behind each star a long arc of it, pulled out more the nearer it comes.
+                float4 behind = frac((angles - atan2(c.z, c.x)) / (2 * PI)) * 2 * PI;
+                float4 long_ = min(4.5 * parts + 6.5 * parts * parts * parts, 0.5 + 4.5 * parts * parts), left = saturate(1 - behind / max(long_, 0.001));
+                float4 off = (out_ - fallen(saturate(parts - behind / (4.5 + 19.5 * parts * parts)), outs)) / (0.07 + 0.22 * left);
+                float4 line_ = exp(-off * off) * left * sqrt(left) * smoothstep(FALL + 0.7, FALL - 0.1, ages) * clear_;
+                [unroll] for (int k = 0; k < 4; k++) {
+                    if (line_[k] > trail) heat_ = max(heat_, parts[k] * 0.8);
+                    trail = max(trail, line_[k]);
+                }
+            }
             if (out_ > 2.5 && out_ < 10.5) {
                 float there = smoothstep(2.5, 3.2, out_) * smoothstep(10.5, 5.0, out_);
                 float thick = saturate(glowing(c.xz, out_) * there);
@@ -310,7 +353,7 @@ float3 hole(float2 p, float wide) {
                 // The side that comes towards us is brighter.
                 float toward = dot(normalize(cross(float3(0, 1, 0), c)), normalize(v));
                 float beam = pow(saturate(1 - 0.48 * toward / sqrt(out_ * 0.4)), 3);
-                color += clear_ * thick * tint * beam * (0.35 + 3.4 * heat * heat);
+                color += clear_ * thick * tint * beam * (0.35 + 3.4 * heat * heat) * (1 + 2.8 * flash * smoothstep(10.5, 3.0, out_));
                 clear_ *= 1 - thick * 0.80;
             }
         }
@@ -322,10 +365,23 @@ float3 hole(float2 p, float wide) {
     float veil = clouds(sky * 2.2 + 3, 5);
     behind += pow(saturate(veil - 0.40), 2) * lerp(float3(0.10, 0.16, 0.55), float3(0.50, 0.12, 0.40), noise(sky * 1.3 + 8)) * 1.5 + float3(0.003, 0.004, 0.010);
     color += behind * clear_;
-    color += float3(1.0, 0.62, 0.30) * exp(-pow((nearest - 1.5) * 7, 2)) * 0.22 * clear_; // the ring of light that has gone around
+    color += float3(1.0, 0.62, 0.30) * exp(-pow((nearest - 1.5) * 7, 2)) * 0.22 * clear_ * (1 + 9 * flash); // the ring of light that has gone around
     color += float3(1.0, 0.45, 0.16) * exp(-dot(q, q) * 7) * 0.055 * smoothstep(1.0, 3.0, nearest);
-    float wave = length(p - spot) - since * 0.5;
-    color *= 1 + alive * 0.9 * exp(-wave * wave * 400) * exp(-since * 1.6);
+    [branch] if (marks[0].z < 8) {
+        color += float3(1.0, 0.80, 0.62) * flash * clear_ * (0.16 * exp(-dot(q, q) * 4) + 0.55 * exp(-pow((length(q) - 0.19) * 30, 2)));
+        // Blue-white when thrown, and redder the deeper it gets.
+        float3 hot = lerp(float3(0.30, 0.62, 2.2), float3(1.9, 0.30, 0.16), smoothstep(0.65, 1.0, heat_));
+        color = lerp(color, hot, saturate(trail * 1.2));
+        color = lerp(color, hot + 1.4 * smoothstep(0.35, 1.0, shown), saturate(shown * 1.5)) + hot * halo * 0.34;
+        // The glint where it was thrown from.
+        [loop] for (int j = 0; j < 16; j++) {
+            float age = marks[j].z;
+            if (age > 0.9) break;
+            float2 rel = abs(p - lerp(marks[j].xy, float2(wide * 0.5, 0.5), 0.12 * age));
+            float glint = exp(-rel.y * 500 - rel.x * 55) + exp(-rel.x * 500 - rel.y * 55) + exp(-dot(rel, rel) * 2500);
+            color += float3(0.55, 0.75, 1.0) * glint * smoothstep(0.0, 0.05, age) * smoothstep(0.9, 0.15, age) * 1.6;
+        }
+    }
     return 1 - exp(-color * 1.25);
 }
 
