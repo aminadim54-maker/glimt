@@ -34,6 +34,7 @@ mod update;
 mod watch;
 mod web;
 mod ads;
+mod apps;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -270,6 +271,8 @@ struct Glimt {
     front_reaches: bool,
     /// Windows have been given the strip of the taskbar.
     filled: bool,
+    /// The same for the screens beside the main one.
+    filled_others: bool,
     /// The invisible line at the bottom of the screen that brings the dock back.
     edge: HWND,
     edge_shown: bool,
@@ -866,6 +869,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             others: vec![],
             front_reaches: false,
             filled: false,
+            filled_others: false,
             edge,
             edge_shown: false,
             marking,
@@ -998,10 +1002,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_KEYDOWN => with(|g| g.key(window, VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => with(|g| g.typed(window, wparam.0 as u32)),
         WM_SYSCHAR => return LRESULT(0), // Windows looks for a menu to every key with Alt, and makes its sound because there is none
-        WM_HOTKEY if matches!(wparam.0 as i32, SEARCH | START) => with(|g| {
-            if !g.app.state.mac() { return g.toggle(Kind::Search); }
-            g.carry_out(if wparam.0 as i32 == START { Action::Search } else { Action::Spotlight })
-        }),
+        WM_HOTKEY if matches!(wparam.0 as i32, SEARCH | START) => with(|g| g.search_key()),
         WM_HOTKEY => {
             with(|g| g.start_keyboard());
             Some(After::ShowParts)
@@ -1388,6 +1389,8 @@ fn ends(picture: &Picture, stands: bool, zoom: f32) -> (f32, f32) {
 const SCREEN: &str = "\0screen";
 /// And this for the place in the song.
 const SONG: &str = "\0song";
+/// And this for a line in the settings, see `view::Slider`.
+const PULLED: &str = "\0pulled";
 
 /// Any number below `most`, another one every time.
 fn any(most: usize) -> usize {
@@ -1418,26 +1421,29 @@ impl Glimt {
         if kind == Kind::Mixer && self.app.showing_controls() && self.screen.1 > 0 {
             // Reserve enough height for the editor so shortcuts never make the panel jump in size.
             let high = view::controls_max_height();
-            return (self.scale * logic::PANEL_SIZES[self.app.state.panels])
+            return (self.scale * self.app.state.panels as f32 / 100.0)
                 .min((self.screen.1 as f32 - 40.*self.scale).max(1.) / high);
         }
         if self.app.state.mac() && kind==Kind::Settings && self.screen.1>0 {
             let (w,h) = self.app.size(kind);
             let budget = (self.screen.0 as f32/w).min((self.screen.1 as f32-self.scale*106.).max(1.)/h);
-            let preferred=self.scale*logic::PANEL_SIZES[self.app.state.panels];
+            let preferred=self.scale*self.app.state.panels as f32 / 100.0;
             let normal=preferred.min(budget);
             return if self.app.prefs.zoomed {
                 if budget>normal+0.03 {budget.min(preferred*1.35)} else {normal*0.88}
             } else { normal };
         }
+        if kind == Kind::Settings && self.screen.1 > 0 {
+            return (self.scale * self.app.state.panels as f32 / 100.0).min(self.screen.1 as f32 / self.app.size(kind).1); // it can always be made smaller again
+        }
         self.scale * if self.app.state.mac() && kind == Kind::Island {
             1.0
         } else if kind == Kind::Dock {
-            view::DOCK_SIZES[self.app.state.dock] * if self.app.state.liquid() {1.24} else {1.}
+            self.app.state.dock as f32 / 100.0 * if self.app.state.liquid() {1.24} else {1.}
         } else if Kind::WIDGETS.contains(&kind) {
             view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1)]
         } else if kind.is_panel() && kind != Kind::Splash {
-            logic::PANEL_SIZES[self.app.state.panels]
+            self.app.state.panels as f32 / 100.0
         } else {
             1.0
         }
@@ -1997,6 +2003,11 @@ impl Glimt {
         // Otherwise Windows picks the next window by itself, and that can be the dock.
         let back = self.last_front;
         if unsafe { IsWindowVisible(back).as_bool() && !IsIconic(back).as_bool() } { After::Show(back) } else { After::Nothing }
+    }
+
+    /// The Windows key on its own, and Alt and Space. In the macOS layout both of them open Spotlight, and the view of all apps is in the menu bar.
+    fn search_key(&mut self) -> After {
+        if self.app.state.mac() { self.carry_out(Action::Spotlight) } else { self.toggle(Kind::Search) }
     }
 
     /// Opens a panel, or closes it if it is open.
@@ -2622,6 +2633,11 @@ impl Glimt {
                 self.stale(Kind::Mixer);
             }
         }
+        // Somebody may have put a picture of their own in the folder, or taken one away.
+        let size = self.zoom(Kind::Dock);
+        if self.app.state.liquid() && !cfg!(test) && self.app.own_icons.read(&self.g, &data_folder().join("icons"), size) {
+            self.stale(Kind::Dock);
+        }
         if now.wSecond.is_multiple_of(3) {
             self.measure_hogs();
             mark();
@@ -2665,7 +2681,7 @@ impl Glimt {
     /// Windows leaves out its boxes only while the island can show the notifications instead. Programs that are new get it within half a minute.
     fn keep_boxes(&mut self) {
         let state = &self.app.state;
-        let hide = state.no_boxes && !state.no_news && !state.mac() && !state.hidden.contains(Kind::Island.name()) && self.app.outside.as_ref().is_some_and(|o| o.allowed);
+        let hide = state.no_boxes && !state.no_news && !state.hidden.contains(Kind::Island.name()) && self.app.outside.as_ref().is_some_and(|o| o.allowed);
         if cfg!(test) || self.boxes.is_some_and(|(hidden, at)| hidden == hide && (!hide || at.elapsed() < Duration::from_secs(30))) {
             return;
         }
@@ -3008,6 +3024,12 @@ impl Glimt {
         mark();
         if !self.full_screen {
             shell::show_taskbar(!self.replaces_taskbar()); // Windows sometimes shows it again by itself
+            // In the Mac style the other screens show nothing at all, so windows get all of them.
+            let fill = self.replaces_taskbar() && self.app.state.mac();
+            if fill || self.filled_others {
+                self.filled_others = fill;
+                shell::fill_other_screens(fill);
+            }
             mark();
             let top = if self.app.state.mac() && self.surface(Kind::Island).visible { (30.0 * self.scale).ceil() as i32 } else { 0 };
             let whole = RECT { left: 0, top, right: self.screen.0, bottom: self.screen.1 };
@@ -3327,7 +3349,7 @@ impl Glimt {
                 found.sort_by_cached_key(|p| p.0.to_lowercase());
                 let mut list = programs.lock().unwrap();
                 let mut icons: HashMap<String, _> = list.drain(..).map(|p| (p.target, p.icon)).collect();
-                *list = found.into_iter().map(|(name, target)| Program { icon: icons.remove(&target).flatten(), name, target }).collect();
+                *list = found.into_iter().map(|(name, target, tool)| Program { icon: icons.remove(&target).flatten(), name, target, tool }).collect();
                 let missing: Vec<(usize, String)> = list.iter().enumerate().filter(|(_, p)| with_icons && p.icon.is_none()).map(|(i, p)| (i, p.target.clone())).collect();
                 drop(list);
                 tell();
@@ -3474,11 +3496,18 @@ impl Glimt {
         if was_empty && !self.app.finding.is_empty() {
             let (tab, finding) = (self.app.tab, std::mem::take(&mut self.app.finding));
             let (w, h) = self.app.size(Kind::Settings);
-            for page in 0..view::page::COUNT {
-                self.app.tab = page;
+            let (gallery, own) = (self.app.gallery, self.app.own_ready);
+            self.app.seen_rows.borrow_mut().clear(); // what a page has depends on the layout and the other choices
+            for page in view::all_pages() {
+                match page {
+                    Setting::Gallery(gallery) => (self.app.tab, self.app.gallery) = (view::page::WALLPAPER, gallery),
+                    Setting::OwnReady(own) => (self.app.tab, self.app.own_ready) = (view::page::READY, own == 1),
+                    Setting::Tab(tab) => self.app.tab = tab,
+                    _ => {}
+                }
                 _ = self.g.canvas(w as i32, h as i32, 1.0, |g| _ = self.app.paint(g, Kind::Settings), |_, _| Ok(()));
             }
-            (self.app.tab, self.app.finding) = (tab, finding);
+            (self.app.tab, self.app.finding, self.app.gallery, self.app.own_ready) = (tab, finding, gallery, own);
         }
         self.app.row = 0;
         self.stale(Kind::Settings);
@@ -3744,6 +3773,9 @@ impl Glimt {
             if program == SCREEN {
                 return self.set_brightness(level_at(&slider, x));
             }
+            if program == PULLED {
+                return self.pull(level_at(&slider, x));
+            }
             // Only shown until it is let go: a player that jumps at every movement stutters.
             if program == SONG {
                 self.app.scrub = Some(level_at(&slider, x));
@@ -3752,6 +3784,38 @@ impl Glimt {
                 return self.draw();
             }
             self.change_sound(&program, |sound| (sound.level, sound.muted) = (level_at(&slider, x), false));
+        }
+    }
+
+    /// A line in the settings is dragged. The dock follows with the icons it has. New ones, the windows around it and the saving wait until
+    /// it is let go, and so do the panels, because the line itself is on one of them.
+    fn pull(&mut self, part: f32) {
+        let Some((which, now, _)) = self.app.pulling else { return };
+        let value = which.at(part);
+        if value == now {
+            return;
+        }
+        self.app.pulling = self.app.pulling.map(|p| (which, value, p.2));
+        self.try_out(which, value);
+        self.stale(Kind::Settings);
+        self.draw();
+    }
+
+    fn try_out(&mut self, which: view::Slider, value: usize) {
+        match which {
+            view::Slider::Panels => {}
+            view::Slider::Volume => {
+                self.app.state.volume = value;
+                self.tell_wallpaper();
+            }
+            view::Slider::Dock => {
+                let before = self.zoom(Kind::Dock);
+                self.app.state.dock = value;
+                self.app.room *= before / self.zoom(Kind::Dock);
+                let (wide, high) = self.pixels(Kind::Dock);
+                self.surface(Kind::Dock).at = (self.dock_left(wide), self.dock_top(high));
+                self.stale(Kind::Dock);
+            }
         }
     }
 
@@ -4117,7 +4181,7 @@ impl Glimt {
     }
 
     /// Through the same way as each setting alone, and only what differs, so that nothing starts again for no reason.
-    /// A colour, glass and dock style that suit a live wallpaper: its own colour, dark glass on a dark one,
+    /// A colour and a dock style that suit a live wallpaper: its own colour,
     /// and one of the three styles nearest to it, so that it is never the same but always fits.
     fn suiting(&self, picture: Option<Picture>) -> Option<(usize, usize, usize)> {
         let picture = picture?;
@@ -4275,6 +4339,7 @@ impl Glimt {
             Setting::Tab(tab) => {
                 (self.app.tab, self.app.naming, self.app.list_open, self.app.adjusting) = (tab, None, 0, false);
                 self.app.finding.clear();
+                self.app.sought.clear();
                 self.app.show_chosen();
             }
             Setting::Gallery(gallery) => {
@@ -4334,7 +4399,7 @@ impl Glimt {
                 self.set_light();
             }
             Setting::Dock(size) => {
-                state.dock = size;
+                state.dock = size.clamp(logic::DOCK_RANGE.0, logic::DOCK_RANGE.1);
                 self.reload = true;
                 self.place_everything();
                 self.windows_changed(); // the bar is as high as the dock
@@ -4424,7 +4489,7 @@ impl Glimt {
             }
             Setting::NightStrength(strength) => state.night_strength = strength,
             Setting::Panels(size) => {
-                state.panels = size;
+                state.panels = size.clamp(logic::PANEL_RANGE.0, logic::PANEL_RANGE.1);
                 self.rearrange = true;
                 for kind in Kind::ALL.into_iter().filter(|k| k.is_panel()) {
                     self.stale(kind);
@@ -4698,6 +4763,11 @@ impl Glimt {
             Setting::Glance => state.no_glance ^= true,
             Setting::Adjust => self.app.adjusting ^= true,
             Setting::Find => self.app.finding.clear(),
+            Setting::Found(i) => {
+                let Some((page, name, _)) = self.app.found_settings().into_iter().nth(i) else { return After::Nothing };
+                self.set(page);
+                self.app.sought = name;
+            }
             Setting::SceneLook(part, value) => {
                 let name = state.wallpaper.clone();
                 let look = state.scene_looks.entry(name.clone()).or_insert(wallpaper::PLAIN_LOOK);
@@ -5143,6 +5213,17 @@ impl Glimt {
         }
     }
 
+    /// And its upper end. The hidden taskbar still keeps its strip of the screen free, and the dock stands there.
+    fn dock_top(&self, high: i32) -> i32 {
+        let (area, replaces) = (sys::work_area(), self.replaces_taskbar());
+        match self.app.state.edge() {
+            1 if replaces => 0,
+            1 => area.top,
+            2.. if !replaces => area.top,
+            _ => (if replaces { self.screen.1 } else { area.bottom }) - high,
+        }
+    }
+
     fn arrange_windows(&mut self, search_only: bool) {
         self.follow_row();
         let mut area = sys::work_area();
@@ -5154,15 +5235,9 @@ impl Glimt {
         if !search_only {
             self.mixer_high = self.pixels(Kind::Mixer).1;
         }
-        // The hidden taskbar still keeps its strip of the screen free, and the dock stands there.
         let floor = if replaces { unsafe { GetSystemMetrics(SM_CYSCREEN) } } else { area.bottom };
         let (dock_wide, dock_high) = self.pixels(Kind::Dock);
-        let dock_top = match edge {
-            0 => floor - dock_high,
-            1 if replaces => 0,
-            2.. if replaces => floor - dock_high,
-            _ => area.top,
-        };
+        let dock_top = self.dock_top(dock_high);
         let (left, end) = if replaces { (0, self.screen.0) } else { (area.left, area.right) };
         let dock_left = self.dock_left(dock_wide);
         // Glimt's own parts stay clear of the dock.
@@ -5237,7 +5312,7 @@ impl Glimt {
                 }
                 // Kept on screen, because the screen may have become smaller since.
                 (_, Some((x, y))) => (x.min(area.right - w).max(area.left), y.min(area.bottom - h).max(area.top)),
-                (Kind::Trail, None) => (middle(w), above_dock - h),
+                (Kind::Trail, None) => (middle(w), if edge == 1 { area.bottom - h + shadow } else { above_dock - h }), // nothing fits above a dock at the top
                 (Kind::Clock, None) => (middle(w), area.top + (110.0 * self.scale) as i32),
                 _ => {
                     if top > area.top && top + h > area.bottom {
@@ -5377,13 +5452,6 @@ impl Glimt {
             _ = unsafe { TrackMouseEvent(&mut track) };
         }
         self.point_at(Some((kind, at.0, at.1)));
-        if kind == Kind::Settings
-            && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0
-            && let Some((_, Action::Set(Setting::Volume(volume)))) = self.hit(kind, at.0, at.1)
-            && volume != self.app.state.volume
-        {
-            return self.set(Setting::Volume(volume)); // pulled along
-        }
         After::Nothing
     }
 
@@ -5599,10 +5667,15 @@ impl Glimt {
                 self.stale(Kind::Mixer);
                 self.start_moving();
             }
-            if matches!(action, Action::Level(_) | Action::Bright | Action::Seek) {
+            if matches!(action, Action::Level(_) | Action::Bright | Action::Seek | Action::Slide(_)) {
                 let program = match action {
                     Action::Level(i) => self.app.mixer.get(i).map(|m| m.sound.program.clone()),
                     Action::Seek => Some(SONG.into()),
+                    Action::Slide(which) => {
+                        let value = which.value(&self.app.state);
+                        self.app.pulling = Some((which, value, value));
+                        Some(PULLED.into())
+                    }
                     _ => Some(SCREEN.into()),
                 };
                 let Some(program) = program else { return After::Nothing };
@@ -5642,6 +5715,13 @@ impl Glimt {
     fn released(&mut self) -> After {
         if self.sliding.take().is_some() {
             _ = unsafe { ReleaseCapture() };
+            if let Some((which, value, before)) = self.app.pulling.take() {
+                self.stale(Kind::Settings);
+                if value != before {
+                    self.try_out(which, before); // as it was, so that this is one step to take back
+                    return self.act(Action::Set(which.setting(value)));
+                }
+            }
             let place = self.app.scrub.take().zip(self.app.song.as_ref().and_then(|s| s.position()));
             _ = self.pointer_left(); // the pointer may have been let go outside
             self.start_moving();
@@ -5961,7 +6041,7 @@ impl Glimt {
                         self.draw();
                     }
                 }
-                if self.app.state.mac() && matches!(setting,Setting::Gallery(_)|Setting::Tab(_)|Setting::OwnReady(_)) {
+                if self.app.state.mac() && matches!(setting,Setting::Gallery(_)|Setting::Tab(_)|Setting::OwnReady(_)|Setting::Found(_)) {
                     self.app.prefs.visit(before,self.app.current_page());
                     self.stale(Kind::Settings);
                 }
@@ -6233,7 +6313,7 @@ impl Glimt {
                 self.read_sounds(); // the new one has a volume of its own
                 self.draw();
             }
-            Action::Level(_) | Action::Bright => {} // dragged, or changed with the arrow keys
+            Action::Level(_) | Action::Bright | Action::Slide(_) => {} // dragged, or changed with the arrow keys
             Action::Tick(i) => {
                 let ticked = &mut self.app.clean.ticked;
                 if !ticked.remove(&i) {
@@ -6465,6 +6545,11 @@ impl Glimt {
                 let Some(program) = self.app.mixer.get(i).map(|m| m.sound.program.clone()) else { return After::Nothing };
                 let step = if key == VK_LEFT { -0.05 } else { 0.05 };
                 self.change_sound(&program, |sound| (sound.level, sound.muted) = ((sound.level + step).clamp(0.0, 1.0), false));
+            }
+            VK_LEFT | VK_RIGHT if let Some(Action::Slide(which)) = action => {
+                let ((low, high), step) = (which.range(), if which == view::Slider::Volume { 1 } else { 5 });
+                let value = which.value(&self.app.state);
+                return self.act(Action::Set(which.setting(if key == VK_LEFT { value.saturating_sub(step).max(low) } else { (value + step).min(high) })));
             }
             VK_LEFT | VK_RIGHT if action == Some(Action::Bright) => {
                 let level = self.app.bright.unwrap_or(0.0) + if key == VK_LEFT { -0.05 } else { 0.05 };
@@ -6771,7 +6856,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic => true,
             _ => false,
         }
     }
@@ -6807,7 +6892,7 @@ mod tests {
             let dock = |g: &Glimt| { let s = &g.app.state; (s.dock, s.wide, s.place, s.play, s.flight, s.icon_look, s.lights, s.no_hover, s.no_tiles) };
             let (liquid, other) = (look::named("Liquid Glass").unwrap(), look::named("Paper").unwrap());
             let christmas = logic::READY.iter().position(|ready| ready.0 == logic::CHRISTMAS).unwrap();
-            press(&mut g, &[Setting::Look(other), Setting::Dock(0), Setting::Play(1)]);
+            press(&mut g, &[Setting::Look(other), Setting::Dock(85), Setting::Play(1)]);
             let own = dock(&g);
             // Out of the glass dock and back. It is saved at once.
             press(&mut g, &[Setting::Look(liquid)]);
@@ -6829,7 +6914,7 @@ mod tests {
             assert_eq!((dock(&g), g.app.state.look), (own, other));
             // Nothing to reset in a glass dock that has just come.
             press(&mut g, &[Setting::Look(liquid)]);
-            for tab in [view::page::DOCK, view::page::DOCK_MORE, view::page::SHAPE, view::page::ICONS] {
+            for tab in [view::page::DOCK, view::page::MOTION, view::page::ICONS] {
                 g.set(Setting::Tab(tab));
                 assert!(g.app.changed_on_page().is_empty(), "{tab}");
             }
@@ -7127,7 +7212,7 @@ mod tests {
         g.key(settings, VK_RETURN);
         assert_eq!(g.app.state.presets, [("Te kl 8".to_string(), saved.clone())]);
         assert!(g.app.naming.is_none());
-        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(2), Setting::Shape(1), Setting::Field, Setting::IconLook(2), Setting::DockSong, Setting::Play(3), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
+        set(g, &[Setting::Wallpaper(0), Setting::Colour(1), Setting::Glass(2), Setting::Look(8), Setting::Clock(5), Setting::Place(4), Setting::Dock(133), Setting::Shape(1), Setting::Field, Setting::IconLook(2), Setting::DockSong, Setting::Play(3), Setting::Part(Kind::Note), Setting::Part(Kind::Month), Setting::Part(Kind::Island)]);
         let changed = g.app.worn();
         assert!(changed != saved);
         set(g, &[Setting::Preset(0)]);
@@ -7170,6 +7255,45 @@ mod tests {
         assert!(g.app.state.presets.is_empty());
     }
 
+    /// The size of the dock follows the pointer, and all of it is one step to take back.
+    fn lines_are_dragged(g: &mut Glimt) {
+        let closed = !g.surface(Kind::Settings).visible;
+        if closed {
+            _ = g.act(Action::SettingsAt(None));
+        }
+        let settings = g.surface(Kind::Settings).window;
+        for (page, which, before) in [(view::page::DOCK, view::Slider::Dock, 100), (view::page::SCREEN, view::Slider::Panels, 100), (view::page::SOUND, view::Slider::Volume, 6)] {
+            g.set(Setting::Tab(page));
+            g.set(which.setting(before));
+            let line = g.surface(Kind::Settings).hits.iter().find(|h| h.1 == Action::Slide(which)).expect("a line to drag").0;
+            let (zoom, steps) = (g.zoom(Kind::Settings), g.app.undo.len());
+            let at = |part: f32| (((line.left + (line.right - line.left) * part) * zoom) as i32, ((line.top + line.bottom) / 2.0 * zoom) as i32);
+            g.pressed(settings, at(0.5));
+            let (mut seen, mut slowest) = (std::collections::BTreeSet::new(), Duration::ZERO);
+            let all = Instant::now();
+            for i in 0..=40 {
+                let began = Instant::now();
+                g.pointer_moved(settings, at(0.3 + 0.012 * i as f32));
+                slowest = slowest.max(began.elapsed());
+                seen.insert(g.app.pulling.unwrap().1);
+                assert!(!g.reload, "new icons wait until it is let go");
+            }
+            println!("{which:?}, macOS {}: {} values, a step took {:?} and the slowest {slowest:?}", g.app.state.mac(), seen.len(), all.elapsed() / 41);
+            let last = g.app.pulling.unwrap().1;
+            assert!(seen.len() >= if which == view::Slider::Volume { 5 } else { 15 });
+            _ = g.released();
+            assert!(g.app.pulling.is_none() && which.value(&g.app.state) == last && last != before && g.app.undo.len() == steps + 1, "{which:?} {last}");
+            if which == view::Slider::Dock {
+                assert_eq!(g.zoom(Kind::Dock), g.scale * last as f32 / 100.0 * if g.app.state.liquid() { 1.24 } else { 1.0 });
+            }
+            _ = g.act(Action::Set(Setting::Undo));
+            assert_eq!(which.value(&g.app.state), before);
+        }
+        if closed {
+            g.close(Kind::Settings);
+        }
+    }
+
     /// Every page, clock, style and widget, the wheel everywhere, and wallpapers that change by themselves.
     fn everything_once(g: &mut Glimt) {
         _ = g.act(Action::SettingsAt(None));
@@ -7189,7 +7313,7 @@ mod tests {
                 }
             }
         }
-        g.set(Setting::Tab(view::page::DOCK_MORE));
+        g.set(Setting::Tab(view::page::MOTION));
         g.set(Setting::Menu(view::MENU_PLAY));
         for play in (0..logic::PLAYS).chain([0]) {
             g.set(Setting::Play(play));
@@ -7206,7 +7330,7 @@ mod tests {
         g.set(Setting::Menu(view::MENU_PLAY));
         assert_eq!(g.app.list_open, 0);
         // The other lists with a small picture, each on its page, with the picture moving.
-        for (tab, menu) in [(view::page::ICONS, view::MENU_ICONS), (view::page::DOCK_MORE, view::MENU_TAP), (view::page::ISLAND_MORE, view::MENU_UNFOLD), (view::page::SHAPE, view::MENU_TUCK)] {
+        for (tab, menu) in [(view::page::ICONS, view::MENU_ICONS), (view::page::MOTION, view::MENU_TAP), (view::page::ISLAND, view::MENU_UNFOLD), (view::page::MOTION, view::MENU_TUCK)] {
             g.set(Setting::Tab(tab));
             g.set(Setting::Menu(menu));
             assert!(g.app.list_open == menu && g.app.small_dock.is_some() == (menu == view::MENU_TUCK));
@@ -7267,18 +7391,27 @@ mod tests {
             g.set(Setting::NightStrength(strength));
             g.draw();
         }
-        for (pace, size) in [(0, 0), (2, 2), (1, 1)] {
+        for (pace, size, corners) in [(0, 80, 0), (2, 120, 2), (1, 100, 1)] {
             g.set(Setting::Pace(pace));
             g.set(Setting::Panels(size));
-            g.set(Setting::Corners(size));
+            g.set(Setting::Corners(corners));
             g.draw();
         }
+        lines_are_dragged(g);
         g.set(Setting::Tab(view::page::GENERAL));
         for code in " dock".chars().map(|c| c as u32).chain([8, 8, 8, 8, 'x' as u32, 127]) {
             g.find_typed(code);
             g.draw();
         }
         assert!(g.app.finding.is_empty() && g.app.tab == view::page::GENERAL && g.app.seen_rows.borrow().len() > 40);
+        // What is found opens its page, and the row is marked there until another page is opened.
+        "scroll".chars().for_each(|c| _ = g.find_typed(c as u32));
+        let (page, name, _) = g.app.found_settings()[0].clone();
+        assert_eq!(page, Setting::Tab(view::page::SOUND));
+        _ = g.act(Action::Set(Setting::Found(0)));
+        assert!(g.app.tab == view::page::SOUND && g.app.sought == name && g.app.finding.is_empty());
+        g.set(Setting::Tab(view::page::GENERAL));
+        assert!(g.app.sought.is_empty());
         // A game in full screen keeps the dock and its bar when that is chosen, with a style of loose tiles too.
         let (before, look) = ((g.app.state.full_dock, g.app.state.keep_dock), g.app.state.look);
         (g.app.state.full_dock, g.app.state.keep_dock, g.app.state.look) = (true, true, look::LOOKS.iter().position(|l| l.parts != look::Parts::Whole).unwrap());
@@ -7675,7 +7808,7 @@ mod tests {
         if !g.surface(Kind::Settings).visible {
             _ = g.act(Action::SettingsAt(None));
         }
-        g.set(Setting::Tab(view::page::DOCK_MORE));
+        g.set(Setting::Tab(view::page::MOTION));
         g.set(Setting::Menu(view::MENU_PLAY));
         assert!(g.app.list_open == view::MENU_PLAY && g.surface(Kind::Settings).visible);
         // Icons still coming from the Start menu come before the timer, so they are let in first.
@@ -7811,15 +7944,28 @@ mod tests {
         assert!(g.app.prefs.zoomed);
         g.carry_out(Action::MacZoom);
         assert!(!g.app.prefs.zoomed);
+        lines_are_dragged(&mut g);
         g.set(previous);
         if g.app.mac_boot.is_some() {
             g.app.mac_boot = Some(Instant::now() - Duration::from_secs(2));
             for _ in 0..40 { g.step(0.03); }
             assert!(!g.surface(Kind::Splash).visible);
         }
+        // The keys open an empty Spotlight and close it again, also when all apps are open instead.
+        g.search_key();
+        assert!(g.surface(Kind::Search).visible && g.app.search.spotlight && g.app.search.results.is_empty());
+        g.search_key();
+        assert!(!g.surface(Kind::Search).visible);
+        g.carry_out(Action::Search);
+        assert!(g.surface(Kind::Search).visible && !g.app.search.spotlight);
+        g.search_key();
+        assert!(!g.surface(Kind::Search).visible);
         glass_controls(&mut g);
         g.set(Setting::Mac);
         assert_eq!(g.app.state.windows_start, windows_start);
+        g.search_key();
+        assert!(g.surface(Kind::Search).visible && !g.app.search.spotlight, "the other styles have Start");
+        g.search_key();
         // Reverse Start in flight. Its buttons must still work without a stretched snapshot.
         for _ in 0..4 {
             // Simulate a fresh scan for each reopen, regardless of how long the previous frame took.

@@ -28,7 +28,7 @@ pub fn light_color(hour: f32) -> Rgb {
 
 /// Colours to choose instead of the light of the day.
 pub const COLOURS: [Rgb; 6] = [[0.62, 0.91, 0.82], [0.55, 0.76, 1.0], [0.79, 0.68, 1.0], [1.0, 0.66, 0.80], [1.0, 0.78, 0.48], [0.93, 0.95, 1.0]];
-/// More colours, in the advanced settings. In `State::colour` they come after `COLOURS`.
+/// More colours. In `State::colour` they come after `COLOURS`.
 pub const MORE: [Rgb; 12] = [[1.0, 0.55, 0.55], [1.0, 0.70, 0.45], [1.0, 0.90, 0.45], [0.80, 0.95, 0.45], [0.55, 0.92, 0.55], [0.45, 0.90, 0.75], [0.45, 0.88, 0.95], [0.50, 0.70, 1.0], [0.62, 0.60, 1.0], [0.75, 0.55, 1.0], [0.95, 0.55, 0.95], [1.0, 0.55, 0.75]];
 
 /// The colour of Glimt itself, for the styles that have none of their own.
@@ -97,7 +97,20 @@ pub fn night_warmth(night: usize, strength: usize, hour: f32) -> f32 {
 /// How fast everything moves, see `State::pace`.
 pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
 /// The size of the panels, see `State::panels`.
-pub const PANEL_SIZES: [f32; 3] = [0.9, 1.0, 1.1];
+/// How small and large the dock and the panels can be, in hundredths of their usual size.
+pub const DOCK_RANGE: (usize, usize) = (70, 150);
+pub const PANEL_RANGE: (usize, usize) = (80, 120);
+/// Before they could have any size there were three, saved as 0, 1 and 2. They still are, so that older desktops and versions know them.
+const DOCK_STEPS: [usize; 3] = [85, 100, 120];
+const PANEL_STEPS: [usize; 3] = [90, 100, 110];
+
+fn read_size(text: &str, steps: [usize; 3], (low, high): (usize, usize)) -> usize {
+    text.parse().ok().and_then(|n: usize| steps.get(n).copied().or((low..=high).contains(&n).then_some(n))).unwrap_or(100)
+}
+
+fn saved_size(size: usize, steps: [usize; 3]) -> usize {
+    steps.iter().position(|step| *step == size).unwrap_or(size)
+}
 /// How many ways an icon can move, see `State::play`.
 pub const PLAYS: usize = 9;
 /// How many things a click in the dock can do, see `State::tap`.
@@ -575,6 +588,7 @@ pub struct State {
     pub colour: usize,
     /// 0 to 2, with the usual look in the middle.
     pub glass: usize,
+    /// Its size in hundredths of the usual one, within `DOCK_RANGE`.
     pub dock: usize,
     /// Where the dock is, see `edge` and `along`. The numbers are in the order in which the places were added.
     pub place: usize,
@@ -625,7 +639,7 @@ pub struct State {
     /// Night light: off, in the evening or always, and how strong, see `night_warmth`.
     pub night: usize,
     pub night_strength: usize,
-    /// The size of Start, the settings and the other panels: smaller, normal or larger.
+    /// The size of Start, the settings and the other panels, in hundredths within `PANEL_RANGE`.
     pub panels: usize,
     /// The corners of the panels: right angles, those of the style, or rounder.
     pub corners: usize,
@@ -718,7 +732,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -745,7 +759,7 @@ impl State {
                 "wallpaper" => state.wallpaper = crate::wallpaper::still_here(rest).into(),
                 "colour" => state.colour = rest.parse().ok().filter(|n| *n <= DAYLIGHT).unwrap_or(0),
                 "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
-                "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "dock" => state.dock = read_size(rest, DOCK_STEPS, DOCK_RANGE),
                 "still" => state.still = true,
                 "place" => state.place = rest.parse().ok().filter(|n| *n < PLACES.len()).unwrap_or(0),
                 "no_sheet" => no_sheet = true,
@@ -782,7 +796,7 @@ impl State {
                 "bar" => bar = rest.parse().ok().filter(|n| *n <= 2),
                 "night" => state.night = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "night_strength" => state.night_strength = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
-                "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "panels" => state.panels = read_size(rest, PANEL_STEPS, PANEL_RANGE),
                 "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "plain_panels" => state.style_all = false,
                 "through" => state.through = true,
@@ -1028,7 +1042,7 @@ impl State {
         let before = self.to_text();
         let kept = before.lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""), "dock" | "bar" | "place" | "play" | "flight" | "icon_look" | "deep" | "no_hover" | "no_tiles" | "square" | "lights" | "dock_song"));
         self.liquid_before = Some(kept.collect::<Vec<_>>().join("|"));
-        (self.dock, self.wide, self.place) = (2, 0, 0);
+        (self.dock, self.wide, self.place) = (120, 0, 0);
         (self.play, self.flight, self.icon_look) = (3, 1, 0);
         (self.no_hover, self.lights, self.dock_song) = (true, false, false);
     }
@@ -1061,7 +1075,7 @@ impl State {
                 "dock" | "bar" | "place" | "look" | "play" | "flight" | "icon_look" | "deep" | "no_field" | "no_hover" | "no_tiles" | "square" |
                 "windows_start" | "lights" | "plain_panels" | "dock_song" | "windows_taskbar" | "hide_dock" | "keep_dock" | "auto_dock" | "hidden" | "shown" | "liquid_before"
             )).collect::<Vec<_>>().join("\t"));
-            (self.dock, self.wide, self.place, self.look) = (2, 0, 0, 1);
+            (self.dock, self.wide, self.place, self.look) = (120, 0, 0, 1);
             self.windows_start = false;
             self.liquid_before = None;
             (self.play, self.flight, self.icon_look) = (3, 1, 0);
@@ -1120,7 +1134,7 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners), ("spotify_ads", self.ads)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", saved_size(self.dock, DOCK_STEPS)), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", saved_size(self.panels, PANEL_STEPS)), ("corners", self.corners), ("spotify_ads", self.ads)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -1397,7 +1411,7 @@ mod tests {
         }
         assert_eq!([12.0, 20.0, 23.0, 3.0, 7.0, 7.5].map(|hour| night_warmth(1, 2, hour)), [0.0, 0.45, 0.9, 0.9, 0.45, 0.0]);
         assert!(night_warmth(0, 2, 23.0) == 0.0 && night_warmth(2, 0, 12.0) == 0.4);
-        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, false, 8, 18));
+        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 90, 2, false, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
         // A menu opened from the dock at the bottom: its last row reached under the dock.
         let (menu, dock) = ([1500, 700, 1750, 1010], [0, 960, 1920, 1080]);
@@ -1475,7 +1489,7 @@ mod tests {
         state.hidden.insert("Fokus".into());
         state.away.insert(r"C:\a b.exe".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
-        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 2, true, true, true, true, true, true, true, true, true);
+        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 120, true, true, true, true, true, true, true, true, true);
         (state.place, state.square, state.language, state.look, state.play, state.sound, state.icon_look) = (2, true, 2, 13, 3, true, 1);
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
@@ -1500,8 +1514,21 @@ mod tests {
 
         let damaged = State::parse("colour 99\nglass -1\ndock\nplace 8\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
-        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 1, 0, 0));
+        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 100, 0, 0));
         assert_eq!(damaged.trail.minutes.len(), 1440);
+    }
+
+    #[test]
+    fn older_sizes_are_still_read() {
+        let read = |text: &str| { let s = State::parse(text); (s.dock, s.panels, s.glass) };
+        assert_eq!([read("dock 0\npanels 0\nglass 0"), read("dock 1\npanels 1\nglass 1"), read("dock 2\npanels 2\nglass 2")], [(85, 90, 0), (100, 100, 1), (120, 110, 2)]);
+        assert_eq!([read("dock 137\npanels 83"), read("dock 3\npanels 999\nglass 9"), read("dock x\npanels\nglass x")], [(137, 83, 1), (100, 100, 1), (100, 100, 1)]);
+        // Written as before where there was a step for it, and as it is in between.
+        for (dock, panels, written) in [(85, 110, "dock 0\n"), (120, 90, "dock 2\n"), (93, 104, "dock 93\n")] {
+            let state = State { dock, panels, ..State::new() };
+            assert!(state.to_text().contains(written));
+            assert_eq!(read(&state.to_text()), (dock, panels, 1));
+        }
     }
 
     #[test]

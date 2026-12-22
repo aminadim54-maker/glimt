@@ -1416,8 +1416,16 @@ fn owned(text: PWSTR) -> String {
 
 // ---------- programs to search ----------
 
-/// Name and address of everything in the Start menu, Store apps included.
-pub fn all_programs() -> Result<Vec<(String, String)>> {
+/// Name and address of everything in the Start menu, those of the Store included, and whether it is something else than an app, see `apps`.
+/// That is only found by its name: a tool, but also a manual or what removes a program, because nothing that could be found may be lost.
+pub fn all_programs() -> Result<Vec<(String, String, bool)>> {
+    let all = start_menu()?;
+    let kinds = crate::apps::sorted(&all, &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
+    Ok(all.into_iter().zip(kinds).map(|(e, kind)| (e.name, format!(r"shell:AppsFolder\{}", e.id), kind != crate::apps::Kind::App)).collect())
+}
+
+/// Everything that Windows has in the Start menu.
+pub fn start_menu() -> Result<Vec<crate::apps::Entry>> {
     unsafe {
         let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None::<&IBindCtx>)?;
         let items: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
@@ -1427,7 +1435,9 @@ pub fn all_programs() -> Result<Vec<(String, String)>> {
             _ = items.Next(&mut next, None);
             let [Some(item)] = next else { return Ok(programs) };
             if let (Ok(name), Ok(id)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) {
-                programs.push((owned(name), format!(r"shell:AppsFolder\{}", owned(id))));
+                let about = item.cast::<IShellItem2>().ok();
+                let of = |key| about.as_ref().and_then(|item| item.GetString(key).ok()).map(|text| owned(text)).unwrap_or_default();
+                programs.push(crate::apps::Entry { name: owned(name), id: owned(id), file: of(&PKEY_Link_TargetParsingPath), arguments: of(&PKEY_Link_Arguments) });
             }
         }
     }
@@ -1714,17 +1724,86 @@ pub fn taskbar() -> Option<HWND> {
     }
 }
 
+/// The ones on the other screens, if Windows shows any there.
+fn other_taskbars() -> Vec<HWND> {
+    let mut all = vec![];
+    unsafe {
+        while let Ok(window) = FindWindowExW(None, all.last().copied(), w!("Shell_SecondaryTrayWnd"), None) {
+            all.push(window);
+        }
+    }
+    all
+}
+
 /// Only hides the window. No Windows setting is changed, so a restart always brings the taskbar back.
 pub fn show_taskbar(show: bool) {
+    show_bars(taskbar(), show);
+}
+
+fn show_bars(bars: impl IntoIterator<Item = HWND>, show: bool) {
     if cfg!(test) {
         return; // a test must never change the real taskbar, icons or work area
     }
-    unsafe {
-        if let Some(taskbar) = taskbar()
-            && IsWindowVisible(taskbar).as_bool() != show
-        {
-            _ = ShowWindowAsync(taskbar, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    for bar in bars {
+        unsafe {
+            if IsWindowVisible(bar).as_bool() != show {
+                _ = ShowWindowAsync(bar, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
         }
+    }
+}
+
+/// Hides the taskbars of the other screens and lets windows use all of them, or gives both back.
+pub fn fill_other_screens(fill: bool) {
+    if cfg!(test) {
+        return; // a test must never change the real taskbar, icons or work area
+    }
+    let bars = other_taskbars();
+    show_bars(bars.iter().copied(), !fill);
+    for taskbar in bars {
+        unsafe {
+            let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut strip = RECT::default();
+            if !GetMonitorInfoW(MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool() || GetWindowRect(taskbar, &mut strip).is_err() {
+                continue;
+            }
+            let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+            let hides = SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE != 0;
+            let mut area = if fill || hides { screen.rcMonitor } else { beside(&strip, &screen.rcMonitor) };
+            let before = screen.rcWork;
+            if area == before || !fill && before != screen.rcMonitor || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), if fill { Default::default() } else { SPIF_SENDCHANGE }).is_err() {
+                continue;
+            }
+            let on = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST);
+            for (window, _) in app_windows() {
+                if IsZoomed(window).as_bool() && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == on {
+                    fit_maximised(window, &before, &area);
+                }
+            }
+        }
+    }
+}
+
+/// What a taskbar along one of the sides leaves of a screen. All of it, when it lies along none.
+fn beside(strip: &RECT, screen: &RECT) -> RECT {
+    let (wide, high) = (strip.right - strip.left >= screen.right - screen.left, strip.bottom - strip.top >= screen.bottom - screen.top);
+    match (wide, high) {
+        (true, false) if strip.top > screen.top => RECT { bottom: strip.top.min(screen.bottom), ..*screen },
+        (true, false) => RECT { top: strip.bottom.max(screen.top), ..*screen },
+        (false, true) if strip.left > screen.left => RECT { right: strip.left.min(screen.right), ..*screen },
+        (false, true) => RECT { left: strip.right.max(screen.left), ..*screen },
+        _ => *screen,
+    }
+}
+
+/// Windows that are maximised already keep their old size when the room for them changes.
+fn fit_maximised(window: HWND, before: &RECT, area: &RECT) {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(window, &mut r) }.is_ok() {
+        // The frame lies outside, and the window may already have moved by itself.
+        let frame = [before.left, area.left].map(|left| left - r.left).into_iter().find(|f| (0..=32).contains(f)).unwrap_or(0);
+        let (width, height) = (area.right - area.left + 2 * frame, area.bottom - area.top + 2 * frame);
+        _ = unsafe { SetWindowPos(window, None, area.left - frame, area.top - frame, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
     }
 }
 
@@ -1800,15 +1879,10 @@ pub fn fill_screen(space: Option<RECT>) {
         if before == area || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), tell).is_err() {
             return;
         }
-        // Windows that are maximised already keep their old size otherwise.
         for (window, _) in app_windows() {
             _ = PostMessageW(Some(window), WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
-            let mut r = RECT::default();
-            if IsZoomed(window).as_bool() && GetWindowRect(window, &mut r).is_ok() && on_main_screen(window) {
-                // The frame lies outside, and the window may already have moved by itself.
-                let frame = [before.left, area.left].map(|left| left - r.left).into_iter().find(|f| (0..=32).contains(f)).unwrap_or(0);
-                let (width, height) = (area.right - area.left + 2 * frame, area.bottom - area.top + 2 * frame);
-                _ = SetWindowPos(window, None, area.left - frame, area.top - frame, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            if IsZoomed(window).as_bool() && on_main_screen(window) {
+                fit_maximised(window, &before, &area);
             }
         }
     }
@@ -1892,6 +1966,7 @@ pub fn restore_windows() {
     crate::pointer::give_back();
     show_taskbar(true);
     fill_screen(None);
+    fill_other_screens(false);
     move_desktop_icons((0, 0));
     show_desktop_icons(true);
     for (window, _) in app_windows() {
@@ -1940,7 +2015,7 @@ pub fn guard(process: u32) -> bool {
             while WaitForSingleObject(handle, LOOK * 1000) == WAIT_TIMEOUT {
                 silent = if hangs(process) { silent + 1 } else { 0 };
                 if silent == HELP {
-                    show_taskbar(true); // Glimt hides it again if it wakes up
+                    show_bars(taskbar().into_iter().chain(other_taskbars()), true); // Glimt hides them again if it wakes up
                 }
                 if silent >= GIVE_UP {
                     _ = TerminateProcess(handle, HUNG);
@@ -2299,6 +2374,17 @@ mod tests {
             _ = SetThreadDpiAwarenessContext(previous);
             assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
         }
+    }
+
+    #[test]
+    fn a_taskbar_leaves_the_rest_of_its_screen() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let screen = r(2560, 156, 4480, 1236); // to the right of the main one, and lower
+        assert_eq!(beside(&r(2560, 1188, 4480, 1236), &screen), r(2560, 156, 4480, 1188));
+        assert_eq!(beside(&r(2560, 156, 4480, 204), &screen), r(2560, 204, 4480, 1236));
+        assert_eq!(beside(&r(2560, 156, 2622, 1236), &screen), r(2622, 156, 4480, 1236));
+        assert_eq!(beside(&r(4418, 156, 4480, 1236), &screen), r(2560, 156, 4418, 1236));
+        assert_eq!(beside(&r(0, 0, 0, 0), &screen), screen, "one that has not come yet");
     }
 
     #[test]

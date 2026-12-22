@@ -5,14 +5,7 @@ pub const BLUE: Rgb = [0.06,0.48,1.];
 
 pub const GROUP: Color = Color { r:0.193, g:0.192, b:0.226, a:1. };
 
-pub(super) fn grouped_row(g:&Gfx, plate:Rect, tab:usize, index:usize, last:f32) {
-    let start = match tab {
-        page::COLOUR => matches!(index, 1 | 2),
-        page::ADVANCED => matches!(index, 3 | 6),
-        page::ISLAND => matches!(index, 1 | 7),
-        page::SHAPE | page::DOCK | page::DOCK_MORE | page::GENERAL => matches!(index, 2 | 5 | 8),
-        _ => index % 3 == 0,
-    };
+pub(super) fn grouped_row(g:&Gfx, plate:Rect, start:bool, last:f32) {
     g.fill(plate, 10., GROUP);
     if !start && (plate.top - last - GAP).abs() < 0.5 {
         let w = plate.right - plate.left;
@@ -45,60 +38,16 @@ impl Navigation {
     }
 }
 
-type Tab = (usize,usize,&'static str);
-
-// The native Windows services remain reachable through their existing Glimt panels.
-struct Entry {
-    label: &'static str,
-    symbol: &'static str,
-    colour: u32,
-    action: Action,
-    gap: bool,
-}
-
-const fn tab(label:&'static str,symbol:&'static str,colour:u32,tab:usize,gap:bool) -> Entry {
-    Entry {label,symbol,colour,action:Action::Set(Setting::Tab(tab)),gap}
-}
-const LINKS: [Entry;13] = [
-    Entry { label:"Wi-Fi",symbol:"\u{E701}",colour:0x168afa,action:Action::MacWifi,gap:false },
-    Entry { label:"Bluetooth",symbol:"\u{E702}",colour:0x147efb,action:Action::MacBluetooth,gap:false },
-    tab("Allmänt","\u{E713}",0x85878d,page::GENERAL,true),
-    tab("Visningsläge","\u{E790}",0x5c69db,page::COLOUR,false),
-    tab("Skrivbord och docka","\u{E75B}",0x448cea,page::DOCK,false),
-    tab("Menyrad","\u{E8A1}",0x787981,page::ISLAND,false),
-    tab("Skrivbordsbild","\u{E91B}",0x098fe1,page::WALLPAPER,false),
-    tab("Färdiga teman","\u{E7B5}",0x875adf,page::READY,false),
-    tab("Widgetar","\u{ECA5}",0x398ef8,page::PARTS,false),
-    tab("Klocka","\u{E823}",0x4c505c,page::CLOCK,false),
-    Entry {label:"Aviseringar",symbol:"\u{EA8F}",colour:0xfb404b,action:Action::Notices,gap:true},
-    tab("Ljud","\u{E767}",0xf45767,page::SOUND,false),
-    tab("Avancerade inställningar","\u{E9E9}",0x797b83,page::ADVANCED,true),
+/// The panels of Glimt for what Windows does, before the pages.
+const LINKS: [(&str,&str,u32,Action);2] = [
+    ("Wi-Fi","\u{E701}",0x168afa,Action::MacWifi),
+    ("Bluetooth","\u{E702}",0x147efb,Action::MacBluetooth),
 ];
+const STEP: f32 = 31.;
 
-fn parent(tab:usize) -> usize {
-    match tab {
-        page::ICONS | page::LOOK => page::DOCK,
-        tab if PARTS[PARTS.len() - 1].3.iter().any(|p| p.0 == tab) => page::ADVANCED,
-        _ => tab
-    }
-}
-
+/// Where a part stands in the list, below those two.
 fn nav_y(index:usize) -> f32 {
-    index as f32 * 33. + LINKS.iter().take(index+1).filter(|s|s.gap).count() as f32 * 10.
-}
-
-pub fn title(tab:usize) -> &'static str {
-    if parent(tab) == page::ADVANCED { return t(page_name(tab)); }
-    LINKS.iter().find(|s|s.action==Action::Set(Setting::Tab(parent(tab)))).map_or(t("Inställningar"),|s|t(s.label))
-}
-
-pub fn tabs(tab:usize) -> &'static [Tab] {
-    match parent(tab) {
-        page::DOCK => PARTS[0].3,
-        page::WALLPAPER => &[(page::WALLPAPER,0,"Bläddra"),(page::WALLPAPER,2,"Windows"),(page::WALLPAPER,1,"Egna bilder")],
-        page::READY => &[(page::READY,0,"Färdiga teman"),(page::READY,1,"Mina skrivbord")],
-        _ => &[],
-    }
+    (LINKS.len()+index) as f32 * STEP + PARTS.iter().take(index+1).filter(|p|p.gap).count() as f32 * 9.
 }
 
 pub fn traffic(g:&Gfx,r:Rect,hits:&mut Hits,actions:[Action;3],hover:bool) {
@@ -121,8 +70,7 @@ pub fn badge(g:&Gfx, r:Rect, symbol:&str, rgb:u32) {
 impl App {
     pub fn sidebar_index(&self) -> f32 {
         if !self.state.mac() {return self.section() as f32;}
-        let idx=LINKS.iter().position(|item|item.action==Action::Set(Setting::Tab(parent(self.tab)))).unwrap_or(2);
-        nav_y(idx)/33.
+        nav_y(self.section())/STEP
     }
 
     pub(super) fn mac_header(&self, g:&Gfx, r:Rect, hits:&mut Hits) {
@@ -133,34 +81,31 @@ impl App {
         let lights = rect(r.left,r.top,65.,25.);
         traffic(g,r,hits,[Action::Close(Kind::Settings),Action::MacMinimise,Action::MacZoom],pointing(&lights));
 
-        let nav_row = |y:f32|rect(r.left-5.,r.top+79.+y,180.,31.);
+        let nav_row = |y:f32|rect(r.left-5.,r.top+76.+y,180.,29.);
         if self.finding.is_empty() {
             let at=self.sidebar.map_or_else(||self.sidebar_index(),|s|s.at);
-            g.fill(nav_row(at*33.),8.,white(0.17));
+            g.fill(nav_row(at*STEP),8.,white(0.17));
         }
-        for (i,entry) in LINKS.iter().enumerate() {
-            let row = nav_row(nav_y(i));
-            let selected=self.finding.is_empty() && entry.action==Action::Set(Setting::Tab(parent(self.tab)));
+        let links = LINKS.iter().enumerate().map(|(i,l)|(i as f32*STEP,l.0,l.1,l.2,l.3,false));
+        let parts = PARTS.iter().enumerate().map(|(i,p)|(nav_y(i),page_title(p.name,true),p.symbol,p.colour,Action::Set(opens(p.pages[0])),i==self.section()));
+        for (y,name,symbol,colour,action,open) in links.chain(parts) {
+            let row = nav_row(y);
+            let selected=self.finding.is_empty() && open;
             if pointing(&row) && !selected {g.fill(row,8.,white(0.075));}
-            badge(g,rect(row.left+7.,row.top+5.,21.,21.),entry.symbol,entry.colour);
-            let name=t(entry.label);
+            badge(g,rect(row.left+7.,row.top+4.,21.,21.),symbol,colour);
             let size=if g.width(name,13.,500)>136. {11.7} else {13.};
-            g.text(name,rect(row.left+36.,row.top,139.,31.),size,if selected {600} else {400},Align::Left,white(0.97));
-            hits.push((row,entry.action));
+            g.text(name,rect(row.left+36.,row.top,139.,29.),size,if selected {600} else {400},Align::Left,white(0.97));
+            hits.push((row,action));
         }
         // Undo is independent of page history. Both keep their original keyboard actions.
-        let lower=r.bottom-106.;
-        g.fill(rect(r.left+2.,lower-6.,165.,0.75),0.,white(0.16));
-        for (i,(symbol,name,action,enabled)) in [
-            ("\u{E7A7}",t("Ångra"),Setting::Undo,!self.undo.is_empty()),
-            ("\u{E72C}",t("Återställ sidan"),Setting::ResetPage,!self.changed_on_page().is_empty())
-        ].into_iter().enumerate(){
-            let row=rect(r.left-4.,lower+i as f32*31.,179.,29.);
-            if pointing(&row)&&enabled {g.fill(row,7.,white(0.08));}
-            let ink=white(if enabled {0.92} else {0.41});
-            g.symbol(symbol,rect(row.left+4.,row.top,27.,29.),12.,ink);
-            g.text(name,rect(row.left+36.,row.top,142.,29.),12.,500,Align::Left,ink);
-            if enabled {hits.push((row,Action::Set(action)));}
+        let mut right=r.right;
+        for (name,action,enabled) in [
+            (t("Återställ sidan"),Setting::ResetPage,!self.changed_on_page().is_empty()),
+            (t("Ångra"),Setting::Undo,!self.undo.is_empty()),
+        ] {
+            let wide=g.width(name,13.,600)+28.;
+            self.button(g,Kind::Settings,hits,rect(right-wide,r.top-1.,wide,29.),name,false,enabled.then_some(Action::Set(action)));
+            right-=wide+8.;
         }
         // Back to the other layout, in the same place as the switch that led here.
         let row=rect(r.left-4.,r.bottom-38.,179.,38.);
@@ -182,7 +127,7 @@ impl App {
             g.symbol(if forward {"\u{E76C}"} else {"\u{E76B}"},b,12.,white(if enabled {0.93} else {0.31}));
         }
         if self.finding.is_empty() {
-            g.text(title(self.tab),rect(x+79.,r.top-2.,r.right-x-85.,31.),17.,600,Align::Left,white(0.98));
+            g.text(self.part_title(),rect(x+79.,r.top-2.,right-x-85.,31.),17.,600,Align::Left,white(0.98));
         }
     }
 

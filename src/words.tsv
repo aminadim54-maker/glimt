@@ -31,13 +31,10 @@ OKTOBER	OCTOBER	OKTOBER	OCTUBRE
 NOVEMBER	NOVEMBER	NOVEMBER	NOVIEMBRE
 DECEMBER	DECEMBER	DEZEMBER	DICIEMBRE
 MTOTFLS	MTWTFSS	MDMDFSS	LMXJVSD
-Sök efter filer: {}	Search files: {}	Dateien suchen: {}	Buscar archivos: {}
-Sök på webben: {}	Search the web: {}	Im Web suchen: {}	Buscar en la web: {}
 Allt ljud	All sound	Gesamter Ton	Todo el sonido
 Systemljud	System sounds	Systemtöne	Sonidos del sistema
 Snabbval	Quick settings	Schnellzugriff	Ajustes rápidos
 Batteri	Battery	Akku	Batería
-Sök program, filer och webben	Search apps, files and the web	Apps, Dateien und Web durchsuchen	Busca apps, archivos y en la web
 Fästa	Pinned	Angeheftet	Ancladas
 Alla program	All apps	Alle Apps	Todas las apps
 Lås	Lock	Sperren	Bloquear
@@ -50,15 +47,13 @@ Tillåt…	Allow…	Erlauben…	Permitir…
 Inget nytt	Nothing new	Nichts Neues	Nada nuevo
 Rensa alla	Clear all	Alle löschen	Borrar todo
 Avbryt	Cancel	Abbrechen	Cancelar
-Utseende	Look	Aussehen	Aspecto
-Bakgrund	Background	Hintergrund	Fondo
+Utseende	Appearance	Erscheinungsbild	Apariencia
 Avsluta Glimt	Quit Glimt	Glimt beenden	Salir de Glimt
 Språk	Language	Sprache	Idioma
 Färg	Colour	Farbe	Color
 Glas	Glass	Glas	Cristal
 Klart	Clear	Klar	Claro
 Normalt	Normal	Normal	Normal
-Mörkt	Dark	Dunkel	Oscuro
 Liten	Small	Klein	Pequeño
 Normal	Normal	Normal	Normal
 Stor	Large	Groß	Grande
@@ -317,7 +312,7 @@ Dag	Day	Tag	Día
 Staplad	Stacked	Gestapelt	Apilado
 Smal	Thin	Schmal	Fino
 Prickar	Dots	Punkte	Puntos
-Färdiga teman	Themes	Fertige Designs	Temas
+Färdiga teman	Ready-made	Fertige	Listos
 Tillbaka till mitt	Back to mine	Zurück zu meinem	Volver al mío
 Lugn	Calm	Ruhe	Calma
 Guldkust	Gold coast	Goldküste	Costa dorada
@@ -340,7 +335,6 @@ Nere	Bottom	Unten	Abajo
 Uppe	Top	Oben	Arriba
 Avsluta	Quit	Beenden	Salir
 Levande som svarar när du rör dem, eller dina egna bilder	Live ones that answer your touch, or your own pictures	Lebendige, die auf Berührung reagieren, oder eigene Bilder	En vivo que responden al tacto, o tus propias imágenes
-På skärmen	On the screen	Auf dem Bildschirm	En la pantalla
 Klocka och delar	Clock and widgets	Uhr und Widgets	Reloj y widgets
 Allmänt	General	Allgemein	General
 Du kan också dra dockan i en tom plats i den	You can also drag the dock by an empty spot in it	Du kannst das Dock auch an einer leeren Stelle ziehen	También puedes arrastrar el dock por un hueco vacío
@@ -568,8 +562,6 @@ Enkelt	Minimal	Schlicht	Minimalista
 Rutor	Tiles	Kacheln	Mosaicos
 Djup	With depth	Mit Tiefe	Con profundidad
 Djärvt	Bold	Auffällig	Llamativo
-Form och plats	Layout	Form und Platz	Forma y lugar
-Hörn och rörelse	Corners and motion	Ecken und Bewegung	Esquinas y movimiento
 Form	Shape	Form	Forma
 Svävande	Floating dock	Schwebend	Flotante
 Bara så bred som den behöver	Only as wide as it needs to be	Nur so breit wie nötig	Solo tan ancho como necesita
@@ -585,7 +577,6 @@ Göms när en app behöver platsen	Hides when an app needs the space	Weicht, wen
 Gömd	Hidden	Versteckt	Oculto
 Peka vid kanten så kommer den	Point at the edge to show it	Zeige auf den Rand, dann kommt es	Apunta al borde para verlo
 Sida av skärmen	Side of the screen	Seite des Bildschirms	Lado de la pantalla
-Storlek	Size	Größe	Tamaño
 Syns också i helskärm	Also show in full screen	Auch im Vollbild zeigen	Ver también en pantalla completa
 Även över spel och film	Over games and films too	Auch über Spielen und Filmen	También sobre juegos y películas
 Visa i dockan	Show in the dock	Im Dock zeigen	Mostrar en el dock
@@ -607,19 +598,14 @@ Paneler, fart och mus	Panels, speed and mouse	Fenster, Tempo und Maus	Paneles, v
 Matcha Windows-stilen	Match Windows style	Windows-Stil anpassen	Combinar con Windows
 Byt även bakgrund när du väljer en Windows-docka	Change wallpaper when you choose a Windows dock	Beim Windows-Dock auch den Hintergrund wechseln	Cambia el fondo al elegir un dock de Windows
 Byt docka och bakgrund här. Du ser ändringarna direkt.	Change your dock and wallpaper here. Changes apply immediately.	Hier kannst du Dock und Hintergrund ändern. Die Änderungen sind sofort sichtbar.	Cambia el dock y el fondo aquí. Los cambios se aplican al instante.
-Form, stil och ikoner	Shape, style and icons	Form, Stil und Symbole	Forma, estilo e iconos
 Stil	Style	Stil	Estilo
 Ikoner	Icons	Symbole	Iconos
 Färger och hörn	Colours and corners	Farben und Ecken	Colores y esquinas
-Färger	Colours	Farben	Colores
 Mina skrivbord	My desktops	Meine Desktops	Mis escritorios
-Bilder och ljud	Pictures and sound	Bilder und Ton	Imágenes y sonido
-Ön, klocka och widgetar	Island, clock, widgets	Insel, Uhr, Widgets	Isla, reloj y widgets
 Språk, start och Windows	Language and Windows	Sprache und Windows	Idioma y Windows
 Ångra	Undo	Rückgängig	Deshacer
 Återställ sidan	Reset this page	Seite zurücksetzen	Restablecer página
 Dockans form	Dock shape	Form des Docks	Forma del dock
-Mer om dockan	More for the dock	Mehr zum Dock	Más del dock
 Dockans stil	Dock style	Stil des Docks	Estilo del dock
 Alla {} stilar	All {} styles	Alle {} Stile	Los {} estilos
 Alla bakgrunder	All backgrounds	Alle Hintergründe	Todos los fondos
@@ -636,7 +622,6 @@ Använd stilens	Use the style's	Die des Stils	Usar el del estilo
 Start och inställningarna har ett annat utseende än dockan	Start and the settings look different from the dock	Start und Einstellungen sehen anders aus als das Dock	Inicio y los ajustes no se parecen al dock
 Gör lika	Make them match	Angleichen	Igualarlos
 Var den svävande dockan ligger	Where the floating dock lies	Wo das schwebende Dock liegt	Dónde está el dock flotante
-Hur stor dockan och dess ikoner är	How large the dock and its icons are	Wie groß Dock und Symbole sind	Lo grandes que son el dock y sus iconos
 Används på knappar, markeringar och ljus	Used for buttons, marks and light	Für Knöpfe, Markierungen und Licht	Para botones, marcas y luz
 Hur mycket du ser igenom panelerna	How much you can see through the panels	Wie durchsichtig die Fenster sind	Cuánto se ve a través de los paneles
 Hur dockan svarar	How the dock answers	Wie das Dock antwortet	Cómo responde el dock
@@ -847,13 +832,11 @@ De rör sig och svarar när du klickar på skrivbordet.	They move, and answer wh
 Klart!	All set!	Fertig!	¡Listo!
 Fyra saker som är bra att veta.	Four things that are good to know.	Vier Dinge, die gut zu wissen sind.	Cuatro cosas que conviene saber.
 Windows-knappen öppnar Start	The Windows key opens Start	Die Windows-Taste öffnet Start	La tecla Windows abre Inicio
-Skriv för att hitta appar, filer och inställningar	Type to find apps, files and settings	Tippe, um Apps, Dateien und Einstellungen zu finden	Escribe para encontrar aplicaciones, archivos y ajustes
 Högerklicka på dockan	Right-click the dock	Rechtsklick auf das Dock	Haz clic derecho en el dock
 Där finns inställningarna och alla stilar och bakgrunder	There are the settings and all the styles and wallpapers	Dort sind die Einstellungen und alle Stile und Hintergründe	Ahí están los ajustes y todos los estilos y fondos
 Klicka på ön högst upp	Click the island at the top	Klicke auf die Insel ganz oben	Haz clic en la isla de arriba
 Musiken, kalendern och dina aviseringar	The music, the calendar and your notifications	Musik, Kalender und deine Benachrichtigungen	La música, el calendario y tus notificaciones
 Windows går alltid att få tillbaka	You can always get Windows back	Windows kommt jederzeit zurück	Siempre puedes recuperar Windows
-Inställningar, Dator, Ta bort Glimt ställer tillbaka allt	Settings, Computer, Remove Glimt puts everything back	Einstellungen, Computer, Glimt entfernen stellt alles zurück	Ajustes, Equipo, Quitar Glimt lo restaura todo
 Börja	Start	Los geht’s	Empezar
 Nästa	Next	Weiter	Siguiente
 Tillbaka	Back	Zurück	Atrás
@@ -868,7 +851,6 @@ Uppdatera automatiskt	Update automatically	Automatisch aktualisieren	Actualizar 
 Nya Glimt hämtas från GitHub och startar när du tar en paus	New versions come from GitHub and start when you take a break	Neue Versionen kommen von GitHub und starten in einer Pause	Las versiones nuevas llegan de GitHub y se inician en una pausa
 Kommer av sig själv när du tar en paus	Comes by itself when you take a break	Kommt von selbst, wenn du Pause machst	Llega sola cuando hagas una pausa
 Se vad som följde med Windows, eller alla i Windows egen lista	See what came with Windows, or all of them in Windows' own list	Was mit Windows kam, oder alle in der Liste von Windows	Lo que vino con Windows, o todas en la lista de Windows
-Menyrad, filer och en docka av glas	Menu bar, files and a glass dock	Menüleiste, Dateien und ein Dock aus Glas	Barra de menús, archivos y un dock de cristal
 Hämtade filer	Downloads	Downloads	Descargas
 Kontrollcenter	Control Center	Kontrollzentrum	Centro de control
 Arkiv	File	Ablage	Archivo
@@ -884,10 +866,8 @@ Urklipp	Clipboard	Zwischenablage	Portapapeles
 Aktivitetshanteraren	Task Manager	Task-Manager	Administrador de tareas
 Spelas inte	Not Playing	Keine Wiedergabe	Sin reproducción
 Redigera reglage	Edit Controls	Steuerelemente bearbeiten	Editar controles
-Visningsläge	Appearance	Erscheinungsbild	Apariencia
 Skrivbordsbild	Wallpaper	Hintergrundbild	Fondo de pantalla
 Fönstermeny	Window	Fenster	Ventana
-Skrivbord och docka	Desktop & Dock	Schreibtisch & Dock	Escritorio y Dock
 Menyrad	Menu Bar	Menüleiste	Barra de menús
 Systeminställningar	System Settings	Systemeinstellungen	Ajustes del Sistema
 Visa menyraden	Show menu bar	Menüleiste anzeigen	Mostrar barra de menús
@@ -936,26 +916,41 @@ Behåll i dockan	Keep in Dock	Im Dock behalten	Mantener en el Dock
 Göm dockan automatiskt	Turn Hiding On	Automatisch ausblenden	Ocultar automáticamente
 Visa dockan alltid	Turn Hiding Off	Immer einblenden	Mostrar siempre
 I dockan	In the Dock	Im Dock	En el Dock
-Färger och teman	Colours and themes	Farben und Designs	Colores y temas
-Språk och start	Language and start	Sprache und Start	Idioma e inicio
-För dig som vill mer	For power users	Für Profis	Para usuarios avanzados
-Avancerade inställningar	Advanced settings	Erweiterte Einstellungen	Ajustes avanzados
-Mer om färger	More about colours	Mehr zu Farben	Más sobre colores
-Skrivbordet	The desktop	Der Schreibtisch	El escritorio
-Ljud och Spotify	Sound and Spotify	Ton und Spotify	Sonido y Spotify
-Mer om ön	More about the island	Mehr zur Insel	Más sobre la isla
-Paneler och mus	Panels and mouse	Fenster und Maus	Paneles y ratón
-Plats, klick och rörelser i dockan	Position, clicks and movements in the dock	Position, Klicks und Bewegungen im Dock	Posición, clics y movimientos del dock
-Fler färger och samma stil överallt	More colours, and the same style everywhere	Mehr Farben und überall derselbe Stil	Más colores y el mismo estilo en todo
-Runda hörn och animationer	Rounded corners and animations	Runde Ecken und Animationen	Esquinas redondas y animaciones
-Hur bakgrunden byts	How the background changes	Wie der Hintergrund wechselt	Cómo cambia el fondo
-Ljud när du klickar, och reklam	Sounds when you click, and ads	Töne beim Klicken und Werbung	Sonidos al hacer clic y anuncios
-Helskärm, belastning och AI	Full screen, load and AI	Vollbild, Auslastung und KI	Pantalla completa, carga e IA
-Storlek, fart, glas och urklipp	Size, speed, glass and clipboard	Größe, Tempo, Glas und Zwischenablage	Tamaño, velocidad, cristal y portapapeles
-Aktivitetsfält, fönster och låsskärm	Taskbar, windows and lock screen	Taskleiste, Fenster und Sperrbildschirm	Barra de tareas, ventanas y pantalla de bloqueo
+Skrivbordet	Desktop	Schreibtisch	Escritorio
 Vem som läser din inloggning	Who reads your login	Wer deine Anmeldung liest	Quién lee tu inicio de sesión
-Windows-knappen öppnar Appar	The Windows key opens Apps	Die Windows-Taste öffnet Apps	La tecla Windows abre Apps
 Muspekare i Mac-stil	Mac-style pointer	Mauszeiger im Mac-Stil	Puntero de estilo Mac
 Dina egna kommer tillbaka när du stänger av det eller Glimt	Your own come back when you turn this or Glimt off	Deine eigenen kommen zurück, wenn du dies oder Glimt ausschaltest	Los tuyos vuelven al desactivar esto o cerrar Glimt
 Mac-stil	Mac style	Mac-Stil	Estilo Mac
 Filhanteraren	File Explorer	Explorer	Explorador
+Windows-knappen öppnar Spotlight	The Windows key opens Spotlight	Die Windows-Taste öffnet Spotlight	La tecla Windows abre Spotlight
+Sök appar och inställningar	Search apps and settings	Apps und Einstellungen suchen	Busca apps y ajustes
+Teman	Themes	Designs	Temas
+Bilder från Windows	From Windows	Von Windows	De Windows
+Byta bild	Changing	Wechsel	Cambio
+Storlek och plats	Size and position	Größe und Position	Tamaño y posición
+Widgetar och skrivbord	Widgets & Desktop	Widgets & Schreibtisch	Widgets y escritorio
+Skärm och pekare	Display & Pointer	Bildschirm & Zeiger	Pantalla y puntero
+Skärm	Display	Bildschirm	Pantalla
+Muspekare	Pointer	Mauszeiger	Puntero
+Låsskärm	Lock Screen	Sperrbildschirm	Pantalla de bloqueo
+Dockans storlek	Dock size	Größe des Docks	Tamaño del dock
+Dockan och dess ikoner	The dock and its icons	Das Dock und seine Symbole	El dock y sus iconos
+Plats	Position	Position	Posición
+Upplösning och ljusstyrka	Resolution and brightness	Auflösung und Helligkeit	Resolución y brillo
+Ställs in i Windows	Opens the settings of Windows	Wird in Windows eingestellt	Se ajusta en Windows
+Dina aviseringar	Your notifications	Deine Mitteilungen	Tus notificaciones
+Allt som har kommit från dina appar	Everything that your apps have told you	Alles, was deine Apps gemeldet haben	Todo lo que han avisado tus apps
+Reklam och spel	Ads and games	Werbung und Spiele	Anuncios y juegos
+Appar och filer	Apps and files	Apps und Dateien	Apps y archivos
+Hjälp och avsluta	Help and quit	Hilfe und Beenden	Ayuda y salir
+Rulla över dockan	Scroll over the dock	Über dem Dock scrollen	Gira la rueda sobre el dock
+Så att ingen flyttas av misstag	So that none is moved by mistake	Damit keines versehentlich verschoben wird	Para que ninguno se mueva sin querer
+Inställningar, Allmänt, Ta bort Glimt ställer tillbaka allt	Settings, General, Remove Glimt puts everything back	Einstellungen, Allgemein, Glimt entfernen stellt alles zurück	Ajustes, General, Quitar Glimt lo restaura todo
+Appar och fönster	Apps and windows	Apps und Fenster	Apps y ventanas
+Notiser i menyraden	Notifications in the menu bar	Mitteilungen in der Menüleiste	Avisos en la barra de menús
+Göm Windows egna rutor, så kommer notiserna i menyraden i stället	Hide the pop-ups of Windows, so that they come in the menu bar instead	Pop-ups von Windows ausblenden, dann kommen sie in der Menüleiste	Oculta los avisos de Windows, y salen en la barra de menús
+Sök efter filer: {}	Search files: {}	Dateien suchen: {}	Buscar archivos: {}
+Sök på webben: {}	Search the web: {}	Im Web suchen: {}	Buscar en la web: {}
+Sök program, filer och webben	Search apps, files and the web	Apps, Dateien und Web durchsuchen	Busca apps, archivos y en la web
+Mörkt	Dark	Dunkel	Oscuro
+Skriv för att hitta appar, filer och inställningar	Type to find apps, files and settings	Tippe, um Apps, Dateien und Einstellungen zu finden	Escribe para encontrar aplicaciones, archivos y ajustes
