@@ -3263,6 +3263,7 @@ float3 glowAt(float2 p, float wide) {
 }
 
 /// Balls of clear glass in front of soft light, which they turn upside down. The largest leans towards the pointer.
+/// A press knocks those near it away, and they swing back.
 float3 glassOrbs(float2 p, float wide) {
     float3 color = glowAt(p, wide);
     for (int i = 0; i < 7; i++) {
@@ -3270,6 +3271,19 @@ float3 glassOrbs(float2 p, float wide) {
         float2 at = i == 6 ? float2(wide * 0.47, 0.50) : float2(wide * (0.09 + 0.145 * i + 0.02 * sin(i * 4.0)), i % 2 ? 0.24 + 0.10 * h : 0.76 - 0.12 * h);
         at += 0.016 * float2(sin(time * 0.21 + i * 2.3), cos(time * 0.26 + i * 1.7));
         if (i == 6) at += (pointer - at) * 0.10 * alive;
+        float2 knock = 0, speed = 0;
+        float away = 0; // how far a ball that was pressed right on has gone into the distance
+        float beat = 9 - 14 * r; // the heavy ones swing slower, and less far
+        [branch] if (marks[0].z < 6) [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+            float2 from = at - marks[k].xy;
+            float age = marks[k].z, near_ = exp(-dot(from, from) * 7), fade = exp(-1.1 * age) * smoothstep(6.0, 4.5, age);
+            float2 way = from / (length(from) + 0.035) * near_ * fade * 0.060 / sqrt(r);
+            knock += way * sin(beat * age);
+            speed += way * cos(beat * age);
+            away += exp(-dot(from, from) / (r * r)) * fade * sin(beat * age);
+        }
+        at += knock * min(1, 0.2 / max(length(knock), 1e-5));
+        r *= 1 - 0.24 * clamp(away, -0.7, 1);
         float2 q = (p - at) / r;
         float off = dot(q, q);
         color *= 1 - 0.30 * exp(-max(length(p - at + float2(-0.02, 0.05)) - r, 0) * 20) * step(1, off); // its shadow
@@ -3279,13 +3293,13 @@ float3 glassOrbs(float2 p, float wide) {
             float3 seen = glowAt(bent, wide) * float3(1.05, 1.08, 1.12) + 0.02;
             seen = lerp(seen, glowAt(at + q * 0.9, wide) * 1.6 + 0.12, edge_ * 0.75);
             seen *= 1 - 0.35 * smoothstep(0.55, 0.95, length(q)) * (0.5 - 0.5 * q.y);
-            float2 lamp = q - float2(-0.42, 0.52);
+            float2 lamp = q - float2(-0.42, 0.52) + clamp(speed * 1.6, -0.3, 0.3); // the glint lags behind
             seen += exp(-dot(lamp, lamp) * 30) * 1.1 + exp(-pow(length(q - float2(0.10, -0.14)) - 0.80, 2) * 260) * saturate(dot(q, float2(0.55, -0.75))) * 0.9;
             seen += smoothstep(0.90, 1.0, length(q)) * (0.16 + 0.34 * saturate(q.y));
             color = lerp(color, seen, crisp((1 - length(q)) * r));
         }
     }
-    return color + hex(0xbfc8ff) * saturate(flow.z) * 0.18;
+    return color;
 }
 
 // ---------- scenes painted again from photographs of the real thing ----------
