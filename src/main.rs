@@ -3261,13 +3261,13 @@ impl Glimt {
             self.wheel_for = Some((windows == Some(true), Instant::now()));
             return After::Nothing;
         }
-        // Nobody behind a question gets the wheel, and Start and the cleaner have it alone while they are in front.
+        // Nobody behind a question gets the wheel, and Start and the cleaner have it alone unless the settings were clicked and lie in front.
         if rows == 0 || self.surface(Kind::Ask).visible {
             return After::Nothing;
         }
         let turned = if self.surface(Kind::Search).visible {
             self.app.scroll(-2 * rows as isize).then_some(Kind::Search)
-        } else if self.surface(Kind::Clean).visible {
+        } else if self.surface(Kind::Clean).visible && self.kind_of(front_window()) != Some(Kind::Settings) {
             self.app.scroll_clean(-2 * rows as isize).then_some(Kind::Clean)
         } else {
             (self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize)).then_some(Kind::Settings)
@@ -3696,7 +3696,7 @@ impl Glimt {
             back = clean::returned(&report.rows, &before, &state.cleaned, &state.told);
             state.told.extend(back.iter().map(|b| b.0.clone()));
         }
-        clean::settle(&report.rows, &mut state.cleaned, &mut state.told);
+        clean::settle(&report.rows, report.starts.as_ref(), &mut state.cleaned, &mut state.told);
         self.save_now();
         if !report.quiet {
             let (tab, back) = (self.app.clean.tab, if report.message.is_empty() { std::mem::take(&mut self.app.clean.back) } else { vec![] });
@@ -3919,7 +3919,7 @@ impl Glimt {
         state.told.retain(|key| key.starts_with("get ")); // what was fetched again is still on its way
         self.save_now();
         self.clean_touched();
-        let refused = result.err().map(|e| e.message()).into_iter().collect();
+        let refused = result.err().map(|e| e.message().trim_end_matches('.').to_string()).into_iter().collect();
         self.clean(clean::Work { sleep: sleep.then_some(true), refused, ..Default::default() }, false);
     }
 
@@ -6918,6 +6918,11 @@ mod tests {
             g.app.clean = view::Clean { rows: many, ..Default::default() };
             _ = g.wheel_turned(-120);
             assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "the cleaner alone, not the settings behind it");
+            FRONT.set(g.surface(Kind::Settings).window);
+            _ = g.wheel_turned(120);
+            assert_eq!((g.app.clean.scroll, g.app.row), (2, 0), "unless they were clicked");
+            FRONT.set(HWND::default());
+            g.app.row = 1;
             _ = g.ask("x".into(), "y".into(), "OK", None);
             _ = g.wheel_turned(-120);
             assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "nobody behind a question");

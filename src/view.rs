@@ -7918,6 +7918,7 @@ mod tests {
             apps,
             programs: vec![program("OneDrive", "OneDrive.exe", true), program("Steam", "steam.exe", true), program("Spotify", "Spotify.exe", false)],
             junk: [350 << 20, 12 << 20, 3 << 29],
+            starts: None,
             hiber: Some(13 << 30),
             copilot: true,
             facts: clean::Facts { build: 26100, records: true, ..Default::default() },

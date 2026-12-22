@@ -130,6 +130,8 @@ pub struct Program {
 pub struct Seen {
     pub apps: Vec<App>,
     pub programs: Vec<Program>,
+    /// The names of all that start with Windows, also those whose file was not found. None if Windows did not tell.
+    pub starts: Option<BTreeSet<String>>,
     /// Bytes for each of `JUNK`.
     pub junk: [u64; 3],
     /// The size of the hibernation file, if there is one.
@@ -209,7 +211,7 @@ pub fn fetched(key: &str) -> String {
 }
 
 /// After a look, and after it has been told about: what is clean again may be told about another time, and what is no longer clean is no longer cleaned.
-pub fn settle(rows: &[Row], cleaned: &mut BTreeSet<String>, told: &mut BTreeSet<String>) {
+pub fn settle(rows: &[Row], starts: Option<&BTreeSet<String>>, cleaned: &mut BTreeSet<String>, told: &mut BTreeSet<String>) {
     // A look that failed says nothing about anything.
     if rows.is_empty() {
         return;
@@ -222,8 +224,10 @@ pub fn settle(rows: &[Row], cleaned: &mut BTreeSet<String>, told: &mut BTreeSet<
             told.remove(&fetched(&row.key));
         }
     }
-    // A program that is gone has no row any more.
-    cleaned.retain(|key| !key.starts_with("start ") || rows.iter().any(|r| r.key == *key));
+    // What Windows no longer starts has nothing to put back.
+    if let Some(starts) = starts {
+        cleaned.retain(|key| key.strip_prefix("start ").is_none_or(|name| starts.contains(name)));
+    }
 }
 
 // ---------- the work ----------
@@ -267,6 +271,8 @@ pub struct Job {
 #[derive(Default)]
 pub struct Report {
     pub rows: Vec<Row>,
+    /// As in `Seen`.
+    pub starts: Option<BTreeSet<String>>,
     /// What happened, for the user. Empty after a plain look.
     pub message: String,
     /// Keys that are not true after all.
@@ -368,14 +374,14 @@ fn carry_out(job: Job, tell: &dyn Fn(Report)) -> Report {
     }
     cleaned.retain(|key| !strike.contains(key));
     let mut message = if work.is_empty() { String::new() } else { summary(done, freed, work.switched, denied, &failed, &refused, again, waits) };
-    let rows = match seen {
-        Ok(seen) => rows(&root, &seen, &before, &cleaned),
+    let (rows, starts) = match seen {
+        Ok(seen) => (rows(&root, &seen, &before, &cleaned), seen.starts),
         Err(error) => {
             message = fill("Kunde inte läsa listan över appar: {}", error.message());
-            vec![]
+            Default::default()
         }
     };
-    Report { rows, message, strike, quiet, asking: false }
+    Report { rows, starts, message, strike, quiet, asking: false }
 }
 
 /// What is asked before the ticked rows are cleaned: everything that will happen and that cannot be taken back.
@@ -475,7 +481,9 @@ pub fn size(bytes: u64) -> String {
 
 fn look(root: &str, measure: bool, game: bool) -> Result<Seen> {
     let apps = installed()?;
-    let programs = settings::autostarts(root).into_iter().filter_map(|start| {
+    let listed = settings::autostarts(root);
+    let starts = listed.as_ref().map(|all| all.iter().map(|start| start.name.clone()).collect());
+    let programs = listed.unwrap_or_default().into_iter().filter_map(|start| {
         let path = program_of(&start.command)?;
         let file = path.file_name()?.to_string_lossy().into_owned();
         let own = sys::display_name(&path.to_string_lossy());
@@ -493,7 +501,7 @@ fn look(root: &str, measure: bool, game: bool) -> Result<Seen> {
         }
     }
     let copilot = key_exists(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot");
-    Ok(Seen { apps, programs: programs.collect(), junk, hiber: hiber_size(), copilot, facts: facts() })
+    Ok(Seen { apps, programs: programs.collect(), starts, junk, hiber: hiber_size(), copilot, facts: facts() })
 }
 
 /// The apps of the current user that are in the list. One that does not answer is left out, and never ends the search.
@@ -802,13 +810,14 @@ mod tests {
         let back = returned(&found, &before, &cleaned, &told);
         assert_eq!(back.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["app Microsoft.BingNews", "fix adid", "start a", "sleep"]);
         told.extend(back.into_iter().map(|b| b.0));
-        settle(&found, &mut cleaned, &mut told);
+        let starts = set(&["a"]);
+        settle(&found, Some(&starts), &mut cleaned, &mut told);
         assert_eq!(cleaned, set(&[]), "what is back is no longer cleaned");
         assert!(returned(&found, &before, &cleaned, &told).is_empty(), "only once");
         // Cleaned again, and back again: that is news.
         cleaned.insert("start a".into());
         here.programs[0].on = false;
-        settle(&rows(NOWHERE, &here, &before, &cleaned), &mut cleaned, &mut told);
+        settle(&rows(NOWHERE, &here, &before, &cleaned), Some(&starts), &mut cleaned, &mut told);
         assert!(!told.contains("start a") && told.contains("fix adid") && cleaned.contains("start a"));
         here.programs[0].on = true;
         assert_eq!(returned(&rows(NOWHERE, &here, &before, &cleaned), &before, &cleaned, &told).len(), 1);
@@ -816,11 +825,17 @@ mod tests {
         // A look that failed empties nothing.
         let kept = set(&["app Microsoft.BingNews", "start a", "sleep"]);
         let (mut cleaned, mut told) = (kept.clone(), kept.clone());
-        settle(&[], &mut cleaned, &mut told);
+        settle(&[], None, &mut cleaned, &mut told);
         assert_eq!((&cleaned, &told), (&kept, &kept));
         // A program that is gone is forgotten, and hibernation that is still off is not.
         (here.programs, here.hiber) = (vec![], None);
-        settle(&rows(NOWHERE, &here, &before, &cleaned), &mut cleaned, &mut told);
+        cleaned.remove("app Microsoft.BingNews");
+        // But not while only its file is away, or when Windows would not tell what starts.
+        for starts in [Some(&starts), None] {
+            settle(&rows(NOWHERE, &here, &before, &cleaned), starts, &mut cleaned, &mut told);
+            assert_eq!(cleaned, set(&["sleep", "start a"]));
+        }
+        settle(&rows(NOWHERE, &here, &before, &cleaned), Some(&set(&[])), &mut cleaned, &mut told);
         assert_eq!(cleaned, set(&["sleep"]));
     }
 

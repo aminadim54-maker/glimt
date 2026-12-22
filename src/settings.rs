@@ -273,12 +273,14 @@ fn approved(root: &str, name: &str) -> Option<[u8; 12]> {
     result.is_ok().then_some(bytes)
 }
 
-/// The programs that the user's own Run key starts, except Glimt.
-pub fn autostarts(root: &str) -> Vec<Autostart> {
-    let mut found = vec![];
+/// The programs that the user's own Run key starts, except Glimt. None if Windows did not give the whole list.
+pub fn autostarts(root: &str) -> Option<Vec<Autostart>> {
+    let (mut found, mut whole) = (vec![], true);
     let mut key = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{RUN}")), None, KEY_READ, &mut key) }.is_err() {
-        return found;
+    match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{RUN}")), None, KEY_READ, &mut key) } {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND => return Some(found),
+        _ => return None,
     }
     for index in 0.. {
         let (mut name, mut data) = (vec![0u16; 16384], vec![0u8; 8192]);
@@ -287,7 +289,10 @@ pub fn autostarts(root: &str) -> Vec<Autostart> {
             ERROR_NO_MORE_ITEMS => break,
             ERROR_SUCCESS => {}
             ERROR_MORE_DATA => continue, // a command this long is nobody's program
-            _ => break, // an error that every place gives would never end
+            _ => {
+                whole = false;
+                break; // an error that every place gives would never end
+            }
         }
         let name = String::from_utf16_lossy(&name[..long as usize]);
         if (kind != REG_SZ.0 && kind != REG_EXPAND_SZ.0) || name.eq_ignore_ascii_case("Glimt") {
@@ -298,7 +303,7 @@ pub fn autostarts(root: &str) -> Vec<Autostart> {
         found.push(Autostart { command: String::from_utf16_lossy(&wide), name, on });
     }
     _ = unsafe { RegCloseKey(key) };
-    found
+    whole.then_some(found)
 }
 
 /// Writes Windows' own switch for a start-up program, the one that Task Manager writes. The Run value itself is never touched.
@@ -759,11 +764,12 @@ mod tests {
         const ROOT: &str = r"Software\GlimtTestStarts\";
         let clear = || _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\GlimtTestStarts")) };
         clear();
-        assert!(autostarts(ROOT).is_empty());
+        assert_eq!(autostarts(ROOT).map(|all| all.len()), Some(0), "no list is an empty one");
         let run = format!("{ROOT}{RUN}");
         set_words(&run, "Glimt", Some("glimt.exe")).unwrap();
         set_words(&run, "Sak", Some("\"C:\\sak.exe\" /tyst")).unwrap();
         set_words(&run, "Lång", Some(&"x".repeat(5000))).unwrap(); // too long to read, and left out
+        let autostarts = |root| autostarts(root).unwrap();
         let listed = autostarts(ROOT);
         assert_eq!(listed.iter().map(|a| (a.name.as_str(), a.command.as_str(), a.on)).collect::<Vec<_>>(), [("Sak", "\"C:\\sak.exe\" /tyst", true)]);
         set_autostart(ROOT, "Sak", true).unwrap();
