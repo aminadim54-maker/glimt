@@ -3741,6 +3741,41 @@ float3 roadside(float2 p, float2 far, float wide, float wet) {
     return color;
 }
 
+/// The car that a press sends: it flashes its high beams far away, comes towards us and is past in a little over three seconds.
+/// The light it gives, and in w how much of it falls on the rain.
+float4 oncoming(float2 p, float2 far, float age, float lane) {
+    float z = 0.30 + 13 * pow(saturate(1 - age / 3.3), 2); // how far off it still is
+    float there = smoothstep(0.0, 0.06, age) * smoothstep(3.5, 3.2, age), flash = exp(-age * 3.5);
+    float ripple = 0.55 + 0.9 * noise(float2(p.x * 60, p.y * 230 + time * 6));
+    float3 tint = float3(1.10, 1.08, 1.0), sum = 0;
+    float near = 0;
+    for (int side = -1; side <= 1; side += 2) {
+        float2 lamp = far + float2(lane + side * 0.075, -0.150) / z, d = p - lamp;
+        float l = length(d), size_ = 0.0042 / z + 0.0022;
+        // The bulb, its glare, and a thin star through the drops on the lens.
+        float glare = 0.00022 / (l * l * (0.6 + z * 0.12) + 0.0005) * (0.35 + 0.65 / (1 + z * 0.25));
+        sum += tint * (smoothstep(size_, size_ * 0.5, l) * 3 + exp(-l * l / (size_ * size_ * 5)) * 1.2 + glare);
+        sum += tint * exp(-abs(d.y) * 520) * exp(-abs(d.x) * lerp(17, 7, 1 / (1 + z))) * (0.45 + flash);
+        // Its long mirror in the wet road, broken by the ripples.
+        float2 m = float2(d.x + (ripple - 1) * 0.006, p.y - (far.y - 0.235 / z));
+        float under = step(p.y, far.y - 0.004) * smoothstep(0.0, 0.01, lamp.y - p.y);
+        sum += tint * under * exp(-m.x * m.x / (size_ * size_ * 1.6)) * exp(-abs(m.y) * (2.2 + z * 2.5)) * ripple * 0.75;
+        near += exp(-l * 5);
+    }
+    // The high beams as it comes over the rise.
+    float2 at = p - (far + float2(lane, -0.150) / z);
+    sum += tint * flash * (exp(-length(at * float2(0.55, 1.6)) * 14) * 1.3 + exp(-length(at) * 3.5) * 0.16);
+    // What it lights of the road before it, and of the night as it goes by.
+    float below = far.y - p.y;
+    if (below > 0) {
+        float road = 0.19 / max(below, 0.0015), across = (p.x - far.x) * road - lane, ahead = z - road;
+        sum += tint * 0.16 * exp(-across * across * 14) * smoothstep(-0.05, 0.3, ahead) * exp(-ahead * 0.45) * ripple / (1 + road * 0.2);
+    }
+    float past = (age - 3.0) * 2.6;
+    sum += tint * exp(-past * past) * exp(-length((p - float2(far.x - 0.75, 0.12)) * float2(0.9, 1.5)) * 2.6) * 0.22;
+    return float4(sum * there, near * there);
+}
+
 float3 rainroad(float2 p, float wide) {
     float2 far = float2(wide * 0.5, 0.47) + float2(0, 0.002 * sin(time * 0.9));
     float3 color;
@@ -3776,12 +3811,22 @@ float3 rainroad(float2 p, float wide) {
         float l = length(p - lamp) * at;
         color += tint * (exp(-l * l * 1500) * 3 + 0.0012 / (l * l + 0.004) * 0.6) * smoothstep(0.35, 0.8, at);
     }
-    // Rain in three depths.
+    // A car for each press.
+    float shine = 0;
+    [branch] if (alive > 0 && marks[0].z < 3.5) {
+        [loop] for (int k = 0; k < 5; k++) {
+            if (marks[k].z > 3.5) continue;
+            float4 car = oncoming(p, far, marks[k].z, -0.24 - 0.14 * hash(marks[k].xy * 37));
+            color += car.rgb;
+            shine += car.w;
+        }
+    }
+    // Rain in three depths, bright where the headlights catch it.
     for (int r = 0; r < 3; r++) {
         float2 q = turned(p, 0.10 + 0.02 * r) * float2(70 + 45 * r, 3.6 + 1.2 * r) + float2(r * 7.7, time * (7.5 - r * 1.2));
         float seed = hash(floor(q));
         float2 in_ = frac(q) - float2(0.5 + 0.6 * (seed - 0.5), 0.5);
-        color += step(0.80, seed) * smoothstep(0.10, 0.0, abs(in_.x)) * smoothstep(0.5, 0.1, abs(in_.y)) * float3(0.55, 0.60, 0.75) * (0.11 - 0.025 * r);
+        color += step(0.80, seed) * smoothstep(0.10, 0.0, abs(in_.x)) * smoothstep(0.5, 0.1, abs(in_.y)) * float3(0.55, 0.60, 0.75) * (0.11 - 0.025 * r) * (1 + 7 * min(shine, 1.2));
     }
     // Mist lies where the trees meet the ground, so there is no line there.
     color = lerp(color, float3(0.16, 0.085, 0.075) * (0.35 + 0.65 * exp(-abs(p.x - far.x) * 1.4)), exp(-abs(p.y - far.y) * 22) * 0.55);
