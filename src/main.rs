@@ -6676,6 +6676,54 @@ mod tests {
         }).join().unwrap();
     }
 
+    /// What a second costs while an AI works: the friend's twenty pictures and what happens once a second, on a desktop that nobody sees.
+    #[test]
+    #[ignore = "only measures"]
+    fn what_a_second_costs() {
+        std::thread::spawn(|| {
+            unsafe {
+                let hidden = CreateDesktopW(w!("GlimtSecond"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+                SetThreadDesktop(hidden).unwrap();
+                OleInitialize(None).unwrap();
+            }
+            let folder = std::env::temp_dir().join("glimt-sekund");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder).unwrap();
+            g.place_everything();
+            g.patience = Duration::from_secs(60); // nothing is put off to a timer that never comes here
+            g.app.state.hidden.remove(Kind::Buddy.name());
+            (g.surface(Kind::Buddy).visible, g.app.work.claude) = (true, 1);
+            g.update_shown();
+            (0..200).for_each(|_| _ = g.step(0.03));
+            g.moving.store(false, Ordering::Release);
+            g.update_dance();
+            g.update_beat();
+            g.second_now();
+            g.draw();
+            println!("moves: {}, the friend dances: {}, shown: {:?}", g.animated(), g.dancing, g.surfaces.iter().filter(|s| s.shown).map(|s| s.kind).collect::<Vec<_>>());
+            let mut times = vec![];
+            let before = g.g.made.get();
+            let mut moved = 0;
+            for _ in 0..30 {
+                // What the second before has set in motion comes to rest, outside the measuring.
+                (0..200).for_each(|_| _ = g.step(0.03));
+                g.moving.store(false, Ordering::Release);
+                let began = Instant::now();
+                for _ in 0..20 {
+                    g.app.dance = g.app.dance.wrapping_add(1);
+                    g.stale(Kind::Buddy);
+                    g.draw();
+                }
+                g.second_now();
+                g.draw();
+                moved += g.moving.load(Ordering::Acquire) as usize;
+                times.push(began.elapsed().as_secs_f32() * 1000.0);
+            }
+            times.sort_by(f32::total_cmp);
+            println!("a second with the friend at work: {:.1} ms, at most {:.1} ms, {:.1} canvases made, something moved after {moved} of them", times[15], times[29], (g.g.made.get() - before) as f32 / 30.0);
+        }).join().unwrap();
+    }
+
     /// The welcome goes from the first step to the last and closes, and nothing is fetched before a yes.
     fn welcome_and_update(g: &mut Glimt) {
         _ = g.act(Action::SettingsAt(None));

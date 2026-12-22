@@ -156,6 +156,9 @@ pub struct Gfx {
     pub face: Cell<Face>,
     /// The latest canvases, kept while something moves: making a new one for every frame takes as long as much of the painting.
     canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
+    /// How many canvases have been made, for the tests.
+    #[cfg(test)]
+    pub made: Cell<u32>,
     /// See `kept`.
     kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
     /// See `lamps`.
@@ -240,6 +243,8 @@ impl Gfx {
             read: None,
             turn: 0,
             canvases: RefCell::new(vec![]),
+                #[cfg(test)]
+                made: Cell::new(0),
             })
         }
     }
@@ -259,6 +264,8 @@ impl Gfx {
                 Some((_, _, bitmap, bits)) => (bitmap, bits),
                 None => {
                     let mut bits: *mut c_void = std::ptr::null_mut();
+                    #[cfg(test)]
+                    self.made.set(self.made.get() + 1);
                     (CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?, bits)
                 }
             };
