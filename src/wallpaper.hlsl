@@ -4433,6 +4433,62 @@ float3 pixelSpace(float2 p, float wide) {
 
 // ---------- Pixelvinter ----------
 
+/// How much of a splat of snow covers a dot: nothing, the packed middle or its thin rim.
+float splat(float2 o, float big, float seed) {
+    float far = length(o), angle = atan2(o.y, o.x + 0.01);
+    float ray = pow(max(noise(float2(angle * 4.5 + seed * 40, seed + 4)) - 0.45, 0) * 2.4, 2);
+    float edge = big * (0.68 + 0.5 * noise(float2(angle * 3.2 + seed * 20, seed)) + 0.75 * ray);
+    float speck = hash(floor(o / 2) + seed * 60);
+    return far < edge * 0.72 ? 2 : far < edge || far < big * 1.9 && speck > 0.80 + 0.17 * far / (big * 1.9) ? 1 : 0;
+}
+
+/// A snowball thrown from where we stand for each press. It bursts where it lands, sticks a moment and then crumbles off.
+float3 snowballs(float3 color, float2 cell, float d, float m) {
+    [loop] for (int k = 15; k >= 0; k--) {
+        if (marks[k].z > 4) continue;
+        float2 to = floor(marks[k].xy * d);
+        if (abs(cell.x - to.x) > 90 || marks[k].z > 0.4 && abs(cell.x - to.x) > 46) continue;
+        float h = hash(to + 4), a = marks[k].z, s = a / 0.34;
+        if (s < 1) { // in the air, smaller the farther it gets
+            float2 from = float2(to.x + (h - 0.5) * 150, min(to.y - 60, 14));
+            for (int i = 3; i >= 0; i--) { // and the loose snow that trails it
+                float then = s - i * 0.09;
+                if (then < 0) continue;
+                float2 at = floor(lerp(from, to, then) + float2(0, 26 * then * (1 - then)));
+                float r = lerp(11, 5.5, then);
+                float2 o = cell - at;
+                float far = length(o);
+                if (i == 0 && far < r + 1.2) color = far > r ? hex(0x42609c) : hex(o.y - o.x * 0.6 > r * 0.35 ? 0xffffff : o.y - o.x * 0.6 > -r * 0.6 ? 0xd6e8fc : 0x94b6e4);
+                else if (i > 0 && far < r * (1 - 0.22 * i) && hash(cell + floor(a * 30) + i) > 0.55 + 0.1 * i) color = hex(0xe6f2ff);
+            }
+            continue;
+        }
+        float t = floor((a - 0.34) * 12) / 12;
+        float2 o = cell - to;
+        // Lumps that are flung out of it and drop.
+        for (int i = 0; i < 9 && t < 0.9; i++) {
+            float ang = i * 0.7 + h * 6, speed = 34 + 40 * hash(float2(i, h));
+            float2 q = o - floor(float2(cos(ang) * speed * (1 - exp(-t * 4)) * 0.55, sin(ang) * speed * (1 - exp(-t * 4)) * 0.45 + 5 - 75 * t * t));
+            if (all(q >= 0) && all(q < (i % 3 ? 2 : 3))) color = hex(q.y > 0 ? 0xffffff : 0xbcd6f4);
+        }
+        float big = 15.5 + 3 * h + (t < 0.01 ? -5 : 0);
+        // It comes apart from the bottom up: three lots of dots, each column of them letting go in its own time.
+        for (int lot = 2; lot >= 0; lot--) {
+            float column = floor(o.x / 2);
+            float wait = 0.7 + 0.55 * lot + 0.9 * hash(float2(column, lot + h * 9));
+            float fall = max(t - wait, 0), drop = floor(38 * fall * fall);
+            float2 was = o + float2(0, drop);
+            if (abs(was.x) > 46 || abs(was.y) > 46 || (int)(hash(floor(was / 2) + 11) * 3) != lot) continue;
+            float there = splat(was, big, h);
+            if (there > 0 && (fall <= 0 || m > (fall - 0.5) * 1.4)) {
+                float lit = was.y - was.x * 0.5 + 7 * (noise(was * 0.28 + h * 30) - 0.5);
+                color = hex(there < 2 ? (was.y < 0 ? 0x7ea0d8 : 0xbcd6f4) : lit > 1 ? 0xffffff : lit > -6 ? 0xe6f2ff : 0xa4c4ec);
+            } else if (fall <= 0 && splat(was + float2(-1, 2), big, h) > 1) color *= 0.55; // its shadow
+        }
+    }
+    return color;
+}
+
 /// A winter night in large dots: the northern lights over spruces full of snow, and a cabin with its lamps on.
 float3 pixelWinter(float2 p, float wide) {
     float d = dots();
@@ -4481,6 +4537,7 @@ float3 pixelWinter(float2 p, float wide) {
             color = lerp(color, hex(0xffc890), step(m, warm * 1.3) * 0.60);
         }
     }
+    [branch] if (marks[0].z < 4) color = snowballs(color, cell, d, m);
     for (int s = 0; s < 3; s++) { // snow that falls, the nearest largest
         float big = s == 2 ? 2 : 1, box = 15 + 5 * s;
         float2 fall = floor((cell + float2(round(3 * sin(time * 0.5 + cell.y * 0.05 + s)), floor(time * (9 + 8 * s)))) / big), id = floor(fall / box), in_ = fall - id * box;
