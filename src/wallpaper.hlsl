@@ -49,7 +49,7 @@ static const float CLOUD_SHIFT_GLOBE = 0.0;           // turns the clouds eastwa
 static const float CLOUD_SHIFT_SUNRISE = 0.139;       // the same for the blue still, to keep the delta clear
 static const float CLOUD_SHIFT_AURORA = 0.264;        // the same for the green still, to keep the coasts clear
 static const float MARS_GAIN = 1.1;                   // how bright Mars is against its map
-static const float MOON_SEA = 0.70, MOON_HIGH = 0.95; // the moon map's values of the seas and the highlands
+static const float MOON_SEA = 0.42, MOON_HIGH = 0.78; // the moon map's values of the seas and the highlands
 
 static const float PI = 3.14159265;
 
@@ -4396,7 +4396,7 @@ float crisp(float d) {
 /// The side of the moon that faces us, at a place of its disc of radius 1 with north up.
 float3 moonFace(float2 u) {
     float v = moonMap.SampleLevel(smooth_, float2(u.x, -u.y) * 0.5 + 0.5, 0).r;
-    return lerp(hex(0xcfcdc6), hex(0xf3efe4), saturate((v - MOON_SEA) / (MOON_HIGH - MOON_SEA)));
+    return lerp(hex(0xb2b0ac), hex(0xf6f2e8), saturate((v - MOON_SEA) / (MOON_HIGH - MOON_SEA)));
 }
 
 /// Sheets of satin hanging over each other in long bends. `moves` lets them breathe.
