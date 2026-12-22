@@ -152,6 +152,63 @@ float2 turned(float2 p, float a) {
 
 // ---------- Rymden ----------
 
+/// A shooting star that set off from `from` along `way` and would fly `reach` in all: a head, a tail that thins
+/// out behind it, and embers that hang where it passed.
+float3 flung(float2 p, float2 from, float2 way, float age, float reach) {
+    float2 rel = p - from;
+    float along = dot(rel, way), aside = dot(rel, float2(-way.y, way.x));
+    float3 color = 0;
+    [branch] if (age < 4 && abs(aside) < 0.14 && along > -0.14 && along < reach + 0.14) {
+        float gone = reach * (1 - exp(-1.5 * age)), behind = gone - along, burn = smoothstep(2.0, 0.6, age);
+        float long_ = min(gone, 0.55 * burn) + 0.001, t = saturate(behind / long_), width = 0.0042 * (1 - t) + 0.0008;
+        float tail = exp(-aside * aside / (width * width)) * (1 - t) * (1 - t) * step(0, behind);
+        float2 head = float2(behind, aside);
+        color = lerp(float3(1.0, 0.93, 0.80), float3(0.30, 0.45, 1.0), t) * tail * 2.4;
+        color += float3(0.85, 0.92, 1.0) * (exp(-dot(head, head) * 16000) * 3 + exp(-dot(head, head) * 700) * 0.45);
+        color *= burn * smoothstep(0.0, 0.04, age);
+        // The flash where it was lit.
+        float2 cross_ = abs(rel);
+        color += float3(0.8, 0.9, 1.0) * (exp(-cross_.y * 700 - cross_.x * 45) + exp(-cross_.x * 700 - cross_.y * 45) + exp(-dot(rel, rel) * 3000)) * bump(age, 0.04, 0.14) * 1.6;
+        // Embers: each lies where the head went by, glitters, drifts and cools.
+        float cell = floor(along / 0.022), seed = hash(float2(cell, from.x * 37));
+        float since_ = age + log(max(1 - (cell + 0.5) * 0.022 / reach, 0.001)) / 1.5;
+        float2 ember = float2(along - (cell + 0.3 + 0.4 * seed) * 0.022, aside - (hash(float2(cell, 7)) - 0.5) * (0.012 + 0.030 * since_));
+        color += lerp(float3(1.0, 0.82, 0.55), float3(1.0, 0.35, 0.30), saturate(since_ * 0.7)) * exp(-dot(ember, ember) * 160000)
+            * step(0, since_) * step(0, cell) * exp(-since_ * 1.7) * (0.65 + 0.35 * sin(since_ * 23 + seed * 50)) * smoothstep(4.0, 2.5, age) * 2.2;
+    }
+    return color;
+}
+
+/// The stars that the hand has lit and thrown.
+float3 thrown(float2 p, float wide) {
+    float3 color = 0;
+    // A press lights one, which sets off towards the open sky.
+    [loop] for (int k = 0; k < 16; k++) {
+        float2 m = marks[k].xy;
+        if (marks[k].z >= 4) break;
+        float2 way = float2(m.x < wide * 0.5 ? 1 : -1, m.y > 0.35 ? -0.5 : 0.5) * float2(0.75 + 0.35 * hash(m * 91), 0.7 + 0.6 * hash(m * 57));
+        color += flung(p, m, normalize(way), marks[k].z, 1.0);
+    }
+    // A drag throws one more from where it was let go, the way the hand went and as hard.
+    [loop] for (int k = 0; k < 2; k++) {
+        [branch] if (marks[k].w > 1.5 && marks[k].z < 12 && (k > 0 || held == 0)) {
+            float newer = k > 0 ? marks[0].z : 0;
+            float2 to = freed_at;
+            float age = freed;
+            // Once the next drag has been let go, the last point of this one tells.
+            if (!(freed > newer && freed < marks[k].z)) {
+                [loop] for (int i = 16; i < 64; i++) {
+                    if (marks[i].z > newer) { to = marks[i].xy; age = marks[i].z; break; }
+                }
+            }
+            float2 way = to - marks[k].xy;
+            float far = length(way);
+            [branch] if (far > 0.04) color += flung(p, to, way / far, age, 0.7 + far * 1.2);
+        }
+    }
+    return color;
+}
+
 float3 space(float2 p, float wide) {
     float2 shift = alive * (pointer - float2(wide / 2, 0.5));
     float3 color = float3(0.004, 0.005, 0.014);
@@ -197,17 +254,13 @@ float3 space(float2 p, float wide) {
     color += float3(0.20, 0.36, 0.95) * exp(-max(inside - 1, 0) * 9) * step(1, inside) * 0.22;
     if (flat_.y <= 0) color = lerp(color, ringColor, ring_ * 0.85);
 
-    // Shooting stars: one now and then, and one for each click.
-    for (int k = 0; k < 2; k++) {
-        float turn = floor(time / 11), age = k == 0 ? frac(time / 11) * 11 : since;
-        float2 from = k == 0 ? float2(wide * hash(float2(turn, 1)), 0.75 + 0.25 * hash(float2(turn, 2))) : spot;
-        if (k == 1 && alive == 0) age = 99;
-        float2 way = normalize(float2(k == 0 ? hash(float2(turn, 3)) - 0.5 : -0.8, -0.45));
-        float2 rel = p - from - way * age * 1.1;
-        float behind = -dot(rel, way), aside = abs(dot(rel, float2(way.y, -way.x)));
-        float on = smoothstep(1.1, 0.3, age);
-        color += on * float3(0.85, 0.92, 1.0) * (exp(-aside * 900) * exp(-max(behind, 0) * 9) * step(0, behind) * step(behind, age * 1.1) + exp(-dot(rel, rel) * 30000)) * 1.4;
-    }
+    // A shooting star now and then, and those of the hand.
+    float turn = floor(time / 11), age = frac(time / 11) * 11;
+    float2 way = normalize(float2(hash(float2(turn, 3)) - 0.5, -0.45));
+    float2 rel = p - float2(wide * hash(float2(turn, 1)), 0.75 + 0.25 * hash(float2(turn, 2))) - way * age * 1.1;
+    float behind = -dot(rel, way), aside = abs(dot(rel, float2(way.y, -way.x)));
+    color += smoothstep(1.1, 0.3, age) * float3(0.85, 0.92, 1.0) * (exp(-aside * 900) * exp(-max(behind, 0) * 9) * step(0, behind) * step(behind, age * 1.1) + exp(-dot(rel, rel) * 30000)) * 1.4;
+    [branch] if (marks[0].z < 12) color += thrown(p, wide);
     return color;
 }
 
