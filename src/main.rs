@@ -2918,6 +2918,9 @@ impl Glimt {
         self.front_reaches = shell::reaches(self.last_front, &area);
         mark();
         self.draw();
+        // What was covered begins again as soon as the window has gone.
+        self.update_dance();
+        self.update_wave();
     }
 
     /// Windows can take a fifth of a second to tell which windows there are, just when a game begins or ends. So a thread asks.
@@ -3699,6 +3702,20 @@ impl Glimt {
         }
     }
 
+    /// Whether a window in front lies over the main screen. With nothing in front the desktop may well be seen.
+    fn hidden_behind(&self) -> bool {
+        let front = front_window();
+        !front.is_invalid() && wallpaper::covered_by(front)
+    }
+
+    /// Whether that window lies over this widget. One on another screen than the main one is never behind it.
+    fn behind(&mut self, kind: Kind) -> bool {
+        self.hidden_behind() && {
+            let (at, size) = (self.surface(kind).at, self.pixels(kind));
+            (0..self.screen.0).contains(&(at.0 + size.0 / 2)) && (0..self.screen.1).contains(&(at.1 + size.1 / 2))
+        }
+    }
+
     /// The dots only move while somebody works and the island is on screen.
     /// The friend dances only while it can be seen and someone works.
     /// What moves to the sound and can be seen: the widget, and the clock with a line of its own.
@@ -3709,8 +3726,8 @@ impl Glimt {
 
     /// Starts the wave when something plays and the wave can be seen.
     fn update_wave(&mut self) {
-        let shown = self.waves().next().is_some() && self.animated() && !cfg!(test);
-        if shown && !self.waving {
+        let shown = !self.full_screen && self.animated() && self.waves().any(|kind| !self.behind(kind));
+        if shown && !self.waving && !cfg!(test) {
             if self.meter.is_none() {
                 self.meter = shell::meter();
             }
@@ -3803,7 +3820,7 @@ impl Glimt {
 
     fn update_dance(&mut self) {
         let awake = matches!(self.app.pointer, Some((Kind::Buddy, ..))) || self.app.poked.is_some_and(|at| at.elapsed().as_secs_f32() < view::POKE);
-        let wanted = (self.app.working().is_some_and(|w| w.1) || awake) && self.animated() && self.surface(Kind::Buddy).visible;
+        let wanted = (self.app.working().is_some_and(|w| w.1) && !self.full_screen && !self.behind(Kind::Buddy) || awake) && self.animated() && self.surface(Kind::Buddy).visible;
         if wanted != self.dancing {
             self.dancing = wanted;
             self.stale(Kind::Buddy);
@@ -3907,8 +3924,8 @@ impl Glimt {
     }
 
     fn update_beat(&mut self) {
-        // Not for a call during a game, which needs the computer for itself.
-        let wanted = (self.app.working().is_some_and(|w| w.1) || self.app.talk.is_some() && !self.full_screen) && self.animated() && self.surface(Kind::Island).shown;
+        // Nothing blinks over a game, which needs the computer for itself.
+        let wanted = (self.app.working().is_some_and(|w| w.1) || self.app.talk.is_some()) && !self.full_screen && self.animated() && self.surface(Kind::Island).shown;
         if wanted != self.beating {
             self.beating = wanted;
             let window = Some(self.surfaces[0].window);
@@ -4915,7 +4932,8 @@ impl Glimt {
         if !ripples {
             self.app.swell = 0.0;
         }
-        let every = if ripples && (playing || self.app.swell > 0.0) { Some(RIPPLE) } else { (seen && playing).then_some(100) };
+        // The slow steps of the widget rest behind a window. Those of the player in the island never do.
+        let every = if ripples && (playing || self.app.swell > 0.0) { Some(RIPPLE) } else { (seen && playing && (self.app.player || !self.behind(Kind::Music))).then_some(100) };
         if every != self.gliding {
             self.gliding = every;
             let window = Some(self.surfaces[0].window);
@@ -6493,6 +6511,75 @@ mod tests {
         }
     }
 
+    /// What lies behind a window in front rests, and nothing blinks over a game.
+    fn what_is_covered_rests(g: &mut Glimt, game: HWND, small: HWND) {
+        if !g.animated() {
+            println!("Windows shows no movements, so nothing could rest");
+            return;
+        }
+        assert!(sys::fills_screen(game));
+        let kinds = [Kind::Buddy, Kind::Wave, Kind::Island, Kind::Music];
+        let surfaces = kinds.map(|kind| {
+            let s = g.surface(kind);
+            let was = (s.visible, s.shown, s.at);
+            (s.visible, s.shown, s.at) = (true, true, (100, 100));
+            was
+        });
+        let was = (g.app.work, FRONT.get(), std::mem::replace(&mut g.full_screen, false), g.app.pointer.take(), g.app.poked.take(), std::mem::replace(&mut g.app.state.clock, 0));
+        g.app.work.claude = 1;
+        // The dance, the wave and the dots.
+        let goes = |g: &mut Glimt| {
+            g.waving = true;
+            g.update_wave();
+            g.update_dance();
+            g.update_beat();
+            (g.dancing, g.waving, g.beating)
+        };
+        FRONT.set(HWND::default());
+        assert_eq!(goes(g), (true, true, true), "with nothing in front the desktop may well be seen");
+        FRONT.set(game);
+        assert_eq!(goes(g), (false, false, true));
+        (g.surface(Kind::Buddy).at, g.surface(Kind::Wave).at) = ((g.screen.0 + 100, 100), (g.screen.0 + 100, 100));
+        assert_eq!(goes(g), (true, true, true), "on another screen");
+        (g.surface(Kind::Buddy).at, g.surface(Kind::Wave).at) = ((100, 100), (100, 100));
+        g.full_screen = true;
+        assert_eq!(goes(g), (false, false, false), "over a game");
+        g.app.pointer = Some((Kind::Buddy, 10.0, 10.0));
+        assert!(goes(g).0, "the pointer is on it");
+        (g.app.pointer, g.full_screen) = (None, false);
+        assert!(!goes(g).0);
+        FRONT.set(small);
+        g.windows_changed();
+        assert!(g.dancing, "at once when the window has gone");
+
+        let had = (g.app.song.take(), g.app.player, g.app.status.saver);
+        g.app.song = Some(media::Song { title: "a".into(), artist: String::new(), playing: true, cover: vec![], source: "x".into(), time: Some(media::Time { at: 5.0, seen: Instant::now(), length: 100.0 }) });
+        // Saving battery there are no ripples, only the slow steps.
+        (g.app.player, g.app.status.saver, g.surface(Kind::Music).at) = (false, true, (100, 100));
+        FRONT.set(game);
+        g.update_glide();
+        assert_eq!(g.gliding, None);
+        FRONT.set(HWND::default());
+        g.update_glide();
+        assert_eq!(g.gliding, Some(100));
+        FRONT.set(game);
+        g.app.player = true;
+        g.update_glide();
+        assert_eq!(g.gliding, Some(100), "the player in the island is over the window");
+
+        (g.app.song, g.app.player, g.app.status.saver) = had;
+        (g.app.work, g.full_screen, g.app.pointer, g.app.poked, g.app.state.clock) = (was.0, was.2, was.3, was.4, was.5);
+        FRONT.set(was.1);
+        for (kind, was) in kinds.into_iter().zip(surfaces) {
+            let s = g.surface(kind);
+            (s.visible, s.shown, s.at) = was;
+        }
+        g.waving = false;
+        g.update_dance();
+        g.update_beat();
+        g.update_glide();
+    }
+
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
     /// GLIMT_SEED repeats a run.
     #[test]
@@ -7796,6 +7883,7 @@ mod tests {
         g.draw();
         saved_desktops(&mut g);
         commands_and_modes(&mut g, small);
+        what_is_covered_rests(&mut g, game, small);
         alt_tab(&mut g);
         welcome_and_update(&mut g);
         everything_once(&mut g);
