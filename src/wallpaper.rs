@@ -1056,7 +1056,10 @@ mod tests {
             (0..9).for_each(|_| _ = finger.go([0.95, 0.4], false, true));
             let held = time(finger.touch);
             (0..6).for_each(|_| _ = finger.go([0.95, 0.4], false, false));
-            println!("{idle:>6.2} ms, held {held:>6.2}, let go {:>6.2} {scene} {}", time(finger.touch), SCENES[scene]);
+            let let_go = time(finger.touch);
+            // Some of the drops are still away.
+            (0..300).for_each(|_| _ = finger.go([0.95, 0.4], false, false));
+            println!("{idle:>6.2} ms, held {held:>6.2}, let go {let_go:>6.2}, 10 s later {:>6.2} {scene} {}", time(finger.touch), SCENES[scene]);
         }
     }
 
