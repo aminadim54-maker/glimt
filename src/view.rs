@@ -8,6 +8,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use crate::folders::{self, Folder};
 
 use crate::snip;
+use crate::toolbox;
 use crate::ai::Work;
 use crate::clean::{self, Row, What};
 use crate::draw::*;
@@ -61,10 +62,12 @@ pub enum Kind {
     Switch,
     /// Soft hills along the lower edge of the screen that move with the sound. `hills` paints them.
     Hills,
+    /// The small tools, see `toolbox`.
+    Toolbox,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 37] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
+    pub const ALL: [Kind; 38] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Toolbox, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash | Kind::Windows | Kind::Switch)
@@ -72,7 +75,7 @@ impl Kind {
 
     /// Closes by itself when the user goes on with something else.
     pub fn is_popup(self) -> bool {
-        matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
+        matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Toolbox | Kind::Menu | Kind::Ask)
     }
 
     pub const WIDGETS: [Kind; 24] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Hills, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
@@ -86,6 +89,7 @@ impl Kind {
             Kind::Dock => "Docka",
             Kind::Island => "Ö",
             Kind::Computer => "Dator",
+            Kind::Toolbox => "Verktyg",
             Kind::Month => "Kalender",
             Kind::Focus => "Fokus",
             Kind::Note => "Anteckning",
@@ -173,6 +177,9 @@ pub enum Action {
     Letter(usize),
     Mixer,
     Quick,
+    /// The panel of the small tools, and one of its tabs.
+    Toolbox,
+    Tool(toolbox::Tab),
     Mute(usize),
     Level(usize),
     Wifi,
@@ -290,7 +297,6 @@ enum Quick {
     Song,
     Sound,
     Bright,
-    Timer,
     Tools,
     Switches,
     Power,
@@ -1086,6 +1092,7 @@ pub struct App {
     pub tray: Vec<Small>,
     /// The mark where the next letter comes is lit.
     pub caret: bool,
+    pub tools: toolbox::Tools,
     pub song: Option<Song>,
     /// Where in the song the pointer holds the bar, from 0 to 1.
     pub scrub: Option<f32>,
@@ -1660,6 +1667,7 @@ impl App {
             switch: Default::default(),
             pointer: None,
             keyboard: None,
+            tools: Default::default(),
             looks: HashMap::new(),
             pending_looks: None,
         }
@@ -2305,6 +2313,7 @@ impl App {
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.channels_shown().1.max(1) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
+            Kind::Toolbox => (toolbox::SIZE.0 + 2.0 * SIDE, TOP + toolbox::SIZE.1 + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings if self.guide.is_some() => (SETTINGS.0 + 2.0 * SIDE, TOP + 590.0 + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
@@ -2464,6 +2473,7 @@ impl App {
             Kind::Mixer => self.mixer_panel(g),
             Kind::Notices => self.notices_panel(g),
             Kind::Tray => self.tray_panel(g),
+            Kind::Toolbox => self.toolbox_panel(g),
             Kind::Settings => self.settings_panel(g),
             Kind::Menu if let Some(strip) = &self.strip => match self.state.picker {
                 2 => self.cards(g, strip),
@@ -2550,15 +2560,15 @@ impl App {
     }
 
     /// So do the plates in the settings. `most` is how round they are where nothing else is chosen.
-    fn corner(&self, most: f32) -> f32 {
+    pub(crate) fn corner(&self, most: f32) -> f32 {
         self.round().min(most)
     }
 
-    fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
+    pub(crate) fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
         self.button(g, kind, hits, rect(r.right - 28.0, r.top - 4.0, 28.0, 28.0), "\u{E711}", false, Some(Action::Close(kind)));
     }
 
-    fn heading(&self, g: &Gfx, r: Rect, text: &str) {
+    pub(crate) fn heading(&self, g: &Gfx, r: Rect, text: &str) {
         g.text(text, rect(r.left, r.top, r.right - r.left, 18.0), 13.0, 600, Align::Left, white(0.95));
     }
 
@@ -2687,7 +2697,7 @@ impl App {
 
     fn symbol_width(&self) -> f32 {
         // The friend has its place after the last symbol, and nothing else is drawn there.
-        self.tray_button() + self.status_width() + 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 } + if self.perched() { STEP } else { 0.0 }
+        self.tray_button() + self.status_width() + 2.0 * 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 } + if self.perched() { STEP } else { 0.0 }
     }
 
     /// Without the island nothing else tells the time, so the dock does where it has the room.
@@ -2998,6 +3008,8 @@ impl App {
             let small = button(&mut x, 30.0, Action::Tray, Some(t("Program i bakgrunden")));
             g.symbol(["\u{E70E}", "\u{E70D}", "\u{E76C}", "\u{E76B}"][edge], small, 12.0, ink(0.9));
         }
+        let tools = button(&mut x, 34.0, Action::Toolbox, Some(t("Verktyg")));
+        g.symbol("\u{E90F}", tools, 15.0, ink(0.9));
         let quick = button(&mut x, 34.0, Action::Quick, Some(t("Snabbval")));
         // Sliders, not a globe: Windows shows a globe when there is no internet.
         g.symbol(if self.status.online { "\u{E9E9}" } else { "\u{E783}" }, quick, 15.0, ink(0.9));
@@ -5299,9 +5311,8 @@ impl App {
     fn quick_rows(&self) -> Vec<(Quick, f32)> {
         let sound = self.mixer.first().is_some_and(|c| c.sound.program == MASTER);
         let rows = [
-            (Quick::Radios, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
-            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true),
-            (Quick::Switches, 48.0, true),
+            (Quick::Radios, 48.0, true), (Quick::Switches, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
+            (Quick::Tools, 60.0, true),
             (Quick::Power, 56.0, true),
         ];
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
@@ -5461,21 +5472,6 @@ impl App {
                     hits.extend([(sign, Action::Mute(0)), (more, Action::Mixer)]);
                 }
                 hits.push((slider, action));
-            }
-            Quick::Timer => {
-                g.fill(r, 13.0, white(0.08));
-                g.symbol("\u{E916}", rect(r.left + 8.0, r.top, 30.0, 48.0), 17.0, white(1.0));
-                let name = rect(r.left + 44.0, r.top, 100.0, 48.0);
-                if let Some(timer) = &self.timer {
-                    let left = timer.until.saturating_duration_since(Instant::now()).as_secs();
-                    g.text(&format!("{:02}:{:02}", left / 60, left % 60), name, 18.0, 700, Align::Left, if timer.pause { hex(0x7fd88f) } else { tone(g.light, 1.0) });
-                    self.button(g, Kind::Mixer, hits, rect(r.right - 98.0, r.top + 8.0, 90.0, 32.0), t("Stoppa"), false, Some(Action::Timer(0)));
-                } else {
-                    g.text(t("Timer"), name, 13.0, 600, Align::Left, white(1.0));
-                    for (i, (minutes, words)) in [(5, "5"), (15, "15"), (25, "25"), (POMODORO, "25+5")].into_iter().enumerate() {
-                        self.button(g, Kind::Mixer, hits, rect(r.right - 194.0 + i as f32 * 44.0, r.top + 8.0, if i == 3 { 54.0 } else { 38.0 }, 32.0), words, false, Some(Action::Timer(minutes)));
-                    }
-                }
             }
             Quick::Tools => {
                 let night = format!("{}\n{}", t("Nattljus"), [t("Av"), t("Kväll"), t("Alltid")][self.state.night]);
@@ -8051,7 +8047,7 @@ mod tests {
                 assert!(apps.len() == 3 && apps.iter().all(|r| near(r.right - r.left, STEP)), "the icons are as they are");
                 assert!(apps.windows(2).all(|p| near(p[0].right, p[1].left)), "and never pulled apart");
                 let (w, start, end) = (app.size(Kind::Dock).0, hits[0].0.left, apps[2].right);
-                let symbols = hits.iter().find(|h| h.1 == Action::Quick).unwrap().0.left;
+                let symbols = hits.iter().find(|h| h.1 == Action::Toolbox).unwrap().0.left;
                 assert!(near(hits.last().unwrap().0.right, w - SIDE - 6.0), "the symbols are at the end of the glass");
                 match along {
                     0 => assert!(near(start, SIDE + 6.0)),
@@ -8685,6 +8681,12 @@ mod tests {
             for kind in Kind::ASKED_FOR {
                 draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
             }
+            for tab in toolbox::Tab::ALL {
+                app.tools.tab = *tab;
+                app.timer = (language % 2 == 0).then(|| Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(1500), work: true, pause: false });
+                draw(&app, &g, Kind::Toolbox, &format!("glimt-verktyg-{tab:?}-{name}.png"));
+            }
+            app.timer = None;
         }
         // The cleaner in the longest words: its fullest tabs and its longest question.
         for (language, name) in [(1, "sv"), (2, "de"), (3, "es")] {
@@ -9160,7 +9162,7 @@ mod tests {
         for look in 0..LOOKS.len() {
             (app.state.look, app.state.night) = (look, look % 3);
             let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-{look}.png"));
-            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Timer(15), Action::Snip(snip::Tool::Copy), Action::Snip(snip::Tool::Text), Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
+            assert!([Action::Bright, Action::Level(0), Action::Mute(0), Action::Media(Command::Toggle), Action::Snip(snip::Tool::Copy), Action::Snip(snip::Tool::Text), Action::Power(Power::Off)].iter().all(|a| hits.contains(a)));
         }
         app.state.look = all.0;
         app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(900), work: false, pause: false });
@@ -9168,7 +9170,7 @@ mod tests {
         (app.bright, app.layouts) = (None, vec![]);
         let channels = std::mem::take(&mut app.mixer);
         let hits = draw(&app, &g, Kind::Mixer, "glimt-center-litet.png");
-        assert!(hits.contains(&Action::Timer(0)) && !hits.contains(&Action::Level(0)) && !hits.contains(&Action::Timer(5)));
+        assert!(!hits.contains(&Action::Timer(0)) && !hits.contains(&Action::Level(0)) && !hits.contains(&Action::Timer(5)), "the timer is in the tools");
         (app.mixer, app.bright, app.timer, app.song, app.state.night) = (channels, all.1, all.2, all.3, all.4);
         app.layouts = vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into())];
         assert!(!draw(&app, &g, Kind::Mixer, "glimt-snabbval-ett-sprak.png").contains(&Action::Keyboard(true)), "with one language the tile leads to the settings");
@@ -9590,6 +9592,24 @@ mod tests {
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
         assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
         assert_eq!(*crate::lang::SWEDISH_SHOWN.lock().unwrap(), [""; 0], "drawn in Swedish although English is chosen");
+        // The tools: every page as it is, with right corners in two ways, and in a light style.
+        let was = (app.state.look, app.state.corners, app.timer.take(), std::mem::take(&mut app.note));
+        for (style, look, corners) in [("", 0, was.1), ("-95", look::named("Windows 95").unwrap(), was.1), ("-kant", 0, 0), ("-ljus", 5, was.1)] {
+            (app.state.look, app.state.corners) = (look, corners);
+            let page = |app: &mut App, tab, state: &str| {
+                app.tools.tab = tab;
+                draw(app, &g, Kind::Toolbox, &format!("glimt-verktyg-{tab:?}{state}{style}.png"))
+            };
+            assert!(page(&mut app, toolbox::Tab::Timer, "").contains(&Action::Timer(POMODORO)));
+            app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(35_999), total: Duration::from_secs(36_000), work: false, pause: false });
+            assert!(page(&mut app, toolbox::Tab::Timer, "-gar").contains(&Action::Timer(0)));
+            app.timer = None;
+            assert!(page(&mut app, toolbox::Tab::Note, "-tom").contains(&Action::OpenNote));
+            app.note = "En lång text som står på lappen.\nMjölk, bröd och ägg.\n".repeat(30);
+            page(&mut app, toolbox::Tab::Note, "");
+            app.note.clear();
+        }
+        (app.state.look, app.state.corners, app.timer, app.note) = was;
         // Names of programs, songs and files end with dots where there is no room. The calendar is caught halfway open, and the choices of the power button lie on the list.
         let named = ["Windows Explorer", "Windows Command", "Windows Control", "Microsoft Management", "En lång text", "En ganska lång", "Everything In", "Anteckningar", "Aktivitetshanteraren", "Kontrollpanelen", "Rapport ", "Glimt på GitHub"];
         bad.borrow_mut().retain(|text| !named.iter().any(|name| text.contains(&format!(" cut: {name}"))) && !text.contains("-halv.png") && !text.contains("glimt-start-meny.png"));

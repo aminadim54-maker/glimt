@@ -22,6 +22,7 @@ mod settings;
 mod shelf;
 mod shell;
 mod switch;
+mod toolbox;
 mod stage;
 mod sound;
 mod sys;
@@ -104,6 +105,8 @@ const WATCH_DONE: u32 = WM_APP + 19;
 const WATCH_READ: u32 = WM_APP + 42;
 /// What lies on the desktop has been listed.
 const DESKTOP_READ: u32 = WM_APP + 43;
+/// A thread has read something for the page that the panel of the tools shows.
+const TOOL_READ: u32 = WM_APP + 34;
 /// The window behind the island has told what it has there.
 const TITLE_READ: u32 = WM_APP + 44;
 /// The screen has told its brightness, as the bits of a number.
@@ -223,6 +226,7 @@ struct Glimt {
     /// Follows the notes of the Discord watch while it is on, and what it has found.
     watcher: Option<std::thread::JoinHandle<()>>,
     watch_news: WatchNews,
+    tool_news: std::sync::Arc<std::sync::Mutex<Vec<toolbox::News>>>,
     ads: ads::Skipper,
     scale: f32,
     surfaces: Vec<Surface>,
@@ -1073,6 +1077,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             watch_since: None,
             watcher: None,
             watch_news: Default::default(),
+            tool_news: Default::default(),
             ads: ads::Skipper::default(),
             scale: 1.0,
             surfaces,
@@ -1392,6 +1397,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             }
             After::Nothing
         }),
+        TOOL_READ => with(|g| g.tool_read()),
         WATCH_READ => with(|g| {
             let Some((readers, told, since)) = g.watch_news.lock().unwrap().take() else { return After::Nothing };
             (g.app.readers, g.watch_since) = (readers, Some(since));
@@ -2294,6 +2300,7 @@ impl Glimt {
             Kind::Mixer => Some(if self.app.quick { Action::Quick } else { Action::Mixer }),
             Kind::Notices => Some(Action::Notices),
             Kind::Tray => Some(Action::Tray),
+            Kind::Toolbox => Some(Action::Toolbox),
             _ => None,
         };
         let button = button.and_then(|button| self.place_of(Kind::Dock, button)).map(|r| ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0));
@@ -2463,7 +2470,7 @@ impl Glimt {
         let used = near && (self.reached || !self.tucked)
             || self.out() // thrown from the dock, it has to have one to come back to
             || self.app.keyboard.is_some_and(|k| k.0 == Kind::Dock)
-            || [Kind::Search, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Menu, Kind::Windows].into_iter().any(|kind| self.surface(kind).visible);
+            || [Kind::Search, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Toolbox, Kind::Menu, Kind::Windows].into_iter().any(|kind| self.surface(kind).visible);
         self.reached = false;
         if std::mem::replace(&mut self.app.covered, covered || self.front_reaches) != (covered || self.front_reaches) {
             self.stale(Kind::Dock);
@@ -2576,6 +2583,7 @@ impl Glimt {
                 self.ask_windows(Job::Look);
             }
             Kind::Notices => self.ask_windows(Job::Look),
+            Kind::Toolbox => self.read_tool(),
             Kind::Settings => {
                 self.read_tweaks();
                 mark();
@@ -3107,9 +3115,9 @@ impl Glimt {
         if self.surface(Kind::Mixer).visible && self.sliding.is_none() {
             self.read_sounds();
             mark();
-            if self.app.timer.is_some() {
-                self.stale(Kind::Mixer);
-            }
+        }
+        if self.surface(Kind::Toolbox).visible && self.app.tools.tab == toolbox::Tab::Timer && self.app.timer.is_some() {
+            self.stale(Kind::Toolbox);
         }
         if now.wSecond.is_multiple_of(3) {
             self.measure_hogs();
@@ -6167,8 +6175,7 @@ impl Glimt {
         let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if changed != self.note_time {
             self.note_time = changed;
-            let bytes = std::fs::read(&path).unwrap_or_default();
-            self.app.note = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').chars().take(2000).collect();
+            self.app.note = toolbox::note_of(&path);
             self.stale(Kind::Note);
         }
     }
@@ -6192,11 +6199,16 @@ impl Glimt {
         }
     }
 
-    /// Waits until the settings lie on the disk. False if they could not be written.
-    fn saved(&mut self) -> bool {
+    /// Waits until what has been handed to the thread of the disk is done.
+    fn disk_done(&self) {
         let (done, wait) = std::sync::mpsc::channel();
         _ = self.disk.send(Box::new(move || _ = done.send(())));
         _ = wait.recv();
+    }
+
+    /// Waits until the settings lie on the disk. False if they could not be written.
+    fn saved(&mut self) -> bool {
+        self.disk_done();
         self.unsaved |= self.save_failed.swap(false, Ordering::AcqRel);
         !self.unsaved
     }
@@ -6568,9 +6580,9 @@ impl Glimt {
                 (Kind::Island, _) => (middle(w), island_top),
                 (Kind::Search, _) if stands => (if edge == 2 { first } else { last - w }, area.top),
                 (Kind::Search, _) => ([first, middle(w), last - w][if self.app.wide() { self.app.state.wide - 1 } else { along }], if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
-                (Kind::Mixer | Kind::Notices | Kind::Tray, _) if stands => (if edge == 2 { first } else { last - w }, (above_dock - h).max(area.top)),
+                (Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Toolbox, _) if stands => (if edge == 2 { first } else { last - w }, (above_dock - h).max(area.top)),
                 // Beside their buttons, at the right end of the dock.
-                (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
+                (Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Toolbox, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
                 (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
                 (Kind::Menu, _) if self.app.strip.is_some() && self.app.state.picker == view::DEPTH => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
@@ -7237,6 +7249,8 @@ impl Glimt {
             Action::WindowsMenu => desktop::windows_menu(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
             Action::Clean => return self.toggle(Kind::Clean),
             Action::Close(kind) => return self.dismiss(kind),
+            Action::Toolbox => return self.toggle(Kind::Toolbox),
+            Action::Tool(tab) => self.show_tool(tab),
             Action::Set(setting) => {
                 const MOST: usize = 40;
                 let animated = self.animated() && self.surface(Kind::Settings).visible;
@@ -7567,7 +7581,7 @@ impl Glimt {
                 let total = Duration::from_secs(minutes as u64 * 60);
                 self.app.timer = (minutes > 0).then(|| view::Timer { until: Instant::now() + total, total, work, pause: false });
                 self.stale(Kind::Island);
-                self.stale(Kind::Mixer);
+                self.stale(Kind::Toolbox);
                 self.draw();
             }
             Action::EndHog(i) => {
@@ -7741,7 +7755,9 @@ impl Glimt {
                 let (at, (_, h), side) = (self.surface(Kind::Note).at, self.pixels(Kind::Note), (view::SIDE * self.scale) as i32);
                 let place = |name: &str| self.app.state.positions.get(name).copied();
                 let corner = place(NOTE_CORNER).unwrap_or((at.0 + side - 10, at.1 + h - side));
-                return After::OpenNote(path, Some((corner, place(NOTE_SIZE))));
+                // With no note on the desktop and none opened before, the note picks its own place.
+                let known = self.app.state.positions.contains_key(NOTE_CORNER) || self.surfaces.iter().any(|s| s.kind == Kind::Note && s.visible);
+                return After::OpenNote(path, known.then_some((corner, place(NOTE_SIZE))));
             }
             Action::Trail => return self.app.trail_program().map_or(After::Nothing, After::JumpTo),
         }
@@ -7869,6 +7885,12 @@ impl Glimt {
                 _ if self.app.keyboard.is_some() => {}
                 VK_RETURN => return self.act(Action::Join(true)),
                 _ => return After::Nothing,
+            }
+        }
+        if self.kind_of(window) == Some(Kind::Toolbox) {
+            let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+            if let Some(after) = self.tool_key(key, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU)) {
+                return after;
             }
         }
         let on_trail = matches!(self.app.keyboard, Some((Kind::Trail, _)));
@@ -8235,9 +8257,45 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
         }
+    }
+
+    #[test]
+    fn the_tools_open_turn_and_close() {
+        std::thread::spawn(|| {
+            unsafe {
+                let hidden = CreateDesktopW(w!("GlimtTools"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+                SetThreadDesktop(hidden).unwrap();
+                OleInitialize(None).unwrap();
+            }
+            let folder = std::env::temp_dir().join(format!("glimt-verktyg-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("note.txt"), "Mjölk").unwrap();
+            let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder.clone()).unwrap();
+            let answered = |g: &mut Glimt| {
+                g.disk_done();
+                _ = g.tool_read();
+            };
+            g.close(Kind::Note);
+            _ = g.act(Action::Toolbox);
+            assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Timer);
+            _ = g.act(Action::Tool(toolbox::Tab::Note));
+            answered(&mut g);
+            assert_eq!(g.app.note, "Mjölk", "read without a note on the desktop");
+            assert!(matches!(g.act(Action::OpenNote), After::OpenNote(_, None)), "nothing to open beside");
+            assert!(g.tool_key(VK_TAB, true, false, true).is_none() && g.app.tools.tab == toolbox::Tab::Note);
+            assert!(g.tool_key(VK_TAB, true, false, false).is_some() && g.app.tools.tab == toolbox::Tab::Timer);
+            _ = g.act(Action::Toolbox);
+            assert!(!g.surface(Kind::Toolbox).visible);
+            _ = g.command("tools:note");
+            assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note);
+            _ = g.command("tools");
+            assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note, "a command never closes it");
+            g.close(Kind::Toolbox);
+            _ = std::fs::remove_dir_all(folder);
+        }).join().unwrap();
     }
 
     /// The cleaner's way through Glimt, in a corner of the registry and on a desktop that nobody sees.
@@ -10968,7 +11026,7 @@ mod tests {
                         g.place_everything();
                         After::Nothing
                     }
-                    4 => g.toggle([Kind::Search, Kind::Settings, Kind::Mixer, Kind::Notices][dice(4)]),
+                    4 => g.toggle([Kind::Search, Kind::Settings, Kind::Mixer, Kind::Notices, Kind::Toolbox][dice(5)]),
                     _ => g.song_changed(),
                 },
                 // The computer changes by itself, sometimes before Glimt has had the time to draw it.

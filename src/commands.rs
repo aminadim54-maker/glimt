@@ -64,6 +64,9 @@ const COMMANDS: &[(&str, &str, &str, &str, bool)] = &[
     ("micon", "microphone on|mikrofon på|mikrofon an|micrófono encendido|mic on|mik på", "Sätt på mikrofonen", "\u{E720}", false),
     ("awake", "keep awake|håll vaken|wach halten|mantener activo|awake|vaken", "Håll vaken", "\u{EC32}", false),
     ("rest", "stop keep awake|sluta hålla vaken|nicht mehr wach halten|no mantener activo|awake stop|vaken stopp", "Sluta hålla vaken", "\u{EC32}", false),
+    ("tools", "tools|verktyg|werkzeuge|herramientas", "Verktyg", "\u{E90F}", false),
+    ("tools:timer", "timer|timer|timer|temporizador", "Timer", "\u{E916}", true),
+    ("tools:note", "note|anteckning|notiz|nota|notes|anteckningar", "Anteckning", "\u{E70B}", false),
     // Only in the list of all commands, see `find`: these need a number or a name.
     ("", "commands|kommandon|befehle|comandos|?", "", "", true),
 ];
@@ -205,6 +208,9 @@ impl Glimt {
         }
         let front = self.last_front;
         let back = self.dismiss(Kind::Search);
+        if what == "tools" {
+            return self.open_tools(crate::toolbox::Tab::from_id(rest));
+        }
         self.draw();
         let number: usize = rest.parse().unwrap_or(0);
         match what {
@@ -358,13 +364,13 @@ mod tests {
         let only = |query: &str, id: &str| assert_eq!(targets(query, &known), [(true, format!("do:{id}"))], "{query}");
         for (query, id) in [
             ("  MÖRKT ", "dark"), ("dark   mode", "dark"), ("claro", "light"), ("nattljus", "night"), ("lås", "lock"), ("neu starten", "restart"), ("shut down", "off"),
-            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("volume 40", "volume:40"), ("håll vaken", "awake"), ("sluta hålla vaken", "rest"), ("mikrofon av", "micoff"), ("micrófono encendido", "micon"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
+            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("Verktyg", "tools"), ("herramientas", "tools"), ("notiz", "tools:note"), ("volume 40", "volume:40"), ("håll vaken", "awake"), ("sluta hålla vaken", "rest"), ("mikrofon av", "micoff"), ("micrófono encendido", "micon"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
             ("überrasch mich", "surprise"), ("debloat", "clean"), ("Rensa", "clean"), ("clean", "clean"), ("semester", "desktop:0"), ("jobb", "mode:Jobb"), ("läge jobb", "mode:Jobb"), ("modo JOBB", "mode:Jobb"),
             ("spara läge Kväll med te", "save:Kväll med te"), ("save mode jobb", "save:jobb"), ("ta bort läge jobb", "drop:Jobb"), ("delete mode JOBB", "drop:Jobb"), ("alt tab orbit", "altlook:1"),
         ] {
             only(query, id);
         }
-        for query in ["timer 0", "timer 601", "volume 101", "volume -1", "volume +4", "timer", "ta bort läge job", "delete mode", "lo", "shut", "resta", "loc", "firefox", ""] {
+        for query in ["timer 0", "timer 601", "volume 101", "volume -1", "volume +4", "ta bort läge job", "delete mode", "lo", "shut", "resta", "loc", "firefox", ""] {
             assert!(find(query, &known).iter().all(|h| !h.first && !["do:lock", "do:off", "do:restart", "do:sleep"].contains(&h.target.as_str())), "{query}: {:?}", targets(query, &known));
         }
         assert_eq!(targets("nat", &known), [(false, "do:night".to_string())]);
