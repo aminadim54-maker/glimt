@@ -3692,8 +3692,16 @@ impl Glimt {
         let more = (folders.len() > shown).then_some(from + shown);
         let after_folders = entries.len();
         entries.push(("\u{E711}", t("Ingen mapp").into(), logic::NO_FOLDER.into()));
-        let key = folders::key(&self.menu_program);
-        if self.app.state.own.iter().any(|own| own.1 == key) {
+        // Asked as Start asks it, so that the way back is there also for one that an update has moved.
+        let put = {
+            let programs = self.programs.lock().unwrap();
+            let keys: Vec<String> = programs.iter().map(|p| folders::key(&p.target)).collect();
+            programs.iter().find(|p| p.target == self.menu_program).is_some_and(|program| {
+                let alone = programs.iter().filter(|p| p.name.to_lowercase() == program.name.to_lowercase()).count() == 1;
+                view::put_by_user(&self.app.state.own, &folders::key(&program.target), &program.name, alone, &keys).is_some()
+            })
+        };
+        if put {
             entries.push(("\u{E72C}", t("Låt den sortera sig själv").into(), String::new()));
         }
         self.menu_folders = entries.iter().map(|e| e.2.clone()).collect();
@@ -6429,7 +6437,8 @@ impl Glimt {
             }
             // So does a program in Start, where it can be carried to a folder. With the list alone there are none.
             if kind == Kind::Search && let Action::Result(i) = action && self.app.is_grid() && !self.app.state.start_list
-                && let Some(target) = self.app.search.results.get(i).map(|r| r.target.clone()).filter(|t| !t.starts_with(view::FOLDER))
+                // Only what can be moved: a pinned program is often known by another address than in the list.
+                && let Some(target) = self.app.search.results.get(i).map(|r| r.target.clone()).filter(|t| self.programs.lock().unwrap().iter().any(|p| p.target == *t))
             {
                 self.lift = Some((target, i, (x, y), false, self.app.search.open.is_some()));
                 unsafe { SetCapture(window) };
@@ -8214,6 +8223,16 @@ mod tests {
             g.act(sort);
             assert!(own(&g).is_empty());
 
+            // The way back is there also for a program that an update has moved since, which Start knows by its name.
+            g.app.state.own = vec![("office".into(), r"c:\old\comfy.exe".into(), "Comfy".into())];
+            g.refind();
+            let at = place(&mut g, "Comfy");
+            g.open_menu(window, at);
+            g.act(Action::MoveMenu(0));
+            let sort = row(&g, t("Låt den sortera sig själv")).expect("the way back");
+            g.act(sort);
+            assert!(own(&g).is_empty());
+
             // One program on another makes a folder of the two, when it has a name. Typing names it and searches nothing.
             open(&mut g);
             let (from, to) = (place(&mut g, "Comfy"), place(&mut g, "Discord"));
@@ -8265,6 +8284,14 @@ mod tests {
             g.act(Action::RemoveFolder);
             assert!(g.app.state.folders.is_empty() && !ids(&g).contains(&"u1".to_string()));
             assert_eq!(own(&g), ["web comfy"]);
+
+            // A pinned program that the list does not know by that address cannot be carried: it starts at the press, as before.
+            g.app.state.pins = Some(vec![r"C:\Windows\notepad.exe".into()]);
+            g.app.load_pins(&g.g, 1.0);
+            open(&mut g);
+            let pinned = g.app.search.results[0].name.clone();
+            let at = place(&mut g, &pinned);
+            assert!(matches!(g.pressed(window, at), After::Launch(_)) && g.lift.is_none());
 
             // With the list alone a press starts the program at once.
             g.app.state.start_list = true;
