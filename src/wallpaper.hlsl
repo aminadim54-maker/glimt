@@ -3956,6 +3956,62 @@ float2 pixelClouds(float2 q, float m, float much) {
 
 // ---------- Pixelträdgård ----------
 
+/// What a press sows: three seeds that drift down from it, and the flowers they become, which stand a while, hang their heads and are gone.
+float3 sown(float3 color, float2 cell, float d, int row) {
+    [loop] for (int k = 15; k >= 0; k--) {
+        if (marks[k].z > 14) continue;
+        float2 at = floor(marks[k].xy * d);
+        if (abs(cell.x - at.x) > 30) continue;
+        float h = hash(at + 5), a = floor(marks[k].z * 12) / 12;
+        float ground = at.y < 0.21 * d ? max(at.y, floor(0.02 * d)) : floor((0.035 + 0.11 * h) * d);
+        int band = ground > 0.11 * d ? 2 : ground > 0.05 * d ? 1 : 0;
+        float big = band == 0 ? 1 : band == 1 ? 0.86 : 0.70, fly = max(at.y - ground, 0) / d * 1.7;
+        for (int j = 2; j >= 0; j--) {
+            float2 root = float2(at.x + (j == 0 ? 0 : j == 1 ? -13 : 12) * big, ground + (j == 0 ? 0 : j == 1 ? 3 : -2));
+            float late = j * 0.22, g = a - fly - late;
+            if (g < 0) { // still in the air, a tuft of white with its seed below
+                if (row > 0 || fly <= 0) continue;
+                float s = a / (fly + late);
+                float2 seed = floor(float2(lerp(at.x, root.x, s) + 4 * sin(a * 5 + j * 2) * min(1, a * 3) * (1 - s), lerp(at.y, root.y, s * (0.4 + 0.6 * s))));
+                float2 o = cell - seed, u = abs(o - float2(0, 4));
+                if (o.x == 0 && o.y >= 0 && o.y < 4) color = hex(o.y < 1 ? 0x8a5a3a : 0xd8c8e8);
+                else if (u.x + u.y == 0 || max(u.x, u.y) == 3 && min(u.x, u.y) == 0 || u.x == u.y && u.x == 2 || u.x == 1 && u.y == 0 || u.y == 1 && u.x == 0) color = hex(0xfffaf4) * 1.15;
+                continue;
+            }
+            if (band != row || g > 14) continue;
+            float size_ = big * (j == 0 ? 1 : j == 1 ? 0.66 : 0.78), wilt = smoothstep(9.0, 11.0, a - late), gone = smoothstep(11.0, 12.6, a - late);
+            float up = smoothstep(0.0, 0.8, g), tall = floor(0.175 * d * size_ * up * (1 - 0.30 * wilt) * (1 - gone));
+            float from = root.x - pointer.x * d;
+            float lean = 1.2 * sin(time * 1.1 + h * 6 + j) + 8 * exp(-from * from / 600) * sign(from) * alive + 9 * wilt * wilt * (j == 1 ? -1 : 1);
+            float t = (cell.y - root.y) / max(tall, 1);
+            float stem = floor(root.x + lean * t * t);
+            float3 green = lerp(hex(0x58c468), hex(0x8a7a3a), wilt) * (1 - 0.14 * band);
+            if (t >= 0 && t <= 1 && tall > 0) {
+                float x = cell.x - stem, leaf = cell.y - root.y - floor(tall * (x < 0 ? 0.30 : 0.48));
+                if (x == 0 || x == 1 && j == 0 && band < 2 || abs(x) < 6 * size_ * up && leaf == floor(abs(x) * 0.55) && x != 0) color = green;
+                if (abs(x) > 1 && abs(x) < 5 * size_ * up && leaf == floor(abs(x) * 0.55) - 1) color = green * 0.7;
+            }
+            float open = smoothstep(0.55, 1.35, g);
+            if (up < 0.3 || gone >= 1) continue;
+            float2 head = floor(float2(root.x + lean, root.y + tall));
+            float2 o = cell - head;
+            float r = max(1.2, 8.4 * size_ * (open + 0.12 * sin(saturate((g - 1.1) * 1.6) * PI))) * (1 - 0.3 * wilt);
+            float fallen = max(a - late - 10.4, 0); // its petals let go and drop
+            if (fallen > 0) o.y += floor(fallen * fallen * 22 * (0.5 + hash(float2(o.x, j)))), o.x -= round(2 * sin(fallen * 7 + o.x));
+            float out_ = length(o), angle = atan2(o.y, o.x + 0.01) * 2.5 + h * 6 + j;
+            float edge = r * (0.66 + 0.34 * abs(cos(angle)));
+            if (out_ <= edge + 0.4 && (fallen <= 0 || hash(o + j) > gone * 0.6 + 0.25)) {
+                float kind = frac(h * 7 + j * 0.37);
+                float3 petal = kind < 0.28 ? hex(0xff5fa4) : kind < 0.52 ? hex(0xc486ff) : kind < 0.76 ? hex(0xffc23f) : hex(0xfff2f6);
+                petal *= abs(cos(angle)) < 0.30 && out_ > r * 0.4 ? 0.66 : o.y > 0 ? 1.12 : 0.82;
+                if (out_ < r * 0.36 && fallen <= 0) petal = hex(o.x - o.y < -1 ? 0xfff0a8 : kind < 0.76 && kind > 0.52 ? 0xb4541c : 0xffc838);
+                color = lerp(petal, hex(0x6a4a48), wilt * 0.55) * (1 - 0.1 * band);
+            }
+        }
+    }
+    return color;
+}
+
 /// A meadow at dusk in large dots: the moon over snowy tops, a wood, and flowers that bend away from the pointer.
 float3 pixelGarden(float2 p, float wide) {
     float d = dots();
@@ -4003,9 +4059,10 @@ float3 pixelGarden(float2 p, float wide) {
             if (max(off.x, off.y) <= big && off.x + off.y <= big + (r == 2 ? 0 : 1)) {
                 float3 petal = h < 0.30 ? hex(0xff6fae) : h < 0.55 ? hex(0xc98cff) : h < 0.80 ? hex(0xffc94f) : hex(0xfff0f4);
                 bool notch = r == 0 && off.x == off.y && off.x == 2, heart = off.x + off.y <= (r == 2 ? 0 : 1);
-                color = (heart ? hex(h < 0.80 && h > 0.55 ? 0xb85a20 : 0xffe27a) : petal * (notch ? 0.62 : cell.y > top ? 1.0 : 0.80)) * shade * (1 + saturate(flow.z) * 0.8);
+                color = (heart ? hex(h < 0.80 && h > 0.55 ? 0xb85a20 : 0xffe27a) : petal * (notch ? 0.62 : cell.y > top ? 1.0 : 0.80)) * shade;
             }
         }
+        [branch] if (marks[0].z < 14) color = sown(color, cell, d, r);
     }
     for (int f = 0; f < 18; f++) {
         float2 at = float2(frac(hash(float2(f, 1)) + 0.03 * sin(time * 0.3 + f)) * wide, 0.10 + 0.34 * hash(float2(f, 2)) + 0.04 * sin(time * 0.7 + f * 2));
