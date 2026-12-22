@@ -571,6 +571,9 @@ fn pending() -> Vec<String> {
 
 /// The bytes that lie in the folders of one of `JUNK`, or the bytes that were removed from them.
 fn clear(junk: usize, delete: bool) -> u64 {
+    if delete && cfg!(test) {
+        return 0;
+    }
     let (id, _, _, _, days, folders) = JUNK[junk];
     let Some(data) = app_data() else { return 0 };
     // Only the user's own folder for temporary files: a TEMP that points elsewhere may be anybody's.

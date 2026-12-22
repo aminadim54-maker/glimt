@@ -6774,6 +6774,8 @@ mod tests {
             assert!(!g.app.state.cleaned.contains("start Sak") && g.app.state.cleaned.contains("app Microsoft.BingNews"));
 
             _ = unsafe { windows::Win32::System::Registry::RegDeleteTreeW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(root.trim_end_matches('\\'))) };
+            // The key above the corners goes too, when no other run has one in it.
+            _ = unsafe { windows::Win32::System::Registry::RegDeleteKeyW(windows::Win32::System::Registry::HKEY_CURRENT_USER, w!(r"Software\GlimtTestClean")) };
             _ = std::fs::remove_dir_all(folder);
         }).join().unwrap();
     }

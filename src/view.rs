@@ -7078,8 +7078,7 @@ mod tests {
                 app.clean.ticked = app.level_set(1);
                 draw(&app, &g, Kind::Clean, &format!("glimt-rensa-{name}-{tab}.png"));
             }
-            let chosen: Vec<Row> = app.clean.rows.iter().filter(|r| r.what != What::Link && !r.done).cloned().collect();
-            let (title, text) = clean::question(&chosen);
+            let (title, text) = longest_question();
             app.ask = Some(Ask { title, text, yes: t("Rensa valda"), other: "" });
             assert!(app.size(Kind::Ask).1 <= 620.0, "{name} {}", app.size(Kind::Ask).1);
             draw(&app, &g, Kind::Ask, &format!("glimt-rensa-{name}-fraga.png"));
@@ -7907,6 +7906,13 @@ mod tests {
         clean::rows(r"Software\GlimtTestNothing\", &seen, &set(before), &set(cleaned))
     }
 
+    /// Every app there is beside all else: no question can be longer.
+    fn longest_question() -> (String, String) {
+        let mut here: Vec<Row> = made_up_cleaner(&[], &[]).into_iter().filter(|r| r.what != What::Link && !r.done).collect();
+        here.extend(UNWANTED.iter().enumerate().filter(|a| a.1.4.is_empty()).map(|(order, a)| Row { group: 0, level: 1, order, what: What::App(a.0.into()), key: String::new(), name: t(a.1).into(), detail: String::new(), done: false, ours: false, bytes: 0 }));
+        clean::question(&here)
+    }
+
     #[test]
     fn clean_panel_picture() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -7982,10 +7988,7 @@ mod tests {
         assert_eq!(app.clean.ticked, [0].into());
 
         // The longest questions fit on a screen of 1920 x 1080 at 150 %.
-        let mut here: Vec<Row> = made_up_cleaner(&[], &[]).into_iter().filter(|r| r.what != What::Link && !r.done).collect();
-        let long = UNWANTED.iter().enumerate().filter(|a| a.1.4.is_empty()).map(|(order, a)| Row { group: 0, level: 1, order, what: What::App(a.0.into()), key: String::new(), name: t(a.1).into(), detail: String::new(), done: false, ours: false, bytes: 0 });
-        here.extend(long);
-        let (title, text) = clean::question(&here);
+        let (title, text) = longest_question();
         app.ask = Some(Ask { title: title.clone(), text: text.clone(), yes: t("Rensa valda"), other: "" });
         assert!(app.size(Kind::Ask).1 <= 620.0, "{}", app.size(Kind::Ask).1);
         assert!(draw(&app, &g, Kind::Ask, "glimt-rensa-fraga.png") == [Action::No, Action::Yes]);
