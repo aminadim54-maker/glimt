@@ -3,10 +3,11 @@
 //! whenever something is in doubt the keys go on to Windows, and the panel is cancelled rather than finished.
 
 use std::cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -16,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::draw::*;
 use crate::lang::t;
 use crate::view::{self, Action, App, Hits, Kind};
-use crate::{After, Glimt, media, shell};
+use crate::{After, Glimt, logic, look, media, shell, stage};
 
 // ---------- the hook ----------
 
@@ -322,11 +323,19 @@ pub struct Shown {
     pub grid: Grid,
     pub chosen: usize,
     pub first: usize,
+    /// Not 0: the windows stand on the stage, and the panel is only the pill with the title of the chosen one.
+    pub look: usize,
 }
+
+/// The pill under the stage, in units.
+pub const PILL: (f32, f32) = (460.0, 40.0);
 
 impl App {
     pub(crate) fn switch_panel(&self, g: &Gfx) -> Hits {
         self.card(g, Kind::Switch);
+        if self.switch.look > 0 {
+            return self.switch_pill(g);
+        }
         let (shown, grid) = (&self.switch, self.switch.grid);
         let mut hits = vec![];
         let round = self.round().min(10.0); // square in Windows 95
@@ -367,6 +376,22 @@ impl App {
         }
         hits
     }
+
+    fn switch_pill(&self, g: &Gfx) -> Hits {
+        let (chosen, mut hits) = (self.switch.chosen, vec![]);
+        let Some(card) = self.switch.cards.get(chosen) else { return hits };
+        let pill = rect(view::SIDE, view::TOP, PILL.0, PILL.1);
+        let text_from = if let Some(icon) = &card.icon {
+            g.picture(icon, rect(pill.left + 14.0, pill.top + (PILL.1 - 18.0) / 2.0, 18.0, 18.0), 0.0, 1.0);
+            pill.left + 42.0
+        } else {
+            pill.left + 16.0
+        };
+        g.text(&card.title, rect(text_from, pill.top, pill.right - 40.0 - text_from, PILL.1), 12.5, 600, Align::Left, white(0.95));
+        self.button(g, Kind::Switch, &mut hits, rect(pill.right - 32.0, pill.top + 8.0, 24.0, 24.0), "\u{E711}", false, Some(Action::SwitchClose(chosen)));
+        hits.push((pill, Action::Switch(chosen)));
+        hits
+    }
 }
 
 // ---------- while it is open ----------
@@ -375,6 +400,8 @@ impl App {
 const AFTER: Duration = Duration::from_millis(80);
 /// Without a key or a move of the pointer it closes, whatever happens.
 const IDLE: Duration = Duration::from_secs(60);
+/// The stage that has no first frame after this long gives way to the grid.
+const PATIENT: Duration = Duration::from_millis(150);
 
 pub struct Session {
     pub windows: Vec<(HWND, String)>,
@@ -389,6 +416,12 @@ pub struct Session {
     moved: bool,
     pub shown: bool,
     pictures: Option<shell::Pictures>,
+    /// 0 is the grid. Set when it begins, and 0 if the stage is given up.
+    pub look: usize,
+    /// When the stage was asked to show.
+    pub(crate) asked: Option<Instant>,
+    /// The whole of that screen.
+    whole: RECT,
 }
 
 /// Whether Alt is down. In a test the test decides.
@@ -424,14 +457,33 @@ fn in_order(mut windows: Vec<(HWND, String)>, front: HWND) -> (Vec<(HWND, String
     (windows, listed)
 }
 
-/// The work area of the screen where the pointer is.
-fn screen_at(at: POINT) -> RECT {
+/// The work area and the whole of the screen where the pointer is.
+fn screen_at(at: POINT) -> (RECT, RECT) {
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     if !cfg!(test) && unsafe { GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut monitor) }.as_bool() {
-        monitor.rcWork
+        (monitor.rcWork, monitor.rcMonitor)
     } else {
-        RECT { left: 0, top: 0, right: 1920, bottom: 1040 }
+        (RECT { left: 0, top: 0, right: 1920, bottom: 1040 }, RECT { left: 0, top: 0, right: 1920, bottom: 1080 })
     }
+}
+
+/// Where a window is on the screen, the shape of its card, and whether its picture may be taken. Made up in a test.
+fn about(window: HWND, i: usize) -> (Option<[i32; 4]>, (f32, f32), bool) {
+    if cfg!(test) {
+        let x = 100 + 300 * i as i32;
+        return (Some([x, 100, x + 800, 700]), (800.0, 600.0), false);
+    }
+    let minimised = unsafe { IsIconic(window) }.as_bool();
+    let home = shell::seen(window).filter(|_| !minimised).map(|(r, _)| [r.left, r.top, r.right, r.bottom]);
+    let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let shape = match home {
+        Some([l, t, r, b]) => (r - l, b - t),
+        None if unsafe { GetWindowPlacement(window, &mut place) }.is_ok() => (place.rcNormalPosition.right - place.rcNormalPosition.left, place.rcNormalPosition.bottom - place.rcNormalPosition.top),
+        None => (1280, 800),
+    };
+    let mut forbidden = 0;
+    let hidden = unsafe { GetWindowDisplayAffinity(window, &mut forbidden) }.is_ok() && forbidden != 0;
+    (home, (shape.0.max(1) as f32, shape.1.max(1) as f32), !minimised && !hidden)
 }
 
 impl Glimt {
@@ -450,8 +502,14 @@ impl Glimt {
             self.switch_end();
         } else if let Some(s) = &mut self.switching {
             s.used = Instant::now();
+            // On the stage there are no rows: up is back and down is on.
+            let step = match step {
+                Step::Up if s.look > 0 => Step::Back,
+                Step::Down if s.look > 0 => Step::Next,
+                step => step,
+            };
             // Before the panel is laid out there are no rows, so every step is one along.
-            let grid = if s.shown { self.app.switch.grid } else { Grid { count: s.windows.len(), cols: s.windows.len(), ..Default::default() } };
+            let grid = if s.shown && s.look == 0 { self.app.switch.grid } else { Grid { count: s.windows.len(), cols: s.windows.len(), ..Default::default() } };
             let to = grid.step(s.chosen, step);
             self.switch_choose(to);
         }
@@ -473,7 +531,17 @@ impl Glimt {
         self.end_glance();
         Kind::ALL.into_iter().filter(|k| k.is_popup()).for_each(|kind| self.close(kind));
         let pointer = crate::pointer_now();
-        self.switching = Some(Session { windows, chosen, front, since: Instant::now(), used: Instant::now(), area: screen_at(pointer), pointer, moved: false, shown: false, pictures: None });
+        self.stage_hide(); // an ending is cut
+        let wanted = self.app.state.alt_look;
+        let look = if wanted > 0 && !self.app.state.still && (cfg!(test) || crate::sys::animations_on()) && stage::usable() { wanted.min(stage::LOOKS - 1) } else { 0 };
+        if wanted > 0 && !stage::usable() {
+            stage::warm(); // the device was lost: the next one has the look again
+        }
+        let (area, whole) = screen_at(pointer);
+        self.switching = Some(Session { windows, chosen, front, since: Instant::now(), used: Instant::now(), area, pointer, moved: false, shown: false, pictures: None, look, asked: None, whole });
+        if look > 0 {
+            self.stage_begin();
+        }
         OPEN.store(true, Ordering::Relaxed);
         _ = unsafe { SetTimer(Some(self.surfaces[0].window), crate::SWITCH, 15, None) };
     }
@@ -482,6 +550,21 @@ impl Glimt {
     pub(crate) fn switch_tick(&mut self) -> After {
         let front = crate::front_window();
         let ours = self.kind_of(front).is_some();
+        stage::beat();
+        if let Some(s) = &self.switching && s.look > 0 {
+            if stage::lost() {
+                self.switch_end();
+                return After::Nothing;
+            }
+            let silent = if s.asked.is_some() { stage::silent() } else { 0 };
+            if silent > 500 {
+                self.stalls = self.stalls.saturating_add(1);
+                if self.stalls > 1 || silent > 3000 {
+                    stage::broken();
+                }
+                self.stage_failed();
+            }
+        }
         let Some(s) = &mut self.switching else {
             _ = unsafe { KillTimer(Some(self.surfaces[0].window), crate::SWITCH) };
             return After::Nothing;
@@ -510,7 +593,7 @@ impl Glimt {
             return self.switch_pick();
         } else if !s.shown {
             if s.since.elapsed() >= AFTER {
-                self.switch_layout();
+                self.switch_show();
             }
         } else if let Some(i) = s.windows.iter().position(|w| !alive(w.0)) {
             self.switch_remove(i);
@@ -521,13 +604,16 @@ impl Glimt {
     /// Closes the panel and brings the chosen window forward.
     pub(crate) fn switch_pick(&mut self) -> After {
         let window = self.switching.as_ref().and_then(|s| s.windows.get(s.chosen)).map(|w| w.0);
+        self.stage_end(true);
         self.switch_end();
         window.filter(|w| alive(*w)).map_or(After::Nothing, After::Switch)
     }
 
     /// Forgets the session. The panel is closed by `switch_end` or by whoever closed it.
     pub(crate) fn switch_forget(&mut self) {
-        if self.switching.take().is_some() {
+        if self.switching.is_some() {
+            self.stage_end(false);
+            self.switching = None;
             OPEN.store(false, Ordering::Relaxed);
             _ = unsafe { KillTimer(Some(self.surfaces[0].window), crate::SWITCH) };
         }
@@ -554,27 +640,35 @@ impl Glimt {
         s.pictures = None;
         let windows = s.windows.clone();
         let grid = layout(windows.len(), ((area.right - area.left) as f32 / zoom, (area.bottom - area.top) as f32 / zoom));
-        let mut icons = std::collections::HashMap::new();
-        let cards = windows.iter().map(|(window, program)| {
-            let icon = self.app.items.iter().find(|item| item.windows.contains(window)).and_then(|item| item.big.clone())
-                .or_else(|| icons.entry(program.as_str()).or_insert_with(|| if program.is_empty() { None } else { self.app.icon(&self.g, program, (48.0 * zoom).round()) }).clone());
-            Card { title: media::title_of(*window), icon }
-        }).collect();
+        let cards = self.switch_cards(&windows, (48.0 * zoom).round());
         let first = grid.reveal(self.app.switch.first, chosen);
-        self.app.switch = Shown { cards, grid, chosen, first };
+        self.app.switch = Shown { cards, grid, chosen, first, look: 0 };
         let (w, h) = self.pixels(Kind::Switch);
-        let surface = self.surface(Kind::Switch);
         let middle = |from: i32, to: i32, size: i32| from + (to - from - size) / 2;
-        (surface.at, surface.visible, surface.from, surface.snapshot, surface.stale) = ((middle(area.left, area.right, w), middle(area.top, area.bottom, h)), true, None, None, true);
+        self.switch_open((middle(area.left, area.right, w), middle(area.top, area.bottom, h)));
+        self.switch_pictures();
+        self.start_moving();
+    }
+
+    fn switch_cards(&mut self, windows: &[(HWND, String)], size: f32) -> Vec<Card> {
+        let mut icons = std::collections::HashMap::new();
+        windows.iter().map(|(window, program)| {
+            let icon = self.app.items.iter().find(|item| item.windows.contains(window)).and_then(|item| item.big.clone())
+                .or_else(|| icons.entry(program.as_str()).or_insert_with(|| if program.is_empty() { None } else { self.app.icon(&self.g, program, size) }).clone());
+            Card { title: media::title_of(*window), icon }
+        }).collect()
+    }
+
+    /// Puts the panel on the screen, above the dock and the island, which are on top as well.
+    fn switch_open(&mut self, at: (i32, i32)) {
+        let surface = self.surface(Kind::Switch);
+        (surface.at, surface.visible, surface.from, surface.snapshot, surface.stale) = (at, true, None, None, true);
         let window = surface.window;
         if !cfg!(test) {
-            // Above the dock and the island, which are on top as well.
             _ = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         }
         self.update_shown();
         self.draw();
-        self.switch_pictures();
-        self.start_moving();
     }
 
     /// The live pictures of the windows that are in sight, over their places.
@@ -609,10 +703,19 @@ impl Glimt {
             return;
         }
         s.chosen = chosen;
-        if !s.shown {
+        let (look, count, shown) = (s.look, s.windows.len(), s.shown);
+        if look > 0 {
+            stage::set(|w| (w.goal, w.chosen) = (stage::aim(look, count, w.goal, chosen), chosen));
+        }
+        if !shown {
             return;
         }
         self.app.switch.chosen = chosen;
+        if look > 0 {
+            self.stale(Kind::Switch);
+            self.draw();
+            return;
+        }
         let first = self.app.switch.grid.reveal(self.app.switch.first, chosen);
         let scrolled = std::mem::replace(&mut self.app.switch.first, first) != first;
         self.stale(Kind::Switch);
@@ -639,9 +742,218 @@ impl Glimt {
         s.chosen = (s.chosen - usize::from(i < s.chosen)).min(s.windows.len().saturating_sub(1));
         if s.windows.is_empty() {
             self.switch_end();
+        } else if s.look > 0 {
+            let (chosen, shown, front) = (s.chosen, s.shown, s.front);
+            let top = s.windows.iter().position(|w| w.0 == front).unwrap_or(0);
+            stage::set(|w| {
+                if i >= w.guests.len() {
+                    return;
+                }
+                let stays = s.windows.get(chosen).map_or(0, |w| w.0.0 as isize);
+                let was = w.guests.iter().position(|g| g.window == stays);
+                w.guests.remove(i);
+                // The goal moves with the chosen window in the list, as the thread does with its glide.
+                let shift = was.map_or(0.0, |was| chosen as f32 - was as f32);
+                w.goal = stage::aim(w.look, w.guests.len(), w.goal + shift, chosen);
+                (w.chosen, w.top, w.pointed) = (chosen, top, None);
+            });
+            if shown && i < self.app.switch.cards.len() {
+                self.app.switch.cards.remove(i);
+                self.app.switch.chosen = chosen;
+                self.stale(Kind::Switch);
+                self.draw();
+            }
         } else if s.shown {
             self.switch_layout();
         }
+    }
+
+    /// Places the stage window, still hidden, and tells the thread what stands on it, so that it begins on the pictures of the nearest.
+    fn stage_begin(&mut self) {
+        let Some(s) = &self.switching else { return };
+        let (r, look, chosen) = (s.whole, s.look, s.chosen);
+        let area = [r.left, r.top, r.right, r.bottom];
+        let guests: Vec<stage::Guest> = s.windows.iter().enumerate().map(|(i, w)| {
+            let (home, shape, capture) = about(w.0, i);
+            stage::Guest { window: w.0.0 as isize, home, shape, capture, icon: Default::default() }
+        }).collect();
+        if !cfg!(test) {
+            unsafe {
+                let style = GetWindowLongW(self.stage, GWL_EXSTYLE) as u32 & !WS_EX_TRANSPARENT.0;
+                SetWindowLongW(self.stage, GWL_EXSTYLE, style as i32);
+                _ = SetLayeredWindowAttributes(self.stage, COLORREF(0), 255, LWA_ALPHA);
+                _ = SetWindowPos(self.stage, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+            }
+        }
+        _ = stage::lost(); // an old flag cancels nothing new
+        stage::beat();
+        let (stage, main) = (self.stage.0 as isize, self.surfaces[0].window.0 as isize);
+        stage::set(|w| {
+            *w = stage::Wish { turn: w.turn.wrapping_add(1).max(1), phase: stage::Phase::Warm, look, stage, main, area, guests, chosen, goal: chosen as f32, keep: true, ..Default::default() };
+        });
+    }
+
+    /// Shows the panel or the stage, once Alt has been held for a moment.
+    fn switch_show(&mut self) {
+        let Some(s) = &self.switching else { return };
+        match s.asked {
+            _ if s.look == 0 => self.switch_layout(),
+            None => self.stage_ask(),
+            Some(asked) if asked.elapsed() >= PATIENT => self.stage_failed(),
+            Some(_) => {}
+        }
+    }
+
+    /// Asks the thread to draw the first frame. Nothing is seen until it has.
+    fn stage_ask(&mut self) {
+        let zoom = self.zoom(Kind::Switch);
+        let Some(s) = &mut self.switching else { return };
+        s.asked = Some(Instant::now());
+        let (windows, chosen, look, area) = (s.windows.clone(), s.chosen, s.look, s.whole);
+        let cards = self.switch_cards(&windows, (96.0f32).max(48.0 * zoom).round());
+        let icons: Vec<Arc<Vec<u8>>> = cards.iter().map(|card| {
+            let painted = card.icon.as_ref().and_then(|icon| self.g.canvas(96, 96, 1.0, |g| g.picture(icon, rect(0.0, 0.0, 96.0, 96.0), 0.0, 1.0), |_, pixels| Ok(pixels.to_vec())).ok());
+            Arc::new(painted.unwrap_or_default())
+        }).collect();
+        self.app.switch = Shown { cards, chosen, look, ..Default::default() };
+        let old = |name| look::named(name) == Some(self.app.state.look);
+        let (bevel, seven) = (old("Windows 95"), old("Windows 7"));
+        let accent = look::LOOKS.get(self.app.state.look).and_then(|l| l.accent).filter(|_| seven);
+        let style = stage::Style {
+            round: if bevel { 0.0 } else if seven { 6.0 } else { self.app.round().min(10.0) },
+            bevel,
+            rim: if bevel { [0.0, 0.0, 0.5] } else { accent.unwrap_or(self.g.light) },
+            flat: bevel.then_some([0.0, 0.5, 0.5]),
+            unit: (area.bottom - area.top) as f32 / 1080.0,
+            wide_glow: seven,
+        };
+        let (backdrop, pace) = (self.g.backdrop.clone(), logic::PACES.get(self.app.state.pace).copied().unwrap_or(1.0));
+        stage::set(|w| {
+            w.guests.iter_mut().zip(icons).for_each(|(g, icon)| g.icon = icon);
+            (w.style, w.backdrop, w.pace, w.phase) = (style, backdrop, pace, stage::Phase::Shown);
+        });
+    }
+
+    /// News from the graphics thread. News of an old turn says nothing.
+    pub(crate) fn stage_news(&mut self, what: usize, turn: u32) -> After {
+        let wish = stage::wish();
+        if turn != wish.turn {
+            return After::Nothing;
+        }
+        match what {
+            stage::READY if wish.phase == stage::Phase::Shown => {
+                let Some(s) = &mut self.switching else { return After::Nothing };
+                if s.look == 0 || s.shown || s.asked.is_none() {
+                    return After::Nothing;
+                }
+                s.shown = true;
+                let (look, r) = (s.look, s.whole);
+                if !cfg!(test) {
+                    _ = unsafe { ShowWindow(self.stage, SW_SHOWNOACTIVATE) };
+                    _ = unsafe { SetWindowPos(self.stage, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                }
+                let (x, y) = stage::pill(look, [r.left, r.top, r.right, r.bottom]);
+                let (w, zoom) = (self.pixels(Kind::Switch).0, self.zoom(Kind::Switch));
+                self.switch_open((x - w / 2, y - ((view::TOP + PILL.1 / 2.0) * zoom) as i32));
+                self.start_moving();
+            }
+            stage::GONE => self.stage_hide(),
+            stage::FAILED => self.stage_failed(),
+            _ => {}
+        }
+        After::Nothing
+    }
+
+    /// Takes the stage window away at once.
+    pub(crate) fn stage_hide(&mut self) {
+        _ = unsafe { KillTimer(Some(self.surfaces[0].window), crate::STAGE_OFF) };
+        if !cfg!(test) {
+            _ = unsafe { ShowWindow(self.stage, SW_HIDE) };
+        }
+        if stage::wish().phase != stage::Phase::Idle {
+            stage::set(|w| w.phase = stage::Phase::Idle);
+        }
+    }
+
+    /// The stage cannot: the grid for the rest of this Alt+Tab.
+    pub(crate) fn stage_failed(&mut self) {
+        self.stage_hide();
+        let Some(s) = &mut self.switching else { return };
+        if s.look == 0 {
+            return;
+        }
+        let was = s.asked.take().is_some() || s.shown;
+        (s.look, s.shown) = (0, false);
+        if was && s.since.elapsed() >= AFTER {
+            self.switch_layout();
+        }
+    }
+
+    /// The windows fly home while the chosen one is brought forward under them. Nothing to do if the stage was never shown.
+    fn stage_end(&mut self, picked: bool) {
+        let wish = stage::wish();
+        if !matches!(wish.phase, stage::Phase::Warm | stage::Phase::Shown) {
+            return;
+        }
+        let Some(s) = &self.switching else { return };
+        if s.look == 0 || !s.shown {
+            stage::set(|w| w.phase = stage::Phase::Idle);
+            return;
+        }
+        let homes: Vec<(HWND, Option<[i32; 4]>)> = s.windows.iter().enumerate().map(|(i, w)| (w.0, about(w.0, i).0)).collect();
+        let chosen = homes.get(s.chosen).copied();
+        let front = s.front;
+        let top = if picked { s.chosen } else { homes.iter().position(|w| w.0 == front).unwrap_or(0) };
+        let r = s.whole;
+        let lands = chosen.and_then(|c| c.1).is_some_and(|[left, top, right, bottom]| left < r.right && right > r.left && top < r.bottom && bottom > r.top);
+        let target = chosen.filter(|_| picked && lands).map_or(0, |c| c.0.0 as isize);
+        if !cfg!(test) {
+            unsafe {
+                // Every click goes through to the real windows while it ends.
+                let style = GetWindowLongW(self.stage, GWL_EXSTYLE) as u32 | WS_EX_TRANSPARENT.0;
+                SetWindowLongW(self.stage, GWL_EXSTYLE, style as i32);
+            }
+        }
+        stage::set(|w| {
+            for guest in &mut w.guests {
+                if let Some(home) = homes.iter().find(|h| h.0.0 as isize == guest.window) {
+                    guest.home = home.1;
+                }
+            }
+            (w.phase, w.top, w.target, w.stay, w.pointed) = (stage::Phase::Ending, top, target, picked && !lands, None);
+        });
+        _ = unsafe { SetTimer(Some(self.surfaces[0].window), crate::STAGE_OFF, 700, None) };
+    }
+
+    /// Pointing lights a card, but does not choose it: it would glide away from under the pointer, and the next would be chosen, for ever.
+    pub(crate) fn stage_pointed(&mut self, point: (i32, i32)) {
+        let now = crate::pointer_now();
+        let Some(s) = &mut self.switching else { return };
+        if !s.shown || !s.moved && now.x == s.pointer.x && now.y == s.pointer.y {
+            return;
+        }
+        (s.moved, s.used) = (true, Instant::now());
+        let pointed = stage::pointed_at(point);
+        if pointed != stage::wish().pointed {
+            stage::set(|w| w.pointed = pointed);
+        }
+    }
+
+    /// A click on a card chooses it, one beside the cards cancels, and the middle button closes the window.
+    pub(crate) fn stage_click(&mut self, point: (i32, i32), middle: bool) -> After {
+        if !self.switching.as_ref().is_some_and(|s| s.shown && s.look > 0) {
+            return After::Nothing;
+        }
+        match stage::pointed_at(point) {
+            Some(i) if middle => self.switch_close(i),
+            Some(i) => {
+                self.switch_choose(i);
+                return self.switch_pick();
+            }
+            None if !middle => self.switch_end(),
+            None => {}
+        }
+        After::Nothing
     }
 
     /// Pointing marks, but only once the pointer moves: a panel that opens under it must not change the choice.
@@ -846,7 +1158,7 @@ mod tests {
             for (count, chosen) in [(2, 1), (7, 1), (24, 13)] {
                 let grid = layout(count, (1600.0, 860.0));
                 let cards = (0..count).map(|i| Card { title: NAMES[i % 8].into(), icon: icons[i % 8].clone() }).collect();
-                app.switch = Shown { cards, grid, chosen, first: grid.reveal(0, chosen) };
+                app.switch = Shown { cards, grid, chosen, first: grid.reveal(0, chosen), look: 0 };
                 let (w, h) = app.size(Kind::Switch);
                 g.origin = (800.0 - w / 2.0, 450.0 - h / 2.0);
                 let mut hits = vec![];
@@ -855,6 +1167,16 @@ mod tests {
                 assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "everything fits in {file}");
                 assert!(hits.iter().any(|h| h.1 == Action::Switch(chosen)) && hits.iter().filter(|h| matches!(h.1, Action::SwitchClose(_))).count() == 1, "{file}");
             }
+            // The pill under the stage.
+            let cards = (0..3).map(|i| Card { title: NAMES[i + 1].into(), icon: icons[i + 1].clone() }).collect();
+            app.switch = Shown { cards, chosen: 1, look: 1, ..Default::default() };
+            let (w, h) = app.size(Kind::Switch);
+            g.origin = (800.0 - w / 2.0, 700.0);
+            let mut hits = vec![];
+            let file = format!("glimt-alttab-{style}-pill.png");
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Switch), |_, pixels| save_png(&g.images, &file, w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "everything fits in {file}");
+            assert!(hits.iter().filter(|h| h.1 == Action::Switch(1)).count() == 1 && hits.iter().filter(|h| h.1 == Action::SwitchClose(1)).count() == 1, "{file}");
         }
     }
 

@@ -454,6 +454,8 @@ pub enum Setting {
     WindowsKey,
     /// Glimt's own Alt+Tab.
     AltTab,
+    /// How the windows stand in Glimt's Alt+Tab, see `stage::NAMES`.
+    AltLook(usize),
     Start,
 }
 
@@ -1181,6 +1183,7 @@ pub const MENU_PLAY: usize = 3;
 /// And those on the pages about the island and about movement.
 pub const MENU_UNFOLD: usize = 4;
 pub const MENU_TUCK: usize = 5;
+pub const MENU_ALT: usize = 6;
 pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
 const TUCK_NAMES: [&str; TUCKS] = ["Fälls ihop", "Våg", "Sugs in", "Hoppar", "Smulas", "Glider", "Tona"];
 
@@ -1986,6 +1989,7 @@ impl App {
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
             Kind::Windows => (2.0 * SIDE + 28.0 + self.windows.len().max(1) as f32 * (PICTURE.0 + PICTURE_GAP) - PICTURE_GAP, TOP + 54.0 + PICTURE.1 + SIDE),
+            Kind::Switch if self.switch.look > 0 => (crate::switch::PILL.0 + 2.0 * SIDE, TOP + crate::switch::PILL.1 + SIDE),
             Kind::Switch => {
                 let (wide, high) = self.switch.grid.size();
                 (wide + 2.0 * SIDE, TOP + high + SIDE)
@@ -4069,12 +4073,35 @@ impl App {
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
                 let area = row(t("Glimts Alt+Tab"), t("Stora levande bilder av fönstren. Spel i helskärm behåller Windows egen"));
                 self.switch(g, &mut hits, area, state.alt_tab, Setting::AltTab);
+                // In the same row: the page has no room for one more.
+                self.dropdown(g, &mut hits, rect(area.right - 180.0, area.top + 10.0, 120.0, 32.0), t(crate::stage::NAMES[state.alt_look]), self.list_open == MENU_ALT, Setting::Menu(MENU_ALT));
+                if self.list_open == MENU_ALT {
+                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                    g.fill(plate, 11.0, white(0.05));
+                    let wide = (plate.right - plate.left - 12.0) / crate::stage::LOOKS as f32;
+                    for (n, name) in crate::stage::NAMES.into_iter().enumerate() {
+                        let card = rect(plate.left + 6.0 + n as f32 * wide, plate.top + 6.0, wide, PICKER - 12.0);
+                        let high = PICKER - 46.0;
+                        let narrow = (high * 16.0 / 9.0).min(wide - 12.0);
+                        let picture = rect((card.left + card.right - narrow) / 2.0, card.top + 6.0, narrow, high);
+                        self.alt_picture(g, picture, n, self.preview.2);
+                        if state.alt_look == n {
+                            g.outline(picture, 8.0, tone(g.light, 1.0), 2.0);
+                        }
+                        g.text(t(name), rect(card.left, picture.bottom + 4.0, wide, 20.0), 12.5, 600, Align::Center, white(0.97));
+                        hits.push((card, Action::Set(Setting::AltLook(n))));
+                    }
+                }
                 let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
                 self.switch(g, &mut hits, area, state.clips, Setting::Clips);
                 let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));
                 self.switch(g, &mut hits, area, self.opens_text, Setting::OpenText);
                 let area = row(t("Ikoner på skrivbordet"), t("Papperskorgen och allt annat som ligger där"));
                 self.switch(g, &mut hits, area, !state.no_desktop_icons, Setting::DesktopIcons);
+                // The rows below would leave the panel while the list is open.
+                if self.list_open == MENU_ALT {
+                    return hits;
+                }
                 let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
                 let area = row(t("Onödiga appar"), t("Se vad som följde med Windows, eller alla i Windows egen lista"));
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Visa…"), false, Some(Action::Clean));
@@ -4236,6 +4263,63 @@ impl App {
         });
     }
 
+    /// A small screen where six made-up windows stand in one of the looks of Alt+Tab, `seconds` after it began. The places are those of the real one.
+    pub(crate) fn alt_picture(&self, g: &Gfx, stage: Rect, look: usize, seconds: f32) {
+        use crate::stage::{self, Scene, Seat};
+        const COUNT: usize = 6;
+        let (wide, high) = (stage.right - stage.left, stage.bottom - stage.top);
+        // A step every third of the time, and then it lies still.
+        let turn = seconds / 0.73;
+        let step = ((turn.fract() / 0.35).min(1.0)).powi(2) * (3.0 - 2.0 * (turn.fract() / 0.35).min(1.0));
+        let mut glide = turn.floor() + step;
+        let grey = |light: f32| Color { r: light, g: light, b: light, a: 1.0 };
+        let window = |r: Rect, light: f32| {
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            g.fill(r, 2.0, grey(0.93 * light));
+            g.fill(rect(r.left, r.top, w, h * 0.16), 2.0, grey(0.62 * light));
+            let block = tone(g.light, 1.0);
+            g.fill(rect(r.left + w * 0.12, r.top + h * 0.34, w * 0.6, h * 0.28), 1.0, Color { r: block.r * light, g: block.g * light, b: block.b * light, a: 1.0 });
+        };
+        g.clipped_round(stage, 8.0, || {
+            g.sheen(stage, 0.0, hex(0x1a2440), hex(0x0c1020), false);
+            if look == 0 {
+                let chosen = glide.floor() as usize % 3;
+                let (cw, ch) = (wide * 0.27, high * 0.34);
+                for i in 0..COUNT {
+                    let cell = rect(stage.left + wide * 0.06 + (i % 3) as f32 * wide * 0.305, stage.top + high * 0.12 + (i / 3) as f32 * high * 0.42, cw, ch);
+                    if i == chosen {
+                        g.outline(rect(cell.left - 3.0, cell.top - 3.0, cw + 6.0, ch + 6.0), 4.0, tone(g.light, 1.0), 2.0);
+                    }
+                    window(cell, 1.0);
+                }
+                return;
+            }
+            // The fan does not go round: there and back.
+            if look == stage::FAN {
+                glide = 1.0 + if glide <= 2.0 { glide } else { 2.0 * (3.0 - glide) };
+            }
+            let area = [0, 0, wide as i32 * 8, high as i32 * 8];
+            let seats: Vec<Seat> = (0..COUNT).map(|i| Seat { slot: i as f32, shape: (area[2] as f32 * 0.6, area[3] as f32 * 0.6), home: None, pictured: 1.0 }).collect();
+            let scene = Scene { look, count: COUNT as f32, glide, open: 1.0, top: 0, area };
+            for card in stage::arrange(&scene, &seats) {
+                let pose = card.pose;
+                let c = stage::corners(&pose, scene.stage());
+                let (x, y) = (stage.left + (c[0].0 + c[3].0) / 16.0, stage.top + (c[0].1 + c[3].1) / 16.0);
+                let (w, h) = ((c[1].0 - c[0].0).hypot(c[1].1 - c[0].1) / 8.0, (c[2].0 - c[0].0).hypot(c[2].1 - c[0].1) / 8.0);
+                if pose.clear < 0.05 {
+                    continue;
+                }
+                let place = rect(x - w / 2.0, y - h / 2.0, w, h);
+                g.tilted(-pose.roll.to_degrees(), x, y, || {
+                    window(place, pose.light);
+                    if card.chosen > 0.5 {
+                        g.outline(place, 2.0, tone(g.light, 1.0), 1.5);
+                    }
+                });
+            }
+        });
+    }
+
     /// How far the window in the preview has come, `seconds` after it began.
     pub fn unfolded(&self, seconds: f32) -> f32 {
         ((seconds - 0.3) / crate::shell::flight_time(crate::shell::UNFOLDS[self.state.unfold], self.state.pace)).clamp(0.0, 1.0)
@@ -4317,6 +4401,7 @@ impl App {
             Flight(_) => Some(Flight(s.flight)),
             Unfold(_) => Some(Unfold(s.unfold)),
             Tuck(_) => Some(Tuck(s.tuck)),
+            AltLook(_) => Some(AltLook(s.alt_look)),
             Picker(_) => Some(Picker(s.picker)),
             Ads(_) => Some(Ads(s.ads)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
@@ -6272,7 +6357,7 @@ fn screen_picture(g: &Gfx, r: Rect, dock: usize, window: usize) {
     (0..3).for_each(|i| g.fill(rect(bar.right - 8.0 - i as f32 * 6.0, middle - 1.5, 3.0, 3.0), 1.5, white(0.75)));
 }
 
-fn hex(color: u32) -> Color {
+pub(crate) fn hex(color: u32) -> Color {
     let part = |shift: u32| (color >> shift & 255) as f32 / 255.0;
     Color { r: part(16), g: part(8), b: part(0), a: 1.0 }
 }
@@ -7105,6 +7190,16 @@ mod tests {
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-gomma.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Tuck(_)))).count(), TUCKS);
         assert!(hits.contains(&Action::Set(Setting::Glance)), "there is room for the last row below the open list");
+        // The looks of Alt+Tab, in the list and moment by moment.
+        (app.tab, app.list_open, app.state.alt_look, app.preview.2) = (page::GENERAL, MENU_ALT, 1, 0.2);
+        let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-alttab.png");
+        assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::AltLook(_)))).count(), crate::stage::LOOKS);
+        g.canvas(5 * 328, 4 * 186, 1.0, |g| for look in 0..crate::stage::LOOKS {
+            for (i, seconds) in [0.0, 0.2, 0.5, 0.73, 1.1].into_iter().enumerate() {
+                app.alt_picture(g, rect(i as f32 * 328.0 + 4.0, look as f32 * 186.0 + 4.0, 320.0, 180.0), look, seconds);
+            }
+        }, |_, pixels| save_png(&g.images, "glimt-alt-val.png", 5 * 328, 4 * 186, pixels)).unwrap();
+        app.state.alt_look = 0;
         let (w, h) = app.size(Kind::Dock);
         let dock = g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, Kind::Dock), |_, pixels| g.bitmap(&Picture { width: w as u32, height: h as u32, pixels: pixels.to_vec() })).unwrap();
         let moments = [0.95, 0.85, 0.7, 0.55, 0.4, 0.25, 0.1];

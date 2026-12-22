@@ -138,7 +138,7 @@ fn snap_one(window: HWND, left: bool) {
 }
 
 /// What is seen of a window, without the frame around it that Windows hides, and the area windows have on the same screen.
-fn seen(window: HWND) -> Option<(RECT, RECT)> {
+pub(crate) fn seen(window: HWND) -> Option<(RECT, RECT)> {
     let (mut r, mut screen) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
     unsafe {
         DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, size_of::<RECT>() as u32).ok()?;
