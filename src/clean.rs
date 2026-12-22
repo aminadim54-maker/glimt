@@ -206,6 +206,7 @@ pub fn returned(rows: &[Row], before: &BTreeSet<String>, cleaned: &BTreeSet<Stri
 }
 
 /// The mark in `told` for a removed app that the user has asked to fetch again: its coming back is no news.
+// shortcut: the mark stays if the page in the Store is opened but nothing is installed, so that app is not named again when it comes back. Look for the app itself if anyone misses it.
 pub fn fetched(key: &str) -> String {
     format!("get {key}")
 }

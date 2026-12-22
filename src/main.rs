@@ -82,6 +82,8 @@ const GLANCE: usize = 8;
 const GLIDE: usize = 9;
 /// Its step while the played part is a wave: 25 pictures a second.
 const RIPPLE: u32 = 40;
+/// The panels that change height with what is in them while they are open.
+const GROWS: [Kind; 2] = [Kind::Mixer, Kind::Clean];
 const LATE: usize = 10;
 const FULL: usize = 11;
 /// The rest of what `draw` did not have the time for.
@@ -284,8 +286,8 @@ struct Glimt {
     heard_sounds: Arc<Mutex<Option<(Vec<shell::Sound>, Vec<shell::Speaker>)>>>,
     /// Since when that is asked for, and whether the sound has been changed since.
     asking_sounds: Option<(Instant, bool)>,
-    /// How high the sound panel was when it got its place. What is in it comes and goes.
-    mixer_high: i32,
+    /// How high those panels were when they got their places.
+    grown: [i32; GROWS.len()],
     /// Reads the graphics card while that is shown. Opening it takes a quarter of a second, and reading it is slow just when a game runs.
     graphics: Option<std::thread::JoinHandle<()>>,
     /// Whether that thread is to go on, and what it read last.
@@ -1032,7 +1034,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             sound_orders: Default::default(),
             heard_sounds: Default::default(),
             asking_sounds: None,
-            mixer_high: 0,
+            grown: [0; GROWS.len()],
             graphics: None,
             load_wanted: Default::default(),
             load_read: Default::default(),
@@ -1708,7 +1710,7 @@ impl Glimt {
     }
 
     fn paint_all(&mut self) {
-        if self.surface(Kind::Mixer).visible && self.pixels(Kind::Mixer).1 != self.mixer_high {
+        if GROWS.iter().zip(self.grown).any(|(&kind, high)| self.surface(kind).visible && self.pixels(kind).1 != high) {
             self.arrange();
         }
         // What the user works with comes first. Widgets that only have a new look can wait for the next turn, so that clicks are heard in between.
@@ -2905,6 +2907,7 @@ impl Glimt {
 
     fn fill_widgets(&mut self) {
         self.fill_boxes();
+        self.read_note();
         if self.surface(Kind::Disks).visible {
             let disks = sys::disks();
             if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
@@ -5409,7 +5412,11 @@ impl Glimt {
         self.g.tint = view::TINTS[self.app.state.glass];
     }
 
+    /// Only while it is shown: a disk that has much to do can take seconds to answer, and nothing is drawn meanwhile.
     fn read_note(&mut self) {
+        if !self.surface(Kind::Note).visible {
+            return;
+        }
         let path = self.folder.join("note.txt");
         let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if changed != self.note_time {
@@ -5732,7 +5739,7 @@ impl Glimt {
         let (replaces, zoom) = (self.replaces_taskbar(), self.zoom(Kind::Dock));
         let (stands, edge, along) = (self.app.stands(), self.app.state.edge(), self.app.state.along());
         if !search_only {
-            self.mixer_high = self.pixels(Kind::Mixer).1;
+            self.grown = GROWS.map(|kind| self.pixels(kind).1);
         }
         // The hidden taskbar still keeps its strip of the screen free, and the dock stands there.
         let floor = if replaces { unsafe { GetSystemMetrics(SM_CYSCREEN) } } else { area.bottom };
@@ -7447,6 +7454,11 @@ mod tests {
             g.app.clean = view::Clean { rows: many, ..Default::default() };
             _ = g.wheel_turned(-120);
             assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "the cleaner alone, not the settings behind it");
+            let high = g.pixels(Kind::Clean).1;
+            g.app.clean.message = "Windows sade nej. ".repeat(20);
+            g.stale(Kind::Clean);
+            g.draw();
+            assert!(g.pixels(Kind::Clean).1 > high && g.grown[1] == g.pixels(Kind::Clean).1, "a long message makes it higher, and it gets a new place");
             FRONT.set(g.surface(Kind::Settings).window);
             _ = g.wheel_turned(120);
             assert_eq!((g.app.clean.scroll, g.app.row), (2, 0), "unless they were clicked");

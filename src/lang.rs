@@ -10,13 +10,28 @@ const SWEDISH: usize = 1;
 
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 
+// The tests run beside each other, so there each thread has a language of its own.
+#[cfg(test)]
+thread_local! {
+    static TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn choose(language: usize) {
     CHOSEN.store(language, Ordering::Relaxed);
+    #[cfg(test)]
+    TESTED.set(language);
+}
+
+fn chosen() -> usize {
+    #[cfg(test)]
+    return TESTED.get();
+    #[cfg(not(test))]
+    CHOSEN.load(Ordering::Relaxed)
 }
 
 /// The text in the chosen language, or as it is if nobody has translated it.
 pub fn t(text: &str) -> &str {
-    let column = match CHOSEN.load(Ordering::Relaxed) {
+    let column = match chosen() {
         SWEDISH => return text,
         0 => 0,
         other => other - 1,
@@ -26,7 +41,7 @@ pub fn t(text: &str) -> &str {
 
 /// Whether the language writes a comma before the decimals.
 pub fn comma() -> bool {
-    CHOSEN.load(Ordering::Relaxed) != 0
+    chosen() != 0
 }
 
 /// The same for a text with a gap in it.
@@ -37,7 +52,7 @@ pub fn fill(text: &str, what: impl std::fmt::Display) -> String {
 /// Days and months are written in capitals in the list. Only English and German keep the first one inside a sentence.
 pub fn inside(text: &str) -> String {
     let small = t(text).to_lowercase();
-    if matches!(CHOSEN.load(Ordering::Relaxed), 0 | 2) { small[..1].to_uppercase() + &small[1..] } else { small }
+    if matches!(chosen(), 0 | 2) { small[..1].to_uppercase() + &small[1..] } else { small }
 }
 
 fn words() -> &'static HashMap<&'static str, [&'static str; 3]> {
@@ -62,7 +77,7 @@ pub static SWEDISH_SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(
 #[cfg(test)]
 pub fn look_for_swedish(text: &str) {
     // A word that some other language shares says nothing.
-    if CHOSEN.load(Ordering::Relaxed) == 0 && words().contains_key(text) && !words().values().any(|line| line[0] == text) {
+    if chosen() == 0 && words().contains_key(text) && !words().values().any(|line| line[0] == text) {
         SWEDISH_SHOWN.lock().unwrap().push(text.into());
     }
 }

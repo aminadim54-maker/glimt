@@ -2042,7 +2042,7 @@ impl App {
             Kind::Dock => (self.dock_width() + 2.0 * SIDE, DOCK_TOP + self.look().depth() + AIR),
             Kind::Search if self.is_grid() => (SEARCH + 2.0 * SIDE, TOP + 80.0 + self.pin_area() + 28.0 + LINES as f32 * LINE_HIGH + SIDE),
             Kind::Search => (SEARCH + 2.0 * SIDE, TOP + 72.0 + self.search.results.len().clamp(1, if self.is_grid() { usize::MAX } else { ROWS }) as f32 * ROW + SIDE),
-            Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 610.0 + SIDE),
+            Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 610.0 + self.clean_more() + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
             Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
@@ -3564,7 +3564,10 @@ impl App {
                     let place = rect(left + i as f32 * (wide + 8.0), top.get(), wide, 70.0);
                     card(place, shape == i);
                     g.plain(None, g.corners.get(), || screen_picture(g, rect(place.left + 8.0, place.top + 8.0, 92.0, 54.0), i, 1));
-                    g.text(name, rect(place.left + 108.0, place.top, wide - 112.0, 70.0), 13.0, 600, Align::Left, white(0.97));
+                    let (first, second) = g.two_lines(name, wide - 112.0, 13.0, 600);
+                    let apart = if second.is_empty() { 0.0 } else { 9.0 };
+                    g.text(first, rect(place.left + 108.0, place.top - apart, wide - 112.0, 70.0), 13.0, 600, Align::Left, white(0.97));
+                    g.text(second, rect(place.left + 108.0, place.top + apart, wide - 112.0, 70.0), 13.0, 600, Align::Left, white(0.97));
                     hits.push((place, Action::Set(Setting::Wide(i))));
                 }
                 top.set(top.get() + 84.0);
@@ -4218,7 +4221,7 @@ impl App {
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Ta bort…"), false, Some(Action::Set(Setting::RemoveGlimt)));
             }
             page::DISCORD => {
-                let area = row(t("Vakta Discords inloggning"), t("Windows antecknar varje program som läser den. Du godkänner en gång som administratör"));
+                let area = row(t("Vakta Discords inloggning"), t("Windows antecknar alla program som läser den. Godkänn en gång som administratör"));
                 self.switch(g, &mut hits, area, self.watch_on != self.watch_busy, Setting::Watch);
                 if self.watch_on && self.readers.is_empty() {
                     row(t("Inget program har läst den än"), t("Discord själv visas också här"));
@@ -5115,27 +5118,26 @@ impl App {
         parts.join(" · ")
     }
 
+    /// How much higher the cleaner gets when the line under its title needs more lines. What went wrong can be long.
+    fn clean_more(&self) -> f32 {
+        // shortcut: reckoned from the letters, since nothing can be measured where the height is asked for. At least 100 have room in a line.
+        (self.clean_info().chars().count().div_ceil(100).max(1) - 1) as f32 * 17.0
+    }
+
     fn clean_panel(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Clean);
         let clean = &self.clean;
         let wide = r.right - r.left;
         g.text(t("Rensa Windows"), rect(r.left, r.top - 4.0, wide - 50.0, 30.0), 20.0, 600, Align::Left, white(1.0));
-        // What went wrong can take a second line, which moves up to stay clear of the tabs. The close button is beside the first.
-        let info = self.clean_info();
-        let (first, rest) = g.two_lines(&info, wide - 36.0, 12.5, 400);
-        if rest.is_empty() {
-            g.text(&info, rect(r.left, r.top + 26.0, wide, 18.0), 12.5, 400, Align::Left, white(0.75));
-        } else {
-            g.text(first, rect(r.left, r.top + 21.0, wide - 36.0, 15.0), 12.5, 400, Align::Left, white(0.75));
-            g.text(rest, rect(r.left, r.top + 34.0, wide, 15.0), 12.5, 400, Align::Left, white(0.75));
-        }
+        let more = self.clean_more();
+        g.text(&self.clean_info(), rect(r.left, r.top + 26.0, wide, 18.0 + more), 12.5, 400, if more > 0.0 { Align::Page } else { Align::Left }, white(0.75));
 
         let mut hits = vec![];
         self.close_button(g, Kind::Clean, &mut hits, r);
         let looking = clean.busy && clean.rows.is_empty();
         let tab_wide = (wide - 6.0 * 6.0) / 7.0;
         for (i, name) in CLEAN_TABS.iter().enumerate() {
-            let area = rect(r.left + i as f32 * (tab_wide + 6.0), r.top + 50.0, tab_wide, 42.0);
+            let area = rect(r.left + i as f32 * (tab_wide + 6.0), r.top + 50.0 + more, tab_wide, 42.0);
             let chosen = clean.tab == i as u8;
             g.fill(area, 10.0, white(if chosen { 0.14 } else if self.pointed(Kind::Clean, &area) { 0.10 } else { 0.06 }));
             if chosen {
@@ -5154,7 +5156,7 @@ impl App {
         let warm = if g.theme.get().is_some_and(|theme| theme.ink[0] < 0.5) { Color { r: 0.55, g: 0.24, b: 0.0, a: 1.0 } } else { Color { r: 1.0, g: 0.72, b: 0.36, a: 1.0 } };
         let alpha = if clean.busy { 0.45 } else { 1.0 };
         let shown = self.clean_shown();
-        let top = r.top + 98.0;
+        let top = r.top + 98.0 + more;
         for (place, &i) in shown.iter().skip(clean.scroll).take(CLEAN_ROWS).enumerate() {
             let row = &clean.rows[i];
             let area = rect(r.left, top + place as f32 * ROW, wide, ROW);
@@ -5453,7 +5455,7 @@ impl App {
                 let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, if self.mic.is_some() { 168.0 } else { 132.0 }, h), size, weight, Align::Left, ink(alpha * shown));
                 // What the dot means has the lower line, and the artist goes up beside the title.
                 let (first, below) = match &self.mic {
-                    Some((name, _)) => (if song.artist.is_empty() { song.title.clone() } else { format!("{} · {}", song.title, song.artist) }, fill("{} använder mikrofonen", name)),
+                    Some((name, _)) => (if song.artist.is_empty() { song.title.clone() } else { format!("{} · {}", song.title, song.artist) }, fill("Mikrofon: {}", name)),
                     None => (song.title.clone(), song.artist.clone()),
                 };
                 if below.is_empty() {
@@ -7351,9 +7353,9 @@ mod tests {
         assert_eq!(corner(&render(&app).0), corner(&idle));
     }
 
-    /// The dock from edge to edge in every style, and the new settings in German and Spanish.
+    /// The dock from edge to edge in every style, and over a white page.
     #[test]
-    #[ignore = "only for looking at, it changes the language of every test"]
+    #[ignore = "only for looking at"]
     fn wide_looks() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut g = Gfx::new().unwrap();
@@ -7402,29 +7404,53 @@ mod tests {
                 draw(&app, &g, kind, &format!("glimt-glas-{name}-{look}.png"));
             }
         }
-        (app.state.look, app.state.through, app.covered, g.bends, g.origin) = (0, false, false, false, (0.0, 0.0));
+    }
+
+    /// No text is cut or lies on another one in any language, where the words are not the same.
+    #[test]
+    fn every_language_has_room() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
         g.load_wallpaper(&sys::wallpaper_path());
-        for (language, name) in [(2, "de"), (3, "es")] {
+        g.light = WHITE;
+        g.hears.set(true);
+        let mut app = App::new(State::new(), sys::now());
+        app.room = 1600.0;
+        let mut bad = vec![];
+        let mut draw = |app: &App, g: &Gfx, kind: Kind, file: &str| {
+            let (w, h) = app.size(kind);
+            g.canvas(w as i32, h as i32, 1.0, |g| _ = app.paint(g, kind), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            bad.extend(g.bad_texts.take().into_iter().map(|text| format!("{file} {text}")));
+        };
+        (app.state.night, app.state.long, app.state.clips) = (1, 35, true);
+        app.quick = true;
+        app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.9, muted: false }]);
+        (app.layouts, app.layout) = (vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into()), (2, "English (United States) · Svenska".into(), "EN-US".into())], 2);
+        app.outside = Some(Report { wifi: Some(true), bluetooth: Some(true), allowed: true, notices: vec![] });
+        app.bright = Some(0.9);
+        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
             lang::choose(language);
             for step in 0..GUIDE {
                 app.guide = Some(step);
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
             }
             app.guide = None;
-            for tab in [page::CLOCK, page::READY, page::SOUND, page::HOME, page::DOCK, page::LOOK, page::ICONS, page::SHAPE, page::GENERAL, page::DESKTOP, page::PARTS, page::COLOUR] {
-                (app.tab, app.state.night) = (tab, 1);
+            for tab in 0..page::COUNT {
+                app.tab = tab;
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
+            draw(&app, &g, Kind::Mixer, &format!("glimt-snabbval-{name}.png"));
+            app.nearby = crate::net::made_up();
+            for page in [Page::Devices, Page::New, Page::Networks] {
+                app.page = Some(page);
+                draw(&app, &g, Kind::Mixer, &format!("glimt-{page:?}-{name}.png"));
+            }
+            app.page = None;
+            for kind in Kind::ASKED_FOR {
+                draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
+            }
         }
-        (app.state.place, app.state.wide, app.state.long) = (0, 0, 35);
-        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
-            lang::choose(language);
-            app.tab = page::DOCK;
-            draw(&app, &g, Kind::Settings, &format!("glimt-installningar-langd-{name}.png"));
-            app.tab = page::WINDOWS;
-            draw(&app, &g, Kind::Settings, &format!("glimt-installningar-kasta-{name}.png"));
-        }
-        lang::choose(1);
         // The cleaner in the longest words: its fullest tabs and its longest question.
         for (language, name) in [(1, "sv"), (2, "de"), (3, "es")] {
             lang::choose(language);
@@ -7450,9 +7476,8 @@ mod tests {
             app.clean = Clean { rows: made_up_cleaner(&[], &[]), message: message.clone(), ..Default::default() };
             draw(&app, &g, Kind::Clean, &format!("glimt-rensa-{style}de-langst.png"));
         }
-        app.state.look = 0;
-        (app.clean, app.ask) = (Default::default(), None);
-        lang::choose(1);
+        lang::choose(0);
+        assert_eq!(bad, [""; 0]);
     }
 
     #[test]
@@ -7465,10 +7490,13 @@ mod tests {
         g.origin = (400.0, 200.0);
         let mut app = App::new(State::new(), sys::now());
         app.now.wHour = 16;
+        g.hears.set(true);
+        let bad = std::cell::RefCell::new(vec![]);
         let draw = |app: &App, g: &Gfx, kind: Kind, file: &str| {
             let (w, h) = app.size(kind);
             let mut hits = vec![];
             g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, kind), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            bad.borrow_mut().extend(g.bad_texts.take().into_iter().map(|text| format!("{file} {text}")));
             assert!(hits.iter().all(|(r, _)| r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h), "everything fits in {file}");
             // The first one at a place answers, so what lies wholly under an earlier one could never be pressed.
             for (i, (r, action)) in hits.iter().enumerate() {
@@ -8270,6 +8298,10 @@ mod tests {
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");
         assert!(hits[0] == Action::Peek && !hits.iter().any(|a| matches!(a, Action::Media(_))), "the words need the room");
         assert_eq!(*crate::lang::SWEDISH_SHOWN.lock().unwrap(), [""; 0], "drawn in Swedish although English is chosen");
+        // Names of programs, songs and files end with dots where there is no room. The calendar is caught halfway open, and the choices of the power button lie on the list.
+        let named = ["Windows Explorer", "Windows Command", "Windows Control", "Microsoft Management", "En lång text", "En ganska lång", "Everything In", "Anteckningar", "Aktivitetshanteraren", "Kontrollpanelen", "Rapport ", "Glimt på GitHub"];
+        bad.borrow_mut().retain(|text| !named.iter().any(|name| text.contains(&format!(" cut: {name}"))) && !text.contains("-halv.png") && !text.contains("glimt-start-meny.png"));
+        assert_eq!(*bad.borrow(), [""; 0], "cut or on another text");
     }
 
     /// A made-up computer with plenty to clean.

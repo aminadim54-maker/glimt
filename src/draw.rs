@@ -136,6 +136,14 @@ pub struct Gfx {
     catches: RefCell<Vec<Rect>>,
     /// See `smaller`: where it is drawn, and how large.
     small: Cell<(f32, f32, f32)>,
+    /// Set by a test that wants to know which texts are cut or lie on each other. Those are kept in `bad_texts`.
+    #[cfg(test)]
+    pub hears: Cell<bool>,
+    #[cfg(test)]
+    pub bad_texts: RefCell<Vec<String>>,
+    /// The texts on the canvas that is painted: where the ink of each is, and whether it was cut.
+    #[cfg(test)]
+    said: RefCell<Vec<(String, Rect, bool)>>,
     pub light: Rgb,
     pub side: f32,
     /// How dark the glass is, 1 for the usual look.
@@ -242,6 +250,12 @@ impl Gfx {
                 offset: (0.0, 0.0),
                 catches: RefCell::new(vec![]),
                 small: Cell::new((0.0, 0.0, 1.0)),
+                #[cfg(test)]
+                hears: Cell::default(),
+                #[cfg(test)]
+                bad_texts: RefCell::default(),
+                #[cfg(test)]
+                said: RefCell::default(),
                 light: [1.0; 3],
                 side: 0.0,
                 tint: 1.0,
@@ -293,6 +307,8 @@ impl Gfx {
                 self.reset_transform();
                 crate::mark();
                 paint(self);
+                #[cfg(test)]
+                self.look_for_bad_texts(width, height);
                 crate::mark();
                 self.target.EndDraw(None, None)?;
                 _ = GdiFlush();
@@ -1143,8 +1159,54 @@ impl Gfx {
 
     pub fn text(&self, text: &str, r: Rect, size: f32, weight: i32, align: Align, color: Color) {
         #[cfg(test)]
-        crate::lang::look_for_swedish(text);
+        {
+            crate::lang::look_for_swedish(text);
+            self.hear(text, r, size, weight, align, color.a);
+        }
         self.write_text(text, r, size, weight, align, color, false);
+    }
+
+    /// Remembers where the ink of a text is, reckoned from its size, and whether it had room.
+    #[cfg(test)]
+    fn hear(&self, text: &str, r: Rect, size: f32, weight: i32, align: Align, alpha: f32) {
+        // What fades away gives place to something else, and the small pictures are not there to be read.
+        if !self.hears.get() || text.trim().is_empty() || alpha < 0.25 || self.small.get().2 != 1.0 {
+            return;
+        }
+        let room = r.right - r.left;
+        let (ink, cut) = if align == Align::Page {
+            let (letters, mut took): (Vec<u16>, _) = (text.encode_utf16().collect(), DWRITE_TEXT_METRICS::default());
+            unsafe { self.write.CreateTextLayout(&letters, &self.font(size, weight, align, false).unwrap(), room, 4000.0).unwrap().GetMetrics(&mut took).unwrap() };
+            (Rect { right: r.left + took.width, bottom: r.top + took.height, ..r }, took.height > r.bottom - r.top + 1.0)
+        } else {
+            let (wide, middle) = (self.width(text, size, weight), (r.top + r.bottom) / 2.0);
+            let left = match align {
+                Align::Center => (r.left + r.right - wide) / 2.0,
+                Align::Right => r.right - wide,
+                _ => r.left,
+            };
+            let deep = if text.contains(['g', 'j', 'p', 'q', 'y', 'ç', ',', ';', '(', ')', '|']) { 0.62 } else { 0.42 };
+            (Rect { left: left.max(r.left), top: middle - 0.32 * size, right: (left + wide).min(r.right), bottom: middle + deep * size }, wide > room + 0.5)
+        };
+        self.said.borrow_mut().push((text.into(), ink, cut));
+    }
+
+    #[cfg(test)]
+    fn look_for_bad_texts(&self, width: i32, height: i32) {
+        let (said, mut bad) = (self.said.take(), vec![]);
+        for (i, (text, ink, cut)) in said.iter().enumerate() {
+            if *cut {
+                bad.push(format!("{width}x{height} cut: {text}"));
+            }
+            for (other, below, _) in &said[..i] {
+                let across = ink.right.min(below.right) - ink.left.max(below.left);
+                let apart = ink.top.max(below.top) - ink.bottom.min(below.bottom);
+                if across > 0.0 && apart < 1.5 && text != other {
+                    bad.push(format!("{width}x{height} {apart:.1} apart: {other} | {text}"));
+                }
+            }
+        }
+        self.bad_texts.borrow_mut().append(&mut bad);
     }
 
     /// The room that a line of text takes.
