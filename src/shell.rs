@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
@@ -1287,10 +1287,13 @@ pub fn reaches(window: HWND, area: &RECT) -> bool {
 
 /// True when the window has nothing but its empty title bar at these places, so there is nothing to click there.
 pub fn only_title_bar(window: HWND, places: &[(i32, i32)]) -> bool {
+    // 40 ms for all of them: a program that answers each one slowly must not hold Glimt for a second. Too late counts as more than that.
+    let began = Instant::now();
     places.iter().all(|&(x, y)| {
+        let left = 40u128.saturating_sub(began.elapsed().as_millis()) as u32;
         let (at, mut answer) = (LPARAM(((y as i16 as u16 as isize) << 16) | x as i16 as u16 as isize), 0);
         // A program that hangs must not take Glimt with it.
-        unsafe { SendMessageTimeoutW(window, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, Some(&mut answer)) }.0 != 0 && answer == HTCAPTION as usize
+        left > 0 && unsafe { SendMessageTimeoutW(window, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG | SMTO_BLOCK, left, Some(&mut answer)) }.0 != 0 && answer == HTCAPTION as usize
     })
 }
 
@@ -1565,6 +1568,39 @@ mod tests {
         use_speaker(&used.id).unwrap();
         assert_eq!(speakers(), before);
         assert!(use_speaker("finns inte").is_err() && speakers() == before);
+    }
+
+    #[test]
+    fn a_slow_program_is_asked_about_its_title_bar_for_40_ms_in_all() {
+        static SLOW: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn all_title(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if message == WM_NCHITTEST {
+                std::thread::sleep(Duration::from_millis(SLOW.load(Ordering::Relaxed) as u64));
+                return LRESULT(HTCAPTION as isize);
+            }
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        // On a thread of its own, as another program: to its own thread a message goes without waiting.
+        let (tell, told) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || unsafe {
+            let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            SetWindowLongPtrW(window, GWLP_WNDPROC, all_title as *const () as isize);
+            tell.send((window.0 as isize, GetCurrentThreadId())).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                DispatchMessageW(&message);
+            }
+            _ = DestroyWindow(window);
+        });
+        let (window, thread) = told.recv().unwrap();
+        let window = HWND(window as _);
+        assert!(only_title_bar(window, &[(1, 1); 3]));
+        SLOW.store(15, Ordering::Relaxed);
+        let began = Instant::now();
+        assert!(!only_title_bar(window, &[(1, 1); 22]));
+        assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed()); // 22 answers would take 330 ms
+        unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
+        other.join().unwrap();
     }
 
     #[test]

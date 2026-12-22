@@ -5240,7 +5240,8 @@ impl Glimt {
                 surface.at.0 = middle;
             }
             // The larger ones only get new glass when they are let go.
-            if matches!(dragged, Kind::Settings | Kind::Dock) { surface.moved = true } else { surface.stale = true }
+            // Without glass the picture is the same wherever it lies.
+            if matches!(dragged, Kind::Settings | Kind::Dock) || !surface.glassy { surface.moved = true } else { surface.stale = true }
             self.draw();
             return After::Nothing;
         }
@@ -5854,7 +5855,12 @@ impl Glimt {
                 let after = match item.windows[..] {
                     [] => {
                         let (launch, name) = (item.launch.clone(), item.name.clone());
-                        self.app.items[i].lift.speed += 17.0; // a hop
+                        let lift = &mut self.app.items[i].lift;
+                        // The hop goes up from where the icon is under the pointer, also one that does not grow there.
+                        if self.app.state.play == view::NO_PLAY && self.app.pointer.is_some_and(|p| p.0 == Kind::Dock) {
+                            lift.at = 1.0;
+                        }
+                        lift.speed += 17.0; // a hop
                         self.start_splash(place, &launch, name);
                         self.draw();
                         After::Launch(launch)
@@ -6310,15 +6316,21 @@ impl Glimt {
         let play = self.app.state.play;
         let start = self.surface(Kind::Dock).hits.first().map(|h| h.0);
         let over_start = animated && start.is_some_and(|r| self.app.pointer.is_some_and(|(k, x, y)| k == Kind::Dock && contains(&r, x, y)));
+        // The wide Start buttons stay as they are under the pointer, and with "nothing" chosen so does every icon: a lift that
+        // nobody sees would still paint the whole dock for every step of it.
+        let grows = play != view::NO_PLAY;
+        let wide_start = self.app.start_width() > 60.0;
         if over_start && !self.over_start {
             view::kick(play, &mut self.app.start_play);
         }
         self.over_start = over_start;
-        let mut lifted = go(&mut self.app.start_lift, over_start as u8 as f32, LIVELY)
+        let mut lifted = go(&mut self.app.start_lift, (over_start && grows && !wide_start) as u8 as f32, LIVELY)
             | go(&mut self.app.start_play, 0.0, view::swing_feel(play));
         for (i, item) in self.app.items.iter_mut().enumerate() {
             let Some((_, middle)) = middles.iter().find(|m| m.0 == i) else { continue };
-            lifted |= go(&mut item.lift, pointer.map_or(0.0, |x| logic::wave((x - middle) / view::STEP)), LIVELY);
+            // One that does not grow rests where it is, 0 or, after a hop under the pointer, 1. Both look the same.
+            let goal = if grows { pointer.map_or(0.0, |x| logic::wave((x - middle) / view::STEP)) } else { item.lift.at.round().min(1.0) };
+            lifted |= go(&mut item.lift, goal, LIVELY);
         }
         let over = pointer.and_then(|x| middles.iter().find(|m| (x - m.1).abs() <= view::STEP / 2.0).map(|m| m.0));
         if let Some(item) = over.filter(|_| over != self.over_item).and_then(|i| self.app.items.get_mut(i)) && animated {
@@ -6638,6 +6650,77 @@ mod tests {
         let mut before = false;
         let waits = [true, true, true, false, true, false, true, true];
         assert_eq!(waits.map(|quick| dark_screen(quick, &mut before)), [false, true, true, false, false, false, false, true]);
+    }
+
+    fn a_widget_without_glass_is_only_moved(g: &mut Glimt) {
+        let (kind, pointer) = (Kind::Music, POINTER.get());
+        let window = g.surface(kind).window;
+        let s = g.surface(kind);
+        let had = (s.shown, s.stale, s.moved, s.glassy, s.at);
+        for glassy in [false, true] {
+            let s = g.surface(kind);
+            (s.shown, s.stale, s.moved, s.glassy) = (false, false, false, glassy); // not shown, so that `draw` leaves it
+            g.drag = Some((kind, 0, 0));
+            POINTER.set(Some(POINT { x: 200, y: 200 }));
+            _ = g.pointer_moved(window, (0, 0));
+            let s = g.surface(kind);
+            assert_eq!((s.at, s.moved, s.stale), ((200, 200), !glassy, glassy));
+        }
+        let s = g.surface(kind);
+        (s.shown, s.stale, s.moved, s.glassy, s.at) = had;
+        g.drag = None;
+        POINTER.set(pointer);
+    }
+
+    /// Counts the pictures of the dock that sixty steps ask for.
+    fn icons_that_do_not_grow_are_not_painted(g: &mut Glimt) {
+        if !g.animated() {
+            println!("Windows shows no movements, so nothing could be painted for them");
+            return;
+        }
+        let was = (g.app.state.play, g.app.state.look, g.app.pointer.take(), std::mem::replace(&mut g.full_screen, false));
+        let s = g.surface(Kind::Dock);
+        let had = (s.visible, s.shown, s.wanted, s.progress);
+        (s.visible, s.shown, s.wanted, s.progress) = (true, true, true, Spring::resting(1.0));
+        (g.app.state.play, g.app.state.look) = (view::NO_PLAY, 0);
+        g.stale(Kind::Dock);
+        g.draw();
+        let hits = g.surface(Kind::Dock).hits.clone();
+        let middle = |r: draw::Rect| Some((Kind::Dock, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0));
+        let (icon, item) = hits.iter().find_map(|h| if let Action::Item(i) = h.1 { Some((h.0, i)) } else { None }).expect("a program in the dock");
+        let start = hits[0].0;
+        let painted = |g: &mut Glimt| (0..60).filter(|_| {
+            g.surface(Kind::Dock).stale = false;
+            g.step(0.016);
+            g.surface(Kind::Dock).stale
+        }).count();
+        painted(g); // what was on its way arrives
+        for pointer in [middle(icon), middle(start), None] {
+            g.app.pointer = pointer;
+            assert_eq!(painted(g), 0, "{pointer:?}");
+        }
+        g.app.pointer = middle(icon);
+        let windows = std::mem::take(&mut g.app.items[item].windows);
+        assert!(matches!(g.act(Action::Item(item)), After::Launch(_)));
+        assert!(painted(g) > 0, "the hop is still seen");
+        g.app.items[item].windows = windows;
+        g.app.splash = None;
+        g.close(Kind::Splash);
+        // An icon that grows is painted as before, but not the wide Start button, which does not.
+        g.app.state.play = 0;
+        assert!(painted(g) > 0);
+        g.app.pointer = None;
+        painted(g);
+        g.app.state.look = (0..look::LOOKS.len()).find(|&i| look::LOOKS[i].start_width() > 60.0).unwrap();
+        g.app.pointer = middle(start);
+        g.app.state.play = view::NO_PLAY;
+        assert_eq!(painted(g), 0, "a wide Start button");
+        (g.app.state.play, g.app.state.look, g.app.pointer, g.full_screen) = was;
+        painted(g);
+        let s = g.surface(Kind::Dock);
+        (s.visible, s.shown, s.wanted, s.progress) = had;
+        g.stale(Kind::Dock);
+        g.draw();
     }
 
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
@@ -7947,6 +8030,8 @@ mod tests {
         what_is_covered_rests(&mut g, game, small);
         g = a_late_second_waits(g);
         a_snapshot_is_made_from_the_canvas(&mut g);
+        a_widget_without_glass_is_only_moved(&mut g);
+        icons_that_do_not_grow_are_not_painted(&mut g);
         alt_tab(&mut g);
         welcome_and_update(&mut g);
         everything_once(&mut g);
