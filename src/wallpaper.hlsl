@@ -152,6 +152,63 @@ float2 turned(float2 p, float a) {
 
 // ---------- Rymden ----------
 
+/// A shooting star that set off from `from` along `way` and would fly `reach` in all: a head, a tail that thins
+/// out behind it, and embers that hang where it passed.
+float3 flung(float2 p, float2 from, float2 way, float age, float reach) {
+    float2 rel = p - from;
+    float along = dot(rel, way), aside = dot(rel, float2(-way.y, way.x));
+    float3 color = 0;
+    [branch] if (age < 4 && abs(aside) < 0.14 && along > -0.14 && along < reach + 0.14) {
+        float gone = reach * (1 - exp(-1.5 * age)), behind = gone - along, burn = smoothstep(2.0, 0.6, age);
+        float long_ = min(gone, 0.55 * burn) + 0.001, t = saturate(behind / long_), width = 0.0042 * (1 - t) + 0.0008;
+        float tail = exp(-aside * aside / (width * width)) * (1 - t) * (1 - t) * step(0, behind);
+        float2 head = float2(behind, aside);
+        color = lerp(float3(1.0, 0.93, 0.80), float3(0.30, 0.45, 1.0), t) * tail * 2.4;
+        color += float3(0.85, 0.92, 1.0) * (exp(-dot(head, head) * 16000) * 3 + exp(-dot(head, head) * 700) * 0.45);
+        color *= burn * smoothstep(0.0, 0.04, age);
+        // The flash where it was lit.
+        float2 cross_ = abs(rel);
+        color += float3(0.8, 0.9, 1.0) * (exp(-cross_.y * 700 - cross_.x * 45) + exp(-cross_.x * 700 - cross_.y * 45) + exp(-dot(rel, rel) * 3000)) * bump(age, 0.04, 0.14) * 1.6;
+        // Embers: each lies where the head went by, glitters, drifts and cools.
+        float cell = floor(along / 0.022), seed = hash(float2(cell, from.x * 37));
+        float since_ = age + log(max(1 - (cell + 0.5) * 0.022 / reach, 0.001)) / 1.5;
+        float2 ember = float2(along - (cell + 0.3 + 0.4 * seed) * 0.022, aside - (hash(float2(cell, 7)) - 0.5) * (0.012 + 0.030 * since_));
+        color += lerp(float3(1.0, 0.82, 0.55), float3(1.0, 0.35, 0.30), saturate(since_ * 0.7)) * exp(-dot(ember, ember) * 160000)
+            * step(0, since_) * step(0, cell) * exp(-since_ * 1.7) * (0.65 + 0.35 * sin(since_ * 23 + seed * 50)) * smoothstep(4.0, 2.5, age) * 2.2;
+    }
+    return color;
+}
+
+/// The stars that the hand has lit and thrown.
+float3 thrown(float2 p, float wide) {
+    float3 color = 0;
+    // A press lights one, which sets off towards the open sky.
+    [loop] for (int k = 0; k < 16; k++) {
+        float2 m = marks[k].xy;
+        if (marks[k].z >= 4) break;
+        float2 way = float2(m.x < wide * 0.5 ? 1 : -1, m.y > 0.35 ? -0.5 : 0.5) * float2(0.75 + 0.35 * hash(m * 91), 0.7 + 0.6 * hash(m * 57));
+        color += flung(p, m, normalize(way), marks[k].z, 1.0);
+    }
+    // A drag throws one more from where it was let go, the way the hand went and as hard.
+    [loop] for (int k = 0; k < 2; k++) {
+        [branch] if (marks[k].w > 1.5 && marks[k].z < 12 && (k > 0 || held == 0)) {
+            float newer = k > 0 ? marks[0].z : 0;
+            float2 to = freed_at;
+            float age = freed;
+            // Once the next drag has been let go, the last point of this one tells.
+            if (!(freed > newer && freed < marks[k].z)) {
+                [loop] for (int i = 16; i < 64; i++) {
+                    if (marks[i].z > newer) { to = marks[i].xy; age = marks[i].z; break; }
+                }
+            }
+            float2 way = to - marks[k].xy;
+            float far = length(way);
+            [branch] if (far > 0.04) color += flung(p, to, way / far, age, 0.7 + far * 1.2);
+        }
+    }
+    return color;
+}
+
 float3 space(float2 p, float wide) {
     float2 shift = alive * (pointer - float2(wide / 2, 0.5));
     float3 color = float3(0.004, 0.005, 0.014);
@@ -197,17 +254,13 @@ float3 space(float2 p, float wide) {
     color += float3(0.20, 0.36, 0.95) * exp(-max(inside - 1, 0) * 9) * step(1, inside) * 0.22;
     if (flat_.y <= 0) color = lerp(color, ringColor, ring_ * 0.85);
 
-    // Shooting stars: one now and then, and one for each click.
-    for (int k = 0; k < 2; k++) {
-        float turn = floor(time / 11), age = k == 0 ? frac(time / 11) * 11 : since;
-        float2 from = k == 0 ? float2(wide * hash(float2(turn, 1)), 0.75 + 0.25 * hash(float2(turn, 2))) : spot;
-        if (k == 1 && alive == 0) age = 99;
-        float2 way = normalize(float2(k == 0 ? hash(float2(turn, 3)) - 0.5 : -0.8, -0.45));
-        float2 rel = p - from - way * age * 1.1;
-        float behind = -dot(rel, way), aside = abs(dot(rel, float2(way.y, -way.x)));
-        float on = smoothstep(1.1, 0.3, age);
-        color += on * float3(0.85, 0.92, 1.0) * (exp(-aside * 900) * exp(-max(behind, 0) * 9) * step(0, behind) * step(behind, age * 1.1) + exp(-dot(rel, rel) * 30000)) * 1.4;
-    }
+    // A shooting star now and then, and those of the hand.
+    float turn = floor(time / 11), age = frac(time / 11) * 11;
+    float2 way = normalize(float2(hash(float2(turn, 3)) - 0.5, -0.45));
+    float2 rel = p - float2(wide * hash(float2(turn, 1)), 0.75 + 0.25 * hash(float2(turn, 2))) - way * age * 1.1;
+    float behind = -dot(rel, way), aside = abs(dot(rel, float2(way.y, -way.x)));
+    color += smoothstep(1.1, 0.3, age) * float3(0.85, 0.92, 1.0) * (exp(-aside * 900) * exp(-max(behind, 0) * 9) * step(0, behind) * step(behind, age * 1.1) + exp(-dot(rel, rel) * 30000)) * 1.4;
+    [branch] if (marks[0].z < 12) color += thrown(p, wide);
     return color;
 }
 
@@ -225,6 +278,13 @@ float glowing(float2 c, float far) {
     return sum;
 }
 
+static const float FALL = 3.2; // seconds a thrown star takes to reach the hole
+
+/// How far from the hole a thrown star is when `part` of its fall has passed, having started `out_` away.
+float4 fallen(float4 part, float4 out_) {
+    return 1.6 + (out_ - 1.6) * pow(max(1 - part, 0.0001), 0.55);
+}
+
 float3 hole(float2 p, float wide) {
     float2 lean = alive * (pointer - float2(wide / 2, 0.5));
     float2 q = turned(p - float2(wide * 0.5, 0.5), 0.24);
@@ -236,6 +296,21 @@ float3 hole(float2 p, float wide) {
     float pull = 1.5 * dot(momentum, momentum);
     float3 color = 0;
     float clear_ = 1, nearest = 99;
+    // A press throws a star in where it points. The four latest are followed at once, one in each part of these:
+    // its angle around the hole, how far out it began, how much of the fall has passed, and how long ago it was thrown.
+    float4 ages = float4(marks[0].z, marks[1].z, marks[2].z, marks[3].z), parts = saturate(ages / FALL), outs, angles;
+    float flash = 0, shown = 0, halo = 0, trail = 0, heat_ = 0;
+    [unroll] for (int k = 0; k < 4; k++) {
+        float2 m = turned(marks[k].xy - float2(wide * 0.5, 0.5), 0.24);
+        float2 to = (m.x * right.xz + m.y * 2.4 * normalize(ahead.xz)) * 12.5;
+        outs[k] = clamp(length(to), 5.0, 9.5);
+        angles[k] = atan2(to.y, to.x);
+    }
+    angles += 4.5 * parts + 6.5 * parts * parts * parts;
+    [loop] for (int j = 0; j < 16; j++) {
+        if (marks[j].z > 8) break;
+        flash = max(flash, bump(marks[j].z - FALL + 0.15, 0.15, 0.45));
+    }
     // Light bends around the hole, so every ray is followed step by step.
     for (int i = 0; i < 120; i++) {
         float far = length(x);
@@ -248,6 +323,27 @@ float3 hole(float2 p, float wide) {
         if (next.y * x.y < 0 && clear_ > 0.02) {
             float3 c = lerp(x, next, x.y / (x.y - next.y));
             float out_ = length(c.xz);
+            [branch] if (ages.x < FALL + 0.7 && out_ < 13) {
+                // The stars themselves: how near the ray goes past each, where it goes through their plane.
+                float3 line_of = normalize(next - x);
+                float4 radii = fallen(parts, outs), off_x = cos(angles) * radii - c.x, off_z = sin(angles) * radii - c.z;
+                float4 along = off_x * line_of.x + off_z * line_of.z, d = off_x * off_x + off_z * off_z - along * along;
+                float4 there = step(ages, FALL) * smoothstep(1.0, 0.82, parts) * clear_, core = exp(-d * 15) * there, round_ = exp(-d * 5) * there;
+                [unroll] for (int j = 0; j < 4; j++) {
+                    if (core[j] > shown) heat_ = parts[j];
+                    shown = max(shown, core[j]);
+                }
+                halo = max(halo, max(max(round_.x, round_.y), max(round_.z, round_.w)));
+                // Behind each star a long arc of it, pulled out more the nearer it comes.
+                float4 behind = frac((angles - atan2(c.z, c.x)) / (2 * PI)) * 2 * PI;
+                float4 long_ = min(4.5 * parts + 6.5 * parts * parts * parts, 0.5 + 4.5 * parts * parts), left = saturate(1 - behind / max(long_, 0.001));
+                float4 off = (out_ - fallen(saturate(parts - behind / (4.5 + 19.5 * parts * parts)), outs)) / (0.07 + 0.22 * left);
+                float4 line_ = exp(-off * off) * left * sqrt(left) * smoothstep(FALL + 0.7, FALL - 0.1, ages) * clear_;
+                [unroll] for (int k = 0; k < 4; k++) {
+                    if (line_[k] > trail) heat_ = max(heat_, parts[k] * 0.8);
+                    trail = max(trail, line_[k]);
+                }
+            }
             if (out_ > 2.5 && out_ < 10.5) {
                 float there = smoothstep(2.5, 3.2, out_) * smoothstep(10.5, 5.0, out_);
                 float thick = saturate(glowing(c.xz, out_) * there);
@@ -257,7 +353,7 @@ float3 hole(float2 p, float wide) {
                 // The side that comes towards us is brighter.
                 float toward = dot(normalize(cross(float3(0, 1, 0), c)), normalize(v));
                 float beam = pow(saturate(1 - 0.48 * toward / sqrt(out_ * 0.4)), 3);
-                color += clear_ * thick * tint * beam * (0.35 + 3.4 * heat * heat);
+                color += clear_ * thick * tint * beam * (0.35 + 3.4 * heat * heat) * (1 + 2.8 * flash * smoothstep(10.5, 3.0, out_));
                 clear_ *= 1 - thick * 0.80;
             }
         }
@@ -269,10 +365,23 @@ float3 hole(float2 p, float wide) {
     float veil = clouds(sky * 2.2 + 3, 5);
     behind += pow(saturate(veil - 0.40), 2) * lerp(float3(0.10, 0.16, 0.55), float3(0.50, 0.12, 0.40), noise(sky * 1.3 + 8)) * 1.5 + float3(0.003, 0.004, 0.010);
     color += behind * clear_;
-    color += float3(1.0, 0.62, 0.30) * exp(-pow((nearest - 1.5) * 7, 2)) * 0.22 * clear_; // the ring of light that has gone around
+    color += float3(1.0, 0.62, 0.30) * exp(-pow((nearest - 1.5) * 7, 2)) * 0.22 * clear_ * (1 + 9 * flash); // the ring of light that has gone around
     color += float3(1.0, 0.45, 0.16) * exp(-dot(q, q) * 7) * 0.055 * smoothstep(1.0, 3.0, nearest);
-    float wave = length(p - spot) - since * 0.5;
-    color *= 1 + alive * 0.9 * exp(-wave * wave * 400) * exp(-since * 1.6);
+    [branch] if (marks[0].z < 8) {
+        color += float3(1.0, 0.80, 0.62) * flash * clear_ * (0.16 * exp(-dot(q, q) * 4) + 0.55 * exp(-pow((length(q) - 0.19) * 30, 2)));
+        // Blue-white when thrown, and redder the deeper it gets.
+        float3 hot = lerp(float3(0.30, 0.62, 2.2), float3(1.9, 0.30, 0.16), smoothstep(0.65, 1.0, heat_));
+        color = lerp(color, hot, saturate(trail * 1.2));
+        color = lerp(color, hot + 1.4 * smoothstep(0.35, 1.0, shown), saturate(shown * 1.5)) + hot * halo * 0.34;
+        // The glint where it was thrown from.
+        [loop] for (int j = 0; j < 16; j++) {
+            float age = marks[j].z;
+            if (age > 0.9) break;
+            float2 rel = abs(p - lerp(marks[j].xy, float2(wide * 0.5, 0.5), 0.12 * age));
+            float glint = exp(-rel.y * 500 - rel.x * 55) + exp(-rel.x * 500 - rel.y * 55) + exp(-dot(rel, rel) * 2500);
+            color += float3(0.55, 0.75, 1.0) * glint * smoothstep(0.0, 0.05, age) * smoothstep(0.9, 0.15, age) * 1.6;
+        }
+    }
     return 1 - exp(-color * 1.25);
 }
 
@@ -1208,33 +1317,52 @@ float3 pastel(float2 p, float wide) {
 
 // ---------- Kod ----------
 
+/// What presses do to the column at `at`: how many seconds it has fallen behind, how white its signs are,
+/// how hard it rushes to catch up, and how much the empty places around the press light up.
+float4 halted(float2 at) {
+    float4 h = 0;
+    [loop] for (int i = 0; i < 16; i++) {
+        if (marks[i].z >= 4) break; // newest first
+        [branch] if (abs(at.x - marks[i].x) < 0.17) {
+            float off = abs(at.x - marks[i].x), age = max(marks[i].z - off * 0.9, 0), reach = smoothstep(0.17, 0.07, off);
+            float white = reach * smoothstep(0.0, 0.07, age) * smoothstep(2.6, 1.9, age), high = (at.y - marks[i].y) / 0.24;
+            h.x = max(h.x, reach * 0.95 * min(age, 2.0) * smoothstep(3.1, 2.0, age));
+            h.y = max(h.y, white);
+            h.z = max(h.z, reach * smoothstep(1.9, 2.4, age) * smoothstep(3.3, 2.7, age));
+            h.w = max(h.w, white * exp(-high * high));
+        }
+    }
+    return h;
+}
+
 float3 code(float2 p, float wide) {
     float3 color = float3(0.002, 0.012, 0.007) + float3(0.0, 0.040, 0.022) * exp(-pow((p.x - wide / 2) * 1.2, 2));
     float2 lean = alive * (pointer - float2(wide / 2, 0.5));
-    float2 to = p - pointer;
-    float near = max(alive * exp(-dot(to, to) * 26), flow.z * 0.9), wave = length(p - spot) - since * 0.6;
-    float hit = alive * exp(-wave * wave * 500) * exp(-since * 1.3);
     for (int k = 0; k < 4; k++) {
         float tall = 0.0150 + 0.0085 * k;
         float2 box = float2(tall * 0.66, tall), q = p - lean * 0.012 * k + k * 3.17;
         float column = floor(q.x / box.x), row = floor(q.y / box.y);
         float light_ = 0, head = 0;
+        float4 held_ = 0;
+        [branch] if (marks[0].z < 4) held_ = halted(float2((column + 0.5) * box.x - k * 3.17 + lean.x * 0.012 * k, (row + 0.5) * box.y - k * 3.17));
+        float now = time - held_.x * pace, long_more = 1 + held_.z * 0.8;
         // Two showers in every column.
         for (int s = 0; s < 2; s++) {
             float seed = hash(float2(column, k * 7 + s * 3)), other = hash(float2(column + 11, k * 5 + s));
             if (seed < 0.28) continue;
             float speed = (0.055 + 0.13 * other) * (0.65 + 0.22 * k), long_ = 0.22 + 0.55 * hash(float2(column, s + 41));
             float way = 1.15 + long_ + 0.5 * seed;
-            float front = 1.06 + k * 3.17 - frac(time * speed / way + seed * 13) * way;
+            float front = 1.06 + k * 3.17 - frac(now * speed / way + seed * 13) * way;
             float behind = (row + 0.5) * box.y - front;
-            if (behind < -box.y * 0.5 || behind > long_) continue;
-            light_ = max(light_, pow(1 - behind / long_, 1.6));
+            if (behind < -box.y * 0.5 || behind > long_ * long_more) continue;
+            light_ = max(light_, pow(1 - behind / (long_ * long_more), 1.6));
             head = max(head, step(behind, box.y * 0.5));
         }
-        light_ = max(light_, (near * 0.55 + hit) * step(0.35, hash(float2(column, row) + k)));
+        // Where the hand has been, or a column has stopped, signs show that were not there.
+        light_ = max(light_, max(held_.w * 0.75, flow.z * 0.5) * step(0.35, hash(float2(column, row) + k)));
         if (light_ < 0.004) continue;
         // The signs are made of strokes on a small grid, and now and then one changes into another.
-        float change = floor(time * (0.25 + 2.5 * step(0.90, hash(float2(column, row + 3)))) + hash(float2(column, row)) * 20);
+        float change = floor(now * (0.25 + 2.5 * step(0.90, hash(float2(column, row + 3)))) + hash(float2(column, row)) * 20);
         float2 in_ = frac(q / box), dot_ = (in_ - float2(0.12, 0.10)) / float2(0.76, 0.80) * float2(4, 5);
         float2 cell = floor(dot_), at = frac(dot_) - 0.5;
         float sign_ = 0;
@@ -1246,8 +1374,10 @@ float3 code(float2 p, float wide) {
         }
         float3 tint = lerp(float3(0.02, 0.62, 0.26), float3(0.10, 1.35, 0.55), light_);
         tint = lerp(tint, float3(0.8, 1.7, 1.15), head);
+        float white_ = max(held_.y, flow.z);
+        tint = lerp(tint, float3(1.25, 1.55, 1.45) * (0.45 + 0.55 * light_), white_);
         float deep = 0.22 + 0.26 * k;
-        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + near + hit * 2);
+        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + white_ * 0.8 + held_.z * 0.5);
     }
     return color * (0.90 + 0.10 * sin(p.y * 900));
 }
@@ -1746,14 +1876,37 @@ float letter(float2 p, float2 box, float bright) {
 
 // ---------- Ögat ----------
 
-float shut() {
-    float beat = frac(time / 6.7) * 6.7, own = (beat - 0.4) / 0.09, asked = (since - 0.13) / 0.09;
-    return max(exp(-own * own), alive * exp(-asked * asked));
+/// What presses do to the eye at `u` from its middle: how far the lids close, how much the pupil widens,
+/// how sore it is, and the tear that runs from a poke.
+float4 felt(float2 u, float2 mid) {
+    float4 f = 0;
+    [loop] for (int k = 0; k < 16; k++) {
+        [branch] if (marks[k].z < 12) {
+            float age = marks[k].z;
+            float2 at = marks[k].xy - mid;
+            float poked = step(length(at / float2(0.58, 0.26)), 1);
+            // A quick blink, or after a poke a long squeeze and one more blink.
+            float closed = smoothstep(0, 0.09, age) * (1 - smoothstep(0.14 + 0.36 * poked, 0.40 + 0.65 * poked, age));
+            float again = (age - 1.4) / 0.09;
+            f.x = max(f.x, max(closed, poked * exp(-again * again)));
+            f.y = max(f.y, bump(age, 0.15, 0.5));
+            f.z = max(f.z, poked * bump(age, 0.2, 1.8));
+            float x = clamp(at.x, -0.42, 0.42), lid = -0.235 * pow(1 - x * x / 0.50, 0.85) + 0.05 * x;
+            float t = max(age - 0.8, 0), y = lid - 0.015 - 0.03 * t - 0.040 * t * t, path = x + 0.012 * sin(u.y * 38 + x * 20);
+            float2 d = float2(u.x - x - 0.012 * sin(y * 38 + x * 20), u.y - y);
+            d.y *= d.y > 0 ? 0.55 : 1;
+            float drop = smoothstep(0.024, 0.016, length(d)) * smoothstep(0.0, 0.5, t);
+            float wet = smoothstep(0.008, 0.003, abs(u.x - path)) * step(y, u.y) * step(u.y, lid) * smoothstep(0.0, 0.5, t) * smoothstep(9.0, 3.0, age);
+            f.w = max(f.w, poked * max(drop, wet * 0.35));
+        }
+    }
+    return f;
 }
 
 float3 eyeAt(float2 p, float wide) {
     float2 u = p - float2(wide / 2, 0.5);
-    float open = 1 - shut(), arch = saturate(1 - u.x * u.x / 0.50);
+    float4 touched = felt(u, float2(wide / 2, 0.5));
+    float own = (frac(time / 6.7) * 6.7 - 0.4) / 0.09, open = 1 - max(exp(-own * own), touched.x), arch = saturate(1 - u.x * u.x / 0.50);
     float low = -0.235 * pow(arch, 0.85) + 0.05 * u.x, high = lerp(low, 0.335 * pow(arch, 0.62) + 0.05 * u.x, open);
     float inside = min(high - u.y, u.y - low);
     // It looks around by itself, and at the pointer when there is one.
@@ -1768,13 +1921,22 @@ float3 eyeAt(float2 p, float wide) {
     float3 color = float3(0.30, 0.42, 0.62) * (0.80 + 0.35 * clouds(u * 9, 3)) * smoothstep(0.78, 0.15, length(u)); // the white
     float vein = noise(float2(u.x * 5 + noise(u * 17) * 1.4, u.y * 34));
     color *= 1 - 0.35 * smoothstep(0.62, 0.80, vein) * smoothstep(0.24, 0.5, r);
+    [branch] if (touched.z > 0) {
+        // Fine red veins that creep in from the corners, and the white around them turns pink.
+        float thin = min(abs(noise(u * float2(9, 24) + noise(u * 21) * 2.2) - 0.5), abs(noise(u * float2(14, 33) + noise(u * 29 + 5) * 2.4 + 7) - 0.5) * 1.4);
+        float from_ = smoothstep(0.24, 0.50, abs(u.x) + abs(u.y) * 0.6);
+        color = lerp(color, color * float3(1.35, 0.62, 0.78), touched.z * from_);
+        color = lerp(color, float3(0.80, 0.02, 0.12), touched.z * from_ * smoothstep(0.085, 0.030, thin));
+    }
     float rays = 0.55 * noise(way * 13 + r * 5) + 0.45 * noise(way * 34 - r * 9);
     float deep = r / size_;
     float3 iris = lerp(float3(0.02, 0.20, 0.75), float3(0.20, 0.85, 1.75), saturate(rays * 1.7 - 0.35));
     iris += float3(0.35, 0.85, 1.0) * exp(-pow((deep - 0.50 - 0.10 * rays) * 7, 2)) * 0.75; // the bright wreath
     iris *= lerp(0.10, 1, smoothstep(1.0, 0.80, deep));
     color = lerp(color, iris, smoothstep(1.02, 0.98, deep));
-    float pupil = 0.094 + 0.006 * sin(time * 1.3) + 0.030 * held + 0.022 * alive * exp(-since * 2);
+    // It widens while the button is down, and startles at every press.
+    float down = smoothstep(0, 0.4, marks[0].z - (held > 0 ? 0 : freed)) * (held > 0 ? 1 : exp(-freed * 4));
+    float pupil = 0.094 + 0.006 * sin(time * 1.3) + max(0.030 * down, 0.026 * touched.y);
     color *= smoothstep(pupil - 0.004, pupil + 0.010, r);
     float2 shine = v - float2(-0.062, 0.070), small = v - float2(0.070, -0.060);
     color += float3(1.6, 1.9, 2.2) * (smoothstep(0.034, 0.018, length(shine * float2(1, 1.15))) + 0.35 * smoothstep(0.016, 0.006, length(small)));
@@ -1791,7 +1953,8 @@ float3 eyeAt(float2 p, float wide) {
     float2 block = floor(float2(p.x * 26, p.y * 60));
     float blocks = smoothstep(0.56, 0.80, noise(block * float2(0.16, 0.10) + float2(0, time * 0.10))) * step(0.35, hash(block + floor(time * 0.7 + hash(block) * 9)));
     skin += float3(0.05, 0.36, 0.95) * blocks * smoothstep(0.10, 0.40, out_ + abs(u.x) * 0.12) * 0.85;
-    return lerp(skin, color, smoothstep(-0.003, 0.004, inside) * step(0.001, arch));
+    color = lerp(skin, color, smoothstep(-0.003, 0.004, inside) * step(0.001, arch));
+    return lerp(color, float3(0.55, 1.35, 2.1), touched.w);
 }
 
 float3 eye(float2 p, float wide) {
@@ -1803,8 +1966,6 @@ float3 eye(float2 p, float wide) {
     float slip = broken * step(0.86, hash(float2(row, when))) * (hash(float2(when, row + 9)) - 0.5) * 0.16;
     middle.x += slip;
     float3 color = eyeAt(middle, wide);
-    float wave = length(middle - spot) - since * 0.75, hit = alive * exp(-wave * wave * 420) * exp(-since * 1.6);
-    color += float3(0.12, 0.60, 1.20) * hit * (0.4 + hash(cell + when));
     float bright = saturate(dot(color, float3(0.35, 0.45, 0.30)) * 1.05);
     bright = saturate(pow(bright, 0.62) + (hash(cell + floor(time * 3 + hash(cell) * 7)) - 0.5) * 0.10);
     float3 sharp = color / max(max(color.r, max(color.g, color.b)), 0.06);
@@ -1820,24 +1981,45 @@ float2 life() {
     return float2(smoothstep(0.0, 0.30, t), smoothstep(0.80, 0.985, t));
 }
 
-float4 bloomAt(float2 p, float wide, float open) {
+/// How far the flower has shut after a touch, 0 to 1. The side that was touched goes first, and it opens again.
+float flinch(float2 p, float2 middle) {
+    float2 way = (p - middle) / max(length(p - middle), 1e-4);
+    float shut_ = 0;
+    [loop] for (int k = 0; k < 16; k++) {
+        [branch] if (marks[k].z < 7) {
+            float2 from = marks[k].xy - middle;
+            float age = max(marks[k].z - 0.22 * (1 - dot(way, from / max(length(from), 1e-4))), 0);
+            shut_ = max(shut_, (1 - exp(-age * 4.5)) * smoothstep(6.4, 2.0, age));
+        }
+    }
+    return shut_;
+}
+
+float4 bloomAt(float2 p, float wide, float open, float shut_) {
     float2 lean = alive * clamp(pointer - float2(wide / 2, 0.5), -0.6, 0.6);
     float2 u = p - float2(wide / 2, 0.5) - lean * 0.035 - 0.006 * float2(sin(time * 0.7), cos(time * 0.9));
     float r = length(u), a = atan2(u.y, u.x);
+    [branch] if (shut_ > 0) a += shut_ * 4.5 * r; // wound as it shuts
     float3 color = 0;
     float there = 0;
     for (int k = 0; k < 6; k++) {
         // From the widest petals to the ones that are still folded.
         float grown = smoothstep(0.06 * (5 - k), 0.50 + 0.10 * (5 - k), open * 1.02);
         float breath = 1 + 0.018 * sin(time * 0.8 + k) + 0.06 * dot(u / max(r, 1e-3), lean);
-        float far = (0.440 - 0.066 * k) * grown * breath;
+        float far = (0.440 - 0.066 * k) * grown * breath, within = 1, tip = 0.36;
         float many = k < 3 ? 6 : k < 5 ? 5 : 4, turned_ = a * many / (2 * PI) + k * 0.46 + 0.10 * sin(time * 0.23 + k * 1.3) + many * 8;
+        // Shut, the petals are short, round and wound around each other.
+        [branch] if (shut_ > 0) {
+            within = lerp(1, max(0.215 - 0.046 * k, 0) / (0.440 - 0.066 * k), shut_);
+            far *= within;
+            tip -= 0.24 * shut_;
+        }
         float petal = floor(turned_), x = frac(turned_) - 0.5, seed = hash(float2(fmod(petal, many), k * 3 + 1));
         // Every other petal lies on top of its neighbours and is wider.
-        float edge = far * (0.86 + 0.14 * seed) * pow(saturate(cos(x * 2.95)), 0.36) * (1 - 0.055 * exp(-x * x * 220) + 0.014 * sin(a * 31 + seed * 40));
+        float edge = far * (0.86 + 0.14 * seed) * pow(saturate(cos(x * 2.95)), tip) * (1 - 0.055 * exp(-x * x * 220) + 0.014 * sin(a * 31 + seed * 40));
         float in_ = smoothstep(0.003, -0.003, r - edge);
         if (in_ <= 0 || far < 0.004) continue;
-        float inner = (0.440 - 0.066 * (k + 1)) * grown * breath * 0.80, up = saturate((r - inner) / max(edge - inner, 1e-3));
+        float inner = (0.440 - 0.066 * (k + 1)) * grown * breath * 0.80 * within, up = saturate((r - inner) / max(edge - inner, 1e-3));
         float lines = noise(float2(x * 30 + seed * 9 + 40, r * 7));
         float3 tint = lerp(float3(0.30, 0.015, 0.12), float3(1.15, 0.24, 0.62), smoothstep(0.0, 0.55, up));
         tint = lerp(tint, float3(1.55, 0.86, 1.22), smoothstep(0.45, 0.95, up));
@@ -1845,6 +2027,7 @@ float4 bloomAt(float2 p, float wide, float open) {
         tint *= 0.55 + 0.62 * lines;
         tint *= 1 - 0.80 * smoothstep(0.27, 0.49, abs(x)) * (0.55 + 0.45 * up); // it bends down towards the next one
         tint *= 0.80 + 0.36 * dot(u / max(r, 1e-3), float2(-0.5, 0.8));
+        [branch] if (shut_ > 0) tint = lerp(tint, float3(1.90, 1.20, 1.65), shut_ * smoothstep(0.30, 0.46, x)) * (1 + 0.35 * shut_); // each shows its edge
         color = lerp(color, tint * (1 - 0.06 * k), in_);
         there = max(there, in_);
     }
@@ -1858,32 +2041,32 @@ float3 bloom(float2 p, float wide) {
     float3 color = 0;
     // The wind comes from the left, and every sign lets go in its own time.
     float gone = saturate(now.y * 2.1 - (middle.x / wide) * 0.75 - seed * 0.35);
-    float4 stays = bloomAt(middle, wide, now.x);
+    float2 centre = float2(wide / 2, 0.5);
+    float shut_ = flinch(middle, centre);
+    float4 stays = bloomAt(middle, wide, now.x, shut_);
     color = stays.rgb * stays.a * step(gone, 0.001);
     if (now.y > 0 && now.y < 1) {
         for (int k = 0; k < 3; k++) {
             float away = now.y * (0.75 + 0.75 * k) * (0.7 + 0.6 * hash(cell * 0.37 + k));
             float2 from = middle - float2(away * 1.25, 0.22 * away + 0.10 * sin(away * 7 + other * 6 + k) * away + (other - 0.5) * 0.35 * away);
             float left = saturate(now.y * 2.1 - (from.x / wide) * 0.75 - 0.35 * hash(floor(from / box)));
-            float4 flies = bloomAt(from, wide, 1);
+            float4 flies = bloomAt(from, wide, 1, shut_);
             color += flies.rgb * flies.a * step(0.001, left) * step(0.72, hash(cell + k * 7 + floor(time * 9))) * (1 - now.y) * 1.3;
         }
     }
     // What is left in the middle, and where the next one begins.
     float2 u = middle - float2(wide / 2, 0.5) - alive * clamp(pointer - float2(wide / 2, 0.5), -0.6, 0.6) * 0.035;
     float heart = smoothstep(0.052, 0.030, length(u) + 0.012 * noise(cell * 0.9)) * (now.y > 0 ? 1 - smoothstep(0.90, 1.0, now.y) : smoothstep(0.80, 1.0, now.x));
+    heart *= smoothstep(0.75, 0.25, shut_); // the petals close over it
     color = lerp(color, float3(1.75, 1.05, 0.16) * (0.55 + 0.75 * noise(cell * 0.8 + time * 0.6)), heart);
     color += float3(1.5, 0.9, 1.2) * smoothstep(0.016, 0.004, length(u)) * (1 - smoothstep(0.05, 0.12, now.x));
-    float wave = length(middle - spot) - since * 0.42, hit = alive * exp(-wave * wave * 900) * exp(-since * 1.2);
-    color += float3(1.25, 0.45, 0.85) * hit * (0.25 + seed) + color * hit;
     // Pollen in the dark.
     float2 high = float2(middle.x - time * 0.012, middle.y + 0.02 * sin(middle.x * 5 + time * 0.3));
     float2 speck = floor(high / (box * 3));
     color += float3(0.55, 0.16, 0.34) * step(0.965, hash(speck)) * step(0.80, hash(cell + 2)) * (0.5 + 0.5 * sin(time * 0.9 + hash(speck + 4) * 40)) * (1 - stays.a);
-    color += float3(1.3, 0.75, 0.95) * flow.z * step(0.55, hash(cell + floor(time * 8))) * 0.6;
     float bright = saturate(pow(saturate(dot(color, float3(0.36, 0.38, 0.30))), 0.75) * 0.95 + (hash(cell + floor(time * 2 + seed * 9)) - 0.5) * 0.12 * step(0.02, color.r));
     float3 ink_ = color / max(max(color.r, max(color.g, color.b)), 0.05) * (0.18 + 1.30 * bright);
-    float3 night = float3(0.010, 0.006, 0.014) + float3(0.060, 0.012, 0.040) * exp(-length(p - float2(wide / 2, 0.5)) * 2.6) * now.x * (1 - now.y);
+    float3 night = float3(0.010, 0.006, 0.014) + float3(0.060, 0.012, 0.040) * exp(-length(p - float2(wide / 2, 0.5)) * 2.6) * now.x * (1 - now.y) * (1 - 0.6 * shut_);
     return night + color * 0.16 + ink_ * letter(p, box, bright) * 1.2;
 }
 
@@ -2518,13 +2701,49 @@ float around(float3 n, float f, int detail) {
     return w.x * clouds(n.yz + 4.2, detail) + w.y * clouds(n.zx + 11.7, detail) + w.z * clouds(n.xy + 7.3, detail);
 }
 
-float3 earth(float2 d, float r) {
+/// A globe that has been let go: it runs on a little, and then comes back.
+float coast(float age) {
+    return (1 + 5 * age) * exp(-2 * age);
+}
+
+/// How far the hand has turned the globe, sideways and over, in heights of the screen.
+float2 handled() {
+    // It takes hold while the pointer is on its way there, so that nothing jumps.
+    float2 turn = held > 0 ? (pointer - spot) * smoothstep(0.0, 0.4, marks[0].z) : (lerp(pointer, freed_at, smoothstep(0.0, 0.3, freed)) - spot) * coast(freed);
+    // What is left of the drag before, when the globe is caught again.
+    if (marks[1].w > 1.5 && marks[1].z < 9) {
+        [loop] for (int k = 16; k < 64; k++) {
+            if (marks[k].z > marks[0].z + 0.02) {
+                // How long ago it was let go is known exactly until this one is let go too.
+                float age = held > 0 ? lerp(min(freed, marks[k].z), marks[k].z, smoothstep(0.0, 0.5, marks[0].z)) : marks[k].z;
+                turn += (marks[k].xy - marks[1].xy) * step(marks[k].z, marks[1].z) * coast(age);
+                break;
+            }
+        }
+    }
+    // A tap flicks it, away from the side that was touched.
+    [loop] for (int i = 0; i < 16; i++) {
+        float age = marks[i].z;
+        if (age >= 7) break;
+        float2 off = clamp((float2(0.99, 0.40) - marks[i].xy) * 2.5, -1, 1);
+        turn += (off + float2(off.x < 0 ? -0.6 : 0.6, 0)) * 0.11 * exp(-1.1 * age) * sin(2.6 * age) * smoothstep(7.0, 4.0, age);
+    }
+    return turn;
+}
+
+float3 earth(float2 d, float r, float2 turn) {
     float l = length(d) / r;
     float3 sun = normalize(float3(-0.65, 0.50, 0.42));
     if (l >= 1) return hex(0x6ab4ff) * exp(-(l - 1) * 30) * saturate(dot(normalize(d), sun.xy) * 0.8 + 0.45) * 0.95;
     float3 n = float3(d / r, sqrt(1 - l * l));
     float s = sin(time * 0.010 + 0.6), c = cos(time * 0.010 + 0.6);
     float3 m = float3(c * n.x + s * n.z, n.y, c * n.z - s * n.x);
+    // The hand tips it and spins it.
+    [branch] if (any(abs(turn) > 0.00001)) {
+        m.yz = turned(m.yz, turn.y / (r + abs(turn.y)));
+        float2 spun = turned(m.xz, turn.x / r);
+        m.xz = spun;
+    }
     float lands = around(m, 2.3, 6), drift = around(m, 4.0, 3), air = around(m + 0.30 * (drift - 0.5) + float3(time * 0.0006, 0, 0), 4.6, 6);
     float coast = smoothstep(0.505, 0.520, lands), high = smoothstep(0.53, 0.64, lands);
     float3 ground = lerp(lerp(hex(0x0a2a62), hex(0x1f74a8), smoothstep(0.44, 0.515, lands)), lerp(hex(0x35593a), hex(0xb39a6c), high), coast);
@@ -2550,7 +2769,9 @@ float3 porthole(float2 p, float wide) {
         color = float3(0.002, 0.003, 0.009) + stars(q * 1.2) * 1.1 + stars(q * 2.6 + 4) * 0.5;
         color += float3(0.10, 0.07, 0.17) * band * pow(clouds(q * 5 + 2, 5), 1.6) * 1.2;
         float2 e = q - mid - float2(0.10, -0.26);
-        float3 globe = earth(e, 0.34);
+        float3 globe;
+        [branch] if (marks[0].z < 98) globe = earth(e, 0.34, handled());
+        else globe = earth(e, 0.34, 0);
         color = length(e) < 0.34 ? globe : color + globe;
         // The pane: a faint reflection of the room.
         color += float3(0.22, 0.26, 0.34) * smoothstep(0.020, 0.0, abs(r - R + 0.035 + 0.02 * sin(turn * 2))) * 0.10;
