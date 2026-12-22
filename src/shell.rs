@@ -186,8 +186,8 @@ fn pulled(window: HWND, pull: u32, dock: Option<(RECT, usize)>) -> Option<()> {
     let mut pointer = POINT::default();
     unsafe { GetCursorPos(&mut pointer) }.ok()?;
     while dragged()? {
-        if released.elapsed() > Duration::from_millis(100) {
-            return None;
+        if released.elapsed() > Duration::from_millis(30) {
+            return None; // a slow program: its window would stand still and then jump
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -248,12 +248,14 @@ fn coast(window: HWND, speed: (f32, f32), room: [(f32, f32); 2], released: Insta
     };
     let Some((from, size)) = place() else { return 0 };
     let (mut before, mut sent, mut since, mut moves) = (from, from, Instant::now(), 0);
+    _ = pressed(); // forgets what was pressed before the flight
     while PULL.load(Ordering::SeqCst) == pull {
-        if unsafe { DwmFlush() }.is_err() {
-            std::thread::sleep(Duration::from_millis(8));
+        let began = Instant::now();
+        if unsafe { DwmFlush() }.is_err() || began.elapsed() < Duration::from_millis(2) {
+            std::thread::sleep(Duration::from_millis(5)); // the screen is off or locked
         }
         let Some((at, now_size)) = place() else { break };
-        if now_size != size || is_put(window) || caught(window) {
+        if now_size != size || is_put(window) || pressed() && is_under_pointer(window) {
             break;
         }
         // No new place before the last one has arrived, and it may be nowhere else.
@@ -278,11 +280,14 @@ fn coast(window: HWND, speed: (f32, f32), room: [(f32, f32); 2], released: Insta
     moves
 }
 
-/// A button is pressed on the window in flight.
-fn caught(window: HWND) -> bool {
+/// A button is down, or has been since the last time this was asked: a tap on a touchpad is over between two pictures.
+fn pressed() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().fold(false, |any, button| any | (unsafe { GetAsyncKeyState(button.0 as i32) } != 0))
+}
+
+fn is_under_pointer(window: HWND) -> bool {
     let mut pointer = POINT::default();
-    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|button| unsafe { GetAsyncKeyState(button.0 as i32) } < 0)
-        && unsafe { GetCursorPos(&mut pointer).is_ok() && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == window }
+    unsafe { GetCursorPos(&mut pointer).is_ok() && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == window }
 }
 
 /// What is seen of a window, without the frame around it that Windows hides, and the area windows have on the same screen.

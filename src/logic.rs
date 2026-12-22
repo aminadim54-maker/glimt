@@ -95,6 +95,9 @@ const HOLD: f32 = 5.0;
 /// The path is where it was while it was pulled, oldest first: seconds before it was let go, and its left, top, right and bottom.
 pub fn thrown(path: &[(f32, [i32; 4])], scale: f32) -> Option<(f32, f32)> {
     let &(newest, end) = path.last()?;
+    if newest > 0.03 {
+        return None; // nobody saw the last of the way, where the hand may have stopped
+    }
     let size = |r: [i32; 4]| (r[2] - r[0], r[3] - r[1]);
     if path.iter().any(|&(_, r)| size(r) != size(end)) {
         return None; // it was sized, or Windows snapped it
@@ -115,7 +118,8 @@ pub fn thrown(path: &[(f32, [i32; 4])], scale: f32) -> Option<(f32, f32)> {
 /// It slows down evenly. Where that would end outside the room, it ends at the edge and slows down so much faster.
 pub fn glide(from: f32, speed: f32, room: (f32, f32), time: f32) -> (f32, bool) {
     let to = (from + speed / HOLD).clamp(room.0, room.1);
-    if (to - from).abs() < 0.5 {
+    // The room can lie behind it, if something else moved the window at the last moment.
+    if (to - from).abs() < 0.5 || (to - from) * speed <= 0.0 {
         return (from, true);
     }
     let left = (-speed / (to - from) * time).exp();
@@ -1287,6 +1291,8 @@ mod tests {
         sized[12].1[2] += 1;
         assert_eq!(thrown(&sized, 1.0), None, "another width");
         assert_eq!((thrown(&path(2000.0, 0.0)[18..], 1.0), thrown(&[], 1.0)), (None, None));
+        let unseen: Vec<_> = path(2000.0, 0.0).into_iter().filter(|p| p.0 > 0.06).collect();
+        assert_eq!(thrown(&unseen, 1.0), None, "nobody saw how it was let go");
     }
 
     #[test]
@@ -1307,6 +1313,7 @@ mod tests {
         assert_eq!(glide(500.0, 3000.0, room, 1.0), (1000.0, true));
         assert_eq!(glide(1000.0, 3000.0, room, 0.01), (1000.0, true), "it is at the edge already");
         assert_eq!(glide(500.0, 3000.0, (500.0, 500.0), 0.01), (500.0, true));
+        assert_eq!((glide(50.0, -3000.0, (100.0, 800.0), 0.1), glide(900.0, 3000.0, (100.0, 800.0), 0.1)), ((50.0, true), (900.0, true)), "outside, and thrown further out");
     }
 
     #[test]
