@@ -1172,6 +1172,17 @@ pub struct Back {
 pub const TAP_NAMES: [&str; crate::logic::TAPS] = ["Inget", "Glas", "Neon", "Studs", "Våg", "Ljus", "Svävar"];
 /// A light that follows the pointer over the dock and flares at a click.
 pub const SPOT: usize = 5;
+
+/// The loudspeaker in the dock, with more waves the louder it is.
+pub fn speaker_symbol(volume: Option<u8>) -> &'static str {
+    match volume {
+        None | Some(0) => "\u{E74F}",
+        Some(1..=33) => "\u{E993}",
+        Some(34..=66) => "\u{E994}",
+        Some(_) => "\u{E995}",
+    }
+}
+
 /// How the icons in the dock can look, see `State::icon_look`.
 pub const ICON_LOOKS: [&str; crate::logic::ICON_LOOKS] = ["Vanliga", "3D", "Glansiga", "Kalla", "Mjuka", "Med skugga"];
 /// The lists on the page about icons.
@@ -2590,13 +2601,7 @@ impl App {
         // Sliders, not a globe: Windows shows a globe when there is no internet.
         g.symbol(if self.status.online { "\u{E9E9}" } else { "\u{E783}" }, quick, 15.0, ink(0.9));
         let speaker = button(&mut x, 34.0, Action::Mixer, Some(t("Ljud")));
-        let sound = match self.status.volume {
-            None | Some(0) => "\u{E74F}",
-            Some(1..=33) => "\u{E993}",
-            Some(34..=66) => "\u{E994}",
-            Some(_) => "\u{E995}",
-        };
-        g.symbol(sound, speaker, 15.0, ink(0.9));
+        g.symbol(speaker_symbol(self.status.volume), speaker, 15.0, ink(0.9));
         if let Some((percent, charging)) = self.status.battery {
             let color = if charging || percent > 20 { ink(0.9) } else { Color { r: 1.0, g: 0.5, b: 0.45, a: 1.0 } };
             let place = button(&mut x, 44.0, Action::Quick, Some(t("Batteri")));

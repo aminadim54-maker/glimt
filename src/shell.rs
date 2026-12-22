@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
@@ -981,6 +981,31 @@ pub fn status(with_network: bool) -> Status {
             saver: power.SystemStatusFlag == 1,
         }
     }
+}
+
+/// The latest answer of `watch_status`, None until there is one.
+pub type SharedStatus = Arc<Mutex<Option<Status>>>;
+
+/// Asks every second on a thread of its own, because the sound and network services can take a second to answer.
+pub fn watch_status(shared: SharedStatus, window: HWND, message: u32) {
+    let window = window.0 as isize;
+    std::thread::Builder::new().name("status".into()).spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut last: Option<Status> = None;
+        for lap in 0u32.. {
+            let network = lap.is_multiple_of(5);
+            let mut now = status(network);
+            if !network {
+                now.online = last.is_some_and(|l| l.online);
+            }
+            if last != Some(now) {
+                last = Some(now);
+                *shared.lock().unwrap() = last;
+                _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }).unwrap();
 }
 
 // ---------- sound ----------
