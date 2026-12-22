@@ -412,6 +412,8 @@ enum After {
     ShowParts,
     Focus(HWND),
     Show(HWND),
+    /// The window chosen with Glimt's Alt+Tab, which may have to insist.
+    Switch(HWND),
     Minimise(HWND),
     /// The same two with a movement out of the icon at this place, true for out.
     Fly(HWND, RECT, bool, usize, usize),
@@ -1256,6 +1258,7 @@ fn run(after: Option<After>) {
         Some(After::ShowParts) => show_parts(),
         Some(After::Focus(window)) => focus(window),
         Some(After::Show(window)) => shell::show_window(window),
+        Some(After::Switch(window)) => shell::switch_to(window),
         Some(After::Fly(window, icon, out, style, pace)) => shell::fly(window, icon, out, style, pace, None),
         Some(After::Unfold(window, pill, island, style, pace)) => shell::fly(window, pill, true, style, pace, Some(island)),
         Some(After::Minimise(window)) => shell::minimise(window),
@@ -6673,7 +6676,7 @@ mod tests {
         // A quick one goes to the window before, and shows nothing.
         step(g, Next);
         ALT.set(false);
-        assert!(matches!(g.switch_tick(), After::Show(window) if window == w(102)));
+        assert!(matches!(g.switch_tick(), After::Switch(window) if window == w(102)));
         assert!(g.switching.is_none() && !g.surface(Kind::Switch).visible);
 
         // Held, it shows after a moment.
@@ -6699,7 +6702,7 @@ mod tests {
         ALT.set(true);
         open(g, Back);
         assert_eq!(chosen(g), 2);
-        assert!(matches!(g.act(Action::Switch(0)), After::Show(window) if window == w(101)));
+        assert!(matches!(g.act(Action::Switch(0)), After::Switch(window) if window == w(101)));
         assert!(g.switching.is_none());
 
         // The pointer marks nothing until it moves.
@@ -6751,7 +6754,15 @@ mod tests {
         assert!(g.switching.is_none() && !g.app.state.alt_tab, "switched off");
         g.app.state.alt_tab = true;
         _ = g.switch_key(Next as usize, unsafe { GetTickCount() }.wrapping_sub(1000));
-        assert!(g.switching.is_none(), "too old: Windows has had the keys since");
+        assert!(g.switching.is_some(), "slow, but Windows got nothing: the press counts");
+        g.switch_end();
+        let now = unsafe { GetTickCount() };
+        switch::LET_GO.store(now.wrapping_sub(100), Ordering::Relaxed);
+        _ = g.switch_key(Next as usize, now.wrapping_sub(1000));
+        assert!(g.switching.is_none(), "Windows has had an Alt+Tab since");
+        switch::LET_GO.store(0, Ordering::Relaxed);
+        _ = g.switch_key(Next as usize, now.wrapping_sub(2000));
+        assert!(g.switching.is_none(), "far too old");
 
         // The command in Start turns it, and the island says so.
         _ = g.command("altab");

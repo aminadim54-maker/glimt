@@ -31,6 +31,12 @@ static WAITING: AtomicU32 = AtomicU32::new(0);
 pub const KEY: u32 = WM_APP + 26;
 /// Longer without an answer, and Windows gets the keys.
 const PATIENCE: u32 = 300;
+/// When the hook last let an Alt+Tab go to Windows because Glimt had not answered (0 for never).
+pub static LET_GO: AtomicU32 = AtomicU32::new(0);
+/// A step this old is dropped whatever has happened since.
+const STALE: u32 = 1500;
+/// After this long without a key the gate no longer trusts that Alt has been held all along.
+const HOLD: u32 = 10_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Step {
@@ -58,6 +64,8 @@ pub struct Ctx {
     pub ctrl: bool,
     pub win: bool,
     pub shift: bool,
+    /// The time of the key, in ticks.
+    pub now: u32,
 }
 
 /// Which of the keys that are down were taken from Windows, and which it has seen. A bit for each key.
@@ -65,6 +73,14 @@ pub struct Ctx {
 pub struct Gate {
     taken: u8,
     passed: u8,
+    /// Windows has had a Tab in this hold of Alt, and keeps the rest: two switchers would be open otherwise.
+    windows_has: bool,
+    /// When the latest key was seen.
+    at: u32,
+}
+
+fn is_alt(key: u32) -> bool {
+    [VK_MENU, VK_LMENU, VK_RMENU].iter().any(|k| k.0 as u32 == key)
 }
 
 fn key_bit(key: u32) -> Option<u8> {
@@ -75,14 +91,24 @@ impl Gate {
     /// True if the key stays in Glimt. A release does what its press did, so no program is left with half a key.
     /// `post` hands the step over, and the key goes on to Windows if that fails.
     pub fn decide(&mut self, key: u32, down: bool, ctx: Ctx, post: impl FnOnce(Step) -> bool) -> bool {
+        if ctx.now.wrapping_sub(std::mem::replace(&mut self.at, ctx.now)) > HOLD {
+            self.windows_has = false; // the release of Alt may have been missed
+        }
+        if is_alt(key) && !down {
+            self.windows_has = false;
+        }
         let Some(bit) = key_bit(key) else { return false };
         if !down {
             let take = self.taken & bit != 0 && self.passed & bit == 0;
             (self.taken, self.passed) = (self.taken & !bit, self.passed & !bit);
             return take;
         }
+        let tab = key == VK_TAB.0 as u32;
+        if tab && !ctx.alt {
+            self.windows_has = false;
+        }
         // A key that Windows has seen go down stays its own until it is let go.
-        let step = if self.passed & bit == 0 && ctx.on && !ctx.full_screen && ctx.answering && ctx.alt && !ctx.ctrl && !ctx.win {
+        let step = if self.passed & bit == 0 && !self.windows_has && ctx.on && !ctx.full_screen && ctx.answering && ctx.alt && !ctx.ctrl && !ctx.win {
             match VIRTUAL_KEY(key as u16) {
                 VK_TAB => Some(if ctx.shift { Step::Back } else { Step::Next }),
                 _ if !ctx.open => None,
@@ -100,6 +126,7 @@ impl Gate {
             self.taken |= bit;
         } else {
             self.passed |= bit;
+            self.windows_has |= tab && ctx.alt;
         }
         take
     }
@@ -123,16 +150,24 @@ fn post(step: Step) -> bool {
     sent
 }
 
+/// Whether a step posted at `posted` is of no use any more: far too old, or Windows got an Alt+Tab after it.
+fn outdated(posted: u32, let_go: u32, now: u32) -> bool {
+    let age = now.wrapping_sub(posted);
+    age > STALE || let_go != 0 && let_go.wrapping_sub(posted) <= age
+}
+
 /// Called by the low-level hook for every real key. True if the key stops here. Returns at once: atomics and a post.
 pub fn hook_key(key: u32, down: bool, alt: bool) -> bool {
     thread_local! {
-        static GATE: Cell<Gate> = const { Cell::new(Gate { taken: 0, passed: 0 }) };
+        static GATE: Cell<Gate> = const { Cell::new(Gate { taken: 0, passed: 0, windows_has: false, at: 0 }) };
     }
-    if key_bit(key).is_none() {
+    // The release of Alt is only looked at, never taken.
+    if key_bit(key).is_none() && !(is_alt(key) && !down) {
         return false;
     }
     let held = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0 as i32) } < 0;
-    let answering = answering(WAITING.load(Ordering::Relaxed), unsafe { GetTickCount() });
+    let now = unsafe { GetTickCount() }.max(1);
+    let answering = answering(WAITING.load(Ordering::Relaxed), now);
     let ctx = Ctx {
         on: ON.load(Ordering::Relaxed),
         full_screen: FULL.load(Ordering::Relaxed),
@@ -142,6 +177,7 @@ pub fn hook_key(key: u32, down: bool, alt: bool) -> bool {
         ctrl: held(VK_CONTROL),
         win: held(VK_LWIN) || held(VK_RWIN),
         shift: held(VK_SHIFT),
+        now,
     };
     if !answering && down && alt {
         post(Step::Ping);
@@ -149,6 +185,9 @@ pub fn hook_key(key: u32, down: bool, alt: bool) -> bool {
     let mut gate = GATE.get();
     let take = gate.decide(key, down, ctx, post);
     GATE.set(gate);
+    if !answering && !take && down && alt && key == VK_TAB.0 as u32 {
+        LET_GO.store(now, Ordering::Relaxed);
+    }
     if take && down && key == VK_TAB.0 as u32 {
         // Alt let go with nothing seen in between opens the menu of many programs, and with Shift changes the keyboard language.
         let press = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: shell::START, dwFlags: flags, ..Default::default() } } };
@@ -399,8 +438,8 @@ impl Glimt {
     /// A step from the hook, posted at `tick`.
     pub(crate) fn switch_key(&mut self, step: usize, tick: u32) -> After {
         let Some(step) = STEPS.get(step).copied() else { return After::Nothing };
-        // Too old, and Windows has had the keys that came after it.
-        if step == Step::Ping || !self.app.state.alt_tab || unsafe { GetTickCount() }.wrapping_sub(tick) > PATIENCE {
+        // A slow moment alone loses no press: only one that Windows has overtaken, or a very old one.
+        if step == Step::Ping || !self.app.state.alt_tab || outdated(tick, LET_GO.load(Ordering::Relaxed), unsafe { GetTickCount() }) {
             return After::Nothing;
         }
         if self.switching.is_none() {
@@ -483,7 +522,7 @@ impl Glimt {
     pub(crate) fn switch_pick(&mut self) -> After {
         let window = self.switching.as_ref().and_then(|s| s.windows.get(s.chosen)).map(|w| w.0);
         self.switch_end();
-        window.filter(|w| alive(*w)).map_or(After::Nothing, After::Show)
+        window.filter(|w| alive(*w)).map_or(After::Nothing, After::Switch)
     }
 
     /// Forgets the session. The panel is closed by `switch_end` or by whoever closed it.
@@ -686,7 +725,7 @@ mod tests {
         assert_eq!((long.reveal(0, 0), long.reveal(0, 39), long.reveal(7, 0), long.reveal(2, 9), long.reveal(9, 39)), (0, 7, 0, 2, 7));
     }
 
-    const ALL: Ctx = Ctx { on: true, full_screen: false, open: true, answering: true, alt: true, ctrl: false, win: false, shift: false };
+    const ALL: Ctx = Ctx { on: true, full_screen: false, open: true, answering: true, alt: true, ctrl: false, win: false, shift: false, now: 0 };
 
     #[test]
     fn only_alt_tab_is_taken() {
@@ -716,6 +755,34 @@ mod tests {
     }
 
     #[test]
+    fn one_switcher_for_each_hold_of_alt() {
+        let (tab, alt) = (VK_TAB.0 as u32, VK_LMENU.0 as u32);
+        let slow = Ctx { answering: false, ..ALL };
+        let press = |gate: &mut Gate, key: u32, ctx: Ctx| {
+            let taken = gate.decide(key, true, ctx, |_| true);
+            gate.decide(key, false, ctx, |_| true);
+            taken
+        };
+        let mut gate = Gate::default();
+        assert!(press(&mut gate, tab, ALL));
+        assert!(!press(&mut gate, tab, slow), "Glimt stops answering: Windows takes over");
+        assert!(!press(&mut gate, tab, ALL) && !press(&mut gate, VK_LEFT.0 as u32, ALL), "and keeps the rest of the hold");
+        assert!(!gate.decide(alt, false, ALL, |_| true), "Alt is never taken");
+        assert!(press(&mut gate, tab, ALL), "a new hold");
+        // The release of Alt missed: a Tab without Alt, or a long silence, forgets.
+        assert!(!press(&mut gate, tab, slow) && !press(&mut gate, tab, Ctx { alt: false, ..ALL }) && press(&mut gate, tab, ALL));
+        assert!(!press(&mut gate, tab, slow) && !press(&mut gate, tab, Ctx { now: HOLD, ..ALL }));
+        assert!(press(&mut gate, tab, Ctx { now: 2 * HOLD + 1, ..ALL }));
+    }
+
+    #[test]
+    fn only_an_overtaken_or_very_old_step_is_dropped() {
+        assert!(!outdated(1000, 0, 1900) && !outdated(1000, 900, 1900), "slow, but nothing went to Windows since");
+        assert!(outdated(1000, 1400, 1900) && outdated(1000, 0, 2501));
+        assert!(!outdated(u32::MAX - 100, 0, 500) && outdated(u32::MAX - 100, 50, 500));
+    }
+
+    #[test]
     fn no_program_gets_half_a_key() {
         let keys = [VK_TAB, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_ESCAPE, VK_MENU, VK_LMENU].map(|k| k.0 as u32);
         let mut seed = 12345u32;
@@ -730,13 +797,15 @@ mod tests {
             // What the programs under Glimt believe is held down.
             let mut theirs = [false; 8];
             let mut mine = [false; 8];
+            // Windows has had a Tab in this hold of Alt.
+            let mut its = false;
             for _ in 0..60 {
                 let k = dice(8) as usize;
                 // A key can only be let go when it is down.
                 let down = !mine[k] || dice(2) == 0;
                 mine[k] = down;
                 let mut chance = |one_in: u32| dice(one_in) == 0;
-                let ctx = Ctx { on: !chance(6), full_screen: chance(6), open: chance(2), answering: !chance(6), alt: !chance(3), ctrl: chance(6), win: chance(8), shift: chance(3) };
+                let ctx = Ctx { on: !chance(6), full_screen: chance(6), open: chance(2), answering: !chance(6), alt: !chance(3), ctrl: chance(6), win: chance(8), shift: chance(3), now: 0 };
                 let posts = !chance(5);
                 let taken = gate.decide(keys[k], down, ctx, |_| posts);
                 assert!(k < 6 || !taken, "Alt was taken");
@@ -747,6 +816,11 @@ mod tests {
                     assert!(down || theirs[k], "a release without its press");
                     theirs[k] = down;
                 }
+                if (k >= 6 && !down) || (k == 0 && down && !ctx.alt) {
+                    its = false;
+                }
+                assert!(!(its && down && taken), "two switchers in one hold of Alt");
+                its |= k == 0 && down && ctx.alt && !taken;
                 if !down {
                     assert!(!theirs[k], "a press without its release, key {k}");
                 }
