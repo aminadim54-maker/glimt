@@ -235,6 +235,15 @@ pub fn roomy(side: i32) -> i32 {
     (side as u32).next_multiple_of(64) as i32
 }
 
+/// Whether there is memory for a picture of so many bytes, and for what is painted on it. Windows takes the whole drawing away for good
+/// when it gets no memory, see `lost`, so as much is asked for first in a way that only fails.
+fn spare(bytes: usize) -> Result<()> {
+    let mut room: Vec<u8> = vec![];
+    room.try_reserve_exact(bytes + (32 << 20)).map_err(|_| E_OUTOFMEMORY)?;
+    drop(std::hint::black_box(room));
+    Ok(())
+}
+
 /// Gives a see-through window its place and its picture.
 fn hang(window: HWND, at: (i32, i32), size: (i32, i32), picture: HDC, opacity: f32) -> Result<()> {
     unsafe { UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(picture), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA) }
@@ -251,7 +260,8 @@ impl Gfx {
         unsafe {
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let mut device = None;
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+            let one = if cfg!(test) && std::env::var_os("GLIMT_ONE").is_some() { windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS } else { Default::default() };
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), one | D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
             let device: IDXGIDevice3 = device.ok_or(E_POINTER)?.cast()?;
             let context = factory.CreateDevice(&device)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let target: ID2D1RenderTarget = context.cast()?;
@@ -323,11 +333,7 @@ impl Gfx {
     fn new_canvas(&self, width: i32, height: i32) -> Result<Canvas> {
         #[cfg(test)]
         self.made.set(self.made.get() + 1);
-        // Windows takes the whole drawing away for good when it gets no memory for a picture, see `lost`. So as much is asked for first
-        // in a way that only fails: for the three pictures and for what is painted on them.
-        let mut room: Vec<u8> = vec![];
-        room.try_reserve_exact(width as usize * height as usize * 12 + (32 << 20)).map_err(|_| E_OUTOFMEMORY)?;
-        drop(std::hint::black_box(room));
+        spare(width as usize * height as usize * 12)?;
         unsafe {
             let size = D2D_SIZE_U { width: width as u32, height: height as u32 };
             let bitmap = |options| self.context.CreateBitmap(size, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() });
@@ -673,6 +679,7 @@ impl Gfx {
         if pixels.len() < (width * height * 4) as usize {
             return Err(E_INVALIDARG.into());
         }
+        spare(pixels.len())?;
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0 };
         let size = D2D_SIZE_U { width, height };
         unsafe { self.target.CreateBitmap(size, Some(pixels.as_ptr() as *const c_void), width * 4, &properties) }

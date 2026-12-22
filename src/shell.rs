@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -1156,14 +1156,21 @@ pub fn worker(name: &str) -> Jobs {
 pub type SharedStatus = Arc<Mutex<Option<Status>>>;
 
 /// Asks every second on a thread of its own, because the sound and network services can take a second to answer.
-/// So can Windows itself, about how busy the processor is, when it is busy.
+/// So can Windows itself, about how busy the processor is, when it is busy. Those numbers do not wait for the services.
 pub fn watch_status(shared: SharedStatus, load: Arc<Mutex<(f32, f32)>>, window: HWND, message: u32) {
     let window = window.0 as isize;
+    std::thread::Builder::new().name("load".into()).spawn(move || {
+        let mut cpu = sys::Cpu::default();
+        cpu.read(); // the first reading is the average since start-up, so it is thrown away
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = (cpu.read().round(), sys::ram().round());
+            *load.lock().unwrap() = now;
+        }
+    }).unwrap();
     std::thread::Builder::new().name("status".into()).spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let (ear, mut used, mut last): (_, _, Option<Status>) = (volume::Ear.into(), None, None);
-        let mut cpu = sys::Cpu::default();
-        cpu.read(); // the first reading is the average since start-up, so it is thrown away
         for lap in 0u32.. {
             let network = lap.is_multiple_of(5);
             let mut now = status(volume::hear(&ear, &mut used).ok(), network);
@@ -1176,8 +1183,6 @@ pub fn watch_status(shared: SharedStatus, load: Arc<Mutex<(f32, f32)>>, window: 
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
             }
             std::thread::sleep(Duration::from_secs(1));
-            let now = (cpu.read().round(), sys::ram().round());
-            *load.lock().unwrap() = now;
         }
     }).unwrap();
 }
@@ -1961,12 +1966,12 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         }
         // Real keys only: Glimt's own presses come back here.
         let flags = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags };
-        static SNIPPED: AtomicBool = AtomicBool::new(false);
+        static SNIPPED: AtomicU8 = AtomicU8::new(0);
         // Alt+Print Screen and Win+Print Screen stay Windows' own, and so does the key in a game in full screen.
         let plain = || !flags.contains(LLKHF_INJECTED) && !flags.contains(LLKHF_ALTDOWN) && !crate::switch::FULL.load(Ordering::Relaxed)
             && [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|held| unsafe { GetAsyncKeyState(held.0 as i32) } >= 0);
         let window = SNIP_TO.load(Ordering::Relaxed);
-        if takes_snip(key, down, plain, window, &SNIPPED, || unsafe { PostMessageW(Some(HWND(window as _)), SNIP_KEY, WPARAM((*(lparam.0 as *const KBDLLHOOKSTRUCT)).time as usize), LPARAM(0)) }.is_ok()) {
+        if takes_snip(key, down, plain, window, &SNIPPED, || unsafe { !IsHungAppWindow(HWND(window as _)).as_bool() && PostMessageW(Some(HWND(window as _)), SNIP_KEY, WPARAM((*(lparam.0 as *const KBDLLHOOKSTRUCT)).time as usize), LPARAM(0)).is_ok() }) {
             return LRESULT(1);
         }
         if !flags.contains(LLKHF_INJECTED) && crate::switch::hook_key(key, down, flags.contains(LLKHF_ALTDOWN)) {
@@ -1984,20 +1989,19 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// Print Screen alone, taken only when Glimt answers. The release goes the way of its press.
-fn takes_snip(key: u32, down: bool, plain: impl FnOnce() -> bool, window: isize, taken: &AtomicBool, post: impl FnOnce() -> bool) -> bool {
+/// Print Screen alone, taken only when Glimt answers. Repeats and the release go the way of the press: `held` is 0 while the
+/// key is up, 1 when its press went to Windows and 2 when it was taken.
+fn takes_snip(key: u32, down: bool, plain: impl FnOnce() -> bool, window: isize, held: &AtomicU8, post: impl FnOnce() -> bool) -> bool {
     if key != VK_SNAPSHOT.0 as u32 {
         return false;
     }
     if !down {
-        return taken.swap(false, Ordering::Relaxed);
+        return held.swap(0, Ordering::Relaxed) == 2;
     }
-    if taken.load(Ordering::Relaxed) {
-        return true; // the key repeats while it is held
+    if held.load(Ordering::Relaxed) == 0 {
+        held.store(1 + (window != 0 && plain() && post()) as u8, Ordering::Relaxed);
     }
-    let take = window != 0 && plain() && post();
-    taken.store(take, Ordering::Relaxed);
-    take
+    held.load(Ordering::Relaxed) == 2
 }
 
 /// Whether the key is taken from Windows, so that its box does not come up too.
@@ -2209,8 +2213,8 @@ mod tests {
 
     #[test]
     fn print_screen_is_only_taken_when_it_is_glimts_and_answered() {
-        let (key, taken) = (VK_SNAPSHOT.0 as u32, AtomicBool::new(false));
-        let press = |down, plain: bool, window, posted: bool| takes_snip(key, down, || plain, window, &taken, || posted);
+        let (key, held) = (VK_SNAPSHOT.0 as u32, AtomicU8::new(0));
+        let press = |down, plain: bool, window, posted: bool| takes_snip(key, down, || plain, window, &held, || posted);
         assert!(!press(true, true, 0, true) && !press(false, true, 0, true), "off: Windows keeps both");
         assert!(!press(true, false, 1, true) && !press(false, true, 1, true), "with Alt or in a game");
         assert!(!press(true, true, 1, false) && !press(false, true, 1, true), "Glimt does not answer");
@@ -2218,7 +2222,8 @@ mod tests {
         assert!(press(true, false, 1, false), "it repeats while held, and is not sent again");
         assert!(press(false, false, 0, false), "the release goes the way of its press");
         assert!(!press(false, true, 1, true));
-        assert!(!takes_snip(VK_A.0 as u32, true, || true, 1, &taken, || true));
+        assert!(!press(true, false, 1, true) && !press(true, true, 1, true) && !press(false, true, 1, true), "Shift let go first: the press was Windows' and so is the rest");
+        assert!(!takes_snip(VK_A.0 as u32, true, || true, 1, &held, || true));
     }
 
     #[test]

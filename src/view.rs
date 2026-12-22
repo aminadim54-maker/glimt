@@ -8695,6 +8695,33 @@ mod tests {
         }
     }
 
+    /// What whole pictures of the parts cost, from the first line to the pixels that Windows gets.
+    #[test]
+    #[ignore = "only measures"]
+    fn what_a_panel_costs() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (1600.0, 900.0);
+        g.load_wallpaper(&sys::wallpaper_path());
+        let mut app = App::new(State::new(), sys::now());
+        app.load_pins(&g, 1.0);
+        app.find(&g, &sorted_programs(&SORTED));
+        (app.quick, app.has_mic) = (true, true);
+        for scale in [1.0, 1.5, 2.0] {
+            for kind in [Kind::Island, Kind::Dock, Kind::Clock, Kind::Mixer, Kind::Search, Kind::Settings] {
+                let size = app.size(kind);
+                let (w, h) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+                let mut times: Vec<f32> = (0..200).map(|_| {
+                    let began = std::time::Instant::now();
+                    g.canvas(w, h, scale, |g| _ = app.paint(g, kind), |_, _| Ok(())).unwrap();
+                    began.elapsed().as_secs_f32() * 1000.0
+                }).collect();
+                times.sort_by(f32::total_cmp);
+                println!("{kind:?} {w} x {h}: {:.2} ms, 9 of 10 within {:.2}, at most {:.2}", times[100], times[180], times[199]);
+            }
+        }
+    }
+
     /// The bar of the snip with each tool lit and each tile pointed, drawn as it is shown. Gives back the texts that had no room.
     fn snip_bars(app: &App, g: &Gfx, file: &str) -> Vec<String> {
         use crate::snip::{BAR, Bar, Tile, Tool};
@@ -9658,6 +9685,15 @@ mod tests {
             app.pill = app.closed_pill();
             draw(&app, &g, Kind::Island, &format!("glimt-o-{name}.png"));
         }
+        // All of it at once: a countdown, someone at work, the cup and the red sign.
+        let before = (app.timer.take(), app.work);
+        app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(754), total: Duration::from_secs(900), work: false, pause: false });
+        for (name, look, game) in [("alla", 0, false), ("alla-spel", 0, true), ("alla-ljus", 5, false)] {
+            (app.work.claude, app.awake, app.mic_off, app.mic, app.state.look, app.open, app.game) = (1, Some((None, String::new())), true, None, look, 0.0, game);
+            app.pill = app.closed_pill();
+            draw(&app, &g, Kind::Island, &format!("glimt-o-tecken-{name}.png"));
+        }
+        (app.timer, app.work, app.game) = (before.0, before.1, false);
         (app.awake, app.mic_off, app.mic, app.state.look, app.open) = (None, false, None, 0, 1.0);
         // Nothing of what the island otherwise says is lost meanwhile.
         (app.mic, app.state.look, app.open, app.song) = (Some(("Audacity".into(), false)), 0, 1.0, Some(Song { title: "Everything In Its Right Place".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None }));

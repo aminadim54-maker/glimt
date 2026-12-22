@@ -2451,10 +2451,14 @@ impl Glimt {
             let mut places: Vec<(i32, i32)> = (0..=20).map(|i| (at.0 + (w - wide) / 2 + wide * i / 20, y)).collect();
             places.insert(0, (pointer.x, y));
             let own = self.surfaces[0].window.0 as isize;
-            let Some(free) = shell::ask_title(&self.title, &self.titles, window, places, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), TITLE_READ, WPARAM(0), LPARAM(0)) }) else {
-                return; // all is as it was until the window has answered
-            };
-            free
+            if note::windows().contains(&window) {
+                shell::only_title_bar(window, &places) // Glimt's own answers at once, and only here
+            } else {
+                let Some(free) = shell::ask_title(&self.title, &self.titles, window, places, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), TITLE_READ, WPARAM(0), LPARAM(0)) }) else {
+                    return; // all is as it was until the window has answered
+                };
+                free
+            }
         } else {
             *self.title.lock().unwrap() = Default::default();
             false
@@ -3010,8 +3014,10 @@ impl Glimt {
             desktop::TURNS.store(false, Ordering::Relaxed); // or no program could be scrolled
         }
         // All that was drawn went with the drawing, so Glimt starts again as after an update, when there is memory for a new one.
-        // Not while words in a note are not saved: the question about them could not be drawn.
-        if self.g.lost() && !self.full_screen && self.began.elapsed() > Duration::from_secs(60) && Gfx::new().is_ok() && note::unsaved().is_none() {
+        // Not while words in a note are not saved: the question about them could not be drawn. A new drawing is made and painted on first,
+        // for a Glimt that cannot draw at its start ends at once, and nothing would start it again.
+        let draws = || Gfx::new().and_then(|new| new.canvas(64, 64, 1.0, |_| {}, |_, _| Ok(()))).is_ok();
+        if self.g.lost() && !self.full_screen && self.began.elapsed() > Duration::from_secs(60) && note::unsaved().is_none() && draws() {
             RENEWED.store(true, Ordering::Relaxed);
             return After::Quit(false);
         }
@@ -3247,9 +3253,12 @@ impl Glimt {
 
     /// Lets a thread follow the notes of the Discord watch for as long as it is on, see `watch::follow`.
     fn follow_watch(&mut self) {
-        // It ends when the watch is off, which another user of the computer can have done.
-        if self.watcher.take_if(|thread| thread.is_finished()).is_some() {
+        // It ends when the watch is off, which another user of the computer can have done. What Glimt itself does ends with WATCH_DONE.
+        if !self.app.watch_busy && self.watcher.take_if(|thread| thread.is_finished()).is_some() {
             self.app.watch_on = watch::on();
+            if !self.app.watch_on {
+                self.app.readers.clear();
+            }
             self.stale(Kind::Settings);
         }
         if !self.app.watch_on || self.watcher.is_some() {

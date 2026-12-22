@@ -196,12 +196,12 @@ fn dib(out: &mut [u8], pixels: &[u8], wide: i32, piece: RECT) {
     }
 }
 
-/// Where the label of a piece stands: above its top left corner, else inside it, and never on what it must avoid.
+/// Where the label of a piece stands: above its top left corner, else inside it, else above or below what it must avoid.
 fn label_place(piece: RECT, (wide, high): (i32, i32), screen: RECT, gap: i32, avoid: &[RECT]) -> RECT {
     let along = |x: i32| x.min(screen.right - wide).max(screen.left);
     let at = |x: i32, y: i32| RECT { left: along(x), top: y, right: along(x) + wide, bottom: y + high };
-    let above = avoid.iter().map(|a| at(piece.left, a.top - gap - high));
-    let places: Vec<RECT> = [at(piece.left, piece.top - gap - high), at(piece.left + gap, piece.top + gap)].into_iter().chain(above).collect();
+    let past = avoid.iter().flat_map(|a| [a.top - gap - high, a.bottom + gap]).map(|y| at(piece.left, y));
+    let places: Vec<RECT> = [at(piece.left, piece.top - gap - high), at(piece.left + gap, piece.top + gap)].into_iter().chain(past).collect();
     let fits = |r: &RECT| r.top >= screen.top && r.bottom <= screen.bottom && avoid.iter().all(|a| common(*a, *r).is_none());
     places.iter().copied().find(fits).unwrap_or(places[1])
 }
@@ -508,7 +508,7 @@ impl Shot {
     }
 
     fn bar(&self) -> Bar {
-        Bar { lit: self.tool, pen: self.pen, drawing: matches!(self.stage, Stage::Drawing { .. }), strokes: self.strokes.len(), key: shell::SNIP_TO.load(Ordering::Relaxed) != 0, pointed: self.pointed }
+        Bar { lit: self.tool, pen: self.pen, drawing: matches!(self.stage, Stage::Drawing { .. }), strokes: self.strokes.len(), key: shell::SNIP_TO.load(Ordering::Relaxed) != 0 && !crate::switch::FULL.load(Ordering::Relaxed), pointed: self.pointed }
     }
 
     fn bright(&self) -> Option<RECT> {
@@ -625,10 +625,10 @@ impl Shot {
         });
     }
 
-    /// The picture in `r`, dimmed outside the bright piece.
+    /// The picture in `r`, dimmed outside the bright piece. A colour is picked from the picture as it is.
     fn restore(&mut self, r: RECT) {
         let Some(r) = common(r, self.all()) else { return };
-        let bright = self.bright().and_then(|b| common(b, r));
+        let bright = if self.tool == Tool::Colour { Some(r) } else { self.bright().and_then(|b| common(b, r)) };
         let wide = self.still.wide as usize;
         let (still, shown) = (self.still.pixels(), self.shown.pixels_mut());
         for y in r.top..r.bottom {
@@ -691,6 +691,9 @@ impl Shot {
             }
         }
         pieces.extend(changed(before.0, self.bright()));
+        if (before.3 == Tool::Colour) != (self.tool == Tool::Colour) {
+            pieces.push(self.all());
+        }
         let things = self.things(g);
         pieces.extend(self.elements(&things));
         let pieces = merged(pieces);
@@ -1052,7 +1055,13 @@ fn drawing() -> Option<RECT> {
 }
 
 fn undo() {
-    update(|shot| _ = shot.strokes.pop());
+    update(|shot| {
+        shot.strokes.pop();
+        // The one that was being pulled is given up, and the pointer draws on no other.
+        if let Stage::Drawing { piece, .. } = shot.stage {
+            shot.stage = Stage::Drawing { piece, down: false };
+        }
+    });
 }
 
 /// A tile of the bar was pressed. A tool only moves the light.
@@ -1253,6 +1262,7 @@ mod tests {
             }
         }
         assert_eq!(label_place(r(100, 100, 300, 200), (90, 24), screen, 6, &[]), r(100, 70, 190, 94));
+        assert_eq!(label_place(r(200, 40, 760, 590), (90, 24), screen, 6, &[r(178, 24, 782, 114)]).top, 120, "below the bar, when that covers the top of a tall piece");
         assert_eq!(glass_place((100, 100), (126, 166), screen, 18, &[]), r(118, 118, 244, 284));
     }
 

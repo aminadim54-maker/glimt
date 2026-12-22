@@ -207,15 +207,16 @@ fn pin_window(source: HWND) {
     unsafe { SetTimer(Some(window), WATCH, 1000, None) };
 }
 
-/// Beside its own place, so that it is seen to have left the screen behind: 12 units down and right, inside the work area.
+/// Beside its own place, so that it is seen to have left the screen behind: 12 units down and right, or up and left where
+/// there is no room, inside the work area.
 /// None when it is too large for that.
 fn beside(cut: RECT, area: RECT, step: i32) -> Option<RECT> {
     let (wide, high) = (cut.right - cut.left, cut.bottom - cut.top);
     if wide * 10 > (area.right - area.left) * 6 || high * 10 > (area.bottom - area.top) * 6 {
         return None;
     }
-    let left = (cut.left + step).min(area.right - wide).max(area.left);
-    let top = (cut.top + step).min(area.bottom - high).max(area.top);
+    let beside = |from: i32, first: i32, last: i32| if from + step <= last { from + step } else { (from - step).min(last) }.max(first);
+    let (left, top) = (beside(cut.left, area.left, area.right - wide), beside(cut.top, area.top, area.bottom - high));
     Some(RECT { left, top, right: left + wide, bottom: top + high })
 }
 
@@ -504,7 +505,7 @@ mod tests {
     fn a_still_stands_beside_its_own_place() {
         let area = r(0, 0, 1000, 800);
         assert_eq!(beside(r(100, 100, 300, 200), area, 12), Some(r(112, 112, 312, 212)));
-        assert_eq!(beside(r(800, 700, 1000, 800), area, 12), Some(r(800, 700, 1000, 800)));
+        assert_eq!(beside(r(800, 700, 1000, 800), area, 12), Some(r(788, 688, 988, 788)));
         assert_eq!(beside(r(0, 0, 601, 100), area, 12), None, "a large one goes to a corner");
     }
 
