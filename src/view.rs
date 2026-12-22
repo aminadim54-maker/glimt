@@ -6431,8 +6431,11 @@ impl App {
         let across = columns * pixel * PERCH;
         let (x, y) = (left * PERCH, (top - STAGE) * PERCH);
         g.catch(rect(x, y, across, (floor - bounce - top) * PERCH));
+        // The z goes when the pointer wakes it, so its place takes the pointer awake too, or it would fall asleep under it again and again.
+        let z = rect(x + across - 7.0, y - 9.0, 12.0, 12.0);
+        g.catch(z);
         if matches!(act, Act::Sleep) {
-            g.text("z", rect(x + across - 7.0, y - 9.0, 12.0, 12.0), 11.0, 700, Align::Center, self.look().ink(0.85));
+            g.text("z", z, 11.0, 700, Align::Center, self.look().ink(0.85));
         }
         vec![]
     }
@@ -7247,6 +7250,17 @@ mod tests {
             }
         }
         assert!(longer > 0);
+        // Waking it takes nothing from under the pointer, or it would fall asleep and wake again and again.
+        app.state = State { perch: true, ..State::new() };
+        app.state.hidden.remove(buddy);
+        for zoom in [0.85_f32, 1.2, 1.8] {
+            let (w, h) = app.size(Kind::Buddy);
+            let shot = |app: &App| g.canvas((w * zoom).ceil() as i32, (h * zoom).ceil() as i32, zoom, |g| _ = app.paint(g, Kind::Buddy), |_, pixels| Ok(pixels.to_vec())).unwrap();
+            app.pointer = None;
+            let asleep = shot(&app);
+            app.pointer = Some((Kind::Buddy, 30.0, 25.0));
+            assert!(asleep.iter().zip(shot(&app)).skip(3).step_by(4).all(|(before, after)| *before == 0 || after > 0), "{zoom}");
+        }
     }
 
     /// The dock with the friend in it, as it is put together on the screen: glimt-docka-kompis-*.png, the far end of the dock.

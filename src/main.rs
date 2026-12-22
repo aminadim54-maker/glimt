@@ -1997,12 +1997,18 @@ impl Glimt {
                 let figure = self.app.figure(zoom).map(|v| v * zoom);
                 let mut floor = if self.replaces_taskbar() { self.screen.1 } else { sys::work_area().bottom } as f32;
                 // The top of the dock's glass, where the dock lies at the bottom and the friend comes from above it.
+                // Let go inside the glass it does not fall through: it lands where its feet stand at home.
                 if self.app.state.edge() == 0 {
                     let (dock_zoom, (dock, wide)) = (self.zoom(Kind::Dock), (self.surfaces[0].at, self.pixels(Kind::Dock).0));
                     let (top, side) = (dock.1 as f32 + self.app.dock_top() * dock_zoom, view::SIDE * dock_zoom);
                     let middle = at.0 + (figure[0] + figure[2]) / 2.0;
-                    if (dock.0 as f32 + side..(dock.0 + wide) as f32 - side).contains(&middle) && at.1 + figure[3] <= top + 1.0 {
-                        floor = top;
+                    if (dock.0 as f32 + side..(dock.0 + wide) as f32 - side).contains(&middle) {
+                        let (feet, stood) = (at.1 + figure[3], self.perched_at().1 as f32 + figure[3]);
+                        if feet <= top + 1.0 {
+                            floor = top;
+                        } else if feet <= stood.max(top + self.app.look().depth() * dock_zoom) + 1.0 {
+                            floor = stood;
+                        }
                     }
                 }
                 let room = [-figure[0], -figure[1], self.screen.0 as f32 - figure[2], floor - figure[3]];
@@ -2063,7 +2069,12 @@ impl Glimt {
             if on_top(friend) && !on_top(dock) {
                 _ = SetWindowPos(friend, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-            let above = GetWindow(dock, GW_HWNDPREV).unwrap_or_default();
+            // Never between the dock and what it owns, such as the window of the input method: Windows then answers yes
+            // when the dock is asked to be on top of all, and leaves it where it is.
+            let mut above = GetWindow(dock, GW_HWNDPREV).unwrap_or_default();
+            while !above.is_invalid() && above != friend && GetAncestor(above, GA_ROOTOWNER) == dock {
+                above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
+            }
             if above == friend {
                 return;
             }
@@ -7493,6 +7504,7 @@ impl Glimt {
         moving |= self.reborn.is_some();
         moving |= self.fly(time);
         let (mut gone, pops, tuck) = (vec![], self.pops, self.app.state.tuck);
+        let (perch, mut dock_there) = (self.app.state.perch, false);
         for surface in self.surfaces.iter_mut().filter(|s| s.shown) {
             let feel = match surface.kind {
                 Kind::Dock if tuck != logic::GLIDE => if surface.wanted { SOFT } else { TUCKING },
@@ -7501,9 +7513,15 @@ impl Glimt {
                 Kind::Dock | Kind::Island => SOFT,
                 _ => LIVELY,
             };
-            if go(&mut surface.progress, surface.wanted as u8 as f32, feel) {
+            // The friend in the dock is there only while the dock lies still in its place: gone as soon as it leaves, and back when it has arrived.
+            if perch && surface.kind == Kind::Buddy && !dock_there {
+                surface.moved |= std::mem::replace(&mut surface.progress, Spring::resting(0.0)) != Spring::resting(0.0);
+            } else if go(&mut surface.progress, surface.wanted as u8 as f32, feel) {
                 (surface.moved, moving) = (true, true);
                 surface.stale |= surface.kind != Kind::Search && surface.progress == Spring::resting(1.0); // sharp again
+            }
+            if surface.kind == Kind::Dock {
+                dock_there = surface.wanted && surface.progress == Spring::resting(1.0); // the dock is the first
             }
             if surface.kind == Kind::Island && surface.wanted && surface.progress == Spring::resting(1.0) {
                 self.pops = false;
@@ -7958,7 +7976,13 @@ mod tests {
             let ((x, y), zoom, dock) = (g.app.perch_at(), g.zoom(Kind::Dock), g.surface(Kind::Dock).at);
             let (window, under) = (g.surface(Kind::Buddy).window, g.surfaces[0].window);
             assert_eq!(g.surface(Kind::Buddy).at, (dock.0 + (x * zoom).round() as i32, dock.1 + (y * zoom).round() as i32), "where the dock says");
-            assert_eq!(unsafe { GetWindow(window, GW_HWNDNEXT) }.unwrap_or_default(), under, "the dock lies right under it");
+            let mut next = unsafe { GetWindow(window, GW_HWNDNEXT) }.unwrap_or_default();
+            while !next.is_invalid() && next != under && unsafe { GetAncestor(next, GA_ROOTOWNER) } == under {
+                next = unsafe { GetWindow(next, GW_HWNDNEXT) }.unwrap_or_default();
+            }
+            assert_eq!(next, under, "the dock lies right under it");
+            let on_top = |window| unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+            assert_eq!((on_top(under), on_top(window)), (g.replaces_taskbar(), g.replaces_taskbar()), "and both on top of all in place of the taskbar");
         };
         _ = g.set(Setting::Friend(2));
         g.update_shown();
@@ -7979,6 +8003,7 @@ mod tests {
         }
         g.guarded = was.2;
         g.arrange();
+        there(g);
         _ = unsafe { SetWindowPos(g.surfaces[0].window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         g.update_shown();
         there(g);
@@ -8009,10 +8034,23 @@ mod tests {
             assert!(!g.surface(Kind::Buddy).shown);
             (g.full_screen, g.tucked) = (false, false);
             g.update_shown();
-            settle(g);
-            assert!(g.surface(Kind::Buddy).wanted && g.surface(Kind::Buddy).shown);
+            // Not a frame of it before the dock has arrived.
+            while g.step(0.016) {
+                assert!(g.surfaces[0].progress == Spring::resting(1.0) || g.surface(Kind::Buddy).progress.at == 0.0, "it waits for the dock");
+                g.draw();
+            }
+            g.draw();
+            assert!(g.surface(Kind::Buddy).wanted && g.surface(Kind::Buddy).shown && g.surface(Kind::Buddy).progress == Spring::resting(1.0));
             there(g);
         }
+        // And gone in the first frame in which the dock leaves.
+        g.tucked = true;
+        g.update_shown();
+        g.step(0.016);
+        assert!(!g.surface(Kind::Buddy).shown, "nothing of it is left where the dock was");
+        g.tucked = false;
+        g.update_shown();
+        settle(g);
         // Nothing moves when nothing happens. While an AI works only the friend is painted again, and when it is done it sleeps.
         g.update_dance();
         assert!(!g.step(0.03));
@@ -8150,6 +8188,23 @@ mod tests {
         drag(g, (200, -200), 200);
         assert!(matches!(g.toss, Some(Toss::Air { speed: (0.0, 0.0), tumbles: false, .. })));
         lands(g);
+        // Put down gently inside a dock at the bottom, it stays on the glass and does not sink through it.
+        _ = g.set(Setting::Place(logic::place_at(0, 1)));
+        settle(g);
+        let stood = g.perched_at().1;
+        drag(g, (-60, 0), 200);
+        for _ in 0..600 {
+            g.step(1.0 / 60.0);
+            assert!(g.surface(Kind::Buddy).at.1 <= stood + 1, "it sank through the glass");
+            g.draw();
+            if g.toss.is_none() {
+                break;
+            }
+        }
+        home(g);
+        _ = g.set(Setting::Place(place));
+        g.app.pointer = None;
+        settle(g);
         // Caught in the air it is in the hand, and dropped from there.
         drag(g, (200, -200), 0);
         (0..5).for_each(|_| _ = g.step(1.0 / 60.0));
