@@ -4011,11 +4011,13 @@ impl App {
             page::PARTS => {
                 // One click on a picture shows the widget or takes it away. The clock has a page of its own.
                 const HIGH: f32 = 60.0;
-                let wide = (r.right - left - 5.0 * GAP) / 6.0;
                 for (name, kinds) in GROUPS {
+                    // Six in a row, or all of a longer group in narrower ones: the page does not scroll, and another line would push its last rows out.
+                    let columns = kinds.len().max(6) as f32;
+                    let wide = (r.right - left - (columns - 1.0) * GAP) / columns;
                     g.text(t(name), rect(left + 2.0, top.get() + 2.0, 300.0, 18.0), 12.0, 600, Align::Left, white(0.65));
                     for (i, (kind, symbol)) in kinds.iter().enumerate() {
-                        let plate = rect(left + (i % 6) as f32 * (wide + GAP), top.get() + 23.0 + (i / 6) as f32 * (HIGH + GAP), wide, HIGH);
+                        let plate = rect(left + i as f32 * (wide + GAP), top.get() + 23.0, wide, HIGH);
                         let (on, pointed) = (on(*kind), self.pointed(Kind::Settings, &plate));
                         g.fill(plate, 11.0, if on { tone(g.light, if pointed { 0.30 } else { 0.22 }) } else { white(if pointed { 0.11 } else { 0.05 }) });
                         if on {
@@ -4024,14 +4026,16 @@ impl App {
                         g.symbol(symbol, rect(plate.left, plate.top + 9.0, wide, 22.0), 17.0, if on { tone(g.light, 1.0) } else { white(0.75) });
                         let name = t(kind.name());
                         let name = name.split_once(": ").map_or(name, |box_| box_.1);
-                        g.text(name, rect(plate.left + 4.0, plate.top + 35.0, wide - 8.0, 18.0), 12.0, if on { 600 } else { 500 }, Align::Center, white(if on { 1.0 } else { 0.8 }));
+                        let weight = if on { 600 } else { 500 };
+                        let size = (12.0 * (wide - 4.0) / g.width(name, 12.0, weight)).min(12.0);
+                        g.text(name, rect(plate.left + 2.0, plate.top + 35.0, wide - 4.0, 18.0), size, weight, Align::Center, white(if on { 1.0 } else { 0.8 }));
                         hits.push((plate, Action::Set(Setting::Part(*kind))));
                         let mut seen = self.seen_rows.borrow_mut();
                         if !seen.iter().any(|s| s.0 == self.tab && s.1 == t(kind.name())) {
                             seen.push((self.tab, t(kind.name()).into(), String::new()));
                         }
                     }
-                    top.set(top.get() + 23.0 + kinds.len().div_ceil(6) as f32 * (HIGH + GAP) - GAP + 7.0);
+                    top.set(top.get() + 23.0 + HIGH + 7.0);
                 }
                 top.set(top.get() + 4.0);
                 // What belongs to a widget is only here while it is shown.
@@ -7759,6 +7763,20 @@ mod tests {
         assert!(hits.iter().any(|h| h.1 == Action::Speaker(0)) && hits.iter().any(|h| h.1 == Action::Speaker(1)));
         let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
         assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn the_widgets_page_has_room_for_all_its_rows() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        let mut app = App::new(State::new(), sys::now());
+        app.tab = page::PARTS;
+        app.state.hidden.clear(); // every widget that brings a row of its own
+        let (w, h) = app.size(Kind::Settings);
+        let mut hits = vec![];
+        g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-delar-alla.png", w as u32, h as u32, pixels)).unwrap();
+        let lock = hits.iter().find(|hit| hit.1 == Action::Set(Setting::LockAll)).unwrap().0;
+        assert!(lock.bottom <= TOP + SETTINGS.1 - 8.0, "{}", lock.bottom);
     }
 
     #[test]
