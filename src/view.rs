@@ -1527,6 +1527,7 @@ impl App {
     pub fn new(state: State, now: SYSTEMTIME) -> Self {
         let length = Duration::from_secs(25 * 60);
         App {
+            tools: toolbox::Tools::new(state.tool_tab),
             state,
             now,
             items: vec![],
@@ -1662,7 +1663,6 @@ impl App {
             switch: Default::default(),
             pointer: None,
             keyboard: None,
-            tools: Default::default(),
             looks: HashMap::new(),
             pending_looks: None,
         }

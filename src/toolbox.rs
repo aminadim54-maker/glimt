@@ -131,6 +131,11 @@ pub enum File {
 }
 
 impl Tools {
+    /// Opens on the page that was shown last, and the first time on the list of things to do.
+    pub fn new(last: usize) -> Tools {
+        Tools { tab: last.checked_sub(1).and_then(|i| Tab::ALL.get(i).copied()).unwrap_or_default(), ..Default::default() }
+    }
+
     /// Chooses the row above or below, and scrolls until it is seen.
     fn choose(&mut self, by: isize, rows: usize, seen: usize) {
         let Some(last) = rows.checked_sub(1) else { return };

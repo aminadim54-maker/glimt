@@ -892,6 +892,8 @@ pub struct State {
     pub snip_key: bool,
     /// How the windows stand in Glimt's Alt+Tab, see `stage::NAMES`.
     pub alt_look: usize,
+    /// The page of the tools that was shown last, counted from 1. 0 when the panel has never been open.
+    pub tool_tab: usize,
     /// Icons that the user has chosen, by what the dock opens.
     pub icons: BTreeMap<String, String>,
     /// What Windows had before Glimt changed it, per entry in `TWEAKS`. None for a value that did not exist.
@@ -913,7 +915,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -967,6 +969,7 @@ impl State {
                 "unfold" => state.unfold = rest.parse().ok().filter(|n| *n < crate::shell::UNFOLDS.len()).unwrap_or(0),
                 "picker" => state.picker = rest.parse().ok().filter(|n| *n < crate::view::PICKERS.len()).unwrap_or(0),
                 "tuck" => state.tuck = rest.parse().ok().filter(|n| *n < TUCKS).unwrap_or(0),
+                "tool_tab" => state.tool_tab = rest.parse().unwrap_or(0),
                 "alt_look" => state.alt_look = rest.parse().ok().filter(|n| *n < crate::stage::LOOKS).unwrap_or(0),
                 "flight" => state.flight = rest.parse().ok().filter(|n| *n < crate::shell::FLIGHTS).unwrap_or(0),
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
@@ -1272,6 +1275,9 @@ impl State {
         }
         if self.icon_look > 1 {
             text += &format!("icon_look {}\n", self.icon_look);
+        }
+        if self.tool_tab > 0 {
+            text += &format!("tool_tab {}\n", self.tool_tab);
         }
         for (id, name) in &self.folders {
             text += &format!("folder {id}\t{name}\n");
@@ -1890,7 +1896,7 @@ mod tests {
         (state.clock, state.mine) = (4, "Rymden|0|1|Glimt|1".into());
         (state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, 3, true, true, ["Klocka".into()].into());
         (state.through, state.lights, state.auto_update, state.alt_tab, state.snip_key) = (true, true, true, true, true);
-        state.alt_look = 2;
+        (state.alt_look, state.tool_tab) = (2, 4);
         (state.dock_song, state.game_load, state.ads, state.tiles, state.shelf) = (true, true, 2, true, vec![r"C:\en fil.txt".into()]);
         assert!(!State::new().perch);
         state.perch = true;
@@ -1900,6 +1906,7 @@ mod tests {
         state.presets.push(("Kväll med te".into(), worn.clone()));
         let (saved, picture) = State::from_worn(&worn);
         assert_eq!(State::parse(&state.to_text()).alt_look, 2);
+        assert!(State::parse(&state.to_text()).tool_tab == 4 && !worn.contains("tool_tab"), "kept, but no part of a desktop");
         assert_eq!(State::parse("alt_look 9").alt_look, 0);
         assert!(State::parse(&state.to_text()).perch && !worn.contains("perch"), "saved, but no part of a desktop");
         assert!(!worn.contains("alt_look") && !worn.contains("alt_tab") && !worn.contains("snip_key") && saved.worn(None) == worn && picture.is_none() && worn.contains("place 2") && worn.contains("position -5 40 Ljusspåret"));

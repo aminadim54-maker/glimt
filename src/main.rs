@@ -2343,6 +2343,14 @@ impl Glimt {
             Kind::Toolbox => {
                 (self.app.tools.entry, self.app.tools.find, self.app.tools.kind) = Default::default();
                 self.app.tools.thumbs.clear();
+                // A picture that has been forgotten meanwhile is not held on to. A test keeps what it has made up.
+                if !cfg!(test) {
+                    self.app.clips.clear();
+                }
+                let tab = toolbox::Tab::ALL.iter().position(|tab| *tab == self.app.tools.tab).map_or(0, |i| i + 1);
+                if std::mem::replace(&mut self.app.state.tool_tab, tab) != tab {
+                    self.unsaved = true;
+                }
             }
             Kind::Mixer => {
                 self.sliding.take_if(|s| s.0 != SONG); // that one is in the island
@@ -4076,7 +4084,6 @@ impl Glimt {
         self.open_panel(Kind::Menu, true)
     }
 
-    /// The texts that were copied last, in Start.
     fn wheel_turned(&mut self, turn: i32) -> After {
         const NOTCH: i32 = 120;
         self.wheel += turn;
@@ -8361,6 +8368,10 @@ mod tests {
             assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note);
             _ = g.command("tools");
             assert!(g.surface(Kind::Toolbox).visible && g.app.tools.tab == toolbox::Tab::Note, "a command never closes it");
+            // Closed, the page is remembered for the next start.
+            _ = g.act(Action::Toolbox);
+            assert!(toolbox::Tools::new(g.app.state.tool_tab).tab == toolbox::Tab::Note && toolbox::Tools::new(0).tab == toolbox::Tab::Todo && toolbox::Tools::new(99).tab == toolbox::Tab::Todo);
+            _ = g.command("tools:note");
             _ = g.command("tools:todo");
             assert_eq!(g.app.tools.tab, toolbox::Tab::Todo);
             g.close(Kind::Toolbox);
