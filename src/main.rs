@@ -511,6 +511,14 @@ fn front_window() -> HWND {
     tests::FRONT.get()
 }
 
+fn button_held() -> bool {
+    #[cfg(test)]
+    if let Some(held) = tests::HELD.get() {
+        return held;
+    }
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+}
+
 fn pointer_now() -> POINT {
     #[cfg(test)]
     if let Some(at) = tests::POINTER.get() {
@@ -5286,11 +5294,11 @@ impl Glimt {
         let at = (x as f32 / self.zoom(kind), y as f32 / self.zoom(kind));
         self.point_at(Some((kind, at.0, at.1)));
         if kind == Kind::Settings
-            && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0
-            && let Some((_, Action::Set(Setting::Volume(volume)))) = self.hit(kind, at.0, at.1)
-            && volume != self.app.state.volume
+            && button_held()
+            && let Some((_, Action::Set(setting @ (Setting::Volume(_) | Setting::Long(_))))) = self.hit(kind, at.0, at.1)
+            && setting != Setting::Volume(self.app.state.volume) && setting != Setting::Long(self.app.state.long)
         {
-            return self.set(Setting::Volume(volume)); // pulled along
+            return self.set(setting); // pulled along
         }
         After::Nothing
     }
@@ -6532,6 +6540,8 @@ mod tests {
     thread_local! {
         pub static POINTER: Cell<Option<POINT>> = const { Cell::new(None) };
         pub static FRONT: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+        /// Whether the mouse button counts as held, instead of what the user's own does.
+        pub static HELD: Cell<Option<bool>> = const { Cell::new(None) };
         /// What Alt+Tab is told: whether Alt is down and which windows there are.
         pub static ALT: Cell<bool> = const { Cell::new(false) };
         pub static LISTED: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -7286,6 +7296,33 @@ mod tests {
             let (left, end) = if g.replaces_taskbar() { (0, g.screen.0) } else { (area.left, area.right) };
             let (before, after) = (at + view::SIDE * zoom - left as f32, end as f32 - (at + wide - view::SIDE * zoom));
             assert!((before - 2.0 * zoom).abs() <= 2.0 && (after - 2.0 * zoom).abs() <= 2.0, "{along}: {before} {after}");
+        }
+        // The knob of the length is pulled along while the button is held, and the dock follows.
+        let visible = g.surface(Kind::Settings).visible;
+        g.set(Setting::Long(0));
+        g.open(Kind::Settings);
+        g.set(Setting::Tab(view::page::DOCK));
+        g.stale(Kind::Settings);
+        g.draw();
+        let (window, zoom) = (g.surface(Kind::Settings).window, g.zoom(Kind::Settings));
+        let at = |g: &mut Glimt, long: usize| {
+            g.finish_painting();
+            let area = g.surface(Kind::Settings).hits.iter().find(|h| h.1 == Action::Set(Setting::Long(long))).unwrap().0;
+            (((area.left + area.right) / 2.0 * zoom) as i32, ((area.top + area.bottom) / 2.0 * zoom) as i32)
+        };
+        let press = at(g, 25);
+        _ = g.pressed(window, press);
+        assert_eq!(g.app.state.long, 25);
+        for (held, long, wanted) in [(true, 80, 80), (true, 100, 100), (false, 10, 100), (true, 40, 40)] {
+            HELD.set(Some(held));
+            let to = at(g, long);
+            _ = g.pointer_moved(window, to);
+            assert_eq!(g.app.state.long, wanted);
+        }
+        HELD.set(None);
+        _ = g.released();
+        if !visible {
+            g.close(Kind::Settings);
         }
         (g.set(Setting::Long(0)), g.set(Setting::Place(place)));
         g.set(Setting::Tab(view::page::COLOUR));

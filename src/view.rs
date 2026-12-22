@@ -3847,7 +3847,7 @@ impl App {
             page::DOCK => {
                 // Pictures of the screen, because they say more than the names do.
                 let cards = |hits: &mut Hits, title: &str, names: [(&str, &str); 3], chosen: usize, setting: fn(usize) -> Setting, paint: &dyn Fn(usize, Rect)| {
-                    const HIGH: f32 = 126.0;
+                    const HIGH: f32 = 118.0;
                     let mut seen = self.seen_rows.borrow_mut();
                     g.text(title, rect(left + 2.0, top.get(), 400.0, 20.0), 13.0, 600, Align::Left, white(0.85));
                     let wide = (r.right - left - 2.0 * 8.0) / 3.0;
@@ -3857,9 +3857,9 @@ impl App {
                         }
                         let card = rect(left + i as f32 * (wide + 8.0), top.get() + 24.0, wide, HIGH);
                         g.fill(card, 12.0, white(if i == chosen { 0.13 } else if self.pointed(Kind::Settings, &card) { 0.09 } else { 0.05 }));
-                        paint(i, rect(card.left + 10.0, card.top + 10.0, wide - 20.0, 68.0));
-                        g.text(name, rect(card.left + 12.0, card.top + 81.0, wide - 24.0, 19.0), 13.5, 600, Align::Left, white(0.97));
-                        g.text(detail, rect(card.left + 12.0, card.top + 100.0, wide - 22.0, 17.0), 11.0, 400, Align::Left, white(0.65));
+                        paint(i, rect(card.left + 10.0, card.top + 10.0, wide - 20.0, 60.0));
+                        g.text(name, rect(card.left + 12.0, card.top + 73.0, wide - 24.0, 19.0), 13.5, 600, Align::Left, white(0.97));
+                        g.text(detail, rect(card.left + 12.0, card.top + 92.0, wide - 22.0, 17.0), 11.0, 400, Align::Left, white(0.65));
                         if i == chosen {
                             g.outline(rect(card.left + 1.0, card.top + 1.0, wide - 2.0, HIGH - 2.0), 11.0, tone(g.light, 1.0), 2.0);
                         }
@@ -3868,7 +3868,7 @@ impl App {
                     top.set(top.get() + 24.0 + HIGH + 12.0);
                 };
                 let shape = if self.stands() { 0 } else { state.wide };
-                cards(&mut hits, t("Form"), [(t("Svävande"), t("Bara så bred som den behöver")), (t("Aktivitetsfält"), t("Hela kanten, apparna till vänster")), (t("Aktivitetsfält, mitten"), t("Hela kanten, apparna i mitten"))], shape, Setting::Wide, &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, i, 0)));
+                cards(&mut hits, t("Form"), [(t("Svävande"), t("Rundad, med luft runt om")), (t("Aktivitetsfält"), t("Hela kanten, apparna till vänster")), (t("Aktivitetsfält, mitten"), t("Hela kanten, apparna i mitten"))], shape, Setting::Wide, &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, i, 0)));
                 let shows = if state.hide_dock { 2 } else if state.keep_dock { 0 } else { 1 };
                 cards(&mut hits, t("När en app är öppen"), [(t("Syns alltid"), t("Som aktivitetsfältet i Windows")), (t("Viker undan"), t("Göms när en app behöver platsen")), (t("Gömd"), t("Peka vid kanten så kommer den"))], shows, |i| Setting::Aside(2 - i), &|i, r| g.plain(None, g.corners.get(), || screen_picture(g, r, shape, i + 1)));
                 let area = row(t("Sida av skärmen"), t("Du kan också dra dockan i en tom plats i den"));
@@ -3876,6 +3876,13 @@ impl App {
                 if !self.stands() && !self.wide() {
                     let area = row(t("Läge längs kanten"), t("Var den svävande dockan ligger"));
                     self.choice(g, &mut hits, area, &[t("Vänster"), t("Mitten"), t("Höger")], state.along(), Setting::Along);
+                    let area = row(t("Längd"), t("Från så kort som den kan vara till hela kanten"));
+                    // A track with a knob like the volume's, with a place for every twentieth of the way.
+                    let (left, level) = (area.right - 220.0, area.right - 210.0 + state.long as f32 * 2.0);
+                    g.fill(rect(left + 10.0, area.top + 23.0, 200.0, 6.0), 3.0, white(0.14));
+                    g.fill(rect(left + 10.0, area.top + 23.0, level - left - 10.0, 6.0), 3.0, tone(g.light, 1.0));
+                    g.fill(rect(level - 9.0, area.top + 17.0, 18.0, 18.0), 9.0, white(1.0));
+                    hits.extend((0..=20).map(|i| (rect(left + 5.0 + i as f32 * 10.0, area.top + 10.0, 10.0, 32.0), Action::Set(Setting::Long(i * 5)))));
                 }
                 let area = row(t("Storlek"), t("Hur stor dockan och dess ikoner är"));
                 self.choice(g, &mut hits, area, &[t("Liten"), t("Normal"), t("Stor")], state.dock, Setting::Dock);
@@ -4466,7 +4473,7 @@ impl App {
         let switches = |all: &[(bool, Setting)]| all.iter().filter(|(changed, _)| *changed).map(|(_, setting)| *setting).collect::<Vec<_>>();
         let hidden = |kind: Kind| s.hidden.contains(kind.name()) != plain.hidden.contains(kind.name());
         match self.tab {
-            page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
+            page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock), (s.long != 0, Long(0))]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.through != plain.through, Through), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
@@ -7002,6 +7009,36 @@ mod tests {
     }
 
     #[test]
+    fn the_length_of_the_dock_has_its_row() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.room = 1600.0;
+        app.tab = page::DOCK;
+        // The lengths that the page offers. The page with them still fits in the panel.
+        let tracked = |app: &App| {
+            let (w, h) = app.size(Kind::Settings);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-langd.png", w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().all(|h| h.0.bottom <= TOP + SETTINGS.1 - 14.0), "everything lies in the panel");
+            let full = hits.iter().find(|h| h.1 == Action::Set(Setting::FullDock)).unwrap().0;
+            assert!((full.top + full.bottom + SETTING) / 2.0 <= TOP + SETTINGS.1 - 14.0, "the plate of the last row too");
+            hits.into_iter().filter_map(|h| if let Action::Set(Setting::Long(long)) = h.1 { Some(long) } else { None }).collect::<Vec<_>>()
+        };
+        for (edge, wide) in [(0, 1), (0, 2), (2, 0), (3, 0)] {
+            (app.state.place, app.state.wide) = (crate::logic::place_at(edge, 1), wide);
+            assert!(tracked(&app).is_empty(), "{edge} {wide}");
+        }
+        (app.state.place, app.state.wide) = (crate::logic::place_at(1, 1), 0);
+        assert_eq!(tracked(&app).len(), 21, "also at the top");
+        (app.state.place, app.state.long) = (0, 35);
+        assert_eq!(tracked(&app), (0..=20).map(|i| i * 5).collect::<Vec<_>>());
+        assert!(app.changed_on_page().contains(&Setting::Long(0)));
+        assert!(app.back_from(Setting::Long(80)).is_some_and(|back| back.settings == [Setting::Long(35)]) && app.back_from(Setting::Long(35)).is_none());
+    }
+
+    #[test]
     fn shelf_and_hotbar_hover() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
@@ -7114,6 +7151,12 @@ mod tests {
                 (app.tab, app.state.night) = (tab, 1);
                 draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}-{tab}.png"));
             }
+        }
+        (app.state.place, app.state.wide, app.state.long) = (0, 0, 35);
+        for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
+            lang::choose(language);
+            app.tab = page::DOCK;
+            draw(&app, &g, Kind::Settings, &format!("glimt-installningar-langd-{name}.png"));
         }
         lang::choose(1);
     }
