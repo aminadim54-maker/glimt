@@ -3497,6 +3497,17 @@ float3 fireflies(float2 p, float wide) {
     color += hex(0xb8f0d0) * pow(noise(float2(angle * 8 + 4, time * 0.04)), 3) * exp(-length(to) * 2.6) * 0.55 * smoothstep(0.05, 0.2, length(to));
     float glow = 0;
     float3 sparks = 0;
+    // While the button is held they crowd into the hand, more the longer it is held. Let go, they scatter.
+    bool let_go = held < 0.5 && freed <= marks[0].z;
+    float tight = alive * smoothstep(0, 0.6, let_go ? marks[0].z - freed : marks[0].z) * (let_go ? exp(-freed * 8) : held);
+    float3 scares[3]; // where from, and how long ago
+    float calm = 1;
+    for (int k = 0; k < 3; k++) {
+        scares[k] = marks[k].xyz;
+        if (k == 0 && let_go) scares[k] = float3(freed_at, freed);
+        if (k == 0 && held > 0.5) scares[k].z = 99;
+        calm = min(calm, 1 - 0.85 * smoothstep(0, 0.3, scares[k].z) * exp(-scares[k].z * 0.7) * step(scares[k].z, 14));
+    }
     for (int b = 0; b < 40; b++) {
         float seed = hash(float2(b, 3)), other = hash(float2(b, 11));
         float t = time * (0.05 + 0.05 * seed) + seed * 90;
@@ -3504,12 +3515,31 @@ float3 fireflies(float2 p, float wide) {
         at += 0.018 * float2(sin(time * 0.9 + b), cos(time * 1.2 + b * 2));
         // Those nearby come and circle around the pointer, and a click scares them away.
         float2 near_ = pointer - at;
-        float drawn = alive * exp(-dot(near_, near_) * 7) * 0.86, turn = time * (0.5 + seed) + b;
-        at = lerp(at, pointer + float2(cos(turn), sin(turn * 1.3)) * (0.035 + 0.075 * other), drawn);
-        float2 off = at - spot;
-        at += alive * normalize(off + 1e-4) * 0.30 * exp(-since * 1.1) * exp(-dot(off, off) * 14) * saturate(since * 6);
-        float blink = max(pow(0.5 + 0.5 * sin(time * (0.8 + 1.3 * other) + seed * 50), 2) * 0.85 + 0.15, drawn * 0.9);
-        float d = length(p - at), near = 0.4 + 0.9 * seed;
+        float drawn = alive * exp(-dot(near_, near_) * lerp(7, 0.7, tight)) * lerp(0.86 * calm, 0.98, tight), turn = time * (0.5 + seed + 1.6 * tight) + b;
+        at = lerp(at, pointer + float2(cos(turn), sin(turn * 1.3)) * lerp(0.035 + 0.075 * other, 0.006 + 0.050 * other * other, tight), drawn);
+        float2 home = at, trail = 0;
+        float fright = 0;
+        [branch] if (alive > 0 && calm < 1) {
+            [loop] for (int k = 0; k < 3; k++) {
+                float age = scares[k].z;
+                float2 off = home - scares[k].xy;
+                [branch] if (age > 14 || dot(off, off) > 0.4) continue;
+                float w = exp(-dot(off, off) * 13);
+                // Each its own way out, a little more upwards than down, and slowly back.
+                float2 way = normalize(off + 0.035 * float2(cos(b * 2.4), sin(b * 2.4)) + float2(0, 0.012)) * w * (0.16 + 0.26 * other);
+                float gone = (1 - exp(-age * 7)) * exp(-age * 0.75), was = max(age - 0.055, 0);
+                at += way * gone;
+                trail += way * (gone - (1 - exp(-was * 7)) * exp(-was * 0.75));
+                fright += w * exp(-age * 1.6) * saturate(age * 10);
+            }
+        }
+        float blink = max(pow(0.5 + 0.5 * sin(time * (0.8 + 1.3 * other) + seed * 50), 2) * 0.85 + 0.15, max(drawn * 0.9, min(fright * 1.4, 1)));
+        // One in flight leaves a short streak.
+        float2 from_ = p - at;
+        float back = saturate(-dot(from_, trail) / max(dot(trail, trail), 1e-7)) * (b < 6 ? 0.2 : 1);
+        from_ += trail * back;
+        blink *= 1 - 0.7 * back * saturate(length(trail) * 80);
+        float d = length(from_), near = 0.4 + 0.9 * seed;
         if (b < 6) { // the ones closest to us are out of focus
             float r = 0.012 + 0.020 * other;
             sparks += blink * hex(0xffe27a) * smoothstep(r, r * 0.86, d) * (0.13 + 0.14 * smoothstep(r * 0.4, r, d));
