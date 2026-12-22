@@ -4198,6 +4198,81 @@ float3 pixelCity(float2 p, float wide) {
 
 // ---------- Pixelhav ----------
 
+/// The water thrown up where something breaks the sea: a crown, drops that rise and fall again, and foam that drifts apart.
+float3 pixelSplash(float3 color, float2 o, float t, float size_, float seed) {
+    if (t < 0 || t > 1.4 || abs(o.x) > 36 * size_ || o.y < -3 || o.y > 40 * size_) return color;
+    float spread = (5 + 24 * (1 - exp(-t * 2.5))) * size_;
+    if (o.y <= 0 && o.y > -3 && abs(o.x) < spread && hash(float2(floor((o.x + seed * 31) / 3), o.y)) > 0.35 + 0.55 * t / 1.4 + 0.3 * step(o.y, -1))
+        color = hex(o.y == 0 ? 0xfff4e8 : 0xffc8b0);
+    if (t < 0.34) { // the crown
+        float tall = size_ * (t < 0.17 ? 11 : 7) * (1 - abs(o.x) / (13 * size_)) * (0.35 + 0.65 * hash(float2(floor(o.x / 2), seed)));
+        if (o.y >= 0 && o.y < tall && abs(o.x) < 12 * size_) color = hex(o.y > tall - 2 ? 0xffffff : o.y > 2 ? 0xbfe4f4 : 0x5c70b8);
+    }
+    for (int i = 0; i < 18; i++) {
+        float2 g = float2(hash(float2(i, seed)), hash(float2(seed, i + 3)));
+        float2 at = floor(float2((g.x - 0.5) * 62 * t, (48 + 52 * g.y) * t - 120 * t * t) * size_);
+        if (at.y < 0) continue;
+        float2 q = o - at;
+        if (q.x >= 0 && q.y >= 0 && q.x < (g.y > 0.5 ? 2 : 1) && q.y < (t < 0.4 ? 2 : 1)) color = hex(i % 3 ? 0xffffff : 0xffcfae);
+    }
+    return color;
+}
+
+/// A fish for each press, leaping out of the sea and falling back. On the sea it leaps where it was pressed, in the sky it leaps as high as that.
+float3 leaping(float3 color, float2 cell, float d, float horizon) {
+    [loop] for (int k = 15; k >= 0; k--) {
+        if (marks[k].z > 4) continue;
+        float2 press = floor(marks[k].xy * d);
+        float level = press.y < (horizon - 0.02) * d ? max(press.y, floor(0.05 * d)) : floor(0.24 * d);
+        float near_ = saturate(1 - level / (horizon * d)), size_ = 0.85 + 0.75 * near_;
+        float high = max(press.y - level, 0.16 * d * size_), far = 30 * size_ + 0.12 * high;
+        float T = 2 * sqrt(2 * high / (1.5 * d)), h = hash(press + 3);
+        float dir = press.x > 0.8 * size.x / size.y * d ? -1 : press.x < 0.25 * size.x / size.y * d ? 1 : h > 0.5 ? 1 : -1;
+        float a = floor(marks[k].z * 12) / 12, s = a / T;
+        float x0 = floor(press.x - dir * far * 0.5);
+        color = pixelSplash(color, cell - float2(x0, level), a, size_, h * 17);
+        color = pixelSplash(color, cell - float2(floor(x0 + dir * far), level), a - T, size_ * 1.15, h * 29 + 5);
+        if (s > 1.12) continue;
+        float2 at = floor(float2(x0 + dir * far * s, level + 4 * high * s * (1 - s)));
+        float2 o = cell - at;
+        float wet = 0;
+        if (cell.y < level) { // its picture in the water, broken into rows
+            if (fmod(cell.y, 2) > 0) continue;
+            o.y = 2 * level - cell.y - at.y;
+            o.x += round(1.6 * sin(cell.y * 1.7 + time * 3));
+            wet = 1;
+        }
+        float half_ = floor(13 * size_);
+        if (dot(o, o) > 2.6 * half_ * half_) continue;
+        float angle = atan2(4 * high * (1 - 2 * s), far * 1.6);
+        angle = floor(angle / (PI / 12) + 0.5) * (PI / 12);
+        float2 along = float2(dir * cos(angle), sin(angle));
+        float u = dot(o, along) / half_, v = dot(o, float2(-along.y, along.x) * dir) / half_;
+        float one = 1 / half_, bend = v - 0.10 * u * u * (s < 0.5 ? -1 : 1);
+        float body = u * u + bend * bend / 0.15;
+        bool tail = u < -0.82 && u > -1.5 && abs(bend) < (-u - 0.82) * 0.78 + 0.10 && !(u < -1.22 && abs(bend) < (-u - 1.22) * 1.1);
+        bool fin = u > -0.45 && u < 0.25 && bend > 0.30 && bend < 0.62 - (0.25 - u) * 0.05 - max(u, 0) * 0.9;
+        float3 paint = 0;
+        bool here = true;
+        if (body < 1) {
+            paint = hex(bend > 0.17 ? 0x2c4a86 : bend > 0.02 ? 0x4f86b8 : bend > -0.16 ? 0x9fd0dc : 0xfff2dc);
+            if (bend < 0.10 && bend > -0.14 && frac((u + bend) * half_ / 3) < 0.34 && u < 0.3) paint = hex(0xd8f0f0);
+            if (abs(u - 0.40 + bend * bend) < one * 0.6 && bend < 0.24) paint = hex(0x3a5a90);
+            if (body > 1 - 2.2 * one) paint = hex(bend > 0 ? 0xff9a70 : 0xc87890);
+            float2 eye = float2(u - 0.66, bend - 0.08) * half_;
+            if (dot(eye, eye) < 3.2 * size_) paint = hex(eye.x > 0 && eye.y > 0 ? 0xffffff : 0x140f30);
+            if (u > 0.82 && abs(bend + 0.07) < one * 0.6) paint = hex(0x3a2450);
+        } else if (tail || fin) paint = hex(tail && u < -1.25 ? 0xffb060 : 0xf0688c);
+        else {
+            here = false;
+            float grown = (abs(u) + one * 1.3) * (abs(u) + one * 1.3) + (abs(bend) + one * 1.3) * (abs(bend) + one * 1.3) / 0.15;
+            if (grown < 1.05 + 2 * one) paint = hex(0x1c1438), here = true;
+        }
+        if (here) color = wet > 0 ? lerp(color, paint, 0.45) : paint;
+    }
+    return color;
+}
+
 /// The sun going down in the sea in large dots, with a sailing boat that rocks on the waves.
 float3 pixelSea(float2 p, float wide) {
     float d = dots(), horizon = floor(0.40 * d) / d;
@@ -4240,6 +4315,7 @@ float3 pixelSea(float2 p, float wide) {
         if (!mirror) color = paint;
         else if (fmod(abs(cell.y), 2) < 1 && b.y < 30) color = lerp(color, paint, 0.42);
     }
+    [branch] if (marks[0].z < 4) color = leaping(color, cell, d, horizon);
     for (int g = 0; g < 5; g++) { // gulls
         float2 to = floor(float2((0.16 + 0.10 * g + 0.02 * time * 0.2) % 1.1 * wide, 0.66 + 0.045 * (g % 3) + 0.01 * sin(time * 0.5 + g)) * d), o = cell - to;
         float flap = step(0.5, frac(time * 0.9 + g * 0.37));
@@ -4259,6 +4335,45 @@ float3 pixelSea(float2 p, float wide) {
 }
 
 // ---------- Pixelrymd ----------
+
+/// A constellation drawn by hand: a new star with four points for each press, and a dotted line where the hand is dragged, ending in a smaller one.
+float3 constellation(float3 color, float2 cell, float d, float m) {
+    [loop] for (int k = 0; k < 64; k++) {
+        float4 mk = marks[k];
+        float2 o = cell - floor(mk.xy * d), u = abs(o);
+        if (mk.z > 14) { // newest first: the rest of its kind are older still
+            if (k >= 16) break;
+            k = 15;
+            continue;
+        }
+        if (max(u.x, u.y) > 22) continue;
+        float a = floor(mk.z * 12) / 12, h = hash(floor(mk.xy * d) + 2);
+        float big = 1;
+        if (k >= 16) { // a point along a drag
+            bool end = k == 16 || distance(marks[k - 1].xy, mk.xy) > 0.05 || mk.z - marks[k - 1].z > 0.5;
+            if (!end) {
+                float2 half_ = cell - floor((mk.xy + marks[k - 1].xy) * 0.5 * d);
+                if (hash(floor(mk.xy * d) + floor(a * 6)) > saturate((a - 10) / 3)) {
+                    if (o.x >= 0 && o.x < 2 && o.y >= 0 && o.y < 2) color = hex(a < 0.2 ? 0xffffff : 0xcfe0ff) * (a < 0.2 ? 1.8 : 1.15);
+                    if (all(half_ == 0)) color = hex(0x8fa8f0);
+                }
+                continue;
+            }
+            big = 0.6;
+        }
+        float born = exp(-a * 5), dying = smoothstep(10.5, 13.5, a);
+        float twinkle = sin(a * (5 + 3 * h) + h * 40);
+        float arm = floor((8 + 2 * h + 1.3 * twinkle + 13 * born) * big * (1 - dying) * smoothstep(-0.1, 0.12, a));
+        float3 tint = hex(h < 0.34 ? 0x9fd4ff : h < 0.67 ? 0xffd890 : 0xffacd0);
+        float out_ = length(o), halo = saturate(1 - out_ / (arm * 0.9 + 1));
+        color = lerp(color, tint, 0.55 * step(m, halo * halo * 1.6));
+        float along = max(u.x, u.y), across = min(u.x, u.y);
+        if (across == 0 && along <= arm || across == 1 && along <= arm * 0.34) color = along < arm * 0.5 ? lerp(tint, 2.2, 0.5) : tint * (along < arm * 0.8 ? 1.3 : 0.9);
+        if (u.x == u.y && u.x <= floor(arm * 0.36)) color = tint * 1.4;
+        if (u.x + u.y <= (arm > 3 ? 2 : 0) && arm > 0) color = 2.0;
+    }
+    return color;
+}
 
 /// Space in large dots: a planet with rings over a cold moon, and clouds of gas where stars are born.
 float3 pixelSpace(float2 p, float wide) {
@@ -4312,6 +4427,7 @@ float3 pixelSpace(float2 p, float wide) {
         float pit = step(0.62, hash(id)) * step(length(in_ * float2(1, 1.1)), 0.38), rim = pit * step(0.16, in_.y + in_.x * 0.4);
         color = steps(dust_, (i ? 0.36 : 0.60) - under * 1.9 + 0.35 * step(under * d, 1) + 0.16 * (noise(q * 30) - 0.5) - 0.20 * pit + 0.42 * rim, m);
     }
+    [branch] if (marks[0].z < 14 || marks[PRESSES].z < 14) color = constellation(color, cell, d, m);
     return color;
 }
 
