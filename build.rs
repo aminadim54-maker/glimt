@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use windows::Win32::Graphics::Direct3D::{D3D_SHADER_MACRO, Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile}, ID3DBlob};
 use windows::core::{PCSTR, s};
 
-fn compile(source: &str, scene: usize, entry: PCSTR, target: PCSTR) -> Vec<u8> {
+pub fn compile(source: &str, scene: usize, entry: PCSTR, target: PCSTR) -> Vec<u8> {
     let number = format!("{scene}\0");
     let names = [D3D_SHADER_MACRO { Name: s!("SCENE"), Definition: PCSTR(number.as_ptr()) }, D3D_SHADER_MACRO::default()];
     let (mut code, mut errors) = (None, None);

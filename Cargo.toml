@@ -28,6 +28,11 @@ features = [
 version = "0.101.0"
 features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"]
 
+# The tests can compile a wallpaper themselves, see `painter` in src/wallpaper.rs.
+[dev-dependencies.windows]
+version = "0.101.0"
+features = ["Win32_Graphics_Direct3D_Fxc"]
+
 [profile.release]
 opt-level = "s"
 lto = true
