@@ -8163,17 +8163,17 @@ mod tests {
         // The sound panel with programs that have a loudspeaker of their own, and the list of one, in the usual style and in others.
         {
             app.quick = false;
-            let before = (std::mem::take(&mut app.mixer), app.state.look, app.state.square);
+            let before = (std::mem::take(&mut app.mixer), app.state.look, app.state.corners);
             (app.speakers, app.routes) = (made_up_speakers(), Some(made_up_routes()));
             app.set_sounds(&g, 1.0, made_up_sounds());
-            for (style, look, square) in [("", before.1, false), ("-95", look::named("Windows 95").unwrap(), false), ("-kant", before.1, true)] {
-                (app.state.look, app.state.square) = (look, square);
+            for (style, look, corners) in [("", before.1, before.2), ("-95", look::named("Windows 95").unwrap(), before.2), ("-kant", before.1, 0)] {
+                (app.state.look, app.state.corners) = (look, corners);
                 for (file, routing) in [("", None), ("-valj", Some(r"C:\x\Spotify.exe".to_string()))] {
                     app.routing = routing;
                     draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-prog{file}{style}.png"));
                 }
             }
-            (app.mixer, app.state.look, app.state.square) = before;
+            (app.mixer, app.state.look, app.state.corners) = before;
             (app.speakers, app.routes, app.routing) = (vec![], None, None);
             // The tile of the microphone, on and off.
             (app.quick, app.has_mic) = (true, true);

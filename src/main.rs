@@ -990,6 +990,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         let mut app = App::new(state, sys::now());
         let (send, jobs) = std::sync::mpsc::channel::<view::LoadIcon>();
         app.icon_loader = Some(send);
+        // Also after a start of the computer the sign is there from the first second, before anything has been asked.
+        (app.mic_off, app.has_mic) = (!hush.noted.is_empty(), !hush.noted.is_empty());
         let window = main_window.0 as isize;
         std::thread::Builder::new().name("icons".into()).spawn(move || {
             _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -7497,7 +7499,12 @@ mod tests {
             }
             let folder = std::env::temp_dir().join(format!("glimt-rensning-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
+            // A microphone that was off when Glimt ended shows as off from the first second.
+            calls::Hush { noted: vec!["desk".into()], stays: true }.write(&folder).unwrap();
             let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder.clone()).unwrap();
+            assert!(g.app.mic_off && g.app.has_mic && g.hush.stays);
+            (g.hush, g.app.mic_off, g.app.has_mic) = Default::default();
+            _ = std::fs::remove_file(calls::note_file(&folder));
             let root = g.clean_root.clone();
             assert!(root.starts_with(r"Software\GlimtTestClean\"), "never Windows itself");
             // A run that failed leaves its corner behind, and thread numbers come again.
