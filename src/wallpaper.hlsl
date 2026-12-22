@@ -1647,6 +1647,33 @@ float3 keys(float2 p, float wide) {
 
 // ---------- Stad från ovan ----------
 
+/// Where on the ground a place on the screen was `ago` seconds ago (xy), and how far from the camera (z).
+float3 underneath(float2 at, float wide, float ago) {
+    float then = time - ago * pace;
+    float2 q = (at - float2(wide / 2, 0.5)) * 2;
+    float3 way = normalize(float3(q.x * 1.05, -1.45 + q.y * 0.85, 1.35 + q.y * 0.90));
+    way.xz = turned(way.xz, 0.45 + 0.05 * sin(then * 0.03));
+    float far = 9.0 / max(-way.y, 0.25);
+    return float3(then * float2(0.16, 0.11) + way.xz * far, far);
+}
+
+/// The current in the house or the street at `c`, after the power cuts in `cuts` (x, y, reach and age): 0 while it is gone,
+/// and more than 1 just as it comes back.
+float current(float2 c, float4 cuts[6]) {
+    float power = 1, lot = hash(c * 1.7 + 3.3);
+    [loop] for (int k = 0; k < 6; k++) {
+        float age = cuts[k].w;
+        if (age > 10) continue;
+        float out_ = distance(c, cuts[k].xy) / cuts[k].z + 0.45 * (hash(c + 11.1) - 0.5);
+        if (out_ >= 1) continue;
+        float back = age - 2.2 - 5.0 * lot - 1.2 * out_; // one by one, from the edge of it as much as from the middle
+        float gone = smoothstep(0.0, 0.06, age - 0.22 * max(out_, 0));
+        float again = back < 0 ? 0 : (back < 0.3 ? step(0.45, hash(float2(floor(back * 20), lot * 50))) : 1) + 1.2 * exp(-back * 3.5) * smoothstep(9.9, 8.7, age);
+        power = min(power, 1 - gone + again * gone);
+    }
+    return power;
+}
+
 float3 above(float2 p, float wide) {
     float2 q = (p - float2(wide / 2, 0.5)) * 2;
     float turn = 0.45 + 0.05 * sin(time * 0.03);
@@ -1660,6 +1687,13 @@ float3 above(float2 p, float wide) {
     float3 color = 0;
     float far = 0;
     bool hit = false;
+    // A press cuts the power around the place, for the houses that stood there then.
+    float4 cuts[6];
+    bool dark = alive > 0 && marks[0].z < 10;
+    for (int k = 0; k < 6; k++) {
+        float3 g = underneath(marks[k].xy, wide, marks[k].z);
+        cuts[k] = float4(g.xy, 0.19 * g.z, marks[k].z);
+    }
     for (int i = 0; i < 46; i++) {
         float seed = hash(cell + 0.5), big = hash(floor(cell / 5) + 7.7), other = hash(cell + 41);
         float tall = seed < 0.08 ? 0.02 : 0.30 + 0.9 * other + (big > 0.50 ? 4.2 * pow(other, 2.0) : 0);
@@ -1672,12 +1706,14 @@ float3 above(float2 p, float wide) {
         if (a < b && b > 0) {
             float3 h = at + way * a, local = h - mid;
             far = start + a;
+            float power = 1;
+            [branch] if (dark) power = current(cell + 0.5, cuts);
             if (a == in_.y) { // the roof
                 color = float3(0.016, 0.020, 0.034) * (0.6 + 0.8 * other);
                 float2 roof = abs(local.xz) / half_;
                 color += float3(0.05, 0.07, 0.12) * smoothstep(0.86, 0.96, max(roof.x, roof.y));
-                if (tall > 2.6) color += float3(1.8, 0.10, 0.06) * exp(-dot(local.xz, local.xz) * 420) * (0.5 + 0.5 * sin(time * 2.2 + seed * 40));
-                color += seed > 0.93 ? float3(0.10, 0.65, 0.95) * smoothstep(0.75, 0.2, max(roof.x, roof.y)) * 0.55 : 0; // a pool
+                if (tall > 2.6) color += float3(1.8, 0.10, 0.06) * exp(-dot(local.xz, local.xz) * 420) * (0.5 + 0.5 * sin(time * 2.2 + seed * 40)) * min(power, 1);
+                color += seed > 0.93 ? float3(0.10, 0.65, 0.95) * smoothstep(0.75, 0.2, max(roof.x, roof.y)) * 0.55 * power : 0; // a pool
             } else {
                 float u = a == in_.x ? local.z : local.x;
                 float2 grid = float2(u * 13, h.y * 10), room_ = floor(grid), w = frac(grid);
@@ -1685,8 +1721,8 @@ float3 above(float2 p, float wide) {
                 on = step(0.52, on) * (frac(on * 57) > 0.97 ? step(0.5, frac(time * 0.05 + dim)) : 1);
                 float pane = smoothstep(0.10, 0.20, w.x) * smoothstep(0.92, 0.82, w.x) * smoothstep(0.16, 0.28, w.y) * smoothstep(0.90, 0.80, w.y);
                 float3 tint = lerp(float3(1.25, 0.72, 0.32), float3(0.65, 0.85, 1.20), step(0.72, frac(seed * 7 + dim * 0.35)));
-                color = float3(0.010, 0.013, 0.022) + float3(0.40, 0.19, 0.07) * exp(-h.y * 3.4) * 0.5;
-                color += tint * on * pane * (0.25 + 0.75 * dim) * 1.25;
+                color = float3(0.010, 0.013, 0.022) + float3(0.40, 0.19, 0.07) * exp(-h.y * 3.4) * 0.5 * min(power, 1);
+                color += tint * on * pane * (0.25 + 0.75 * dim) * 1.25 * power;
             }
             hit = true;
             break;
@@ -1702,7 +1738,9 @@ float3 above(float2 p, float wide) {
         far = start + ground;
         float2 f = frac(g.xz), from_ = min(f, 1 - f); // streets lie on the whole numbers
         float main_x = step(frac(round(g.x) / 4.0 + 0.01), 0.1), main_z = step(frac(round(g.z) / 4.0 + 0.01), 0.1);
-        color = float3(0.020, 0.018, 0.022) + float3(0.55, 0.27, 0.09) * (exp(-from_.x * 9) * (0.22 + 1.8 * main_x) + exp(-from_.y * 9) * (0.22 + 1.8 * main_z)) * 0.62;
+        float power = 1;
+        [branch] if (dark) power = current(floor(g.xz * 2) * 0.5 + 0.25, cuts);
+        color = float3(0.020, 0.018, 0.022) + float3(0.55, 0.27, 0.09) * (exp(-from_.x * 9) * (0.22 + 1.8 * main_x) + exp(-from_.y * 9) * (0.22 + 1.8 * main_z)) * 0.62 * power;
         for (int d = 0; d < 2; d++) { // cars along each street, one way on each side
             float along = d ? g.z : g.x, across = d ? g.x : g.z, street_ = round(across), side = across > street_ ? 1 : -1;
             float run = along * 1.6 * side + time * (0.7 + 0.5 * hash(float2(street_, d + 3))) + hash(float2(street_, side + d * 9)) * 30;
@@ -1713,7 +1751,7 @@ float3 above(float2 p, float wide) {
             color += tint * here * exp(-c.y * c.y * 900) * exp(-c.x * c.x * 130) * 1.3;
         }
         float2 lamp = frac(g.xz * 2 + 0.25) - 0.5;
-        color += float3(1.2, 0.62, 0.22) * exp(-dot(lamp, lamp) * 60) * 0.35 * step(min(from_.x, from_.y), 0.16);
+        color += float3(1.2, 0.62, 0.22) * exp(-dot(lamp, lamp) * 60) * 0.35 * step(min(from_.x, from_.y), 0.16) * power;
     }
     float haze = 1 - exp(-max(far - 7, 0) * 0.060);
     float3 air = float3(0.060, 0.050, 0.085) + float3(0.10, 0.05, 0.03) * noise(float2(p.x * 2, 1));
@@ -1721,8 +1759,17 @@ float3 above(float2 p, float wide) {
     // Thin clouds below the camera.
     float c = clouds(p * float2(1.5, 2.0) + float2(time * 0.018, time * 0.012), 5);
     color = lerp(color, float3(0.11, 0.10, 0.15), smoothstep(0.50, 0.85, c) * 0.55);
-    float wave = since * 0.5, r = length(p - spot); // lights go up around a click
-    return color * (1 + alive * 1.6 * exp(-pow((r - wave) * 12, 2)) * exp(-since * 1.4));
+    // The flash of the fuse that went.
+    [branch] if (dark) {
+        [loop] for (int k = 0; k < 6; k++) {
+            float age = marks[k].z;
+            if (age > 1) continue;
+            float2 d = p - marks[k].xy;
+            float spit = max(step(0.35, hash(float2(floor(age * 24), k))), step(age, 0.1));
+            color += float3(0.45, 0.70, 1.6) * (exp(-dot(d, d) * 2500) * 2.5 + exp(-length(d) * 16) * 0.35) * exp(-age * 7) * spit;
+        }
+    }
+    return color;
 }
 
 // ---------- Bladverk ----------
