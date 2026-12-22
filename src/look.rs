@@ -314,6 +314,11 @@ impl Look {
         matches!(self.shape, Shape::Line | Shape::Shelf) || self.name == LOOKS[BARE].name
     }
 
+    /// How round `plate` is.
+    pub fn plate_radius(&self) -> f32 {
+        if self.shape == Shape::Cut { 0.0 } else if self.parts != Parts::Loose { self.radius } else if self.tiles == Tile::Bubble { 19.0 } else { self.tile_radius }
+    }
+
     /// The colours of something in this style, where the words have the colour `ink`. `chosen` is a colour that the user has picked.
     pub fn theme(&self, ink: Rgb, chosen: Option<Rgb>, day: Rgb) -> Theme {
         let accent = readable(chosen.or(self.accent).unwrap_or(day), brightness(ink) < 0.5);
@@ -440,7 +445,7 @@ impl Look {
         }
         // Without a sheet it is one large tile.
         let wide = r.right - r.left;
-        let radius = if self.tiles == Tile::Bubble { 19.0 } else { self.tile_radius };
+        let radius = self.plate_radius();
         if self.tiles == Tile::Soft {
             soft(g, r, radius);
         }

@@ -118,39 +118,36 @@ impl Calls {
 const FLICKER: Duration = Duration::from_secs(2);
 
 /// A program that listens to the microphone and is nothing that people talk in.
-#[derive(Default)]
-pub struct Others {
-    /// The one that shows: the program, its name and since when it has.
-    pub now: Option<(String, String, Instant)>,
-    /// Listens, but not for long enough to show.
-    maybe: Option<(String, Instant)>,
-    /// When the one that shows stopped listening.
-    gone: Option<Instant>,
+struct Other {
+    program: String,
+    name: String,
+    /// When it was heard first and last.
+    since: Instant,
+    heard: Instant,
 }
 
+/// All of them that listen now, the latest last. Some listen all day, and must not hide one that begins.
+#[derive(Default)]
+pub struct Others(Vec<Other>);
+
 impl Others {
-    /// Takes in who listens. `own` is Glimt's program and `windows` the folder of Windows, whose services can listen all the time: neither shows. `name` is asked once, when a program begins to show.
+    /// Takes in who listens. `own` is Glimt's program and `windows` the folder of Windows, whose services can listen all the time: neither shows. `name` is asked once, when a program begins.
     pub fn step(&mut self, heard: &Heard, now: Instant, own: &str, windows: &str, name: &dyn Fn(&str) -> String) {
-        let listens = |program: &str| heard.listens.iter().any(|u| u.0.eq_ignore_ascii_case(program));
-        if let Some((program, ..)) = &self.now {
-            if listens(program) {
-                self.gone = None;
-            } else if now - *self.gone.get_or_insert(now) >= FLICKER {
-                (self.now, self.gone) = (None, None);
-            }
-            if self.now.is_some() {
-                return;
-            }
-        }
         let windows = format!(r"{}\", windows.to_lowercase());
-        let other = |program: &&String| !PROGRAMS.iter().any(|p| p.0 == stem(program)) && !is_browser(program) && !program.eq_ignore_ascii_case(own) && !program.to_lowercase().starts_with(&windows);
-        let before = self.maybe.take().filter(|m| listens(&m.0));
-        let Some((program, since)) = before.or_else(|| heard.listens.iter().map(|u| &u.0).find(other).map(|p| (p.clone(), now))) else { return };
-        if now - since >= FLICKER {
-            self.now = Some((program.clone(), name(&program), now));
-        } else {
-            self.maybe = Some((program, since));
+        for (program, _) in &heard.listens {
+            if let Some(known) = self.0.iter_mut().find(|o| o.program.eq_ignore_ascii_case(program)) {
+                known.heard = now;
+            } else if !PROGRAMS.iter().any(|p| p.0 == stem(program)) && !is_browser(program) && !program.eq_ignore_ascii_case(own) && !program.to_lowercase().starts_with(&windows) {
+                self.0.push(Other { program: program.clone(), name: name(program), since: now, heard: now });
+            }
         }
+        // One that shows is still there after a moment of silence.
+        self.0.retain(|o| o.heard == now || o.heard - o.since >= FLICKER && now - o.heard <= FLICKER);
+    }
+
+    /// The name of the one to show, and since when it has.
+    pub fn shown(&self, now: Instant) -> Option<(&str, Instant)> {
+        self.0.iter().rev().map(|o| (o.name.as_str(), o.since + FLICKER)).find(|o| o.1 <= now)
     }
 }
 
@@ -273,8 +270,9 @@ mod tests {
         let mut others = Others::default();
         let mut hear = |second: u64, listens: &[&str]| {
             let heard = Heard { listens: listens.iter().map(|p| (p.to_string(), "mic".to_string())).collect(), ..Default::default() };
-            others.step(&heard, start + Duration::from_secs(second), r"C:\g\Glimt.exe", r"C:\WINDOWS", &|p| stem(p).to_uppercase());
-            others.now.as_ref().map(|o| (o.1.clone(), (o.2 - start).as_secs()))
+            let now = start + Duration::from_secs(second);
+            others.step(&heard, now, r"C:\g\Glimt.exe", r"C:\WINDOWS", &|p| stem(p).to_uppercase());
+            others.shown(now).map(|(name, since)| (name.to_string(), (since - start).as_secs()))
         };
         // Calls, browsers, Glimt and Windows' own are not for this.
         let never = [r"C:\x\Discord.exe", r"C:\x\chrome.exe", r"c:\g\glimt.exe", r"C:\Windows\SystemApps\a\SearchHost.exe"];
@@ -286,6 +284,11 @@ mod tests {
         // A moment without it is no end, two seconds are.
         assert_eq!((hear(15, &[]), hear(16, &[r"C:\x\audacity.exe"]), hear(17, &[]), hear(18, &[])), (shown.clone(), shown.clone(), shown.clone(), shown));
         assert_eq!(hear(19, &[]), None);
+        // One that listens all day does not hide another that begins, and is not told about again when that one is done.
+        let (mixer, obs) = (r"C:\x\mixer.exe", r"C:\x\obs.exe");
+        let all_day = Some(("MIXER".to_string(), 32));
+        assert_eq!((hear(30, &[mixer]), hear(32, &[mixer]), hear(40, &[mixer, obs])), (None, all_day.clone(), all_day.clone()));
+        assert_eq!((hear(42, &[obs, mixer]), hear(43, &[mixer]), hear(45, &[mixer])), (Some(("OBS".to_string(), 42)), Some(("OBS".to_string(), 42)), all_day));
     }
 
     #[test]

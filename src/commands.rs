@@ -202,7 +202,12 @@ impl Glimt {
                     self.set(Setting::Tweak(0));
                 }
             }
-            "night" => _ = self.set(Setting::Night(if self.app.state.night == 0 { 2 } else { 0 })),
+            // By what shows now: the automatic one is off during the day.
+            "night" => {
+                let now = crate::sys::now();
+                let warm = logic::night_warmth(self.app.state.night, 0, now.wHour as f32 + now.wMinute as f32 / 60.0) > 0.0;
+                self.set(Setting::Night(if warm { 0 } else { 2 }));
+            }
             "lock" => return self.carry_out(Action::Power(Power::Lock)),
             "sleep" => return self.carry_out(Action::Power(Power::Sleep)),
             "restart" => return self.carry_out(Action::Power(Power::Restart)),

@@ -1653,6 +1653,9 @@ impl App {
         let search = &mut self.search;
         search.chosen = 0;
         if query.is_empty() {
+            if search.lines.is_empty() {
+                search.scroll = 0; // it was the results that had been scrolled
+            }
             search.results = self.items.iter().filter(|i| i.pinned).take(2 * COLUMNS).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
             // From A to Z, and every letter begins on a line of its own.
@@ -1707,17 +1710,18 @@ impl App {
             search.results.truncate(5);
             search.results.insert(0, Found { name: format!("{answer} · {}", t("Klicka för att kopiera")), target: format!("{COPY}{answer}"), icon: None, symbol: "\u{E8EF}" });
         }
-        // A command whose whole word is written comes after the programs whose names begin with it: "hell" means Helldivers before light mode.
-        // With a number or a name, and for a mode, only a program with just that name goes before it. Words only begun come last.
+        // A command whose whole word is written comes after the programs with a word that begins with it: "hell" means Helldivers and "light" means
+        // Lightroom, but "lock" is not the Clock. With a number or a name, and for a mode, only a program with just that name goes before it.
         let open = crate::commands::savable(&self.items).len();
         let known = crate::commands::Known { language: self.state.language, modes: &self.state.modes, desktops: &self.state.presets, open };
         let typed = query.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         let mut at = search.results.iter().position(|r| r.name.to_lowercase() == typed).map_or(0, |i| i + 1);
-        let mut after = search.results.iter().take_while(|r| r.name.to_lowercase().starts_with(&typed)).count().max(at);
+        let mut after = search.results.iter().take_while(|r| rank(&r.name, &typed).is_some_and(|rank| rank < 2)).count().max(at);
+        let mut begun = vec![];
         for hit in crate::commands::find(&query, &known) {
             let result = Found { name: hit.name, target: hit.target, icon: None, symbol: hit.symbol };
             if !hit.first {
-                search.results.push(result);
+                begun.push(result);
                 continue;
             }
             if hit.gives_way {
@@ -1731,6 +1735,8 @@ impl App {
         let address = encoded(&query);
         search.results.push(Found { name: fill("Sök efter filer: {}", &query), target: format!("search-ms:query={address}"), icon: None, symbol: "\u{E8B7}" });
         search.results.push(Found { name: fill("Sök på webben: {}", &query), target: format!("https://www.google.com/search?q={address}"), icon: None, symbol: "\u{E774}" });
+        // Words only begun come after all of this, so that Enter never does something that was not written.
+        search.results.extend(begun);
         // Last, so that Enter never turns it on by mistake.
         if words.is_some() || query.chars().count() > 2 && CLIP_WORDS.iter().any(|word| word.starts_with(&query.to_lowercase())) {
             let name = if self.state.clips { t("Urklippshistorik") } else { t("Slå på urklippshistoriken. Den finns bara i minnet") };
@@ -2159,7 +2165,7 @@ impl App {
         let ink = |a: f32| if kind == Kind::Island { self.island_ink()(a) } else { white(a) };
         let pointed = on && self.pointed(kind, &area);
         let chosen = strong && on;
-        let radius = self.round().min(9.0);
+        let radius = self.button_radius(kind);
         g.fill(area, radius, if chosen { tone(g.light, if pointed { 0.26 } else { 0.18 }) } else { ink(if pointed { 0.12 } else { 0.06 }) });
         let frame = rect(area.left + 0.5, area.top + 0.5, area.right - area.left - 1.0, area.bottom - area.top - 1.0);
         g.outline(frame, (radius - 0.5).max(0.0), if chosen { tone(g.light, 0.95) } else { ink(if pointed { 0.26 } else { 0.12 }) }, if chosen { 1.5 } else { 1.0 });
@@ -2167,6 +2173,11 @@ impl App {
         // Symbols have their place in a part of Unicode that no text uses.
         if text.starts_with(|c| ('\u{E000}'..'\u{F8FF}').contains(&c)) { g.symbol(text, area, if area.right - area.left > 30.0 { 14.0 } else { 11.0 }, color) } else { g.text(text, area, 13.0, 600, Align::Center, color) }
         hits.extend(action.map(|a| (area, a)));
+    }
+
+    /// Buttons follow what they lie on: the panels, or the plate of the island, which has the corners of the style whatever is chosen for the panels.
+    fn button_radius(&self, kind: Kind) -> f32 {
+        if kind == Kind::Island && self.island_has_edge() { LOOKS[self.state.look].plate_radius() } else { self.round() }.min(9.0)
     }
 
     fn close_button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, r: Rect) {
@@ -4911,6 +4922,12 @@ impl App {
     }
 
     /// What is behind the island: the same as behind the dock.
+    /// Whether the plate of the island has an edge of its own. Glass has not, and two styles have no plate at all.
+    fn island_has_edge(&self) -> bool {
+        let look = &LOOKS[self.state.look];
+        self.state.look != 0 && (!look.is_airy() || look.shape == Shape::Shelf)
+    }
+
     fn island_plate(&self, g: &Gfx, r: Rect, radius: f32) {
         if self.state.look == 0 { g.glass(r, radius) } else { LOOKS[self.state.look].plate(g, r) }
     }
@@ -5060,18 +5077,20 @@ impl App {
                     None => g.symbol("\u{E8D6}", cover, 15.0, tone(g.light, shown)),
                 }
                 let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, if self.mic.is_some() { 168.0 } else { 132.0 }, h), size, weight, Align::Left, ink(alpha * shown));
-                // What the dot meant takes the artist's line while it is there.
-                let below = self.mic.as_ref().map_or_else(|| song.artist.clone(), |(name, _)| fill("{} använder mikrofonen", name));
+                // What the dot means has the lower line, and the artist goes up beside the title.
+                let (first, below) = match &self.mic {
+                    Some((name, _)) => (if song.artist.is_empty() { song.title.clone() } else { format!("{} · {}", song.title, song.artist) }, fill("{} använder mikrofonen", name)),
+                    None => (song.title.clone(), song.artist.clone()),
+                };
                 if below.is_empty() {
-                    text(0.0, 38.0, 12.5, 600, &song.title, 1.0);
+                    text(0.0, 38.0, 12.5, 600, &first, 1.0);
                 } else {
-                    text(4.0, 16.0, 12.0, 600, &song.title, 1.0);
+                    text(4.0, 16.0, 12.0, 600, &first, 1.0);
                     text(19.0, 15.0, 11.0, 400, &below, 0.75);
                 }
             } else {
                 let date = format!("{} {} {}", capitalised(WEEKDAYS[self.now.wDayOfWeek as usize % 7]), self.now.wDay, lang::inside(MONTHS[(self.now.wMonth as usize + 11) % 12]));
                 let text = match working {
-                    _ if let Some((name, _)) = &self.mic => fill("{} använder mikrofonen", name),
                     Some((name, true)) => {
                         let jobs = self.work.claude + self.work.codex;
                         let minutes = self.work_since.map_or(0, |t| t.elapsed().as_secs() / 60);
@@ -5080,7 +5099,12 @@ impl App {
                     Some((name, false)) => fill("{} är klar", name),
                     None => date,
                 };
-                g.text(&text, rect(left + 18.0, pill.top, if self.mic.is_some() { 212.0 } else { 164.0 }, 38.0), 13.0, 400, Align::Left, ink(0.8 * shown));
+                if let Some((name, _)) = &self.mic {
+                    g.text(&text, rect(left + 18.0, pill.top + 3.0, 212.0, 17.0), 12.5, 500, Align::Left, ink(0.9 * shown));
+                    g.text(&fill("{} använder mikrofonen", name), rect(left + 18.0, pill.top + 19.0, 212.0, 15.0), 11.0, 400, Align::Left, ink(0.75 * shown));
+                } else {
+                    g.text(&text, rect(left + 18.0, pill.top, 164.0, 38.0), 13.0, 400, Align::Left, ink(0.8 * shown));
+                }
             }
             let Some(song) = &self.song else { return };
             for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
@@ -5251,8 +5275,7 @@ impl App {
                 self.button(g, Kind::Island, &mut hits, rect(right - 24.0, pill.top + 7.0, 24.0, 24.0), "\u{E711}", false, Some(Action::PeekAway));
             }
         });
-        // The accent ring fits the glass plate only. The plate of every other style has an edge of its own.
-        if self.state.look == 0 {
+        if !self.island_has_edge() {
             g.outline(pill, LOOKS[0].radius + 5.0 * self.grow, tone(g.light, 0.75 * alpha), 1.8);
         }
         hits.push((pill, if notice.target.is_empty() { Action::PeekAway } else { Action::Peek }));
@@ -6967,6 +6990,24 @@ mod tests {
         app.search.query = "hell".into();
         app.find(&g, &games);
         assert_eq!([app.search.results[0].target.as_str(), app.search.results[1].target.as_str()], ["test:hell", "do:light"]);
+        // The program that was meant comes first also when the word is not the first of its name, but not when it is only inside a word.
+        let shop = ["Adobe Lightroom", "Clock"].map(|name| Program { name: name.into(), target: format!("test:{name}"), icon: None });
+        for (query, first, second) in [("light", "test:Adobe Lightroom", "do:light"), ("lock", "do:lock", "test:Clock")] {
+            app.search.query = query.into();
+            app.find(&g, &shop);
+            assert_eq!([app.search.results[0].target.as_str(), app.search.results[1].target.as_str()], [first, second]);
+        }
+        // A word that is only begun never comes before the search for files.
+        app.search.query = "sur".into();
+        app.find(&g, &[]);
+        assert!(app.search.results[0].target.starts_with("search-ms:") && app.search.results.iter().any(|r| r.target == "do:surprise"));
+        // What was scrolled in a list of results does not move the programs from A to Z.
+        app.search.query = "?".into();
+        app.find(&g, &programs);
+        assert!(app.scroll(5));
+        app.search.query.clear();
+        app.find(&g, &programs);
+        assert_eq!(app.search.scroll, 0);
         app.state.modes = vec![crate::logic::Mode { name: "jobb".into(), volume: Some(40), programs: vec!["a".into(), "b".into()] }];
         app.search.query = "?".into();
         app.find(&g, &programs);
@@ -7574,6 +7615,10 @@ mod tests {
             app.pill = app.closed_pill();
             draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
         }
+        // Nothing of what the island otherwise says is lost meanwhile.
+        (app.mic, app.state.look, app.open, app.song) = (Some(("Audacity".into(), false)), 0, 1.0, Some(Song { title: "Everything In Its Right Place".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None }));
+        draw(&app, &g, Kind::Island, "glimt-o-mik-lat.png");
+        app.song = None;
         (app.mic, app.state.look, app.open) = (None, 0, 1.0);
         app.pill = app.closed_pill();
         // The calendar, also in a month that needs six rows.
@@ -7622,11 +7667,19 @@ mod tests {
         assert!(shown == [Action::PeekAway, Action::Peek], "a cross, and the rest opens it");
         // In other styles the plate and the cross have the corners of the style.
         let look = app.state.look;
-        for name in ["Windows 95", "Squircle", "Cyber"] {
+        for name in ["Windows 95", "Squircle", "Cyber", "Bare", "Line"] {
             app.state.look = LOOKS.iter().position(|l| l.name == name).unwrap();
             assert_eq!(draw(&app, &g, Kind::Island, &format!("glimt-o-notis-stor-{name}.png")), shown, "{name}");
         }
-        app.state.look = look;
+        // Whatever is chosen for the panels, which the island does not follow. Without a plate there is a ring instead.
+        for (name, radius, ring) in [("Windows 95", 0.0, false), ("Cyber", 0.0, false), ("Squircle", 9.0, false), ("Bubbles", 9.0, false)] {
+            app.state.look = LOOKS.iter().position(|l| l.name == name).unwrap();
+            for (style_all, corners) in [(true, 0), (true, 1), (true, 2), (false, 0), (false, 1), (false, 2)] {
+                (app.state.style_all, app.state.corners) = (style_all, corners);
+                assert_eq!((app.button_radius(Kind::Island), !app.island_has_edge()), (radius, ring), "{name} {style_all} {corners}");
+            }
+        }
+        (app.state.style_all, app.state.corners, app.state.look) = (true, 1, look);
         app.grow = 0.0;
         app.peek = Some(Peek { notice: Some(notice("Discord", "Sara", "Ska vi spela ikväll? Jag är hemma vid åtta", "nu")), icon: app.icon(&g, r"C:\Windows\regedit.exe", 24.0), until: Instant::now(), battery: None, card: false });
         let hits = draw(&app, &g, Kind::Island, "glimt-o-notis.png");

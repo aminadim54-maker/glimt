@@ -544,8 +544,8 @@ pub fn is_desktop(window: HWND) -> bool {
     matches!(String::from_utf16_lossy(&name[..length]).as_str(), "Progman" | "WorkerW")
 }
 
-/// Nobody sees the wallpaper behind a maximised window.
-fn covered() -> bool {
+/// Nobody sees the wallpaper, or the widgets on it, behind a maximised window or when the computer is locked.
+pub fn covered() -> bool {
     let front = unsafe { GetForegroundWindow() };
     front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
 }

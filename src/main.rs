@@ -359,6 +359,8 @@ struct Glimt {
     screen: (i32, i32),
     reload: bool,
     wheel: i32,
+    /// Whether the wheel moved between windows (or else changed the volume) a moment ago, and when.
+    wheel_for: Option<(bool, Instant)>,
     cleaned: clean::Shared,
     /// Without the guard the taskbar is never hidden, because nobody could bring it back after a crash.
     guarded: bool,
@@ -915,6 +917,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             screen: (1, 1),
             reload: true,
             wheel: 0,
+            wheel_for: None,
             cleaned: Default::default(),
             guarded: shell::start_guard("--guard", std::process::id()).is_ok(),
             full_screen: false,
@@ -2761,7 +2764,7 @@ impl Glimt {
         // A game is still there while Start is open on top of it, Glimt's or that of Windows, and the dock comes as the taskbar would.
         let panel = sys::is_shell_panel(front);
         self.own_front = self.kind_of(front).is_some() || panel;
-        self.full_screen = sys::fills_screen(if self.own_front { self.last_front } else { front });
+        self.full_screen = sys::fills_screen(if self.own_front || pin::is(front) { self.last_front } else { front });
         self.take_volume_keys();
         mark();
         if !self.own_front || panel {
@@ -3193,11 +3196,18 @@ impl Glimt {
             self.draw();
             return After::Nothing;
         }
-        if rows != 0 && self.turn_mark(rows) {
+        // It goes on with what it began with until it has rested. The windows of a program can open over the dock while the volume is turned, and close while the wheel still goes.
+        const RESTED: Duration = Duration::from_secs(1);
+        let windows = self.wheel_for.filter(|w| w.1.elapsed() < RESTED).map(|w| w.0);
+        if rows != 0 && windows != Some(false) && self.turn_mark(rows) {
+            self.wheel_for = Some((true, Instant::now()));
             return After::Nothing;
         }
         if rows != 0 && !self.app.state.no_wheel && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
-            self.turn_volume(rows);
+            if windows != Some(true) {
+                self.turn_volume(rows);
+            }
+            self.wheel_for = Some((windows == Some(true), Instant::now()));
             return After::Nothing;
         }
         if rows != 0 && self.surface(Kind::Search).visible && self.app.scroll(-2 * rows as isize) {
@@ -3796,7 +3806,7 @@ impl Glimt {
         let own = std::env::current_exe().unwrap_or_default();
         self.recorders.step(heard, now, &own.to_string_lossy(), &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), &sys::display_name);
         let told = |since: Instant| now - since < Duration::from_secs(4);
-        let dot = self.recorders.now.as_ref().filter(|_| !self.app.state.no_news && !self.full_screen).map(|o| (o.1.clone(), told(o.2)));
+        let dot = self.recorders.shown(now).filter(|_| !self.app.state.no_news && !self.full_screen).map(|(name, since)| (name.to_string(), told(since)));
         if dot != self.app.mic {
             self.app.mic = dot;
             self.stale(Kind::Island);
@@ -4827,7 +4837,7 @@ impl Glimt {
         let seen = (self.app.player || self.surface(Kind::Music).visible) && !self.full_screen && self.animated();
         let playing = self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some());
         // The wave of what has been played moves while the song does, and goes down when it stops. Otherwise it is straight at once.
-        let ripples = seen && !self.app.status.saver;
+        let ripples = seen && !self.app.status.saver && (self.app.player || !wallpaper::covered());
         if !ripples {
             self.app.swell = 0.0;
         }
@@ -5774,7 +5784,12 @@ impl Glimt {
                         shell::add_clip(&mut shell::CLIPS.lock().unwrap(), back);
                     }
                 }
-                self.search();
+                // The next click must not hit another text than the one that lies there.
+                let scroll = self.app.search.scroll;
+                self.find();
+                self.app.search.scroll = scroll.min(self.app.last_scroll());
+                self.arrange_windows(true);
+                self.draw();
             }
             Action::Result(i) => {
                 let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
@@ -6686,6 +6701,14 @@ mod tests {
         assert!(g.app.pinned_clips == ["y"] && g.app.search.results[0].target == "copy:y");
         _ = g.act(Action::PinClip(0));
         assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == "y", "kept with the others again");
+        // The list stays where it is.
+        let few = std::mem::replace(&mut g.app.clips, (0..30).map(|i| format!("text {i}")).collect());
+        g.search();
+        g.app.search.scroll = 7;
+        _ = g.act(Action::PinClip(9));
+        assert!(g.app.search.scroll == 7 && g.app.pinned_clips == ["text 9"], "{:?}", g.app.pinned_clips);
+        (g.app.pinned_clips, g.app.clips) = (vec![], few);
+        g.search();
         _ = g.act(Action::PinClip(0));
         _ = g.set(Setting::Clips);
         assert!(!g.app.state.clips && g.app.clips.is_empty() && g.app.pinned_clips.is_empty());
@@ -6762,9 +6785,25 @@ mod tests {
         g.glance.done = None;
         g.app.items[item].windows = vec![open];
         show(g);
-        g.app.state.no_wheel = false;
+        (g.app.state.no_wheel, g.wheel_for, g.app.status.volume) = (false, None, Some(7));
         _ = g.wheel_turned(-120);
-        assert!(g.app.marked.is_none() && g.app.status.volume != kept.0);
+        assert!(g.app.marked.is_none() && g.app.status.volume != Some(7));
+        // Until it has rested it stays the volume's, although the windows of another program show now.
+        g.end_glance();
+        g.glance.done = None;
+        g.app.items[item].windows = vec![open, other];
+        show(g);
+        g.app.status.volume = Some(7);
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked.is_none() && g.app.status.volume != Some(7));
+        // And the other way around: the volume is left alone while the wheel still goes after a window has come forward.
+        (g.wheel_for, g.app.status.volume) = (None, Some(7));
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked == Some(other) && matches!(g.take_mark(), After::Show(_)));
+        g.app.pointer = Some((Kind::Dock, 10.0, 10.0));
+        _ = g.wheel_turned(-120);
+        assert!(g.app.marked.is_none() && g.app.status.volume == Some(7));
+        g.wheel_for = None;
         g.end_glance();
         g.glance.done = None;
         (g.app.status.volume, g.app.state.no_wheel) = kept;
@@ -7108,9 +7147,10 @@ mod tests {
         assert!(g.app.talk.is_none() && g.hushed.is_none(), "the microphone is on again");
         // Another program on the microphone gets a dot, not in a full-screen game and not when news are off.
         let recorder = |g: &mut Glimt, since: u64| {
+            let heard = calls::Heard { listens: vec![(r"C:\nowhere\rec.exe".into(), "mic".into())], ..Default::default() };
             g.recorders = Default::default();
-            g.recorders.now = Some((r"C:\nowhere\rec.exe".into(), "Rec".into(), Instant::now() - Duration::from_secs(since)));
-            *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![(r"C:\nowhere\rec.exe".into(), "mic".into())], ..Default::default() });
+            g.recorders.step(&heard, Instant::now() - Duration::from_secs(since + 2), "", r"C:\Windows", &|_| "Rec".into());
+            *g.heard.lock().unwrap() = Some(heard);
             g.look_for_calls();
         };
         let narrow = g.app.closed_pill();
