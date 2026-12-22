@@ -942,33 +942,54 @@ float3 pastel(float2 p, float wide) {
 
 // ---------- Kod ----------
 
+/// What presses do to the column at `at`: how many seconds it has fallen behind, how white its signs are,
+/// how hard it rushes to catch up, and how much the empty places around the press light up.
+float4 halted(float2 at) {
+    float4 h = 0;
+    [loop] for (int i = 0; i < 16; i++) {
+        if (marks[i].z >= 4) break; // newest first
+        [branch] if (abs(at.x - marks[i].x) < 0.17) {
+            float off = abs(at.x - marks[i].x), age = max(marks[i].z - off * 0.9, 0), reach = smoothstep(0.17, 0.07, off);
+            float white = reach * smoothstep(0.0, 0.07, age) * smoothstep(2.6, 1.9, age), high = (at.y - marks[i].y) / 0.24;
+            h.x = max(h.x, reach * 0.95 * min(age, 2.0) * smoothstep(3.1, 2.0, age));
+            h.y = max(h.y, white);
+            h.z = max(h.z, reach * smoothstep(1.9, 2.4, age) * smoothstep(3.3, 2.7, age));
+            h.w = max(h.w, white * exp(-high * high));
+        }
+    }
+    return h;
+}
+
 float3 code(float2 p, float wide) {
     float3 color = float3(0.002, 0.012, 0.007) + float3(0.0, 0.040, 0.022) * exp(-pow((p.x - wide / 2) * 1.2, 2));
     float2 lean = alive * (pointer - float2(wide / 2, 0.5));
     float2 to = p - pointer;
-    float near = max(alive * exp(-dot(to, to) * 26), flow.z * 0.9), wave = length(p - spot) - since * 0.6;
-    float hit = alive * exp(-wave * wave * 500) * exp(-since * 1.3);
+    float near = max(alive * exp(-dot(to, to) * 26), flow.z * 0.9);
     for (int k = 0; k < 4; k++) {
         float tall = 0.0150 + 0.0085 * k;
         float2 box = float2(tall * 0.66, tall), q = p - lean * 0.012 * k + k * 3.17;
         float column = floor(q.x / box.x), row = floor(q.y / box.y);
         float light_ = 0, head = 0;
+        float4 held_ = 0;
+        [branch] if (marks[0].z < 4) held_ = halted(float2((column + 0.5) * box.x - k * 3.17 + lean.x * 0.012 * k, (row + 0.5) * box.y - k * 3.17));
+        float now = time - held_.x * pace, long_more = 1 + held_.z * 0.8;
         // Two showers in every column.
         for (int s = 0; s < 2; s++) {
             float seed = hash(float2(column, k * 7 + s * 3)), other = hash(float2(column + 11, k * 5 + s));
             if (seed < 0.28) continue;
             float speed = (0.055 + 0.13 * other) * (0.65 + 0.22 * k), long_ = 0.22 + 0.55 * hash(float2(column, s + 41));
             float way = 1.15 + long_ + 0.5 * seed;
-            float front = 1.06 + k * 3.17 - frac(time * speed / way + seed * 13) * way;
+            float front = 1.06 + k * 3.17 - frac(now * speed / way + seed * 13) * way;
             float behind = (row + 0.5) * box.y - front;
-            if (behind < -box.y * 0.5 || behind > long_) continue;
-            light_ = max(light_, pow(1 - behind / long_, 1.6));
+            if (behind < -box.y * 0.5 || behind > long_ * long_more) continue;
+            light_ = max(light_, pow(1 - behind / (long_ * long_more), 1.6));
             head = max(head, step(behind, box.y * 0.5));
         }
-        light_ = max(light_, (near * 0.55 + hit) * step(0.35, hash(float2(column, row) + k)));
+        // Where the hand has been, or a column has stopped, signs show that were not there.
+        light_ = max(light_, max(held_.w * 0.75, near * 0.55) * step(0.35, hash(float2(column, row) + k)));
         if (light_ < 0.004) continue;
         // The signs are made of strokes on a small grid, and now and then one changes into another.
-        float change = floor(time * (0.25 + 2.5 * step(0.90, hash(float2(column, row + 3)))) + hash(float2(column, row)) * 20);
+        float change = floor(now * (0.25 + 2.5 * step(0.90, hash(float2(column, row + 3)))) + hash(float2(column, row)) * 20);
         float2 in_ = frac(q / box), dot_ = (in_ - float2(0.12, 0.10)) / float2(0.76, 0.80) * float2(4, 5);
         float2 cell = floor(dot_), at = frac(dot_) - 0.5;
         float sign_ = 0;
@@ -980,8 +1001,10 @@ float3 code(float2 p, float wide) {
         }
         float3 tint = lerp(float3(0.02, 0.62, 0.26), float3(0.10, 1.35, 0.55), light_);
         tint = lerp(tint, float3(0.8, 1.7, 1.15), head);
+        float white_ = max(held_.y, flow.z);
+        tint = lerp(tint, float3(1.25, 1.55, 1.45) * (0.45 + 0.55 * light_), white_);
         float deep = 0.22 + 0.26 * k;
-        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + near + hit * 2);
+        color += (sign_ * tint * light_ * (1 + head * 0.6) + float3(0.01, 0.15, 0.07) * light_ * light_ * 0.45 + head * float3(0.05, 0.35, 0.18) * exp(-dot(in_ - 0.5, in_ - 0.5) * 5) * 0.6) * deep * (1 + near + white_ * 0.8 + held_.z * 0.5);
     }
     return color * (0.90 + 0.10 * sin(p.y * 900));
 }
