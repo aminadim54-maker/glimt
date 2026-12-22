@@ -648,7 +648,16 @@ pub fn is_desktop(window: HWND) -> bool {
 /// Nobody sees the wallpaper, or the widgets on it, behind a maximised window or when the computer is locked.
 pub fn covered() -> bool {
     let front = unsafe { GetForegroundWindow() };
-    front.is_invalid() || unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
+    front.is_invalid() || covered_by(front)
+}
+
+/// Whether this window in front hides the desktop of the main screen: maximised there, or over all of it.
+/// Once all is minimised Windows may leave the keyboard with a minimised window, which still says that it is maximised.
+pub fn covered_by(front: HWND) -> bool {
+    if unsafe { IsIconic(front) }.as_bool() {
+        return false;
+    }
+    unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
 }
 
 /// On battery the wallpaper moves half as often, and only answers the mouse as quickly as before.

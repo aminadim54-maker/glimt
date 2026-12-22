@@ -1202,6 +1202,8 @@ pub const MENU_PLAY: usize = 3;
 pub const MENU_UNFOLD: usize = 4;
 pub const MENU_TUCK: usize = 5;
 pub const MENU_ALT: usize = 6;
+/// The animation that is none.
+pub const NO_PLAY: usize = 4;
 /// Seconds between the steps in the pictures of the looks of Alt+Tab.
 const ALT_TURN: f32 = 0.73;
 
@@ -1217,7 +1219,7 @@ const UNFOLD_NAMES: [&str; crate::shell::UNFOLDS.len()] = ["Vecklas ut", "Blir s
 /// How long the small pictures of movements in the settings take, in seconds, before they begin again.
 pub const PREVIEW: f32 = 2.2;
 pub const SMALL_DOCK: (f32, f32) = (230.0, 80.0);
-const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
+const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, NO_PLAY];
 /// The height of that list.
 const PICKER: f32 = 134.0;
 
@@ -2315,7 +2317,7 @@ impl App {
         if LOOKS[self.state.look].parts == Parts::Three { 20.0 } else { 12.0 }
     }
 
-    fn start_width(&self) -> f32 {
+    pub(crate) fn start_width(&self) -> f32 {
         if self.stands() { 38.0 } else { LOOKS[self.state.look].start_width() }
     }
 
