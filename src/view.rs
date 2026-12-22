@@ -7912,6 +7912,7 @@ mod tests {
         app.open_folder(Some("games".into()));
         draw(&app, &g, "glimt-mapp-oppen-95-raka.png");
         app.open_folder(None);
+        app.search.closing = None;
         (app.state.look, app.state.corners) = (0, 1);
 
         // Every folder there is, which takes two rows with one of the user's choices, and one of 40 programs.
@@ -7930,6 +7931,7 @@ mod tests {
             let hits = draw(&app, &g, &format!("glimt-mapp-oppen-40-{name}.png"));
             assert_eq!(hits.iter().filter(|h| matches!(h.1, Action::Result(_))).count(), 28, "four rows of seven");
             app.open_folder(None);
+            app.search.closing = None;
         }
         lang::choose(0);
 

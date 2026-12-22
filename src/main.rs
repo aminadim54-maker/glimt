@@ -2341,7 +2341,10 @@ impl Glimt {
             let zoom = self.zoom(Kind::Search);
             let Some((_, Action::Result(i))) = self.hit(Kind::Search, x as f32 / zoom, y as f32 / zoom) else { return After::Nothing };
             let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
-            self.stop_naming();
+            if self.app.search.naming.is_some() {
+                self.stop_naming();
+                return After::Nothing; // a click beside the field only leaves the naming
+            }
             // A folder of the user's own can be renamed and taken away.
             if target.strip_prefix(view::FOLDER).is_some_and(|id| self.app.state.folders.iter().any(|f| f.0 == id)) {
                 self.app.menu = vec![("\u{E8AC}", t("Byt namn…").into(), Action::RenameFolder), ("\u{E74D}", t("Ta bort mappen").into(), Action::RemoveFolder)];
@@ -6393,6 +6396,7 @@ impl Glimt {
         self.point_at(Some((kind, at.0, at.1))); // a touch arrives without the pointer moving here first
         if kind == Kind::Search && self.app.search.naming.is_some() && !matches!(self.hit(kind, at.0, at.1), Some((_, Action::NameField))) {
             self.stop_naming();
+            return After::Nothing; // and does nothing else
         }
         if let Some((area, action)) = self.hit(kind, at.0, at.1) {
             self.pulling = matches!(action, Action::Set(Setting::Volume(_) | Setting::Long(_))).then_some(self.app.undo.len());
@@ -7192,8 +7196,14 @@ impl Glimt {
                     return at.map_or(After::Nothing, |at| self.open_menu(window, at));
                 }
                 // Out of an open folder first, and only then out of Start.
-                VK_ESCAPE if open => app.open_folder(None),
-                VK_UP if app.on_top() => app.open_folder(None),
+                VK_ESCAPE if open => {
+                    self.open_folder(None);
+                    return After::Nothing;
+                }
+                VK_UP if app.on_top() => {
+                    self.open_folder(None);
+                    return After::Nothing;
+                }
                 VK_DOWN => app.choose(1, 0),
                 VK_UP => app.choose(-1, 0),
                 VK_LEFT if grid => app.choose(0, -1),
@@ -8166,6 +8176,12 @@ mod tests {
             g.released();
             assert!(own(&g).len() == 1 && g.app.search.carried.is_none() && g.surface(Kind::Search).visible);
 
+            // Esc closes an open folder and leaves Start.
+            g.act(Action::Result(g.app.search.results.iter().position(|r| r.target == "glimt-folder:games").unwrap()));
+            g.key(window, VK_ESCAPE);
+            assert!(g.app.search.open.is_none() && g.app.search.closing.is_none() && g.surface(Kind::Search).visible);
+            assert!(!g.surface(Kind::Search).hits.iter().any(|h| h.1 == Action::CloseFolder));
+
             // Out of the open folder: it closes on the way, and let go on no folder the program is out of it.
             g.act(Action::Result(g.app.search.results.iter().position(|r| r.target == "glimt-folder:games").unwrap()));
             assert_eq!(g.app.search.open.as_deref(), Some("games"));
@@ -8226,7 +8242,7 @@ mod tests {
             write(&mut g, "!");
             let at = place(&mut g, "Excel");
             g.pressed(window, at);
-            g.lift = None;
+            assert!(matches!(g.released(), After::Nothing) && g.surface(Kind::Search).visible, "a click elsewhere starts nothing");
             assert!(g.app.search.naming.is_none() && g.app.state.folders[0].1 == "Mina saker");
             let at = place(&mut g, "Mina saker");
             g.open_menu(window, at);
