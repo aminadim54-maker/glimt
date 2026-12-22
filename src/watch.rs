@@ -5,6 +5,9 @@
 //! What runs as an administrator afterwards is only Windows' own wevtutil, from a task of Windows, which copies those notes
 //! into a folder under Program Files that only an administrator can change. Glimt reads them from there.
 
+use crate::lang::t;
+use crate::view::Reader;
+use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
@@ -255,8 +258,54 @@ pub struct Read {
     pub process: u32,
 }
 
+/// Reads the notes each time they have changed, for as long as the watch is on. Gives everybody who has read, what to tell about it and the time of the latest read,
+/// which is written to `file` too, so that nothing is told twice. For a thread of its own: the disk and the signatures can take seconds.
+pub fn follow(mut since: String, file: &Path, mut found: impl FnMut(Vec<Reader>, String, String)) {
+    let (mut seen, mut known) = (None, HashMap::new());
+    while on() {
+        let changed = std::fs::metadata(log()).and_then(|m| m.modified()).ok();
+        if changed.is_some() && changed != seen {
+            seen = changed;
+            let discord = |program: &str| *known.entry(program.to_lowercase()).or_insert_with(|| is_discord(program));
+            let (readers, told) = readers(reads(&watched()), &since, discord, |read| end(read.process, &read.program));
+            let latest = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default().max(since.clone());
+            if latest != since {
+                _ = std::fs::write(file, &latest);
+                since = latest;
+            }
+            found(readers, told, since.clone());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// The programs that have read, strangers first and then the latest first, and what to tell about the strangers that have read after `since`. Those are ended.
+fn readers(reads: Vec<Read>, since: &str, mut discord: impl FnMut(&str) -> bool, mut end: impl FnMut(&Read) -> bool) -> (Vec<Reader>, String) {
+    let (mut readers, mut stopped): (Vec<Reader>, Vec<String>) = (vec![], vec![]);
+    for read in reads {
+        let discord = discord(&read.program);
+        // Ended at once, before it can send away what it read.
+        if !discord && *read.time > *since && end(&read) {
+            stopped.push(read.program.clone());
+        }
+        match readers.iter_mut().find(|r| r.program.eq_ignore_ascii_case(&read.program)) {
+            Some(reader) => {
+                reader.count += 1;
+                reader.time = reader.time.clone().max(read.time);
+            }
+            None => readers.push(Reader { program: read.program, time: read.time, count: 1, discord }),
+        }
+    }
+    readers.sort_by(|a, b| a.discord.cmp(&b.discord).then(b.time.cmp(&a.time)));
+    let told = readers.iter().filter(|r| !r.discord && *r.time > *since).map(|r| {
+        let what = if stopped.iter().any(|s| s.eq_ignore_ascii_case(&r.program)) { t("stängdes") } else { t("körs kanske fortfarande") };
+        format!("{} ({what})\n{}", r.name(), r.program)
+    }).collect::<Vec<_>>().join("\n\n");
+    (readers, told)
+}
+
 /// The reads in the notes that the task copied, of the watched files only.
-pub fn reads(watched: &[String]) -> Vec<Read> {
+fn reads(watched: &[String]) -> Vec<Read> {
     notes(&log()).iter().filter_map(|note| parse(note, watched)).collect()
 }
 
@@ -335,6 +384,20 @@ pub fn is_discord(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stranger_is_ended_and_told_about_once() {
+        let read = |time: &str, program: &str| Read { time: time.into(), program: program.into(), file: String::new(), process: 7 };
+        let all = || vec![read("T10", r"C:\Discord.exe"), read("T11", r"C:\Nitro.exe"), read("T15", r"C:\nitro.exe"), read("T16", r"C:\Discord.exe"), read("T12", r"C:\Old.exe")];
+        let discord = |program: &str| program.ends_with("Discord.exe");
+        let mut ended = vec![];
+        let (found, told) = readers(all(), "T12", discord, |read| { ended.push(read.time.clone()); true });
+        assert_eq!(ended, ["T15"], "never Discord, and nobody for what has been told already");
+        assert_eq!(found.iter().map(|r| (r.name(), r.count, &*r.time)).collect::<Vec<_>>(), [("Nitro.exe".to_string(), 2, "T15"), ("Old.exe".into(), 1, "T12"), ("Discord.exe".into(), 2, "T16")]);
+        assert!(told.contains("Nitro.exe") && !told.contains("Old.exe") && !told.contains("Discord.exe"), "{told}");
+        assert_ne!(told, readers(all(), "T12", discord, |_| false).1, "whether it was ended is told");
+        assert!(readers(all(), "T16", discord, |read| panic!("{read:?}")).1.is_empty());
+    }
 
     #[test]
     fn only_discords_login_is_watched_and_its_reads_are_read() {

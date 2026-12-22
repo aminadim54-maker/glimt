@@ -1132,15 +1132,31 @@ pub fn status(volume: Option<u8>, with_network: bool) -> Status {
     }
 }
 
+/// A thread that does one thing after the other for as long as this lives. Windows can take a fifth of a second to start a new one,
+/// so what is done again and again is handed to one that is there.
+pub type Jobs = std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>;
+
+pub fn worker(name: &str) -> Jobs {
+    let (send, jobs) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+    _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }; // the other kind would have to take messages from Windows
+        jobs.into_iter().for_each(|job| job());
+    });
+    send
+}
+
 /// The latest answer of `watch_status`, None until there is one.
 pub type SharedStatus = Arc<Mutex<Option<Status>>>;
 
 /// Asks every second on a thread of its own, because the sound and network services can take a second to answer.
-pub fn watch_status(shared: SharedStatus, window: HWND, message: u32) {
+/// So can Windows itself, about how busy the processor is, when it is busy.
+pub fn watch_status(shared: SharedStatus, load: Arc<Mutex<(f32, f32)>>, window: HWND, message: u32) {
     let window = window.0 as isize;
     std::thread::Builder::new().name("status".into()).spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let (ear, mut used, mut last): (_, _, Option<Status>) = (volume::Ear.into(), None, None);
+        let mut cpu = sys::Cpu::default();
+        cpu.read(); // the first reading is the average since start-up, so it is thrown away
         for lap in 0u32.. {
             let network = lap.is_multiple_of(5);
             let mut now = status(volume::hear(&ear, &mut used).ok(), network);
@@ -1153,6 +1169,8 @@ pub fn watch_status(shared: SharedStatus, window: HWND, message: u32) {
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
             }
             std::thread::sleep(Duration::from_secs(1));
+            let now = (cpu.read().round(), sys::ram().round());
+            *load.lock().unwrap() = now;
         }
     }).unwrap();
 }
@@ -1472,11 +1490,17 @@ fn on_main_screen(window: HWND) -> bool {
 
 /// Whether the visible part of a window reaches into an area of the screen.
 pub fn reaches(window: HWND, area: &RECT) -> bool {
-    let mut r = RECT::default();
+    let meets = |r: &RECT| r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top;
+    let (mut whole, mut seen) = (RECT::default(), RECT::default());
     unsafe {
-        IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool()
-            && DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_ok()
-            && r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetWindowRect(window, &mut whole).is_err() || !meets(&whole) {
+            return false;
+        }
+        // Only the window manager knows the frame that Windows hides, and it can take half a second to answer. So it is asked only when
+        // the frame decides, which is never thicker than this.
+        let frame = 2 * (GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER));
+        meets(&RECT { left: whole.left + frame, top: whole.top + frame, right: whole.right - frame, bottom: whole.bottom - frame })
+            || DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_ok() && meets(&seen)
     }
 }
 
@@ -1490,6 +1514,37 @@ pub fn only_title_bar(window: HWND, places: &[(i32, i32)]) -> bool {
         // A program that hangs must not take Glimt with it.
         left > 0 && unsafe { SendMessageTimeoutW(window, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG | SMTO_BLOCK, left, Some(&mut answer)) }.0 != 0 && answer == HTCAPTION as usize
     })
+}
+
+/// What the window behind the island has answered to `ask_title`.
+#[derive(Default)]
+pub struct Title {
+    window: isize,
+    asked: Option<Instant>,
+    only: Option<bool>,
+}
+
+/// `only_title_bar` on a thread, for a busy program takes its time. The latest answer of this window, None until there is one.
+/// `tell` is run when the answer is another than before.
+pub fn ask_title(title: &Arc<Mutex<Title>>, jobs: &Jobs, window: HWND, places: Vec<(i32, i32)>, tell: impl FnOnce() + Send + 'static) -> Option<bool> {
+    let (shared, id) = (title.clone(), window.0 as isize);
+    let mut title = title.lock().unwrap();
+    if title.window != id {
+        *title = Title { window: id, ..Default::default() };
+    }
+    // Not each time, because `tell` leads here again.
+    if title.asked.is_none_or(|at| at.elapsed() > Duration::from_millis(80)) {
+        title.asked = Some(Instant::now());
+        _ = jobs.send(Box::new(move || {
+            let only = only_title_bar(HWND(id as _), &places);
+            let mut title = shared.lock().unwrap();
+            if title.window == id && title.only.replace(only) != Some(only) {
+                drop(title);
+                tell();
+            }
+        }));
+    }
+    title.only
 }
 
 /// An ordinary window of another program on the main screen that can have any size.
@@ -1814,6 +1869,18 @@ mod tests {
         let began = Instant::now();
         assert!(!only_title_bar(window, &[(1, 1); 22]));
         assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed()); // 22 answers would take 330 ms
+        // Glimt itself does not wait at all, and hears when the answer has come.
+        let (title, jobs, (heard, hear)) = (Arc::default(), worker("test"), std::sync::mpsc::channel());
+        let ask = |places: usize| { let heard = heard.clone(); ask_title(&title, &jobs, window, vec![(1, 1); places], move || heard.send(()).unwrap()) };
+        assert_eq!(ask(22), None);
+        // The quickest answer can come too late when the computer is busy, so it may take some.
+        let until = |slow, wanted| {
+            SLOW.store(slow, Ordering::Relaxed);
+            assert!((0..200).any(|_| { hear.recv_timeout(Duration::from_millis(50)).is_ok() && ask(22) == Some(wanted) || { ask(22); false } }), "{wanted} never came");
+        };
+        until(0, true);
+        until(15, false);
+        assert_eq!(ask_title(&title, &jobs, HWND(12345 as _), vec![], || ()), None, "another window has not answered yet");
         unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
         other.join().unwrap();
     }
@@ -2013,6 +2080,12 @@ mod tests {
             let mut seen = RECT::default();
             DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).unwrap();
             assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
+            // Whether it reaches into an area is what the window manager would say, also where only the hidden frame does.
+            for i in -60..60 {
+                let beside = [RECT { left: 0, top: 200, right: 120 + i, bottom: 300 }, RECT { left: 520 + i, top: 200, right: 900, bottom: 300 },
+                    RECT { left: 200, top: 0, right: 300, bottom: 140 + i }, RECT { left: 200, top: 460 + i, right: 300, bottom: 900 }];
+                assert_eq!(beside.map(|area| reaches(window, &area)), [i > 0, i < 0, i > 0, i < 0], "{i}");
+            }
             DestroyWindow(window).unwrap();
         }
     }

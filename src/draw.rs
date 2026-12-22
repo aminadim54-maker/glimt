@@ -1,4 +1,6 @@
-//! Drawing with Direct2D in software mode: no graphics driver is loaded, which keeps memory low.
+//! Drawing with Direct2D on a device of its own in software: no graphics driver is loaded, which keeps memory low.
+//! The simpler way, `CreateDCRenderTarget`, waits for a thread of Windows itself, which stood in line for up to half a second when
+//! other programs had much to do.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -7,8 +9,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_SDK_VERSION, D3D11CreateDevice};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -110,7 +115,10 @@ impl Picture {
 
 pub struct Gfx {
     factory: ID2D1Factory,
-    target: ID2D1DCRenderTarget,
+    /// Both are the same: what paints, and what chooses the canvas for it.
+    target: ID2D1RenderTarget,
+    context: ID2D1DeviceContext,
+    device: IDXGIDevice3,
     write: IDWriteFactory,
     /// Whether the Windows 11 fonts for text and symbols are installed.
     modern: bool,
@@ -196,8 +204,22 @@ struct Looks {
     numbers: [f32; 12],
 }
 
-/// Its width and height, the picture, where its pixels are, and when it was last painted on.
-type Canvas = (i32, i32, HBITMAP, *mut c_void, Instant);
+struct Canvas {
+    size: (i32, i32),
+    /// What is painted on, and what it is copied to so that the pixels can be read.
+    drawn: ID2D1Bitmap1,
+    read: ID2D1Bitmap1,
+    /// The finished picture as the windows take it, and where its pixels are.
+    picture: HBITMAP,
+    bits: *mut c_void,
+    painted: Instant,
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        _ = unsafe { DeleteObject(self.picture.into()) };
+    }
+}
 
 /// Up to this many bytes a canvas is small.
 const SMALL: i32 = 1 << 20;
@@ -205,12 +227,11 @@ const SMALL: i32 = 1 << 20;
 const LATELY: Duration = Duration::from_millis(1500);
 
 fn bytes(canvas: &Canvas) -> i32 {
-    canvas.0 * canvas.1 * 4
+    canvas.size.0 * canvas.size.1 * 4
 }
 
 impl Drop for Gfx {
     fn drop(&mut self) {
-        self.canvases.borrow_mut().drain(..).for_each(|c| _ = unsafe { DeleteObject(c.2.into()) });
         _ = unsafe { DeleteDC(self.dc) };
     }
 }
@@ -218,8 +239,12 @@ impl Drop for Gfx {
 impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: PIXELS, ..Default::default() })?;
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let mut device = None;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+            let device: IDXGIDevice3 = device.ok_or(E_POINTER)?.cast()?;
+            let context = factory.CreateDevice(&device)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let target: ID2D1RenderTarget = context.cast()?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             // Smooth in both directions, with a little extra contrast for light text on dark glass.
@@ -232,8 +257,10 @@ impl Gfx {
             };
             let (modern, symbols) = (exists(w!("Segoe UI Variable Text")), exists(w!("Segoe Fluent Icons")));
             Ok(Gfx {
-                factory,
+                factory: factory.cast()?,
                 target,
+                context,
+                device,
                 write,
                 modern,
                 symbols,
@@ -283,24 +310,32 @@ impl Gfx {
 
     // ---------- canvases ----------
 
+    fn new_canvas(&self, width: i32, height: i32) -> Result<Canvas> {
+        #[cfg(test)]
+        self.made.set(self.made.get() + 1);
+        unsafe {
+            let size = D2D_SIZE_U { width: width as u32, height: height as u32 };
+            let bitmap = |options| self.context.CreateBitmap(size, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() });
+            let (drawn, read) = (bitmap(D2D1_BITMAP_OPTIONS_TARGET)?, bitmap(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let picture = CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?;
+            Ok(Canvas { size: (width, height), drawn, read, picture, bits, painted: Instant::now() })
+        }
+    }
+
     /// Runs `paint` on a new canvas of the given pixel size, then hands over the finished bitmap.
     pub fn canvas<R>(&self, width: i32, height: i32, scale: f32, paint: impl FnOnce(&Self), finish: impl FnOnce(HDC, &mut [u8]) -> Result<R>) -> Result<R> {
         unsafe {
-            let found = self.canvases.borrow().iter().position(|c| (c.0, c.1) == (width, height));
+            let found = self.canvases.borrow().iter().position(|c| c.size == (width, height));
             let kept = found.map(|i| self.canvases.borrow_mut().remove(i));
-            let (bitmap, bits) = match kept {
-                Some((_, _, bitmap, bits, _)) => (bitmap, bits),
-                None => {
-                    let mut bits: *mut c_void = std::ptr::null_mut();
-                    #[cfg(test)]
-                    self.made.set(self.made.get() + 1);
-                    (CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?, bits)
-                }
+            let mut canvas = match kept {
+                Some(canvas) => canvas,
+                None => self.new_canvas(width, height)?,
             };
-            let old = SelectObject(self.dc, bitmap.into());
+            let old = SelectObject(self.dc, canvas.picture.into());
             crate::mark();
             let result = (|| {
-                self.target.BindDC(self.dc, &RECT { left: 0, top: 0, right: width, bottom: height })?;
+                self.context.SetTarget(&canvas.drawn);
                 self.target.SetDpi(96.0 * scale, 96.0 * scale);
                 self.target.BeginDraw();
                 self.target.Clear(Some(&Color::default()));
@@ -310,15 +345,25 @@ impl Gfx {
                 #[cfg(test)]
                 self.look_for_bad_texts(width, height);
                 crate::mark();
-                self.target.EndDraw(None, None)?;
+                let painted = self.target.EndDraw(None, None);
+                self.context.SetTarget(None); // or it would live on when it is given back
+                painted?;
+                canvas.read.CopyFromBitmap(None, &canvas.drawn, None)?;
+                let from = canvas.read.Map(D2D1_MAP_OPTIONS_READ)?;
                 _ = GdiFlush();
+                // SAFETY: the picture is width * height * 4 bytes and lives as long as the canvas. A line in `from` can be longer than that, never shorter.
+                let (line, pixels) = (width as usize * 4, std::slice::from_raw_parts_mut(canvas.bits as *mut u8, (width * height * 4) as usize));
+                for (y, to) in pixels.chunks_exact_mut(line).enumerate() {
+                    std::ptr::copy_nonoverlapping(from.bits.add(y * from.pitch as usize), to.as_mut_ptr(), line);
+                }
+                canvas.read.Unmap()?;
                 crate::mark();
-                // SAFETY: the bitmap is width * height * 4 bytes, and only `rest` and the lines below delete it.
-                finish(self.dc, std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize))
+                finish(self.dc, pixels)
             })();
             SelectObject(self.dc, old);
+            canvas.painted = Instant::now();
             let mut canvases = self.canvases.borrow_mut();
-            canvases.push((width, height, bitmap, bits, Instant::now()));
+            canvases.push(canvas);
             // At most eight small ones, 4 MB of them in all, and three large ones.
             loop {
                 let (count, all) = canvases.iter().map(bytes).filter(|b| *b <= SMALL).fold((0, 0), |(count, all), b| (count + 1, all + b));
@@ -327,7 +372,7 @@ impl Gfx {
                     break;
                 }
                 let Some(oldest) = canvases.iter().position(|c| (bytes(c) <= SMALL) == small) else { break };
-                _ = DeleteObject(canvases.remove(oldest).2.into());
+                canvases.remove(oldest);
             }
             result
         }
@@ -336,16 +381,11 @@ impl Gfx {
     /// Gives back the memory of the large canvases that are not painted on any more: Start, the settings, Alt+Tab. For when nothing moves.
     pub fn rest(&self) {
         self.give_back(LATELY);
+        unsafe { self.device.Trim() }; // it keeps the memory of what is gone, up to a hundred MB of it, for what may come
     }
 
     fn give_back(&self, unused: Duration) {
-        self.canvases.borrow_mut().retain(|c| {
-            let stays = bytes(c) <= SMALL || c.4.elapsed() < unused;
-            if !stays {
-                _ = unsafe { DeleteObject(c.2.into()) };
-            }
-            stays
-        });
+        self.canvases.borrow_mut().retain(|c| bytes(c) <= SMALL || c.painted.elapsed() < unused);
     }
 
     pub fn show(&self, window: HWND, at: (i32, i32), size: (i32, i32), scale: f32, opacity: f32, paint: impl FnOnce(&Self)) -> Result<()> {
@@ -1504,7 +1544,7 @@ mod tests {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
         let paint = |width, height| g.canvas(width, height, 1.0, |_| {}, |_, _| Ok(())).unwrap();
-        let sizes = || g.canvases.borrow().iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
+        let sizes = || g.canvases.borrow().iter().map(|c| c.size).collect::<Vec<_>>();
         for _ in 0..3 {
             [32, 40, 48, 56, 64].into_iter().for_each(|side| paint(side, side));
             g.rest();

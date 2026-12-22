@@ -98,6 +98,12 @@ const HOGS_DONE: u32 = WM_APP + 16;
 const BIN_DONE: u32 = WM_APP + 17;
 /// The Discord watch has been turned on or off, or the administrator said no: the code of the answer.
 const WATCH_DONE: u32 = WM_APP + 19;
+/// Somebody has read Discord's login, and `watch_news` says who.
+const WATCH_READ: u32 = WM_APP + 42;
+/// What lies on the desktop has been listed.
+const DESKTOP_READ: u32 = WM_APP + 43;
+/// The window behind the island has told what it has there.
+const TITLE_READ: u32 = WM_APP + 44;
 /// The screen has told its brightness, as the bits of a number.
 const BRIGHT_DONE: u32 = WM_APP + 20;
 const ICON_DONE: u32 = WM_APP + 21;
@@ -203,21 +209,29 @@ struct Glance {
     pictures: Option<shell::Pictures>,
 }
 
+/// Who has read Discord's login, what to tell about it and the time of the latest read.
+type WatchNews = Arc<Mutex<Option<(Vec<view::Reader>, String, String)>>>;
+
 struct Glimt {
     g: Gfx,
     app: App,
-    /// When the notes of the Discord watch were last changed, as read.
-    watch_seen: Option<SystemTime>,
     /// The latest read already told about, so that only new ones are, also those while Glimt was not running.
     watch_since: Option<String>,
+    /// Follows the notes of the Discord watch while it is on, and what it has found.
+    watcher: Option<std::thread::JoinHandle<()>>,
+    watch_news: WatchNews,
     ads: ads::Skipper,
-    /// Whether a program that read Discord's login is Discord itself.
-    discord: HashMap<String, bool>,
     scale: f32,
     surfaces: Vec<Surface>,
     folder: PathBuf,
     note_time: Option<SystemTime>,
     unsaved: bool,
+    /// Set when the settings could not be written.
+    save_failed: Arc<AtomicBool>,
+    /// Write in Glimt's own folder, look in the user's folders and ask about other programs. Any of them can take a second to answer.
+    disk: shell::Jobs,
+    files: shell::Jobs,
+    asker: shell::Jobs,
     /// A newer Glimt on GitHub, found on a thread, and when it was last asked.
     newer: Arc<Mutex<Option<update::Release>>>,
     update: Option<update::Release>,
@@ -338,13 +352,19 @@ struct Glimt {
     sought: Option<Instant>,
     /// The files on the desktop and the boxes that were shown, when they were last put in them.
     on_desktop: Option<(Vec<(String, bool)>, Vec<usize>)>,
+    /// What a thread has found there since, and whether one is looking.
+    desktop_found: Arc<Mutex<Option<Vec<(String, bool)>>>>,
+    asking_desktop: Arc<AtomicBool>,
     /// What is done every second waits for a movement to end, since then.
     late: Option<Instant>,
     /// How far the bar of the song had come when it was drawn. See `glide`.
     glided: f32,
     /// How often the timer for that runs, in milliseconds.
     gliding: Option<u32>,
-    cpu: sys::Cpu,
+    /// How busy the processor and the memory are, as a thread last heard.
+    load: Arc<Mutex<(f32, f32)>>,
+    /// What the window behind the island has answered.
+    title: Arc<Mutex<shell::Title>>,
     media: Sender<Option<media::Command>>,
     song: media::Shared,
     /// None as long as the taskbar of Windows is there.
@@ -796,7 +816,6 @@ fn main() -> Result<()> {
         glimt.watch_since = std::fs::read_to_string(glimt.folder.join(WATCH_SEEN)).ok().map(|t| t.trim().to_string());
         let main_window = glimt.surfaces[0].window;
         glimt.load_programs(true); // in the background, so that Start has its icons when it first opens
-        glimt.cpu.read(); // the first reading is the average since start-up, so it is thrown away
         glimt.set_light();
         glimt.second();
         let pins = glimt.app.items.iter().filter(|i| i.pinned).map(|i| i.launch.clone()).collect();
@@ -851,6 +870,7 @@ fn main() -> Result<()> {
             // Gone at once. Giving Windows back what it had can take seconds, when other programs are slow to answer.
             g.surfaces.iter().for_each(|s| _ = ShowWindow(s.window, SW_HIDE));
             g.save();
+            g.saved();
             g.untile();
             if g.warm > 0.0 {
                 shell::warm_screens(0.0); // also when Glimt is removed and its folder with what it chose
@@ -867,8 +887,8 @@ fn main() -> Result<()> {
             if removed.is_err() {
                 // What was put back is struck from the lists, so that the next start does not call it back.
                 with(|g| {
-                    (g.app.state.before, g.app.state.cleaned, g.unsaved) = (changed, cleaned, true);
-                    g.save();
+                    (g.app.state.before, g.app.state.cleaned) = (changed, cleaned);
+                    g.save_now();
                 });
             }
             match removed {
@@ -939,9 +959,9 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         if !cfg!(test) {
             calls::start(heard.clone());
         }
-        let heard_status = shell::SharedStatus::default();
+        let (heard_status, load) = (shell::SharedStatus::default(), Arc::default());
         if !cfg!(test) {
-            shell::watch_status(heard_status.clone(), main_window, STATUS_DONE);
+            shell::watch_status(heard_status.clone(), Arc::clone(&load), main_window, STATUS_DONE);
             // The dock would grow and change its symbols in sight if it were shown without the answer, but it does not wait for ever.
             let began = Instant::now();
             while heard_status.lock().unwrap().is_none() && began.elapsed() < Duration::from_millis(300) {
@@ -986,15 +1006,19 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
         Ok(Glimt {
             g: Gfx::new()?,
             app,
-            watch_seen: None,
             watch_since: None,
+            watcher: None,
+            watch_news: Default::default(),
             ads: ads::Skipper::default(),
-            discord: HashMap::new(),
             scale: 1.0,
             surfaces,
             folder,
             note_time: None,
             unsaved: false,
+            save_failed: Default::default(),
+            disk: shell::worker("disk"),
+            files: shell::worker("files"),
+            asker: shell::worker("asker"),
             newer: Arc::default(),
             renews_itself: false,
             update: None,
@@ -1066,8 +1090,11 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             glided: 0.0,
             gliding: None,
             on_desktop: None,
+            desktop_found: Default::default(),
+            asking_desktop: Default::default(),
             late: None,
-            cpu: Default::default(),
+            load,
+            title: Default::default(),
             media,
             song,
             programs: Default::default(),
@@ -1259,9 +1286,10 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WATCH_DONE => with(|g| {
             g.app.watch_busy = false;
             g.app.watch_on = watch::on();
-            g.watch_seen = None;
             if g.app.watch_on && wparam.0 == 0 {
-                g.saw_reads(watch::now()); // from now on
+                let now = watch::now(); // from now on
+                _ = std::fs::write(g.folder.join(WATCH_SEEN), &now);
+                g.watch_since = Some(now);
             }
             if !g.app.watch_on {
                 g.app.readers.clear();
@@ -1273,6 +1301,28 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
                 0 | SAID_NO => After::Nothing,
                 code => g.ask(t("Discord-vakten").into(), fill("Det gick inte, fel {}.", code), "", None),
             }
+        }),
+        TITLE_READ => with(|g| {
+            g.tuck();
+            g.draw();
+            After::Nothing
+        }),
+        DESKTOP_READ => with(|g| {
+            let files = g.desktop_found.lock().unwrap().take();
+            if files.is_some() {
+                g.fill_boxes(files);
+                g.draw();
+            }
+            After::Nothing
+        }),
+        WATCH_READ => with(|g| {
+            let Some((readers, told, since)) = g.watch_news.lock().unwrap().take() else { return After::Nothing };
+            (g.app.readers, g.watch_since) = (readers, Some(since));
+            g.stale(Kind::Settings);
+            if told.is_empty() {
+                return After::Nothing;
+            }
+            g.ask(t("Ett program läste Discords inloggning").into(), fill("{}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.", told), "", None)
         }),
         WM_TIMER if wparam.0 == BEAT => with(|g| g.beat()),
         WM_TIMER if wparam.0 == CARET => with(|g| g.blink()),
@@ -1441,6 +1491,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_ENDSESSION => with(|g| {
             g.stop_skipping_ads();
             g.save();
+            g.saved();
             if wparam.0 != 0 && g.app.state.no_boxes {
                 // Glimt may not start with the computer next time. If nothing ends after all, they are hidden again in half a minute.
                 _ = settings::hide_boxes(settings::REAL, &g.folder, false);
@@ -1461,7 +1512,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
     };
     // A result that comes while Glimt is busy, in a loop of Windows' own such as a drag, comes again a moment later instead of being lost.
     static RESENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE);
+    let busy = after.is_none() && matches!(message, WINDOWS_DONE | ICON_DONE | BIN_DONE | TRUST_DONE | PICTURES_DONE | LOCK_DONE | STATUS_DONE | VOLUME_DONE | SOUNDS_DONE | WATCH_READ);
     if !busy {
         RESENT.store(0, Ordering::Relaxed);
     } else if RESENT.fetch_add(1, Ordering::Relaxed) < 600 {
@@ -2056,11 +2107,18 @@ impl Glimt {
         let behind = self.others.iter().copied().find(|window| wanted && shell::reaches(*window, &area));
         // It stays when there is only a title bar behind it, also as wide as it gets. Tabs and buttons are at least this wide.
         let (wide, y) = ((self.app.open_pill() * zoom) as i32, at.1 + (14.0 * zoom) as i32);
-        self.free = at_it && behind.is_some_and(|window| {
+        self.free = if let Some(window) = behind.filter(|_| at_it) {
             let mut places: Vec<(i32, i32)> = (0..=20).map(|i| (at.0 + (w - wide) / 2 + wide * i / 20, y)).collect();
             places.insert(0, (pointer.x, y));
-            shell::only_title_bar(window, &places)
-        });
+            let own = self.surfaces[0].window.0 as isize;
+            let Some(free) = shell::ask_title(&self.title, &self.asker, window, places, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), TITLE_READ, WPARAM(0), LPARAM(0)) }) else {
+                return; // all is as it was until the window has answered
+            };
+            free
+        } else {
+            *self.title.lock().unwrap() = Default::default();
+            false
+        };
         // Someone who wants a tab behind it clicks at once. Someone who wants the island waits for it.
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
         self.carrying = down && (self.carrying || !at_it);
@@ -2589,8 +2647,7 @@ impl Glimt {
             desktop::TURNS.store(false, Ordering::Relaxed); // or no program could be scrolled
         }
         if self.app.now.wSecond.is_multiple_of(3) {
-            self.fill_boxes(); // files come and go on the desktop all the time
-            mark();
+            self.ask_desktop(); // files come and go there all the time
         }
         self.look_for_update();
         self.update_hills();
@@ -2641,7 +2698,7 @@ impl Glimt {
         if before.wMinute != now.wMinute {
             self.set_light();
             mark();
-            self.fill_widgets();
+            self.fill_slowly();
             mark();
             self.all_stale();
             mark();
@@ -2677,8 +2734,7 @@ impl Glimt {
         self.app.look_up_programs();
         mark();
 
-        let load = (self.cpu.read().round(), sys::ram().round());
-        mark();
+        let load = *self.load.lock().unwrap();
         self.app.loads.push_back(load);
         if self.app.loads.len() > view::LOADS {
             self.app.loads.pop_front();
@@ -2730,7 +2786,7 @@ impl Glimt {
         // Asking takes a tenth of a second of the processor, so only twice a minute.
         if (now.wSecond.is_multiple_of(30) || before.wYear == 0) && !self.app.state.no_bin && !cfg!(test) && !self.binning.swap(true, Ordering::AcqRel) {
             let window = self.surfaces[0].window.0 as isize;
-            std::thread::spawn(move || _ = unsafe { PostMessageW(Some(HWND(window as _)), BIN_DONE, WPARAM(shell::bin_full() as usize), LPARAM(0)) });
+            _ = self.files.send(Box::new(move || _ = unsafe { PostMessageW(Some(HWND(window as _)), BIN_DONE, WPARAM(shell::bin_full() as usize), LPARAM(0)) }));
         }
         if now.wSecond.is_multiple_of(4) && (self.surface(Kind::Mixer).visible || self.surface(Kind::Notices).visible) {
             self.ask_windows(Job::Look);
@@ -2757,7 +2813,8 @@ impl Glimt {
         mark();
         self.update_wallpaper();
         mark();
-        self.read_watch()
+        self.follow_watch();
+        After::Nothing
     }
 
     /// Shows what the thread has heard from Windows, if it is not what is shown.
@@ -2814,69 +2871,47 @@ impl Glimt {
         }
         self.boxes = Some((hide, Instant::now()));
         let folder = self.folder.clone();
-        std::thread::spawn(move || {
-            static TURN: Mutex<()> = Mutex::new(()); // one at a time, in order
-            let _turn = TURN.lock();
-            _ = settings::hide_boxes(settings::REAL, &folder, hide);
-        });
+        _ = self.disk.send(Box::new(move || _ = settings::hide_boxes(settings::REAL, &folder, hide)));
     }
 
-    /// Remembers the latest read told about, also for the next start of Glimt.
-    fn saw_reads(&mut self, time: String) {
-        if self.watch_since.as_ref() != Some(&time) {
-            _ = std::fs::write(self.folder.join(WATCH_SEEN), &time);
-            self.watch_since = Some(time);
+    /// Lets a thread follow the notes of the Discord watch for as long as it is on, see `watch::follow`.
+    fn follow_watch(&mut self) {
+        if !self.app.watch_on || self.watcher.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            return;
         }
+        let (since, file) = (self.watch_since.clone().unwrap_or_else(watch::now), self.folder.join(WATCH_SEEN));
+        let (news, window) = (self.watch_news.clone(), self.surfaces[0].window.0 as isize);
+        self.watcher = std::thread::Builder::new().name("watch".into()).spawn(move || watch::follow(since, &file, |readers, told, latest| {
+            let mut news = news.lock().unwrap();
+            // What nobody has been told yet is told together with this.
+            let told: Vec<String> = news.take().map(|(_, before, _)| before).into_iter().chain([told]).filter(|text| !text.is_empty()).collect();
+            *news = Some((readers, told.join("\n\n"), latest));
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), WATCH_READ, WPARAM(0), LPARAM(0)) };
+        })).ok();
     }
 
-    /// Reads the notes of the Discord watch when they have changed, and tells about a program that is not Discord.
-    fn read_watch(&mut self) -> After {
-        let changed = std::fs::metadata(watch::log()).and_then(|m| m.modified()).ok();
-        if !self.app.watch_on || changed.is_none() || changed == self.watch_seen {
-            return After::Nothing;
+    /// Asks a thread what lies on the desktop, for a busy disk can take a second to answer. `fill_boxes` gets what it finds.
+    fn ask_desktop(&self) {
+        if !(0..view::BOXES).any(|b| self.surfaces.iter().any(|s| s.kind == Kind::Box(b) && s.visible)) || self.asking_desktop.swap(true, Ordering::AcqRel) {
+            return;
         }
-        self.watch_seen = changed;
-        let since = self.watch_since.clone().unwrap_or_else(watch::now);
-        let (mut readers, mut stopped): (Vec<view::Reader>, Vec<String>) = (vec![], vec![]);
-        for read in watch::reads(&watch::watched()) {
-            let discord = *self.discord.entry(read.program.to_lowercase()).or_insert_with(|| watch::is_discord(&read.program));
-            // Ended at once, before it can send away what it read.
-            if !discord && read.time > since && watch::end(read.process, &read.program) && !stopped.contains(&read.program) {
-                stopped.push(read.program.clone());
-            }
-            match readers.iter_mut().find(|r| r.program.eq_ignore_ascii_case(&read.program)) {
-                Some(reader) => {
-                    reader.count += 1;
-                    reader.time = reader.time.clone().max(read.time);
-                }
-                None => readers.push(view::Reader { program: read.program, time: read.time, count: 1, discord }),
-            }
-        }
-        readers.sort_by(|a, b| a.discord.cmp(&b.discord).then(b.time.cmp(&a.time))); // strangers first, the latest first
-        let strangers: Vec<&view::Reader> = readers.iter().filter(|r| !r.discord && r.time > since).collect();
-        let told = strangers.iter().map(|r| {
-            let what = if stopped.contains(&r.program) { t("stängdes") } else { t("körs kanske fortfarande") };
-            format!("{} ({what})\n{}", r.name(), r.program)
-        }).collect::<Vec<_>>().join("\n\n");
-        let none = strangers.is_empty();
-        let newest = readers.iter().map(|r| r.time.clone()).max().unwrap_or_default();
-        self.saw_reads(newest.max(since));
-        self.app.readers = readers;
-        self.stale(Kind::Settings);
-        if none {
-            return After::Nothing;
-        }
-        self.ask(t("Ett program läste Discords inloggning").into(), fill("{}\n\nDet är inte Discord. Känner du inte igen det: ta bort programmet, byt lösenord i Discord och logga ut alla enheter där.", told), "", None)
+        let (asking, found, window) = (self.asking_desktop.clone(), self.desktop_found.clone(), self.surfaces[0].window.0 as isize);
+        _ = self.files.send(Box::new(move || {
+            let files = sys::desktop_files();
+            *found.lock().unwrap() = Some(files);
+            asking.store(false, Ordering::Release);
+            _ = unsafe { PostMessageW(Some(HWND(window as _)), DESKTOP_READ, WPARAM(0), LPARAM(0)) };
+        }));
     }
 
-    /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
     /// Puts what lies on the desktop in the boxes that are shown. Only a box that has changed is drawn again.
-    fn fill_boxes(&mut self) {
+    /// Without `files` the disk is asked here, for a box that has just been shown.
+    fn fill_boxes(&mut self, files: Option<Vec<(String, bool)>>) {
         let shown: Vec<usize> = (0..view::BOXES).filter(|b| self.surface(Kind::Box(*b)).visible).collect();
         if shown.is_empty() {
             return;
         }
-        let mut files = sys::desktop_files();
+        let mut files = files.unwrap_or_else(sys::desktop_files);
         // The names take the shell a twentieth of a second, so it is only asked when something has come or gone.
         let now = (files.clone(), shown.clone());
         if self.on_desktop.as_ref() == Some(&now) {
@@ -2906,7 +2941,12 @@ impl Glimt {
     }
 
     fn fill_widgets(&mut self) {
-        self.fill_boxes();
+        self.fill_boxes(None);
+        self.fill_slowly();
+    }
+
+    /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
+    fn fill_slowly(&mut self) {
         self.read_note();
         if self.surface(Kind::Disks).visible {
             let disks = sys::disks();
@@ -3213,15 +3253,16 @@ impl Glimt {
             self.list_again = Some(front);
             return;
         }
-        self.listing = Some(Instant::now());
+        if self.listing.replace(Instant::now()).is_some() {
+            self.asker = shell::worker("asker"); // the one before hangs
+        }
         self.listed = Default::default(); // one that took too long can only write to its own
         let (listed, own, front) = (self.listed.clone(), self.surfaces[0].window.0 as isize, front.0 as isize);
-        std::thread::spawn(move || {
-            _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        _ = self.asker.send(Box::new(move || {
             let windows = shell::app_windows().into_iter().map(|(window, program)| (window.0 as isize, program)).collect();
             *listed.lock().unwrap() = Some((front, windows));
             _ = unsafe { PostMessageW(Some(HWND(own as _)), WINDOWS_DONE, WPARAM(0), LPARAM(0)) };
-        });
+        }));
     }
 
     fn windows_listed(&mut self, windows: Vec<(HWND, String)>, front: HWND) {
@@ -4134,7 +4175,7 @@ impl Glimt {
     fn save_now(&mut self) -> bool {
         self.unsaved = true;
         self.save();
-        !self.unsaved
+        self.saved()
     }
 
     /// Nothing is removed without a yes, and the keyboard stands on the no.
@@ -5427,14 +5468,32 @@ impl Glimt {
         }
     }
 
+    /// Handed to a thread, for nothing would move while a busy disk takes its time. `saved` waits for it.
     fn save(&mut self) {
+        self.unsaved |= self.save_failed.swap(false, Ordering::AcqRel); // tries again
         if !self.unsaved {
             return;
         }
-        // Written to the side first, so a crash never leaves a half-written file behind.
-        let (file, temporary) = (self.folder.join("state.txt"), self.folder.join("state.tmp"));
-        let saved = std::fs::write(&temporary, self.app.state.to_text()).and_then(|_| std::fs::rename(&temporary, &file));
-        self.unsaved = saved.is_err(); // tries again next minute
+        let (text, folder, failed) = (self.app.state.to_text(), self.folder.clone(), self.save_failed.clone());
+        self.unsaved = self.disk.send(Box::new(move || {
+            // Written to the side first, so a crash never leaves a half-written file behind.
+            let (file, temporary) = (folder.join("state.txt"), folder.join("state.tmp"));
+            if std::fs::write(&temporary, text).and_then(|_| std::fs::rename(&temporary, &file)).is_err() {
+                failed.store(true, Ordering::Release);
+            }
+        })).is_err();
+        if cfg!(test) {
+            self.saved();
+        }
+    }
+
+    /// Waits until the settings lie on the disk. False if they could not be written.
+    fn saved(&mut self) -> bool {
+        let (done, wait) = std::sync::mpsc::channel();
+        _ = self.disk.send(Box::new(move || _ = done.send(())));
+        _ = wait.recv();
+        self.unsaved |= self.save_failed.swap(false, Ordering::AcqRel);
+        !self.unsaved
     }
 
     /// Opens the island for a moment, for a notification or a new song.
