@@ -1415,24 +1415,45 @@ float2 life() {
     return float2(smoothstep(0.0, 0.30, t), smoothstep(0.80, 0.985, t));
 }
 
-float4 bloomAt(float2 p, float wide, float open) {
+/// How far the flower has shut after a touch, 0 to 1. The side that was touched goes first, and it opens again.
+float flinch(float2 p, float2 middle) {
+    float2 way = (p - middle) / max(length(p - middle), 1e-4);
+    float shut_ = 0;
+    [loop] for (int k = 0; k < 16; k++) {
+        [branch] if (marks[k].z < 7) {
+            float2 from = marks[k].xy - middle;
+            float age = max(marks[k].z - 0.22 * (1 - dot(way, from / max(length(from), 1e-4))), 0);
+            shut_ = max(shut_, (1 - exp(-age * 4.5)) * smoothstep(6.4, 2.0, age));
+        }
+    }
+    return shut_;
+}
+
+float4 bloomAt(float2 p, float wide, float open, float shut_) {
     float2 lean = alive * clamp(pointer - float2(wide / 2, 0.5), -0.6, 0.6);
     float2 u = p - float2(wide / 2, 0.5) - lean * 0.035 - 0.006 * float2(sin(time * 0.7), cos(time * 0.9));
     float r = length(u), a = atan2(u.y, u.x);
+    [branch] if (shut_ > 0) a += shut_ * 4.5 * r; // wound as it shuts
     float3 color = 0;
     float there = 0;
     for (int k = 0; k < 6; k++) {
         // From the widest petals to the ones that are still folded.
         float grown = smoothstep(0.06 * (5 - k), 0.50 + 0.10 * (5 - k), open * 1.02);
         float breath = 1 + 0.018 * sin(time * 0.8 + k) + 0.06 * dot(u / max(r, 1e-3), lean);
-        float far = (0.440 - 0.066 * k) * grown * breath;
+        float far = (0.440 - 0.066 * k) * grown * breath, within = 1, tip = 0.36;
         float many = k < 3 ? 6 : k < 5 ? 5 : 4, turned_ = a * many / (2 * PI) + k * 0.46 + 0.10 * sin(time * 0.23 + k * 1.3) + many * 8;
+        // Shut, the petals are short, round and wound around each other.
+        [branch] if (shut_ > 0) {
+            within = lerp(1, max(0.215 - 0.046 * k, 0) / (0.440 - 0.066 * k), shut_);
+            far *= within;
+            tip -= 0.24 * shut_;
+        }
         float petal = floor(turned_), x = frac(turned_) - 0.5, seed = hash(float2(fmod(petal, many), k * 3 + 1));
         // Every other petal lies on top of its neighbours and is wider.
-        float edge = far * (0.86 + 0.14 * seed) * pow(saturate(cos(x * 2.95)), 0.36) * (1 - 0.055 * exp(-x * x * 220) + 0.014 * sin(a * 31 + seed * 40));
+        float edge = far * (0.86 + 0.14 * seed) * pow(saturate(cos(x * 2.95)), tip) * (1 - 0.055 * exp(-x * x * 220) + 0.014 * sin(a * 31 + seed * 40));
         float in_ = smoothstep(0.003, -0.003, r - edge);
         if (in_ <= 0 || far < 0.004) continue;
-        float inner = (0.440 - 0.066 * (k + 1)) * grown * breath * 0.80, up = saturate((r - inner) / max(edge - inner, 1e-3));
+        float inner = (0.440 - 0.066 * (k + 1)) * grown * breath * 0.80 * within, up = saturate((r - inner) / max(edge - inner, 1e-3));
         float lines = noise(float2(x * 30 + seed * 9 + 40, r * 7));
         float3 tint = lerp(float3(0.30, 0.015, 0.12), float3(1.15, 0.24, 0.62), smoothstep(0.0, 0.55, up));
         tint = lerp(tint, float3(1.55, 0.86, 1.22), smoothstep(0.45, 0.95, up));
@@ -1440,6 +1461,7 @@ float4 bloomAt(float2 p, float wide, float open) {
         tint *= 0.55 + 0.62 * lines;
         tint *= 1 - 0.80 * smoothstep(0.27, 0.49, abs(x)) * (0.55 + 0.45 * up); // it bends down towards the next one
         tint *= 0.80 + 0.36 * dot(u / max(r, 1e-3), float2(-0.5, 0.8));
+        [branch] if (shut_ > 0) tint = lerp(tint, float3(1.90, 1.20, 1.65), shut_ * smoothstep(0.30, 0.46, x)) * (1 + 0.35 * shut_); // each shows its edge
         color = lerp(color, tint * (1 - 0.06 * k), in_);
         there = max(there, in_);
     }
@@ -1453,32 +1475,32 @@ float3 bloom(float2 p, float wide) {
     float3 color = 0;
     // The wind comes from the left, and every sign lets go in its own time.
     float gone = saturate(now.y * 2.1 - (middle.x / wide) * 0.75 - seed * 0.35);
-    float4 stays = bloomAt(middle, wide, now.x);
+    float2 centre = float2(wide / 2, 0.5);
+    float shut_ = flinch(middle, centre);
+    float4 stays = bloomAt(middle, wide, now.x, shut_);
     color = stays.rgb * stays.a * step(gone, 0.001);
     if (now.y > 0 && now.y < 1) {
         for (int k = 0; k < 3; k++) {
             float away = now.y * (0.75 + 0.75 * k) * (0.7 + 0.6 * hash(cell * 0.37 + k));
             float2 from = middle - float2(away * 1.25, 0.22 * away + 0.10 * sin(away * 7 + other * 6 + k) * away + (other - 0.5) * 0.35 * away);
             float left = saturate(now.y * 2.1 - (from.x / wide) * 0.75 - 0.35 * hash(floor(from / box)));
-            float4 flies = bloomAt(from, wide, 1);
+            float4 flies = bloomAt(from, wide, 1, shut_);
             color += flies.rgb * flies.a * step(0.001, left) * step(0.72, hash(cell + k * 7 + floor(time * 9))) * (1 - now.y) * 1.3;
         }
     }
     // What is left in the middle, and where the next one begins.
     float2 u = middle - float2(wide / 2, 0.5) - alive * clamp(pointer - float2(wide / 2, 0.5), -0.6, 0.6) * 0.035;
     float heart = smoothstep(0.052, 0.030, length(u) + 0.012 * noise(cell * 0.9)) * (now.y > 0 ? 1 - smoothstep(0.90, 1.0, now.y) : smoothstep(0.80, 1.0, now.x));
+    heart *= smoothstep(0.75, 0.25, shut_); // the petals close over it
     color = lerp(color, float3(1.75, 1.05, 0.16) * (0.55 + 0.75 * noise(cell * 0.8 + time * 0.6)), heart);
     color += float3(1.5, 0.9, 1.2) * smoothstep(0.016, 0.004, length(u)) * (1 - smoothstep(0.05, 0.12, now.x));
-    float wave = length(middle - spot) - since * 0.42, hit = alive * exp(-wave * wave * 900) * exp(-since * 1.2);
-    color += float3(1.25, 0.45, 0.85) * hit * (0.25 + seed) + color * hit;
     // Pollen in the dark.
     float2 high = float2(middle.x - time * 0.012, middle.y + 0.02 * sin(middle.x * 5 + time * 0.3));
     float2 speck = floor(high / (box * 3));
     color += float3(0.55, 0.16, 0.34) * step(0.965, hash(speck)) * step(0.80, hash(cell + 2)) * (0.5 + 0.5 * sin(time * 0.9 + hash(speck + 4) * 40)) * (1 - stays.a);
-    color += float3(1.3, 0.75, 0.95) * flow.z * step(0.55, hash(cell + floor(time * 8))) * 0.6;
     float bright = saturate(pow(saturate(dot(color, float3(0.36, 0.38, 0.30))), 0.75) * 0.95 + (hash(cell + floor(time * 2 + seed * 9)) - 0.5) * 0.12 * step(0.02, color.r));
     float3 ink_ = color / max(max(color.r, max(color.g, color.b)), 0.05) * (0.18 + 1.30 * bright);
-    float3 night = float3(0.010, 0.006, 0.014) + float3(0.060, 0.012, 0.040) * exp(-length(p - float2(wide / 2, 0.5)) * 2.6) * now.x * (1 - now.y);
+    float3 night = float3(0.010, 0.006, 0.014) + float3(0.060, 0.012, 0.040) * exp(-length(p - float2(wide / 2, 0.5)) * 2.6) * now.x * (1 - now.y) * (1 - 0.6 * shut_);
     return night + color * 0.16 + ink_ * letter(p, box, bright) * 1.2;
 }
 
