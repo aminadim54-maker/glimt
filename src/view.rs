@@ -7756,7 +7756,6 @@ mod tests {
         }
     }
 
-    /// No text is cut or lies on another one in any language, where the words are not the same.
     /// Programs that are not on this computer, in the order of their names, with icons of Windows.
     fn sorted_programs(list: &[(&str, Option<Folder>)]) -> Vec<Program> {
         let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
@@ -8028,6 +8027,7 @@ mod tests {
         }
     }
 
+    /// No text is cut or lies on another one in any language, where the words are not the same.
     #[test]
     fn every_language_has_room() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
