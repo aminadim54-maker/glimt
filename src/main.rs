@@ -9,6 +9,7 @@ mod commands;
 mod desktop;
 mod draw;
 mod film;
+mod folders;
 mod glass;
 mod lang;
 mod lock;
@@ -3467,7 +3468,7 @@ impl Glimt {
                 found.sort_by_cached_key(|p| p.0.to_lowercase());
                 let mut list = programs.lock().unwrap();
                 let mut icons: HashMap<String, _> = list.drain(..).map(|p| (p.target, p.icon)).collect();
-                *list = found.into_iter().map(|(name, target)| Program { icon: icons.remove(&target).flatten(), name, target }).collect();
+                *list = found.into_iter().map(|(name, target, folder)| Program { icon: icons.remove(&target).flatten(), name, target, folder }).collect();
                 let missing: Vec<(usize, String)> = list.iter().enumerate().filter(|(_, p)| with_icons && p.icon.is_none()).map(|(i, p)| (i, p.target.clone())).collect();
                 drop(list);
                 tell();

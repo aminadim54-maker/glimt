@@ -26,6 +26,7 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 use crate::logic::Rgb;
+use crate::folders::{self, Folder};
 use crate::{sys, volume};
 
 // ---------- open windows ----------
@@ -989,18 +990,23 @@ fn owned(text: PWSTR) -> String {
 
 // ---------- programs to search ----------
 
-/// Name and address of everything in the Start menu, Store apps included.
-pub fn all_programs() -> Result<Vec<(String, String)>> {
+/// Name, address and folder of everything in the Start menu, Store apps included.
+pub fn all_programs() -> Result<Vec<(String, String, Option<Folder>)>> {
     unsafe {
         let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None::<&IBindCtx>)?;
         let items: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
+        let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
         let mut programs = vec![];
         loop {
             let mut next = [None];
             _ = items.Next(&mut next, None);
             let [Some(item)] = next else { return Ok(programs) };
             if let (Ok(name), Ok(id)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) {
-                programs.push((owned(name), format!(r"shell:AppsFolder\{}", owned(id))));
+                let (name, id) = (owned(name), owned(id));
+                // What the shortcut points at. One from the Store has no file.
+                let file = item.cast::<IShellItem2>().and_then(|item| item.GetString(&PKEY_Link_TargetParsingPath)).map(owned).unwrap_or_default();
+                let folder = folders::folder_of(&name, &id, &file, &windows);
+                programs.push((name, format!(r"shell:AppsFolder\{id}"), folder));
             }
         }
     }
@@ -1769,6 +1775,44 @@ mod tests {
             assert!(holds_icons(list) && !holds_icons(elsewhere) && !holds_icons(view) && !holds_icons(HWND::default()));
             _ = DestroyWindow(view);
             assert!(!holds_icons(list), "Explorer has started again");
+        }
+    }
+
+    /// What the Start menu of this computer sorts into, and what reading the file of every shortcut adds to the reading. It only reads.
+    #[test]
+    #[ignore]
+    fn the_folders_of_this_computer() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // The same walk without the file.
+        let without = || unsafe {
+            let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None::<&IBindCtx>).unwrap();
+            let items: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems).unwrap();
+            let mut count = 0;
+            loop {
+                let mut next = [None];
+                _ = items.Next(&mut next, None);
+                let [Some(item)] = next else { return count };
+                if let (Ok(name), Ok(id)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) {
+                    _ = (owned(name), owned(id));
+                    count += 1;
+                }
+            }
+        };
+        without();
+        let mut found = vec![];
+        for _ in 0..3 {
+            let began = Instant::now();
+            let count = without();
+            let before = began.elapsed();
+            let began = Instant::now();
+            found = all_programs().unwrap();
+            println!("{count} programs: {before:?} without the file of each, {:?} with it", began.elapsed());
+        }
+        found.sort_by_key(|p| p.0.to_lowercase());
+        for folder in Folder::ALL.map(Some).into_iter().chain([None]) {
+            let names: Vec<&str> = found.iter().filter(|p| p.2 == folder).map(|p| p.0.as_str()).collect();
+            println!("\n{} ({})", folder.map_or("In no folder", Folder::name), names.len());
+            names.iter().for_each(|name| println!("  {name}"));
         }
     }
 

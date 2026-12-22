@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
-
+
+use crate::folders::{self, Folder};
 use crate::ai::Work;
 use crate::clean::{self, Row, What};
 use crate::draw::*;
@@ -534,6 +535,8 @@ pub struct Program {
     pub name: String,
     pub target: String,
     pub icon: Option<Picture>,
+    /// The folder of Start that it sorts itself into, if any.
+    pub folder: Option<Folder>,
 }
 
 pub struct Found {
@@ -1828,7 +1831,7 @@ impl App {
 
     /// The programs that have been in front the most. What already has an icon keeps it.
     pub fn look_up_often(&mut self, g: &Gfx, size: f32, programs: &[Program]) {
-        let times = |p: &Program| [p.name.to_lowercase(), p.target.trim_start_matches(r"shell:AppsFolder\").to_lowercase()].iter().filter_map(|key| self.state.used.get(key)).map(|u| u.1).sum::<u32>();
+        let times = |p: &Program| [p.name.to_lowercase(), folders::key(&p.target)].iter().filter_map(|key| self.state.used.get(key)).map(|u| u.1).sum::<u32>();
         let mut order: Vec<_> = programs.iter().map(|p| (times(p), p)).filter(|p| p.0 > 0).collect();
         order.sort_by_key(|p| std::cmp::Reverse(p.0));
         let mut before = std::mem::take(&mut self.often);
@@ -6746,7 +6749,7 @@ mod tests {
             app.state.trail.record(20261216, m, programs[m / 55 % 4]);
         }
         app.look_up_programs();
-        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok() };
+        let program = |name: &str, file: &str| Program { name: name.into(), target: file.into(), icon: sys::icon(file, BIG as i32).ok(), folder: None };
         let programs = [program("Paint", r"C:\Windows\System32\mspaint.exe"), program("Registereditorn", r"C:\Windows\regedit.exe"), program("Kontrollpanelen", r"C:\Windows\System32\control.exe")];
         app.search.query = "p".into();
         app.find(&g, &programs);
@@ -6921,7 +6924,7 @@ mod tests {
         let mut app = App::new(State::new(), sys::now());
         let mut found = shell::all_programs().unwrap();
         found.sort_by_cached_key(|p| p.0.to_lowercase());
-        let programs: Vec<Program> = found.into_iter().map(|(name, target)| Program { icon: sys::icon(&target, BIG as i32).ok(), name, target }).collect();
+        let programs: Vec<Program> = found.into_iter().map(|(name, target, folder)| Program { icon: sys::icon(&target, BIG as i32).ok(), name, target, folder }).collect();
         app.find(&g, &programs);
         for (scroll, file) in [(0, "glimt-start-riktig.png"), (30, "glimt-start-riktig-mitten.png"), (999, "glimt-start-riktig-sist.png")] {
             app.scroll(scroll);
@@ -7025,7 +7028,7 @@ mod tests {
         (app.open, app.pill) = (1.0, app.closed_pill());
         app.menu = vec![("\u{E718}", "Fäst i dockan".into(), Action::Pin(true)), ("\u{E713}", "Inställningar".into(), Action::Settings), ("\u{E711}", "Stäng Paint".into(), Action::CloseProgram)];
         let files = ["explorer.exe", "regedit.exe", r"System32\cmd.exe", r"System32\mmc.exe", r"System32\control.exe", r"System32\charmap.exe", "notepad.exe", r"System32\mstsc.exe"];
-        let programs: Vec<Program> = ["Blender", "Brave", "Calculator", "Discord", "Excel", "Figma", "Roblox", "Spotify", "Steam", "Word"].iter().enumerate().map(|(i, n)| Program { name: n.to_string(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok() }).collect();
+        let programs: Vec<Program> = ["Blender", "Brave", "Calculator", "Discord", "Excel", "Figma", "Roblox", "Spotify", "Steam", "Word"].iter().enumerate().map(|(i, n)| Program { name: n.to_string(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), folder: None }).collect();
         app.find(&g, &programs);
         app.tab = page::COLOUR;
         for wide in [0, 1] {
@@ -7512,7 +7515,7 @@ mod tests {
         app.load_pins(&g, 1.0);
         const NAMES: [&str; 20] = ["Steam", "Discord", "Word", "Spotify", "Google Chrome", "Visual Studio Code", "Roblox", "Excel", "Blender", "WinRAR", "Riot Client", "Opera GX Browser", "PowerPoint", "Python 3.12", "iTunes", "Settings", "Epic Games Launcher", "Proton VPN", "OBS Studio", "Calculator"];
         // Each its own address, as on a real computer: the icons are kept by it.
-        let programs: Vec<Program> = (0..20).map(|i| Program { name: NAMES[i].into(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok() }).collect();
+        let programs: Vec<Program> = (0..20).map(|i| Program { name: NAMES[i].into(), target: format!("test:{i}"), icon: sys::icon(&format!(r"C:\Windows\{}", files[i % 8]), BIG as i32).ok(), folder: None }).collect();
         app.find(&g, &programs);
         assert_eq!((app.search.pins, app.search.results.len()), (8, 28));
         // From A to Z, with a line for every letter that there is, and up to three programs beside each other.
@@ -7589,12 +7592,12 @@ mod tests {
         app.search.query = "nattljus".into();
         app.find(&g, &programs);
         assert_eq!(app.search.results[0].target, "do:night");
-        let games = [Program { name: "Helldivers 2".into(), target: "test:hell".into(), icon: None }];
+        let games = [Program { name: "Helldivers 2".into(), target: "test:hell".into(), icon: None, folder: None }];
         app.search.query = "hell".into();
         app.find(&g, &games);
         assert_eq!([app.search.results[0].target.as_str(), app.search.results[1].target.as_str()], ["test:hell", "do:light"]);
         // The program that was meant comes first also when the word is not the first of its name, but not when it is only inside a word.
-        let shop = ["Adobe Lightroom", "Clock"].map(|name| Program { name: name.into(), target: format!("test:{name}"), icon: None });
+        let shop = ["Adobe Lightroom", "Clock"].map(|name| Program { name: name.into(), target: format!("test:{name}"), icon: None, folder: None });
         for (query, first, second) in [("light", "test:Adobe Lightroom", "do:light"), ("lock", "do:lock", "test:Clock")] {
             app.search.query = query.into();
             app.find(&g, &shop);
