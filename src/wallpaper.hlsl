@@ -3093,18 +3093,40 @@ float3 surge(float2 p, float wide, int n) {
 // ---------- more moving scenes, after the stills because they use `hex` ----------
 
 /// Paper cut in waves, layer on layer, each throwing a soft shadow on the one behind it.
+/// How much of the front sheet is cut away at `q`: along a drag, which closes by itself, and where a press has stuck the knife in.
+float slit(float2 q, float wide) {
+    float cut = smoothstep(0.21, 0.25, stirred.SampleLevel(smooth_, float2(q.x / wide, 1 - q.y), 0).w * alive);
+    [branch] if (marks[0].z < 4) [loop] for (int k = 0; k < 16 && marks[k].z < 4; k++) {
+        float4 m = marks[k];
+        float open = smoothstep(0.0, 0.09, m.z) * smoothstep(4.0, 2.2, m.z);
+        float2 d = turned(q - m.xy, (hash(m.xy * 31) - 0.5) * 0.9);
+        float along = d.x / (0.05 + 0.10 * smoothstep(0.0, 0.12, m.z) * smoothstep(4.0, 2.8, m.z));
+        cut = max(cut, smoothstep(-0.0012, 0.0012, 0.040 * open * (1 - along * along) - abs(d.y) - 0.0012));
+    }
+    return cut;
+}
+
+/// Layers of cut paper. The hand is a knife: the front sheet opens and the one behind shows.
 float3 paperWaves(float2 p, float wide) {
     const uint c[7] = { 0xf6e7cc, 0xf7b267, 0xf4845f, 0xe05a47, 0x2a9d8f, 0x1d5f74, 0x0c2a3e };
-    float3 color = hex(c[0]);
+    float3 color = hex(c[0]), behind = color; // what is behind the front sheet at this pixel
     for (int i = 1; i < 7; i++) {
-        float k = i / 6.0;
         float edge = 0.98 - 0.135 * i + 0.055 * sin(p.x * (2.6 + 0.6 * i) + time * (0.10 + 0.025 * i) + i * 1.9)
-            + 0.025 * sin(p.x * (7.1 - 0.5 * i) - time * 0.07 * i + i) + saturate(flow.z) * 0.035 * k; // a hand lifts the near ones
+            + 0.025 * sin(p.x * (7.1 - 0.5 * i) - time * 0.07 * i + i);
         float below = edge - p.y;
+        behind = lerp(behind, color, smoothstep(-0.0012, 0.0012, below));
         color *= 1 - (0.30 * exp(-max(-below, 0) * 60) + 0.34 * exp(-max(-below, 0) * 11)) * step(below, 0);
         float3 paper = hex(c[i]) * (0.80 + 0.26 * exp(-max(below, 0) * 4.5)) * (1 + 0.30 * exp(-max(below, 0) * 260)) * (1.08 - 0.22 * p.x / wide);
         paper *= 0.97 + 0.03 * noise(p * 420 + i); // the grain of the paper
         color = lerp(color, paper, smoothstep(-0.0012, 0.0012, below));
+    }
+    [branch] if (flow.w > 0.2 || (alive > 0 && marks[0].z < 4)) {
+        float cut = slit(p, wide);
+        // The sheet behind, in the shadow of the upper lip, and the pale thickness of the paper along the lower one.
+        float shade = 1 - (slit(p + float2(-0.002, 0.005), wide) + slit(p + float2(-0.005, 0.012), wide) + slit(p + float2(-0.008, 0.021), wide)) / 3;
+        float3 seen = behind * (1 - 0.60 * shade);
+        seen = lerp(seen, color * 0.35 + 0.75, (1 - slit(p - float2(0, 0.0045), wide)) * 0.6);
+        color = lerp(color, seen, cut);
     }
     return color;
 }
