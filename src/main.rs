@@ -8347,6 +8347,13 @@ mod tests {
             g.save();
             answered(&mut g);
             assert!(!g.app.tools.unsaved && file() == "[ ] kvar\n");
+            // More lines than can be added here, written by hand: all of them are read, and all are written back.
+            std::fs::write(folder.join("todo.txt"), (1..=200).map(|i| format!("Sak {i}\n")).collect::<String>()).unwrap();
+            _ = g.act(Action::Tool(toolbox::Tab::Todo));
+            answered(&mut g);
+            _ = g.act(Action::Todo(0));
+            answered(&mut g);
+            assert!(file().lines().count() == 200 && file().contains("[x] Sak 1\n") && file().contains("[ ] Sak 200\n"));
             _ = g.act(Action::Tool(toolbox::Tab::Note));
             answered(&mut g);
             assert_eq!(g.app.note, "Mjölk", "read without a note on the desktop");

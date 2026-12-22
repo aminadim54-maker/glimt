@@ -474,7 +474,7 @@ impl App {
         let foot = page.top + 372.0;
         let left = tools.todo.iter().filter(|task| !task.0).count();
         if tools.unsaved {
-            g.text(t("Kunde inte spara"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, view::hex(0xffb86a));
+            g.text(t("Kunde inte spara"), rect(page.left, foot, 180.0, 32.0), 12.0, 600, Align::Left, white(0.95)); // ink, not a warning colour: orange cannot be read on the light styles
         } else if !tools.todo.is_empty() {
             g.text(&fill("{} kvar", left), rect(page.left, foot, 180.0, 32.0), 12.0, 400, Align::Left, white(0.65));
         }

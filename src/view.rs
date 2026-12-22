@@ -9602,6 +9602,11 @@ mod tests {
             assert!(hits.contains(&Action::TodoUp(1)) && hits.contains(&Action::TodoDrop(1)) && hits.contains(&Action::TodoClear) && !hits.contains(&Action::Todo(8)));
             (app.tools.chosen, app.tools.entry, app.tools.unsaved, app.tools.scroll) = (None, String::new(), true, 192);
             page(&mut app, toolbox::Tab::Todo, "-sist");
+            // A list of 200 written by hand is shown whole, though no more can be added here.
+            let hand = std::mem::replace(&mut app.tools.todo, (1..=200).map(|i| (i > 196, format!("Sak {i}"))).collect());
+            (app.tools.unsaved, app.tools.scroll) = (false, 192);
+            assert!(page(&mut app, toolbox::Tab::Todo, "-tvahundra").contains(&Action::Todo(199)));
+            app.tools.todo = hand;
             app.tools.todo_file = toolbox::File::Broken;
             assert!(page(&mut app, toolbox::Tab::Todo, "-trasig").contains(&Action::TodoFile));
             (app.tools.todo, app.tools.todo_file, app.tools.unsaved, app.tools.scroll, app.caret) = (vec![], toolbox::File::Ready, false, 0, false);
