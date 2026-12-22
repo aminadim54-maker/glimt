@@ -4916,10 +4916,37 @@ float3 lampColour(float seed) {
     return seed < 0.34 ? float3(1.90, 1.05, 0.36) : seed < 0.54 ? float3(1.90, 0.20, 0.13) : seed < 0.72 ? float3(0.22, 1.40, 0.40) : seed < 0.88 ? float3(0.24, 0.62, 1.95) : float3(1.75, 0.38, 1.10);
 }
 
-/// How much more a lamp shines: near the pointer, and where the wave from a click passes.
+/// How much more a lamp shines near the pointer.
 float lampWake(float2 at) {
-    float wave = (length(at - spot) - since * 0.62) * 8, near = dot(at - pointer, at - pointer);
-    return 1 + alive * (3.2 * exp(-wave * wave) * exp(-since * 0.9) + 1.1 * exp(-near * 70));
+    float near = dot(at - pointer, at - pointer);
+    return 1 + alive * 1.1 * exp(-near * 70);
+}
+
+/// How far along the string of lamps a place on the tree is (in tiers, from the bottom): it winds to and fro on its way up.
+/// `q` is measured from the foot, in heights of the tree. A place beside the tree counts as the nearest one on it.
+float alongString(float2 q) {
+    float best = 9, found = 0;
+    for (int l = 0; l < TIERS; l++) {
+        float3 w = tier(l);
+        float off = abs(q.y - w.x - w.y * 0.34);
+        if (off < best) {
+            best = off;
+            found = l + 0.5 + (l % 2 ? -0.58 : 0.58) * clamp(q.x / w.z, -0.86, 0.86);
+        }
+    }
+    return found;
+}
+
+/// The light that runs both ways along the string from where it was pressed: full at its front, and dying away behind it.
+float chase(float along, float2 from_[5]) {
+    float sum = 0;
+    [loop] for (int k = 0; k < 5; k++) {
+        float age = from_[k].y;
+        if (age > 6) continue;
+        float behind = age * 6.5 - abs(along - from_[k].x); // tiers the front has gone past it
+        sum += smoothstep(-0.45, 0, behind) * exp(-max(behind, 0) * 0.55) * smoothstep(6.0, 4.0, age);
+    }
+    return min(sum, 1.4);
 }
 
 float starShape(float2 p, float r) {
@@ -4970,6 +4997,9 @@ float3 christmasTree(float2 p, float wide) {
     float3 lying = color;
 
     float2 q = (p - foot) / high;
+    float2 from_[5]; // where on the string each press began, and how long ago
+    bool chasing = alive > 0 && marks[0].z < 6;
+    for (int k = 0; k < 5; k++) from_[k] = float2(alongString((marks[k].xy - foot) / high), marks[k].z);
     [branch] if (abs(q.x) < 0.50 && q.y > -0.10 && q.y < 1.22) {
         color = lerp(color, float3(0.070, 0.034, 0.018) * (0.6 + 0.8 * noise(q * float2(160, 14))), smoothstep(0.0015, -0.0015, abs(q.x) - 0.024) * step(-0.012, q.y) * step(q.y, 0.14));
         // The lower boughs first, and the ones above over them.
@@ -5015,16 +5045,37 @@ float3 christmasTree(float2 p, float wide) {
                 float y = w.x + w.y * (0.46 - 0.30 * pow(x / w.z, 2)) + 0.012 * (frac(seed * 9.1) - 0.5) - 0.020 * x / w.z;
                 float2 at = float2(x, y) - q;
                 float far = length(at), beat = 0.72 + 0.28 * sin(time * (0.7 + 0.8 * frac(seed * 5.3)) + seed * 40);
-                color += lampColour(frac(seed * 3.7)) * beat * lampWake(foot + float2(x, y) * high) * (2.8 * exp(-far * far * 46000) + 0.42 * exp(-far * 80) + 0.065 * exp(-far * 24));
+                float run = 0;
+                [branch] if (chasing) run = chase(l + 0.5 + (l % 2 ? -0.58 : 0.58) * x / w.z, from_);
+                color += lampColour(frac(seed * 3.7)) * lerp(beat, 1.5, saturate(run)) * lampWake(foot + float2(x, y) * high)
+                    * ((2.8 + 5 * run) * exp(-far * far * 46000 / (1 + 1.6 * run)) + (0.42 + 1.1 * run) * exp(-far * 80) + (0.065 + 0.17 * run) * exp(-far * 24));
             }
         }
     }
     // The star at the top.
     float2 top = p - foot - float2(0, high * 1.045);
-    float d = starShape(top, 0.047), glow = length(top), shine = (0.85 + 0.15 * sin(time * 0.9)) * lampWake(p - top);
+    // It flares when a chase has run all the way up to it.
+    float flare = 0, turned_ = 0;
+    [branch] if (chasing) {
+        [loop] for (int k = 0; k < 5; k++) {
+            float late = from_[k].y - (TIERS - from_[k].x) / 6.5;
+            float one = bump(late, 0.12, 0.6) * smoothstep(6.0, 4.0, from_[k].y);
+            flare = max(flare, one);
+            turned_ += one * late;
+        }
+    }
+    float glow = length(top), shine = (0.85 + 0.15 * sin(time * 0.9)) * lampWake(p - top) * (1 + 0.8 * flare);
+    float d = starShape(top, 0.047 * (1 + 0.45 * flare));
     float facet = frac(atan2(top.x, top.y) / (2 * PI / 5) + 1.0) < 0.5 ? 1.0 : 0.62;
     color += float3(1.50, 0.90, 0.30) * shine * (0.50 * exp(-glow * 17) + 0.16 * exp(-glow * 5) + 0.35 * exp(-abs(top.x) * 260 - abs(top.y) * 13) + 0.35 * exp(-abs(top.y) * 260 - abs(top.x) * 13));
     color = lerp(color, float3(2.50, 1.60, 0.55) * facet * shine, smoothstep(0.0012, -0.0012, d));
+    [branch] if (flare > 0.001) { // long rays that turn, and its light over the night
+        float2 r = turned(top, 0.6 * turned_);
+        float rays = exp(-abs(r.x) * 340 - abs(r.y) * 7) + exp(-abs(r.y) * 340 - abs(r.x) * 7);
+        float2 other = turned(r, PI / 4);
+        rays += 0.6 * (exp(-abs(other.x) * 380 - abs(other.y) * 12) + exp(-abs(other.y) * 380 - abs(other.x) * 12));
+        color += float3(1.60, 1.10, 0.50) * flare * (rays * 1.3 + exp(-glow * 9) * 0.5 + exp(-glow * 3) * 0.10);
+    }
 
     // Presents in the snow.
     for (int b = 0; b < 5; b++) {
