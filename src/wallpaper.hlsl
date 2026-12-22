@@ -4647,7 +4647,7 @@ float sharkMap(float3 l, out float eye) {
 }
 
 /// The colour of the shark where a ray met it: l in its own frame, n and w in the world.
-float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
+float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao, float open) {
     float along, high, middle, z;
     sharkFrame(l, along, high, middle, z);
     float around = atan2(z, l.y - middle); // 0 on the back, ±PI under the belly
@@ -4665,7 +4665,8 @@ float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
         * step(0.6, hash(id + 8)) * smoothstep(0.4, 0, abs(up - line_));
     const float3 top = float3(0.055, 0.24, 0.45), belly = float3(0.84, 0.93, 0.99);
     float3 albedo = lerp(top * (0.74 + 0.4 * noise(uv * 18) + grain * 0.16), belly, under) * (1 - 0.53 * speck);
-    float enamel = 0;
+    float enamel = 0, gullet = 0;
+    float3 inside = 0;
     if (fin) albedo = lerp(top * 0.95, float3(0.42, 0.60, 0.74), saturate(-n.y));
     if (isEye) albedo = float3(0.008, 0.010, 0.016);
     else if (!fin) {
@@ -4683,6 +4684,17 @@ float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
         albedo = lerp(albedo, float3(0.13, 0.035, 0.07), lips);
         enamel = width * smoothstep(0.003, -0.002, tooth) * smoothstep(0.003, -0.002, smile);
         albedo *= 1 - 0.46 * width * smoothstep(0.011, 0, tooth) * step(smile, 0);
+        // Open: the jaw drops from the smile, with a dark throat, a tongue and a row of teeth above and below.
+        float drop = 0.125 * open * saturate(1 - z * z / 0.027);
+        [branch] if (drop > 0.002) {
+            float up_ = smile + drop; // from the lower lip
+            gullet = width * smoothstep(0.003, -0.003, smile) * smoothstep(-0.003, 0.003, up_);
+            inside = lerp(float3(0.045, 0.002, 0.010), float3(0.50, 0.070, 0.095), smoothstep(0.55, 0.30, up_ / drop + abs(z) * 3));
+            float above = smile + min(0.040, drop * 0.55) * (1 - 2 * abs(frac(z * 22 + 0.5) - 0.5));
+            float below = min(0.030, drop * 0.40) * (1 - 2 * abs(frac(z * 22) - 0.5)) - up_;
+            inside = lerp(inside, float3(0.80, 0.86, 0.88), smoothstep(-0.003, 0.003, max(above, below)));
+            albedo = lerp(albedo, float3(0.13, 0.035, 0.07), width * smoothstep(0.011, 0.004, abs(up_))); // the lower lip
+        }
     }
 
     float3 toLight = normalize(float3(-0.45, 0.85, -0.35)), toEye = float3(0, 0, -1);
@@ -4703,7 +4715,13 @@ float3 sharkSkin(float3 l, float3 n, float3 w, bool isEye, float ao) {
     }
     color += pow(saturate(dot(n, normalize(toLight + toEye))), isEye ? 62 : 50) * (isEye ? 1.7 : 0.23);
     color += pow(1 - saturate(dot(n, toEye)), 3) * float3(0.20, 0.56, 0.78) * (fin ? 0.8 : 0.56); // water light round the edge
+    color = lerp(color, inside, gullet);
     return lerp(color, float3(0.03, 0.17, 0.34), 0.06);
+}
+
+/// How light the rim and the glint of one bubble make this dot.
+float sharkBubble(float2 off, float r) {
+    return smoothstep(1.6 / size.y, 0, abs(length(off) - r)) * 0.75 + smoothstep(r * 0.5, 0, length(off - r * float2(-0.35, 0.4))) * 0.9;
 }
 
 /// A round little shark that swims to and fro in deep blue water, under light that falls in from above.
@@ -4728,24 +4746,28 @@ float3 chubbyShark(float2 p, float wide) {
     float2 body = float2(wide * (0.5 + 0.28 * sin(swim)), 0.40 + 0.045 * sin(time * 0.31));
     // Seen a little from the front, like a real fish, and it lifts its nose toward the pointer.
     float yaw = -0.5 * PI + 0.56 * facing;
-    float pitch = -0.16 + clamp(alive * (pointer.y - body.y) * 0.6, -0.25, 0.25);
+    // A press and it opens its mouth wide, lifting its head, and snaps it shut again.
+    float open = 0;
+    [branch] if (marks[0].z < 1.4) {
+        [loop] for (int m = 0; m < 16; m++) {
+            float age = marks[m].z;
+            open = max(open, smoothstep(0.0, 0.16, age) * (1 - smoothstep(1.0, 1.25, age)));
+        }
+    }
+    float pitch = -0.16 + clamp(alive * (pointer.y - body.y) * 0.6, -0.25, 0.25) + 0.15 * open;
     float3 ax = float3(cos(yaw) * cos(pitch), sin(pitch), sin(yaw) * cos(pitch));
     float3 ay = float3(-cos(yaw) * sin(pitch), cos(pitch), -sin(yaw) * sin(pitch));
     float3x3 toShark = float3x3(ax, ay, cross(ax, ay));
     const float big = 0.40; // how large one unit of the shark is on the screen
     float3 centre = float3(body, 0);
 
-    // Bubbles rise from its mouth. A click makes it blow a lot more.
+    // Bubbles rise from its mouth.
     float2 mouth = (centre + big * (ax * 0.47 - ay * 0.089)).xy;
-    float many = 7 + 14 * alive * exp(-since * 0.8);
-    for (int b = 0; b < 21; b++) {
-        if (b >= many) break;
+    for (int b = 0; b < 7; b++) {
         float seed = hash(float2(b, 17)), up = frac(time * (0.05 + 0.05 * seed) + seed);
         float2 at = mouth + float2(0.05 * sin(up * 9 + seed * 20) + 0.04 * (seed - 0.5), up * 0.9);
         float r = 0.004 + 0.011 * hash(float2(b, 4)) * (0.6 + up);
-        float d = length(p - at);
-        float edge = smoothstep(1.6 / size.y, 0, abs(d - r)) * 0.75 + smoothstep(r * 0.5, 0, length(p - at - r * float2(-0.35, 0.4))) * 0.9;
-        color += edge * float3(0.55, 0.85, 1.0) * (1 - up * 0.6);
+        color += sharkBubble(p - at, r) * float3(0.55, 0.85, 1.0) * (1 - up * 0.6);
     }
 
     // The shark itself, found by walking along a ray into the screen. Most of the picture
@@ -4774,7 +4796,23 @@ float3 chubbyShark(float2 p, float wide) {
                 + e.yxy * sharkMap(mul(toShark, w + e.yxy - centre) / big, e2) + e.xxx * sharkMap(mul(toShark, w + e.xxx - centre) / big, e3));
             float here = sharkMap(l, eyeHere);
             float ao = saturate(0.45 + 0.55 * sharkMap(l + mul(toShark, n) * 0.08, e0) / 0.08);
-            color = lerp(color, sharkSkin(l, n, w, eyeHere <= here + 1e-4, ao), cover);
+            color = lerp(color, sharkSkin(l, n, w, eyeHere <= here + 1e-4, ao, open), cover);
+        }
+    }
+    // And each press has it blow a cloud of them, which wobble upwards.
+    [branch] if (marks[0].z < 3.5) {
+        [loop] for (int m = 0; m < 6; m++) {
+            float age = marks[m].z;
+            [branch] if (age < 3.5 && abs(p.x - mouth.x) < 0.22 && p.y > mouth.y - 0.08) {
+                for (int b = 0; b < 12; b++) {
+                    float seed = hash(float2(b, 41 + m)), other = hash(float2(b, 63 + m));
+                    float t = max(age - 0.45 * other, 0), burst = 1 - exp(-t * 3.5);
+                    float2 at = mouth + float2((seed - 0.5) * 0.20 * burst + 0.012 * sin(t * 8 + seed * 30) * burst, (0.16 + 0.20 * other) * t + (0.02 + 0.07 * hash(float2(b, 7))) * burst);
+                    float r = (0.005 + 0.016 * seed * seed) * (0.5 + 0.5 * burst);
+                    float here = smoothstep(0.0, 0.08, t) * (1 - smoothstep(1.7, 3.0, t));
+                    color += sharkBubble(p - at, r) * float3(0.60, 0.88, 1.0) * here;
+                }
+            }
         }
     }
     return color;
