@@ -105,10 +105,13 @@ impl Calls {
             }
             if goes_on {
                 self.lost = None;
-            } else if now - *self.lost.get_or_insert(now) >= LOST {
-                (self.now, self.lost, self.maybe) = (None, None, None);
+                return;
             }
-            return;
+            if now - *self.lost.get_or_insert(now) < LOST {
+                return;
+            }
+            // Another call may have gone on beside it, and is looked for in the same step, so that the microphone is not turned on in it.
+            (self.now, self.lost, self.maybe) = (None, None, None);
         }
         let Some((program, device, name)) = heard.listens.iter().find_map(|(program, device)| Some((program, device, name_of(program, titles)?))) else {
             self.maybe = None;
@@ -216,6 +219,8 @@ fn in_use(devices: &IMMDeviceEnumerator, flow: EDataFlow, mics: &mut Mics) -> Re
 
 /// During a call it also matters who plays.
 pub static CALLING: AtomicBool = AtomicBool::new(false);
+/// Glimt ends and has turned the microphones on: an "off" that still waits must not come after that.
+pub static LEAVING: AtomicBool = AtomicBool::new(false);
 
 fn look(calling: bool) -> Heard {
     let (mut muted, Ok(devices)) = (vec![], devices()) else { return Default::default() };
@@ -235,10 +240,11 @@ pub fn start(shared: Shared, orders: Receiver<Order>) {
         let (mut told, mut refused) = (0, vec![]);
         loop {
             let heard = look(CALLING.load(Relaxed));
+            refused.retain(|id: &String| heard.muted.contains(&(id.clone(), false))); // not one that was only away just then
             *shared.lock().unwrap() = Some(Heard { told, refused: refused.clone(), ..heard });
             match orders.recv_timeout(Duration::from_secs(1)) {
                 Ok((ids, muted)) => {
-                    for id in ids {
+                    for id in ids.into_iter().filter(|_| !muted || !LEAVING.load(Relaxed)) {
                         refused.retain(|r| *r != id);
                         if mute(&id, muted).is_err() && muted {
                             refused.push(id);
@@ -299,6 +305,13 @@ impl Hush {
         there
     }
 
+    /// Glimt ends: all that can be reached are on again. The others are turned on when Glimt sees them the next time.
+    pub fn leave(&mut self, folder: &Path) {
+        _ = self.let_go(&[]);
+        self.wake.retain(|id| !cfg!(test) && mute(id, false).is_err());
+        _ = self.write(folder);
+    }
+
     /// No file when none is off.
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
         let file = note_file(folder);
@@ -318,10 +331,16 @@ pub fn note_file(folder: &Path) -> PathBuf {
     folder.join("mikrofon.txt")
 }
 
-/// Nobody can be heard: there is a microphone, and every one that can be turned off is.
-pub fn all_off(mics: &[(String, bool)], refused: &[String]) -> bool {
-    let mut others = mics.iter().filter(|m| !refused.contains(&m.0)).peekable();
-    others.peek().is_some() && others.all(|m| m.1)
+/// For the guard, when Glimt was ended and does not come back: nothing would say that a microphone is off.
+pub fn give_back(folder: &Path) {
+    let Ok(text) = std::fs::read_to_string(note_file(folder)) else { return };
+    _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    Hush::read(&text).leave(folder);
+}
+
+/// Nobody can be heard: there is a microphone, and every one is off.
+pub fn all_off(mics: &[(String, bool)]) -> bool {
+    !mics.is_empty() && mics.iter().all(|m| m.1)
 }
 
 /// Which to turn off: every one that is on.
@@ -336,10 +355,9 @@ pub fn usual_off(mics: &[(String, bool)], usual: &[String]) -> Vec<String> {
 }
 
 /// What a look asks for while Glimt keeps them off, after the look `before` it: the ones to turn off, such as a headset that was just
-/// connected. None when one that was off is on again: the user did that somewhere else, and Glimt lets go.
+/// connected, or one that refused and is asked again. None when one that was off is on: the user did that somewhere else, and Glimt lets go.
 pub fn keep_off(before: &[(String, bool)], mics: &[(String, bool)], refused: &[String]) -> Option<Vec<String>> {
-    let on = || mics.iter().filter(|m| !m.1 && !refused.contains(&m.0));
-    (!on().any(|m| before.contains(&(m.0.clone(), true)))).then(|| on().map(|m| m.0.clone()).collect())
+    (!mics.iter().any(|m| !m.1 && before.contains(&(m.0.clone(), true)) && !refused.contains(&m.0))).then(|| to_hush(mics))
 }
 
 #[cfg(test)]
@@ -370,8 +388,8 @@ mod tests {
         let mics = |all: &[(&str, bool)]| all.iter().map(|m| (m.0.to_string(), m.1)).collect::<Mics>();
         let ids = |all: &[&str]| all.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         let (on, off) = (mics(&[("desk", false), ("cam", true)]), mics(&[("desk", true), ("cam", true)]));
-        // All off: none at all is not, and one that refuses does not count.
-        assert!(all_off(&off, &[]) && !all_off(&on, &[]) && !all_off(&[], &[]) && all_off(&on, &ids(&["desk"])) && !all_off(&on[..1], &ids(&["desk"])));
+        // All off: none at all is not.
+        assert!(all_off(&off) && !all_off(&on) && !all_off(&[]));
         assert_eq!(to_hush(&on), ids(&["desk"]), "the one the user has turned off is not Glimt's to turn on again");
         assert_eq!(usual_off(&off, &ids(&["cam", "cam2"])), ids(&["cam"]));
         assert!(usual_off(&on, &ids(&["desk"])).is_empty() && to_hush(&[]).is_empty());
@@ -383,8 +401,8 @@ mod tests {
         let headset = mics(&[("desk", true), ("head", false)]);
         assert_eq!(keep_off(&off, &headset, &[]), Some(ids(&["head"])));
         assert_eq!(keep_off(&[], &on, &[]), Some(ids(&["desk"])));
-        assert_eq!(keep_off(&off, &headset, &ids(&["head"])), Some(vec![]), "it refuses, and is not asked again");
         assert_eq!(keep_off(&off, &on, &[]), None, "turned on somewhere else");
+        assert_eq!(keep_off(&off, &on, &ids(&["desk"])), Some(ids(&["desk"])), "it was never off, and is asked again");
         assert_eq!(keep_off(&off, &[], &[]), Some(vec![]));
         // The note there and back. A file from before has one id and was for a call.
         let hush = Hush { noted: ids(&["{0.0.1.00000000}.{a}", "b"]), stays: true, wake: ids(&["{0.0.1.00000000}.{c}"]) };
@@ -458,6 +476,13 @@ mod tests {
         assert_eq!(calls.now.as_ref().map(|c| c.since), Some(at(1)), "the same call all the time");
         calls.step(&heard(&[], &[]), at(68), &none);
         assert!(calls.now.is_none());
+        // Of two calls at once the other one goes on. There is no moment without any, for in that one the microphone would be turned on.
+        let mut both = Calls::default();
+        for second in 0..20 {
+            both.step(&heard(if second < 10 { &["Discord", "ms-teams"] } else { &["ms-teams"] }, &[]), at(second), &none);
+            assert!(!both.none(), "{second}");
+        }
+        assert_eq!(both.now.as_ref().map(|c| c.name.as_str()), Some("Microsoft Teams"));
         // A browser has to listen for a while, and its page gives the name. What it plays afterwards is something else.
         let meet = |_: &str| vec!["Nyheter".into(), "Meet – abc-defg-hij".to_string()];
         calls.step(&heard(&["chrome"], &[]), at(70), &meet);

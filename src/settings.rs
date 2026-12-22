@@ -491,13 +491,15 @@ pub fn open_text(wanted: bool) -> Result<()> {
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
+/// Not when it is switched off in the Task Manager or in Windows' own settings either, which leave the entry itself as it is.
 pub fn starts() -> bool {
-    words(RUN, "Glimt").is_some()
+    words(RUN, "Glimt").is_some() && approved(REAL, "Glimt").is_none_or(|b| b[0] & 1 == 0)
 }
 
 pub fn set_starts(wanted: bool) -> Result<()> {
     let program = std::env::current_exe().map_err(|_| E_FAIL)?;
-    set_words(RUN, "Glimt", wanted.then(|| format!("\"{}\"", program.display())).as_deref())
+    set_words(RUN, "Glimt", wanted.then(|| format!("\"{}\"", program.display())).as_deref())?;
+    if wanted { set_autostart(REAL, "Glimt", true) } else { Ok(()) } // switched off there it would still not start
 }
 
 pub fn hides_icons() -> bool {

@@ -1811,13 +1811,13 @@ pub fn guarded() -> bool {
 const HUNG: u32 = 0xCFFF_FFFF;
 
 /// Whether a program that ended with this code crashed, and was not closed by itself, by the user or by an installer.
-fn crashed(code: u32) -> bool {
+pub fn crashed(code: u32) -> bool {
     (0xC000_0000..0xD000_0000).contains(&code)
 }
 
 /// Waits until Glimt has ended, or ends it when it has not answered for a long time, and gives Windows back what is its own.
-/// True if Glimt crashed or hung.
-pub fn guard(process: u32) -> bool {
+/// The code that Glimt ended with: 0 when it did so by itself, see also `crashed`.
+pub fn guard(process: u32) -> u32 {
     /// Seconds between the looks, and how many in a row without an answer that bring the taskbar back and that end Glimt.
     const LOOK: u32 = 2;
     const HELP: u32 = 2;
@@ -1847,7 +1847,7 @@ pub fn guard(process: u32) -> bool {
     std::thread::sleep(std::time::Duration::from_millis(700));
     show_taskbar(true);
     show_desktop_icons(true);
-    crashed(code)
+    code
 }
 
 /// Whether the dock of this Glimt has stopped answering Windows.
