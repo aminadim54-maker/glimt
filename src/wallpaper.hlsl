@@ -3274,7 +3274,8 @@ float3 glassOrbs(float2 p, float wide) {
         float2 knock = 0, speed = 0;
         float away = 0; // how far a ball that was pressed right on has gone into the distance
         float beat = 9 - 14 * r; // the heavy ones swing slower, and less far
-        [branch] if (marks[0].z < 6) [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+        // (Only where the ball or its shadow can reach, which saves most of the work.)
+        [branch] if (marks[0].z < 6 && distance(p, at) < r + 0.4) [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
             float2 from = at - marks[k].xy;
             float age = marks[k].z, near_ = exp(-dot(from, from) * 7), fade = exp(-1.1 * age) * smoothstep(6.0, 4.5, age);
             float2 way = from / (length(from) + 0.035) * near_ * fade * 0.060 / sqrt(r);
