@@ -3376,27 +3376,56 @@ float3 aurora(float2 p) {
 
 // ---------- Horisont ----------
 
+/// How many hours the hand has wound the day forward. Dragged sideways, the sun keeps pace with it.
+float wound(float wide) {
+    float perUnit = 12 / (0.72 * wide), shift = 0;
+    [branch] if (alive > 0 && (held > 0.5 || min(marks[0].z, freed) < 30)) {
+        float4 m = marks[0];
+        shift = held > 0.5 ? (pointer.x - m.x) * smoothstep(0, 0.25, m.z) : (freed_at.x - spot.x) * exp(-1.2 * freed);
+        // The drag before this one goes on gliding home.
+        bool found = false;
+        [loop] for (int k = 16; k < 64 && !found; k++) {
+            [branch] if (marks[k].z > m.z + 0.01 && marks[k].z < 30) {
+                found = true;
+                if (marks[1].w > 1.5 && marks[1].z < 30) shift += (marks[k].x - marks[1].x) * exp(-1.2 * marks[k].z);
+            }
+        }
+        shift *= perUnit;
+        // A tap calls the sun a little way towards it.
+        float sun = wide * (0.14 + 0.72 * frac((sin((hour - 6) / 12 * PI) < -0.08 ? hour + 6 : hour - 6) / 24) * 2);
+        [loop] for (int t = 0; t < 16; t++) shift += clamp((marks[t].x - sun) * perUnit, -4, 4) * 0.45 * bump(marks[t].z, 0.5, 1.6);
+    }
+    return shift;
+}
+
 /// Blue ridges behind each other, with mist between them, at the hour that it is.
 float3 horizon(float2 p, float wide) {
-    float height = sin((hour - 6) / 12 * PI), day = smoothstep(-0.12, 0.45, height), dusk_ = exp(-height * height * 14);
+    float shift = wound(wide);
+    float now_ = hour + shift, later = time + shift * 9;
+    float2 wheel = p + float2(shift * 0.012, 0); // the stars go by with the hours, and the clouds too
+    float height = sin((now_ - 6) / 12 * PI), day = smoothstep(-0.12, 0.45, height), dusk_ = exp(-height * height * 14);
     float3 top = lerp(hex(0x060b22), hex(0x3f86cf), day), low = lerp(hex(0x22345c), hex(0xd3e8f2), day);
     top = lerp(top, hex(0x3c3a7c), dusk_ * 0.85);
     low = lerp(low, hex(0xffb072), dusk_ * 0.95);
     float3 middle = lerp(lerp(low, top, 0.5), hex(0xe07a86), dusk_ * 0.85);
     float up = saturate((p.y - 0.42) / 0.58);
     float3 sky = lerp(lerp(low, middle, smoothstep(0.0, 0.45, up)), top, smoothstep(0.25, 1.0, up));
-    sky += (stars(p) + 0.5 * stars(p * 1.8 + 3)) * (1 - day) * (1 - dusk_ * 0.75) * smoothstep(0.45, 0.7, p.y);
+    sky += (stars(wheel) + 0.5 * stars(wheel * 1.8 + 3)) * (1 - day) * (1 - dusk_ * 0.75) * smoothstep(0.45, 0.7, p.y);
     bool night = height < -0.08;
-    float along = frac((night ? hour + 6 : hour - 6) / 24) * 2;
+    float along = frac((night ? now_ + 6 : now_ - 6) / 24) * 2;
     float2 sun = float2(wide * (0.14 + 0.72 * along), 0.53 + 0.36 * abs(height));
+    // While the hours are wound, sun and moon change places out of sight behind the ridges.
+    float gone = saturate(abs(shift)) * (1 - smoothstep(0.02, 0.17, abs(height + 0.08)));
+    sun.y -= 0.30 * gone;
+    float wash = (night ? 0.10 : 0.36) * (1 - gone), core = (night ? 0.14 : 0.42) * (1 - gone), haze = (night ? 0.08 : 0.30) * (1 - gone);
     float away = length(p - sun);
     float3 shine = night ? hex(0xdde6ff) : lerp(hex(0xfff6de), hex(0xffe2a0), dusk_);
     // Thin clouds, lit from below when the sun is low.
-    float strip = clouds(float2(p.x * 1.1 + time * 0.005, p.y * 6.5), 6), wisp = clouds(float2(p.x * 3.1 + time * 0.007, p.y * 15 + strip * 3), 5);
+    float strip = clouds(float2(p.x * 1.1 + later * 0.005, p.y * 6.5), 6), wisp = clouds(float2(p.x * 3.1 + later * 0.007, p.y * 15 + strip * 3), 5);
     float veil = smoothstep(0.44, 0.74, strip * 0.72 + wisp * 0.34) * smoothstep(0.52, 0.72, p.y);
     float3 lit = lerp(lerp(low, hex(0xffffff), 0.45 * day), hex(0xff9a78), dusk_ * 0.8) * lerp(0.35, 1, max(day, dusk_));
     float3 color = lerp(sky, lit, veil * 0.62);
-    color += shine * (exp(-away * 3.4) * (night ? 0.10 : 0.36) + exp(-away * 13) * (night ? 0.14 : 0.42));
+    color += shine * (exp(-away * 3.4) * wash + exp(-away * 13) * core);
     color = lerp(color, shine * (night ? 0.75 + 0.4 * clouds((p - sun) * 40, 4) : 1.25), smoothstep(0.0335, 0.0320, away));
     float3 nearest = lerp(hex(0x04070f), hex(0x12313a), day);
     nearest = lerp(nearest, hex(0x1c1330), dusk_ * 0.8);
@@ -3405,7 +3434,7 @@ float3 horizon(float2 p, float wide) {
         float ridge = 0.500 - 0.074 * i + lerp(0.24, 0.26, k) * (clouds(float2(x, i * 3.1), 3) - 0.44) + 0.035 * (ridged(float2(x * 3.2, i * 5.0)) - 0.6) * (1 - 0.6 * k);
         float below = ridge - p.y;
         float3 rock = lerp(lerp(low, middle, 0.55) * 0.94, nearest, pow(k, 0.72));
-        rock = lerp(rock, shine * 0.9, (night ? 0.08 : 0.30) * exp(-abs(p.x - sun.x) * 2.2) * (1 - k) * (1 - k)); // the air towards the sun is bright
+        rock = lerp(rock, shine * 0.9, haze * exp(-abs(p.x - sun.x) * 2.2) * (1 - k) * (1 - k)); // the air towards the sun is bright
         float roll = clouds(float2(p.x * 1.6 + time * 0.012 + i * 5, p.y * 6 + i), 4);
         float mist = smoothstep(0.015, 0.16, below) * (0.35 + 0.95 * smoothstep(0.30, 0.65, roll));
         rock = lerp(rock, lerp(low, middle, 0.20 + 0.4 * k), saturate(mist * (1 - k * 0.92)) * 0.80);
