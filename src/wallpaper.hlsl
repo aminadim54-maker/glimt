@@ -500,6 +500,14 @@ float crown(float2 p, float wide) {
     return max(left, right) * 2.6 + (clouds(p * 4.6 + 2, 4) - 0.50) * 1.9;
 }
 
+/// Where a press shakes the cherry trees: on the crown itself, or else on the crown nearest to it, at its hem.
+float2 shaken(float2 at, float wide) {
+    bool other = at.x > wide * 0.6;
+    float x = other ? clamp(at.x, wide * 0.80, wide - 0.06) : clamp(at.x, 0.06, wide * 0.30);
+    float hem = other ? 0.72 + 0.30 * smoothstep(0.0, wide * 0.30, wide - x) : 0.55 + 0.42 * smoothstep(0.0, wide * 0.46, x);
+    return float2(x, clamp(at.y, hem + 0.04, 0.97));
+}
+
 float3 sakura(float2 p, float wide) {
     const float shore = 0.235;
     const float2 stand = float2(wide * 0.765, 0.150);
@@ -529,8 +537,14 @@ float3 sakura(float2 p, float wide) {
     color = lerp(color, float3(2.6, 1.35, 0.55), smoothstep(0.0115, 0.0100, lamp));
     color += float3(1.5, 0.65, 0.22) * (exp(-lamp * 26) * 0.75 + exp(-abs(under.x - 0.128) * 70) * smoothstep(0, -0.01, g.y) * exp(g.y * 14) * 0.55);
 
-    // Cherry trees in front.
+    // Cherry trees in front. A press makes the boughs there swing.
     float2 wind = p + float2(sin(time * 0.7 + p.x * 5), cos(time * 0.9 + p.x * 7)) * 0.0022;
+    [branch] if (marks[0].z < 14) [loop] for (int s = 0; s < 16; s++) {
+        float age = marks[s].z;
+        if (age >= 3) continue;
+        float2 d = p - shaken(marks[s].xy, wide);
+        wind += exp(-dot(d, d) * 18) * exp(-2.2 * age) * sin(24 * age) * float2(0.017, 0.010);
+    }
     for (int b = 0; b < 4; b++) {
         bool other = b == 3;
         float x = other ? wide - wind.x : wind.x, long_ = wide * (other ? 0.20 : 0.42 - 0.10 * b);
@@ -569,6 +583,36 @@ float3 sakura(float2 p, float wide) {
         o.y /= 0.45 + 0.40 * abs(sin(time * (0.9 + third) + n));
         float leaf = smoothstep(1.0, 0.80 - 0.4 * other * other, length(o) + 0.25 * step(0.75, o.x) * step(abs(o.y), 0.16));
         color = lerp(color, float3(1.9, 1.05, 1.25) * (0.75 + 0.25 * o.x), leaf * 0.92);
+    }
+    // The shower that a shaken tree lets go of: it flutters down and lies on the water for a while.
+    [branch] if (marks[0].z < 14) [loop] for (int s = 0; s < 16; s++) {
+        float4 m = marks[s];
+        if (m.z >= 14) continue;
+        float2 from = shaken(m.xy, wide);
+        // Only the part of the air and the water where its petals can be by now.
+        if (p.x < from.x - 0.26 || p.x > from.x + 0.24 + 0.026 * m.z) continue;
+        if (p.y > from.y + 0.14 - 0.09 * max(m.z - 2.4, 0) && p.y > 0.14) continue;
+        if (p.y < from.y - 0.25 - 0.21 * m.z) continue;
+        float press = floor(m.x * 97 + m.y * 57);
+        [loop] for (int n = 0; n < 52; n++) {
+            float a = hash(float2(n, press)), b = hash(float2(n, press + 17)), c = hash(float2(n, press + 39));
+            float t = m.z - 1.8 * b * b * b;
+            if (t < 0) continue;
+            float2 at = from + float2((a - 0.5) * 0.24, (c - 0.5) * 0.11);
+            float speed = 0.10 + 0.11 * c, rest = 0.012 + 0.11 * frac(a * 7.3 + c * 3.1);
+            float lands = (at.y - rest) / speed + 0.33, air = min(t, lands), kick = (1 - exp(-3 * air)) / 3;
+            float afloat = smoothstep(lands - 0.25, lands, t);
+            // Shaken loose, it is thrown out a little before the air has it.
+            float2 flung = float2(frac(a * 13.1 + b) - 0.5, frac(c * 11.7 + b) - 0.35) * float2(0.42, 0.26) * kick;
+            at.y = max(at.y + flung.y - speed * (air - kick), rest) + 0.0012 * sin(time * 1.7 + n) * afloat;
+            at.x += flung.x + 0.022 * air + 0.028 * sin(air * (2 + 2 * c) + a * 6.3) * saturate(air) + 0.006 * (t - air);
+            [branch] if (abs(p.x - at.x) + abs(p.y - at.y) > 0.03) continue;
+            float2 o = turned(p - at, lerp(t * (1.2 + 2.5 * a) + n, 0, afloat)) / (0.0085 + 0.0070 * b);
+            o.y /= lerp(0.40 + 0.55 * abs(sin(t * (3 + 2 * b) + n)), 0.36, afloat);
+            float leaf = smoothstep(1.0, 0.78, length(o) + 0.25 * step(0.72, o.x) * step(abs(o.y), 0.17));
+            float3 tint = lerp(float3(1.55, 0.42, 0.72), float3(2.2, 1.55, 1.70), c) * (0.82 + 0.25 * o.x);
+            color = lerp(color, tint, leaf * smoothstep(0.0, 0.08, t) * smoothstep(13.6, 10.0 + 2 * b, m.z));
+        }
     }
     return color;
 }
