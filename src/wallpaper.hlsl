@@ -1220,6 +1220,36 @@ float2 oak(float2 q) {
     return best;
 }
 
+/// A butterfly seen from above: `open_` is how far its wings are spread.
+float3 butterfly(float3 color, float2 p, float2 at, float size_, float open_, float tilt, float3 paint) {
+    float2 d = turned(p - at, tilt) / size_;
+    [branch] if (dot(d, d) > 4) return color;
+    float soft = 0.0013 / size_, side = sign(d.x);
+    d.x = abs(d.x) / open_;
+    // Long pointed wings in front, round ones behind, both dark at the edge with veins from the body.
+    float2 f = turned(d - float2(0.68, 0.34), -0.55);
+    float fore = (length(f / float2(0.74, 0.20 + 0.20 * saturate(f.x + 0.75))) - 1) * 0.34;
+    float hind = (length((d - float2(0.40, -0.34)) / float2(0.46, 0.40)) - 1) * 0.40;
+    float wing = min(fore, hind), vein = smoothstep(0.75, 1.0, cos(atan2(d.y, d.x + 0.05) * 17));
+    float3 tone_ = lerp(paint * 0.45, paint * 1.2, smoothstep(0.05, 0.75, length(d)));
+    tone_ *= 1 - 0.55 * vein * smoothstep(0.2, 0.8, length(d));
+    float rim = smoothstep(-0.13, -0.07, wing) * (hind < fore ? 1 : smoothstep(-0.1, 0.5, f.x)) + smoothstep(-0.07, -0.04, wing);
+    tone_ = lerp(tone_, 0.012, saturate(rim));
+    tone_ = lerp(tone_, 1.6, smoothstep(0.075, 0.045, length(float2(f.x - 0.50, abs(f.y) - 0.13))));
+    color = lerp(color, tone_ * (side < 0 ? 1 : 0.82), smoothstep(soft, -soft, wing));
+    float2 b = float2(d.x * open_, d.y);
+    float body = (length((b - float2(0, -0.08)) / float2(0.09, 0.56)) - 1) * 0.09;
+    body = min(body, length(b - float2(0, 0.52)) - 0.10);
+    float feeler = max(abs(b.x - (b.y - 0.52) * 0.55) - 0.022, abs(b.y - 0.80) - 0.28);
+    body = min(body, min(feeler, length(b - float2(0.31, 1.08)) - 0.055));
+    return lerp(color, float3(0.020, 0.012, 0.008), smoothstep(soft, -soft, body));
+}
+
+/// Those lower in the picture are nearer to us.
+float flutterSize(float y) {
+    return 0.015 + 0.022 * saturate(1 - y * 1.6);
+}
+
 float3 meadow(float2 p, float wide) {
     float shift = alive * (pointer.x - wide / 2);
     const float3 air = float3(0.74, 0.98, 1.18);
@@ -1380,14 +1410,62 @@ float3 meadow(float2 p, float wide) {
     for (int b = 0; b < 2; b++) {
         float t = time * (0.10 + 0.03 * b) + b * 9;
         float2 at = float2(wide * (0.5 + 0.34 * sin(t) + 0.08 * sin(t * 2.7)), 0.21 + 0.06 * sin(t * 2.1 + 1) + 0.012 * sin(time * 5 + b));
-        at = lerp(at, pointer + float2(0.03 * sin(time * 2 + b * 3), 0.03 + 0.02 * cos(time * 1.7)), alive * exp(-dot(at - pointer, at - pointer) * 9) * 0.8);
-        float flap = 0.25 + 0.75 * abs(sin(time * 8 + b * 2));
+        // Where somebody pressed is where they want to be, the latest place most.
+        float sat = 0, size_ = 0.013;
+        [branch] if (alive > 0 && marks[0].z < 45) {
+            [loop] for (int k = 15; k >= 0; k--) {
+                float age = marks[k].z;
+                [branch] if (age >= 10) continue;
+                float there = smoothstep(0, 1.5, age) * smoothstep(9, 6, age);
+                float2 seat = marks[k].xy + float2(b ? 0.052 : -0.048, b ? 0.004 : 0.026);
+                at = lerp(at, seat, there) + float2(0.03 * sin(age * 7 + b * 2), 0.05 * sin(age * 4 + b)) * there * (1 - there);
+                sat = lerp(sat, 1, there);
+                size_ = lerp(size_, flutterSize(seat.y), there);
+            }
+        }
+        float quick = 0.25 + 0.75 * abs(sin(time * 8 + b * 2)), slow = 0.20 + 0.80 * abs(sin(time * 1.7 + b * 2));
         float2 d = turned(p - at, 0.3 * sin(t * 3)) / 0.013;
-        d.x = abs(d.x) / flap;
+        d.x = abs(d.x) / quick;
         float wing = min(length((d - float2(0.52, 0.30)) / float2(0.56, 0.46)), length((d - float2(0.40, -0.36)) / float2(0.40, 0.36)));
         float3 paint = b ? float3(1.55, 1.20, 0.22) : float3(0.30, 0.60, 1.45);
-        color = lerp(color, paint * (1.15 - 0.85 * smoothstep(0.66, 0.95, wing)), smoothstep(1.04, 0.96, wing));
-        color = lerp(color, 0.04, smoothstep(0.10, 0.05, d.x * flap) * step(abs(d.y), 0.55));
+        float3 far_ = lerp(color, paint * (1.15 - 0.85 * smoothstep(0.66, 0.95, wing)), smoothstep(1.04, 0.96, wing));
+        far_ = lerp(far_, 0.04, smoothstep(0.10, 0.05, d.x * quick) * step(abs(d.y), 0.55));
+        // One that has been called comes near enough to be seen properly.
+        [branch] if (sat > 0) far_ = lerp(far_, butterfly(color, p, at, size_, lerp(quick, slow, smoothstep(0.85, 1, sat)), 0.3 * sin(t * 3), paint), saturate(sat * 3));
+        color = far_;
+    }
+
+    // A press calls more of them up out of the grass. They settle where it was for a while, and fly on.
+    [branch] if (alive > 0 && marks[0].z < 45) {
+        [loop] for (int k = 15; k >= 0; k--) {
+            float age = marks[k].z;
+            [branch] if (age >= 10) continue;
+            float2 spot_ = marks[k].xy;
+            bool land = spot_.y < 0.34; // in the grass they sit, against the sky they dance
+            for (int j = 0; j < 5; j++) {
+                float h = hash(float2(j, spot_.x * 91 + 3)), g = hash(float2(spot_.y * 57, j + 11));
+                float around_ = j * 1.26 + h * 0.8, far = 0.075 + 0.055 * g;
+                float2 seat = spot_ + float2(cos(around_), sin(around_) * 0.62) * far;
+                float u = saturate(age / (0.75 + 0.55 * h)), go = max(age - (4.6 + 1.8 * g), 0);
+                float rise = 1 - (1 - u) * (1 - u);
+                float2 from = float2(spot_.x + (h - 0.5) * 0.34, -0.03);
+                float2 at = float2(lerp(from.x, seat.x, u * u * (3 - 2 * u)), lerp(from.y, seat.y, rise) + 0.07 * sin(PI * u) * g);
+                at += float2(sin(age * (7 + 3 * g) + j), cos(age * (9 + 2 * h) + j * 2)) * 0.022 * (1 - u * u);
+                if (!land) at += float2(cos(age * (2.2 + g) + around_), sin(age * (2.9 + h) + around_)) * 0.022 * u;
+                // Off again, fluttering, over the top of the picture.
+                at += float2((h - 0.5) * 0.20 * go + 0.035 * sin(go * 6 + j), 0.09 * go + 0.16 * go * go + 0.025 * sin(go * 11 + j));
+                float size_ = flutterSize(at.y) * (0.75 + 0.5 * g);
+                [branch] if (any(abs(p - at) > size_ * 2.4) && abs(p.x - seat.x) > 0.05) continue;
+                float still = land ? smoothstep(0.85, 1, u) * smoothstep(0.25, 0, go) : 0;
+                if (still > 0) {
+                    float2 under = (p - at + float2(-0.004, size_ * 0.75)) / (size_ * float2(1.0, 0.35));
+                    color *= 1 - 0.35 * still * exp(-dot(under, under));
+                }
+                float flap = lerp(0.18 + 0.82 * abs(sin(age * (13 + 4 * h) + j)), 0.16 + 0.84 * abs(sin(age * (1.6 + g) + j * 2)), still);
+                float3 paint = j % 4 == 0 ? float3(1.9, 0.52, 0.04) : j % 4 == 1 ? float3(0.30, 0.60, 1.45) : j % 4 == 2 ? float3(1.55, 1.20, 0.22) : float3(1.65, 1.60, 1.45);
+                color = butterfly(color, p, at, size_, flap, (h - 0.5) * 1.5 + 0.25 * sin(age * 5 + j) * (1 - still), paint);
+            }
+        }
     }
     return color;
 }
