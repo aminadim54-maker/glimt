@@ -7023,6 +7023,547 @@ float3 christmasTree(float2 p, float wide) {
     return color + snowfall(p, shift);
 }
 
+// ---------- Årstider ----------
+// One place through the year: `hour` 0 is midwinter, 6 spring, 12 summer, 18 autumn. A press lets the next season come.
+
+static const float4 BOUGH[186] = { float4(0.318, 0.175, 0.328, 0.255), float4(0.328, 0.255, 0.350, 0.335), float4(0.350, 0.335, 0.362, 0.415), float4(0.320, 0.225, 0.282, 0.181), float4(0.282, 0.181, 0.235, 0.146), float4(0.320, 0.225, 0.303, 0.180), float4(0.303, 0.180, 0.282, 0.136), float4(0.320, 0.225, 0.356, 0.181), float4(0.356, 0.181, 0.400, 0.148), float4(0.320, 0.225, 0.333, 0.180), float4(0.333, 0.180, 0.348, 0.136), float4(0.358, 0.395, 0.285, 0.480), float4(0.285, 0.480, 0.190, 0.515), float4(0.190, 0.515, 0.100, 0.565), float4(0.277, 0.483, 0.224, 0.460), float4(0.224, 0.460, 0.166, 0.464), float4(0.229, 0.463, 0.216, 0.444), float4(0.216, 0.444, 0.197, 0.432), float4(0.198, 0.462, 0.172, 0.493), float4(0.172, 0.493, 0.157, 0.530), float4(0.166, 0.464, 0.145, 0.467), float4(0.145, 0.467, 0.128, 0.479), float4(0.203, 0.510, 0.175, 0.575), float4(0.175, 0.575, 0.147, 0.641), float4(0.177, 0.569, 0.137, 0.585), float4(0.137, 0.585, 0.108, 0.617), float4(0.162, 0.604, 0.163, 0.646), float4(0.163, 0.646, 0.166, 0.688), float4(0.147, 0.641, 0.134, 0.685), float4(0.134, 0.685, 0.129, 0.732), float4(0.146, 0.539, 0.116, 0.520), float4(0.116, 0.520, 0.081, 0.515), float4(0.119, 0.522, 0.115, 0.507), float4(0.115, 0.507, 0.112, 0.492), float4(0.101, 0.518, 0.084, 0.531), float4(0.084, 0.531, 0.068, 0.545), float4(0.081, 0.515, 0.077, 0.515), float4(0.077, 0.515, 0.072, 0.516), float4(0.100, 0.565, 0.070, 0.598), float4(0.070, 0.598, 0.045, 0.636), float4(0.073, 0.595, 0.057, 0.594), float4(0.057, 0.594, 0.042, 0.600), float4(0.059, 0.615, 0.061, 0.641), float4(0.061, 0.641, 0.062, 0.668), float4(0.045, 0.636, 0.038, 0.644), float4(0.038, 0.644, 0.036, 0.655), float4(0.355, 0.405, 0.320, 0.530), float4(0.320, 0.530, 0.240, 0.640), float4(0.240, 0.640, 0.200, 0.760), float4(0.314, 0.539, 0.244, 0.528), float4(0.244, 0.528, 0.174, 0.516), float4(0.251, 0.529, 0.216, 0.503), float4(0.216, 0.503, 0.180, 0.478), float4(0.213, 0.523, 0.177, 0.539), float4(0.177, 0.539, 0.149, 0.567), float4(0.174, 0.516, 0.135, 0.519), float4(0.135, 0.519, 0.101, 0.538), float4(0.251, 0.625, 0.260, 0.686), float4(0.260, 0.686, 0.250, 0.748), float4(0.259, 0.680, 0.241, 0.711), float4(0.241, 0.711, 0.229, 0.745), float4(0.256, 0.713, 0.268, 0.747), float4(0.268, 0.747, 0.266, 0.782), float4(0.251, 0.748, 0.251, 0.787), float4(0.251, 0.787, 0.263, 0.825), float4(0.220, 0.699, 0.166, 0.724), float4(0.166, 0.724, 0.125, 0.768), float4(0.171, 0.721, 0.128, 0.719), float4(0.128, 0.719, 0.088, 0.735), float4(0.148, 0.743, 0.146, 0.777), float4(0.146, 0.777, 0.135, 0.808), float4(0.125, 0.768, 0.111, 0.776), float4(0.111, 0.776, 0.095, 0.782), float4(0.200, 0.760, 0.182, 0.801), float4(0.182, 0.801, 0.182, 0.847), float4(0.184, 0.797, 0.165, 0.808), float4(0.165, 0.808, 0.149, 0.823), float4(0.182, 0.821, 0.204, 0.845), float4(0.204, 0.845, 0.225, 0.870), float4(0.182, 0.847, 0.183, 0.852), float4(0.183, 0.852, 0.183, 0.858), float4(0.362, 0.410, 0.385, 0.540), float4(0.385, 0.540, 0.375, 0.670), float4(0.375, 0.670, 0.420, 0.830), float4(0.384, 0.550, 0.327, 0.592), float4(0.327, 0.592, 0.279, 0.645), float4(0.332, 0.588, 0.282, 0.582), float4(0.282, 0.582, 0.234, 0.597), float4(0.306, 0.615, 0.291, 0.654), float4(0.291, 0.654, 0.271, 0.689), float4(0.279, 0.645, 0.247, 0.682), float4(0.247, 0.682, 0.215, 0.719), float4(0.376, 0.652, 0.422, 0.699), float4(0.422, 0.699, 0.477, 0.736), float4(0.417, 0.695, 0.410, 0.738), float4(0.410, 0.738, 0.391, 0.777), float4(0.446, 0.716, 0.492, 0.718), float4(0.492, 0.718, 0.538, 0.718), float4(0.477, 0.736, 0.514, 0.751), float4(0.514, 0.751, 0.546, 0.773), float4(0.397, 0.748, 0.381, 0.810), float4(0.381, 0.810, 0.350, 0.865), float4(0.382, 0.804, 0.351, 0.828), float4(0.351, 0.828, 0.316, 0.847), float4(0.367, 0.834, 0.373, 0.870), float4(0.373, 0.870, 0.389, 0.902), float4(0.350, 0.865, 0.338, 0.885), float4(0.338, 0.885, 0.327, 0.906), float4(0.420, 0.830, 0.444, 0.876), float4(0.444, 0.876, 0.463, 0.925), float4(0.442, 0.871, 0.439, 0.896), float4(0.439, 0.896, 0.432, 0.920), float4(0.452, 0.897, 0.477, 0.905), float4(0.477, 0.905, 0.499, 0.920), float4(0.463, 0.925, 0.466, 0.931), float4(0.466, 0.931, 0.468, 0.937), float4(0.365, 0.405, 0.455, 0.515), float4(0.455, 0.515, 0.535, 0.650), float4(0.535, 0.650, 0.640, 0.760), float4(0.461, 0.526, 0.444, 0.597), float4(0.444, 0.597, 0.419, 0.665), float4(0.446, 0.590, 0.407, 0.606), float4(0.407, 0.606, 0.367, 0.616), float4(0.433, 0.627, 0.445, 0.677), float4(0.445, 0.677, 0.456, 0.728), float4(0.419, 0.665, 0.396, 0.710), float4(0.396, 0.710, 0.379, 0.757), float4(0.524, 0.631, 0.585, 0.640), float4(0.585, 0.640, 0.646, 0.652), float4(0.579, 0.639, 0.598, 0.667), float4(0.598, 0.667, 0.615, 0.697), float4(0.612, 0.645, 0.648, 0.637), float4(0.648, 0.637, 0.686, 0.636), float4(0.645, 0.652, 0.690, 0.656), float4(0.690, 0.656, 0.726, 0.680), float4(0.586, 0.704, 0.606, 0.761), float4(0.606, 0.761, 0.611, 0.821), float4(0.604, 0.755, 0.596, 0.789), float4(0.596, 0.789, 0.581, 0.820), float4(0.608, 0.787, 0.639, 0.805), float4(0.639, 0.805, 0.660, 0.834), float4(0.611, 0.821, 0.618, 0.861), float4(0.618, 0.861, 0.636, 0.897), float4(0.640, 0.760, 0.687, 0.802), float4(0.687, 0.802, 0.712, 0.861), float4(0.682, 0.798, 0.692, 0.840), float4(0.692, 0.840, 0.689, 0.884), float4(0.698, 0.828, 0.721, 0.844), float4(0.721, 0.844, 0.746, 0.857), float4(0.712, 0.860, 0.714, 0.868), float4(0.714, 0.868, 0.716, 0.876), float4(0.360, 0.375, 0.470, 0.450), float4(0.470, 0.450, 0.600, 0.490), float4(0.600, 0.490, 0.760, 0.560), float4(0.480, 0.453, 0.510, 0.510), float4(0.510, 0.510, 0.550, 0.561), float4(0.507, 0.505, 0.492, 0.542), float4(0.492, 0.542, 0.472, 0.576), float4(0.528, 0.533, 0.567, 0.545), float4(0.567, 0.545, 0.595, 0.576), float4(0.550, 0.561, 0.578, 0.595), float4(0.578, 0.595, 0.598, 0.635), float4(0.582, 0.484, 0.633, 0.450), float4(0.633, 0.450, 0.680, 0.410), float4(0.628, 0.453, 0.669, 0.445), float4(0.669, 0.445, 0.710, 0.434), float4(0.654, 0.432, 0.659, 0.415), float4(0.659, 0.415, 0.670, 0.401), float4(0.680, 0.410, 0.687, 0.405), float4(0.687, 0.405, 0.693, 0.399), float4(0.678, 0.524, 0.704, 0.578), float4(0.704, 0.578, 0.724, 0.634), float4(0.701, 0.573, 0.684, 0.608), float4(0.684, 0.608, 0.660, 0.640), float4(0.713, 0.603, 0.739, 0.628), float4(0.739, 0.628, 0.768, 0.649), float4(0.724, 0.634, 0.739, 0.671), float4(0.739, 0.671, 0.743, 0.710), float4(0.760, 0.560, 0.813, 0.601), float4(0.813, 0.601, 0.849, 0.658), float4(0.808, 0.597, 0.824, 0.637), float4(0.824, 0.637, 0.828, 0.680), float4(0.829, 0.626, 0.865, 0.635), float4(0.865, 0.635, 0.897, 0.654), float4(0.849, 0.658, 0.871, 0.678), float4(0.871, 0.678, 0.884, 0.705) };
+static const float2 BOUGH_R[186] = { float2(0.0460, 0.0407), float2(0.0407, 0.0353), float2(0.0353, 0.0300), float2(0.0300, 0.0175), float2(0.0175, 0.0050), float2(0.0240, 0.0145), float2(0.0145, 0.0050), float2(0.0300, 0.0175), float2(0.0175, 0.0050), float2(0.0220, 0.0135), float2(0.0135, 0.0050), float2(0.0220, 0.0180), float2(0.0180, 0.0139), float2(0.0139, 0.0099), float2(0.0115, 0.0092), float2(0.0092, 0.0069), float2(0.0071, 0.0056), float2(0.0056, 0.0042), float2(0.0061, 0.0049), float2(0.0049, 0.0037), float2(0.0052, 0.0041), float2(0.0041, 0.0031), float2(0.0094, 0.0075), float2(0.0075, 0.0057), float2(0.0058, 0.0046), float2(0.0046, 0.0035), float2(0.0050, 0.0040), float2(0.0040, 0.0030), float2(0.0042, 0.0034), float2(0.0034, 0.0025), float2(0.0078, 0.0062), float2(0.0062, 0.0047), float2(0.0048, 0.0038), float2(0.0038, 0.0029), float2(0.0042, 0.0033), float2(0.0033, 0.0025), float2(0.0035, 0.0028), float2(0.0028, 0.0021), float2(0.0064, 0.0052), float2(0.0052, 0.0039), float2(0.0040, 0.0032), float2(0.0032, 0.0024), float2(0.0034, 0.0028), float2(0.0028, 0.0021), float2(0.0029, 0.0023), float2(0.0023, 0.0017), float2(0.0210, 0.0172), float2(0.0172, 0.0133), float2(0.0133, 0.0095), float2(0.0109, 0.0088), float2(0.0088, 0.0066), float2(0.0067, 0.0054), float2(0.0054, 0.0040), float2(0.0058, 0.0047), float2(0.0047, 0.0035), float2(0.0049, 0.0039), float2(0.0039, 0.0030), float2(0.0090, 0.0072), float2(0.0072, 0.0054), float2(0.0055, 0.0044), float2(0.0044, 0.0033), float2(0.0048, 0.0038), float2(0.0038, 0.0029), float2(0.0040, 0.0032), float2(0.0032, 0.0024), float2(0.0074, 0.0059), float2(0.0059, 0.0045), float2(0.0046, 0.0037), float2(0.0037, 0.0027), float2(0.0040, 0.0032), float2(0.0032, 0.0024), float2(0.0033, 0.0027), float2(0.0027, 0.0020), float2(0.0062, 0.0049), float2(0.0049, 0.0037), float2(0.0038, 0.0030), float2(0.0030, 0.0023), float2(0.0033, 0.0026), float2(0.0026, 0.0020), float2(0.0028, 0.0022), float2(0.0022, 0.0017), float2(0.0240, 0.0196), float2(0.0196, 0.0152), float2(0.0152, 0.0108), float2(0.0125, 0.0100), float2(0.0100, 0.0075), float2(0.0077, 0.0062), float2(0.0062, 0.0046), float2(0.0067, 0.0053), float2(0.0053, 0.0040), float2(0.0056, 0.0045), float2(0.0045, 0.0034), float2(0.0103, 0.0082), float2(0.0082, 0.0062), float2(0.0063, 0.0051), float2(0.0051, 0.0038), float2(0.0055, 0.0044), float2(0.0044, 0.0033), float2(0.0046, 0.0037), float2(0.0037, 0.0028), float2(0.0085, 0.0068), float2(0.0068, 0.0051), float2(0.0052, 0.0042), float2(0.0042, 0.0031), float2(0.0045, 0.0036), float2(0.0036, 0.0027), float2(0.0038, 0.0031), float2(0.0031, 0.0023), float2(0.0070, 0.0056), float2(0.0056, 0.0042), float2(0.0043, 0.0035), float2(0.0035, 0.0026), float2(0.0038, 0.0030), float2(0.0030, 0.0023), float2(0.0032, 0.0025), float2(0.0025, 0.0019), float2(0.0220, 0.0180), float2(0.0180, 0.0139), float2(0.0139, 0.0099), float2(0.0115, 0.0092), float2(0.0092, 0.0069), float2(0.0071, 0.0056), float2(0.0056, 0.0042), float2(0.0061, 0.0049), float2(0.0049, 0.0037), float2(0.0052, 0.0041), float2(0.0041, 0.0031), float2(0.0094, 0.0075), float2(0.0075, 0.0057), float2(0.0058, 0.0046), float2(0.0046, 0.0035), float2(0.0050, 0.0040), float2(0.0040, 0.0030), float2(0.0042, 0.0034), float2(0.0034, 0.0025), float2(0.0078, 0.0062), float2(0.0062, 0.0047), float2(0.0048, 0.0038), float2(0.0038, 0.0029), float2(0.0042, 0.0033), float2(0.0033, 0.0025), float2(0.0035, 0.0028), float2(0.0028, 0.0021), float2(0.0064, 0.0052), float2(0.0052, 0.0039), float2(0.0040, 0.0032), float2(0.0032, 0.0024), float2(0.0034, 0.0028), float2(0.0028, 0.0021), float2(0.0029, 0.0023), float2(0.0023, 0.0017), float2(0.0200, 0.0163), float2(0.0163, 0.0127), float2(0.0127, 0.0090), float2(0.0104, 0.0083), float2(0.0083, 0.0063), float2(0.0064, 0.0051), float2(0.0051, 0.0038), float2(0.0056, 0.0045), float2(0.0045, 0.0033), float2(0.0047, 0.0038), float2(0.0038, 0.0028), float2(0.0086, 0.0069), float2(0.0069, 0.0051), float2(0.0053, 0.0042), float2(0.0042, 0.0032), float2(0.0046, 0.0037), float2(0.0037, 0.0027), float2(0.0039, 0.0031), float2(0.0031, 0.0023), float2(0.0071, 0.0057), float2(0.0057, 0.0042), float2(0.0043, 0.0035), float2(0.0035, 0.0026), float2(0.0038, 0.0030), float2(0.0030, 0.0023), float2(0.0032, 0.0025), float2(0.0025, 0.0019), float2(0.0059, 0.0047), float2(0.0047, 0.0035), float2(0.0036, 0.0029), float2(0.0029, 0.0022), float2(0.0031, 0.0025), float2(0.0025, 0.0019), float2(0.0026, 0.0021), float2(0.0021, 0.0016) };
+static const float4 LIMB_BOX[26] = { float4(0.210, 0.109, 0.425, 0.465), float4(0.070, 0.353, 0.400, 0.595), float4(0.104, 0.407, 0.309, 0.553), float4(0.084, 0.481, 0.233, 0.754), float4(0.046, 0.470, 0.174, 0.568), float4(0.014, 0.538, 0.127, 0.690), float4(0.171, 0.364, 0.396, 0.789), float4(0.078, 0.454, 0.345, 0.591), float4(0.206, 0.596, 0.292, 0.847), float4(0.066, 0.671, 0.248, 0.830), float4(0.126, 0.733, 0.247, 0.892), float4(0.318, 0.366, 0.451, 0.861), float4(0.192, 0.518, 0.417, 0.742), float4(0.346, 0.622, 0.569, 0.801), float4(0.293, 0.720, 0.426, 0.928), float4(0.393, 0.802, 0.521, 0.959), float4(0.323, 0.363, 0.670, 0.790), float4(0.342, 0.494, 0.493, 0.780), float4(0.494, 0.602, 0.749, 0.720), float4(0.558, 0.676, 0.682, 0.919), float4(0.613, 0.733, 0.768, 0.906), float4(0.320, 0.335, 0.789, 0.589), float4(0.448, 0.423, 0.621, 0.658), float4(0.553, 0.376, 0.733, 0.513), float4(0.637, 0.497, 0.790, 0.732), float4(0.734, 0.534, 0.919, 0.727) };
+static const int LIMB_FROM[27] = { 0, 11, 14, 22, 30, 38, 46, 49, 57, 65, 73, 81, 84, 92, 100, 108, 116, 119, 127, 135, 143, 151, 154, 162, 170, 178, 186 };
+static const int LIMBS = 26, BACK = 18, CLUSTERS = 34;
+static const float4 CLUSTER[34] = { float4(0.327, 0.906, 0.072, 0.361), float4(0.183, 0.858, 0.059, 0.004), float4(0.494, 0.851, 0.082, 0.327), float4(0.263, 0.825, 0.081, 0.211), float4(0.581, 0.820, 0.065, 0.372), float4(0.391, 0.777, 0.075, 0.231), float4(0.088, 0.735, 0.064, 0.210), float4(0.166, 0.688, 0.068, 0.275), float4(0.036, 0.655, 0.072, 0.142), float4(0.897, 0.654, 0.080, 0.018), float4(0.367, 0.616, 0.065, 0.141), float4(0.234, 0.597, 0.066, 0.316), float4(0.472, 0.576, 0.078, 0.002), float4(0.765, 0.525, 0.083, 0.249), float4(0.282, 0.509, 0.065, 0.364), float4(0.636, 0.493, 0.079, 0.154), float4(0.525, 0.492, 0.084, 0.353), float4(0.376, 0.484, 0.084, 0.142), float4(0.432, 0.920, 0.075, 0.902), float4(0.636, 0.897, 0.081, 0.449), float4(0.746, 0.857, 0.070, 0.451), float4(0.690, 0.754, 0.081, 0.712), float4(0.812, 0.736, 0.082, 0.957), float4(0.456, 0.728, 0.063, 0.978), float4(0.538, 0.718, 0.069, 0.466), float4(0.615, 0.697, 0.061, 0.926), float4(0.271, 0.689, 0.069, 0.820), float4(0.768, 0.649, 0.080, 0.486), float4(0.660, 0.640, 0.067, 0.999), float4(0.595, 0.576, 0.061, 0.820), float4(0.149, 0.567, 0.076, 0.839), float4(0.068, 0.545, 0.071, 0.953), float4(0.180, 0.478, 0.061, 0.894), float4(0.693, 0.399, 0.070, 0.887) };
+
+static const float SHORE_Y = 0.335;
+
+/// How far the season that a press brought has come to here: 0 to 1. `past` is how far its edge is beyond.
+float coming(float age, float far, out float past) {
+    float run = max(age, 0);
+    past = 0.48 * (sqrt(run * run + 0.09) - 0.3) - far;
+    return smoothstep(0, 0.09, past);
+}
+
+/// The season at a place: x counts winter, spring, summer, autumn, winter ...; y is how near an edge is, and z the season that edge brings.
+float3 yearAt(float2 at) {
+    float h = hour / 6, v = floor(h) + smoothstep(0.34, 0.66, frac(h));
+    float band = 0, part = 0, turn = 0; // the nearest edge, what it has added here, and whether it goes on or back
+    [branch] if (marks[0].z < 98) {
+        float uneven = (clouds(at * 5.3, 3) - 0.44) * 0.24;
+        // shortcut: only the 16 latest presses are kept, so a seventeenth within a minute takes the first one's season back at once
+        [loop] for (int k = 0; k < 16; k++) {
+            float age = marks[k].z;
+            if (age > 98 || marks[k].w > 1.5) continue;
+            float far = max(distance(at, marks[k].xy) + uneven, 0.001), ahead, back;
+            float on = coming(age, far, ahead), off = coming(age - 60, far, back);
+            v += on - off;
+            float near_ = exp(-ahead * ahead * 170) * smoothstep(0, 0.12, age) * smoothstep(5.5, 3.5, age);
+            if (near_ > band) { band = near_; part = on; turn = 1; }
+            near_ = exp(-back * back * 170) * smoothstep(60, 60.12, age) * smoothstep(65.5, 63.5, age);
+            if (near_ > band) { band = near_; part = 1 - off; turn = -1; }
+        }
+    }
+    return float3(v, band, round(turn > 0 ? v - part + 1 : v + 1 - part - 1));
+}
+
+/// How much of winter, spring, summer and autumn there is in a season: together one.
+float4 parts(float v) {
+    return saturate(1 - abs(frac((v - float4(0, 1, 2, 3)) * 0.25 + 0.5) * 4 - 2));
+}
+
+float3 blend4(float4 w, uint a, uint b, uint c, uint d) {
+    return hex(a) * w.x + hex(b) * w.y + hex(c) * w.z + hex(d) * w.w;
+}
+
+/// How much snow lies here: it comes and melts in patches.
+float lying(float2 q, float amount) {
+    float n = clouds(q, 3) * 1.1;
+    return smoothstep(n - 0.05, n + 0.05, amount * 1.2 - 0.1);
+}
+
+/// Forest on a slope: tops of spruces and round crowns in rows. x is how much of it is here, y its light, z a number of its own.
+float3 woods(float2 p, float ground, float size_, float seed) {
+    float3 found = 0;
+    float first = max(floor((ground - p.y) / (size_ * 0.95)) - 1, 0); // only the rows that reach this high
+    [loop] for (int n = 0; n < 4; n++) {
+        float r = first + n;
+        float id = floor(p.x / size_ + r * 0.37);
+        [loop] for (int i = -1; i <= 1; i++) {
+            float h = hash(float2(id + i, seed + r * 9)), g = hash(float2(id + i, seed + r * 9 + 4));
+            float2 q = (p - float2((id + i + 0.5 - r * 0.37 + 0.7 * (h - 0.5)) * size_, ground - r * size_ * 0.95)) / size_;
+            float high = 1.2 + 1.3 * g, d = frac(h * 7.3) < 0.62 ? min((high - q.y) * 0.30 * (0.7 + 0.45 * frac((high - q.y) * 2.6)) - abs(q.x), q.y + 1.5) : 0.62 - length((q - float2(0, high * 0.5)) * float2(1.15, 0.85)) + 0.2 * (noise(q * 7 + id) - 0.5);
+            float cover = saturate(d * size_ * size.y + 0.5);
+            found = lerp(found, float3(1, saturate(0.45 + q.x * 1.1 + 0.25 * (q.y - high * 0.5) + 0.6 * (noise(q * 9 + h * 9) - 0.5)), frac(h * 7.3) + g), cover);
+        }
+    }
+    return found;
+}
+
+/// The small red cottage on the far shore.
+float3 cottage(float3 color, float2 p, float wide, float4 w, float px) {
+    float2 h = p - float2(wide * 0.765, SHORE_Y + 0.010);
+    [branch] if (abs(h.x) > 0.09 || h.y < -0.01 || h.y > 0.34) return color;
+    // Smoke that stands straight up.
+    float up = h.y - 0.093;
+    [branch] if (up > 0 && w.x > 0.01) {
+        float off = h.x - 0.022 - 0.007 * sin(up * 38 - time * 0.9) * saturate(up * 6) - 0.004 * sin(up * 90 - time * 1.7);
+        float thick = 0.0034 + up * 0.035;
+        color = lerp(color, hex(0x8e90b4), w.x * exp(-off * off / (thick * thick)) * exp(-up * 6) * (0.75 + 0.6 * noise(float2(off * 300, up * 60 - time * 1.2))));
+    }
+    float chimney = max(abs(h.x - 0.022) - 0.0065, abs(h.y - 0.072) - 0.018);
+    color = lerp(color, hex(0x74352c), saturate(0.5 - chimney / px));
+    color = lerp(color, hex(0x2c2630), saturate(0.5 - max(abs(h.x - 0.022) - 0.0085, abs(h.y - 0.091) - 0.003) / px));
+    float wall = max(abs(h.x) - 0.043, abs(h.y - 0.0195) - 0.0195);
+    float3 red = hex(0xb23425) * (0.86 + 0.14 * step(0.5, frac(h.x * 260))) * (h.x > 0.012 ? 1.12 : 0.92);
+    color = lerp(color, red, saturate(0.5 - wall / px));
+    color = lerp(color, hex(0xf6efe6), saturate(0.5 - max(abs(abs(h.x) - 0.0415) - 0.0025, abs(h.y - 0.0195) - 0.0195) / px)); // the white corners
+    [loop] for (int i = 0; i < 2; i++) {
+        float2 o = h - float2(i ? 0.022 : -0.022, 0.020);
+        color = lerp(color, hex(0xf6efe6), saturate(0.5 - max(abs(o.x) - 0.0095, abs(o.y) - 0.0100) / px));
+        float3 glass = lerp(hex(0x35465c), float3(3.0, 1.55, 0.45), saturate(w.x * 1.4 + w.w * 0.3));
+        glass = lerp(glass, hex(0xf6efe6), saturate(0.5 - (min(abs(o.x), abs(o.y)) - 0.0008) / px));
+        color = lerp(color, glass, saturate(0.5 - max(abs(o.x) - 0.0068, abs(o.y) - 0.0073) / px));
+        color += float3(1.2, 0.55, 0.14) * w.x * exp(-length(o) * 110) * 0.5;
+    }
+    float roof = max(h.y - 0.068 + abs(h.x) * 0.56, 0.037 - h.y);
+    roof = max(roof, abs(h.x) - 0.053);
+    color = lerp(color, hex(0x39323a) * (h.x > 0 ? 1.25 : 1), saturate(0.5 - roof / px));
+    float cap = max(abs(h.y - 0.0685 + abs(h.x) * 0.56) - 0.0055, abs(h.x) - 0.055);
+    color = lerp(color, h.x > 0 ? hex(0xf4f4fb) : hex(0xc4d0ea), saturate(0.5 - cap / px) * smoothstep(0.25, 0.6, w.x));
+    return color;
+}
+
+/// The jetty below the cottage.
+float3 jetty(float3 color, float2 p, float wide, float4 w, float px) {
+    float2 h = p - float2(wide * 0.765 - 0.095, SHORE_Y - 0.007);
+    [branch] if (abs(h.x) > 0.09 || abs(h.y) > 0.045) return color;
+    float deck = max(abs(h.y) - 0.0040, abs(h.x) - 0.072);
+    float post = max(abs(frac(h.x / 0.033 + 0.5) - 0.5) * 0.033 - 0.0027, abs(h.y + 0.008) - 0.012);
+    post = max(post, abs(h.x) - 0.074);
+    color = lerp(color, color * 0.45, saturate(0.5 - max(abs(h.y + 0.025) - 0.005, abs(h.x) - 0.072) / px) * 0.5);
+    color = lerp(color, hex(0x3c2a24), saturate(0.5 - post / px));
+    color = lerp(color, hex(0xb08862) * (0.8 + 0.2 * step(0.15, frac(h.x * 110))) * (h.y > 0 ? 1.15 : 0.7), saturate(0.5 - deck / px));
+    return lerp(color, hex(0xf2f2fc), saturate(0.5 - max(abs(h.y - 0.005) - 0.0025, abs(h.x) - 0.073) / px) * smoothstep(0.25, 0.6, w.x));
+}
+
+/// Everything behind the lake, and what the lake mirrors.
+float3 farAway(float2 p, float wide, float v, float px) {
+    float4 w = parts(v);
+    float x = p.x / wide;
+    float3 top = blend4(w, 0x6f8fc0, 0x3c84d4, 0x4f84b8, 0x7597bc), low = blend4(w, 0xf3c6cc, 0xcfe9f7, 0xffd596, 0xf2ddc8);
+    float up = saturate((p.y - 0.42) / 0.55);
+    float3 sky = lerp(low, top, pow(up, 0.75));
+    sky = lerp(sky, hex(0xc9bde0), w.x * exp(-pow((up - 0.36) * 4, 2)) * 0.6);
+    sky += hex(0xffb45c) * exp(-length((p - float2(wide * 1.04, 0.58)) * float2(0.8, 1.3)) * 2.6) * (w.z * 0.75 + w.w * 0.15);
+    float3 color = sky;
+    // Clouds: small fair ones in spring, thin streaks otherwise.
+    [branch] if (p.y > 0.55) {
+        float2 c = float2(p.x * 2.6 - time * 0.008, p.y * 7.5);
+        float heap = clouds(c, 5), small_ = smoothstep(0.56, 0.72, heap) * smoothstep(0.60, 0.72, p.y) * smoothstep(1.05, 0.80, p.y);
+        color = lerp(color, lerp(hex(0xc3d3ea), hex(0xffffff), saturate((heap - clouds(c + float2(0.1, -0.35), 4)) * 4 + 0.6)), small_ * w.y);
+        float wisp = smoothstep(0.46, 0.80, clouds(float2(p.x * 1.3 - time * 0.004, p.y * 11 - p.x * 1.2), 5)) * smoothstep(0.55, 0.70, p.y) * smoothstep(1.02, 0.78, p.y);
+        color = lerp(color, blend4(w, 0xf6dce0, 0xffffff, 0xffe3b8, 0xfff0e2), wisp * (1 - w.y) * 0.55);
+    }
+    // Pale mountains.
+    float ridge = clouds(float2(x * 7 + 3, 1), 5);
+    float peak = 0.455 + 0.135 * exp(-abs(x - 0.80) * 5.5) + 0.095 * exp(-abs(x - 0.53) * 7) + 0.05 * exp(-abs(x - 0.10) * 6) + (ridge - 0.47) * 0.085;
+    [branch] if (p.y < peak + 0.01) {
+        float face = clouds(float2(p.x * 16 - p.y * 11, p.y * 15), 4) - clouds(float2(p.x * 16 - p.y * 11 + 0.3, p.y * 15), 4);
+        float3 rock = blend4(w, 0x8b9cc4, 0x7d9cc4, 0x8b8fb0, 0x8d9dbc) * (1 + 0.55 * face);
+        float cover = smoothstep(0.052, 0.020, peak - p.y + 0.11 * (clouds(float2(p.x * 17, p.y * 30), 4) - 0.5) - 0.05 * w.x);
+        rock = lerp(rock, blend4(w, 0xf8e4e8, 0xffffff, 0xffe6c8, 0xfaeee8) * (0.93 + 0.7 * face), cover * (1 - 0.35 * w.z));
+        rock = lerp(rock, low, 0.16 + 0.55 * smoothstep(peak - 0.02, 0.38, p.y));
+        color = lerp(color, rock, saturate(0.5 + (peak - p.y) / px));
+    }
+    // Two hills with forest, with air between them.
+    [loop] for (int i = 0; i < 2; i++) {
+        float ground = i ? 0.378 + 0.030 * sin(x * 8 + 2.2) + 0.022 * (clouds(float2(x * 9, 4), 3) - 0.5) - 0.022 * exp(-pow((x - 0.765) * 9, 2))
+                         : 0.442 + 0.045 * sin(x * 5.3 + 0.4) + 0.040 * (clouds(float2(x * 6, 9), 3) - 0.5);
+        float size_ = i ? 0.0125 : 0.0085;
+        [branch] if (p.y > ground + size_ * 3) continue;
+        float3 tree = woods(p, ground, size_, 3 + 11 * i);
+        float below = saturate(0.5 + (ground - size_ * 0.4 - p.y) / px), here = max(tree.x, below);
+        [branch] if (here <= 0) continue;
+        float own = frac(tree.z * 2.7), spot = noise(p * float2(75, 100) + i * 5);
+        float lit = lerp(0.3, tree.y, tree.x);
+        bool dark_ = frac(tree.z) < 0.34;
+        float3 summer_ = lerp(hex(0x1d4a46), hex(0x6f9448), lit * lit);
+        float3 spring_ = lerp(hex(0x35685e), dark_ ? hex(0x5f9168) : hex(0xaed26a), lit);
+        float3 fall_ = (dark_ ? hex(0x2c5448) : own < 0.3 ? hex(0xc4431f) : own < 0.62 ? hex(0xe58a26) : own < 0.88 ? hex(0xf0bb3c) : hex(0x6c7a3a)) * (0.62 + 0.6 * lit);
+        float3 white_ = lerp(hex(0x6d7ea8), hex(0xf2eef8), smoothstep(0.25, 0.75, lit));
+        white_ = lerp(white_, dark_ ? hex(0x42577c) : hex(0x8c8aa6), dark_ ? 0.45 : 0.15);
+        float3 leaf = white_ * w.x + spring_ * w.y + summer_ * w.z + fall_ * w.w;
+        // Snow melts off the slopes in patches.
+        leaf = lerp(leaf, white_, lying(p * float2(18, 30) + i, w.x) * w.y);
+        leaf = lerp(leaf, lerp(low, hex(0x7f93c0), 0.45), (i ? 0.10 : 0.38) * (1 - 0.5 * w.w));
+        color = lerp(color, leaf, here);
+    }
+    // The shore, with stones, and its trees.
+    float bank_ = SHORE_Y + 0.010 + 0.006 * noise(float2(p.x * 23, 1));
+    float3 earth_ = blend4(w, 0xe4e6f4, 0x7da648, 0x58743a, 0x9a7438) * (0.75 + 0.45 * noise(p * float2(120, 300)));
+    color = lerp(color, earth_, saturate(0.5 + (bank_ - p.y) / px) * step(SHORE_Y - 0.004, p.y));
+    [branch] if (p.y < 0.47 && p.y > SHORE_Y) {
+        float cell = floor(p.x / 0.031);
+        [loop] for (int i = -1; i <= 1; i++) {
+            float id = cell + i, h = hash(float2(id, 51)), g = hash(float2(id, 57)), at = (id + 0.5 + 0.6 * (g - 0.5)) * 0.031;
+            if (abs(at - wide * 0.73) < 0.135 || h > 0.80 || abs(at - wide * 0.60) < 0.03) continue;
+            float2 foot = float2(at, SHORE_Y + 0.006);
+            float tall = (0.030 + 0.070 * g * g + 0.012 * h) * (0.6 + 0.9 * noise(float2(at * 11, 7)));
+            if (h < 0.46) {
+                float2 tree = spruce(p, foot, tall, id);
+                float3 needles = blend4(w, 0x34506a, 0x2f6152, 0x1f4a3a, 0x2a5040) * (0.85 + 0.35 * step(foot.x, p.x));
+                needles = lerp(needles, p.x > at ? hex(0xeeeefa) : hex(0xaebcdc), tree.y * w.x);
+                color = lerp(color, needles, tree.x);
+            } else {
+                // A birch: a white stem, and a crown that the season dresses.
+                float2 q = (p - foot) / tall;
+                float stem = abs(q.x - 0.05 * sin(q.y * 4 + id)) - 0.028 * (1.1 - q.y);
+                stem = min(stem, max(abs(abs(q.x) - (q.y - 0.45) * 0.45) - 0.012, max(0.45 - q.y, q.y - 0.85)));
+                stem = max(stem, max(-q.y, q.y - 0.95));
+                color = lerp(color, hex(0xd9d4cc) * (0.55 + 0.5 * step(0, q.x)) * (0.55 + 0.6 * step(0.35, noise(q * float2(30, 16) + id))), saturate(0.5 - stem * tall / px));
+                float2 o = q - float2(0, 0.66);
+                float crown_ = 1 + 0.12 * w.w - length(o * float2(2.9, 2.35)), grain = noise(q * 13 + id * 3), fine = noise(q * 31 + id);
+                float thin = w.x * 0.30;
+                color = lerp(color, hex(0x8a7480), saturate(crown_ * 2 + fine - 0.6) * thin * step(0.45, fine));
+                float cover = smoothstep(0.0, 0.25, crown_ + (grain - 0.55) * 0.9 + (fine - 0.5) * 0.7);
+                cover *= w.y * step(0.34, fine) * 0.95 + w.z + w.w * 1.0;
+                float3 leaf = w.y * hex(0xb8dc62) + w.z * hex(0x4f8a34) + w.w * (frac(h * 13) < 0.5 ? hex(0xf3b92c) : hex(0xe2661e)) + w.x * hex(0x8a7480);
+                color = lerp(color, leaf * (0.62 + 0.75 * saturate(0.45 + o.x * 2 + o.y + (fine - 0.5))), saturate(cover));
+            }
+        }
+    }
+    color = cottage(color, p, wide, w, px);
+    return color;
+}
+
+/// The lake: a mirror, ice in winter. `color` comes in as what it mirrors.
+float3 mere(float3 color, float2 p, float wide, float4 w, float px) {
+    float deep = SHORE_Y - p.y;
+    color = color * blend4(w, 0xd8e0ee, 0xcbdcec, 0xdccfc0, 0xd2dae6) * 0.96;
+    color = lerp(color, blend4(w, 0x6c86a8, 0x1f5474, 0x2c5670, 0x2b4a5e), 0.14 + 0.68 * smoothstep(0.01, 0.28, deep));
+    // Wind streaks, and the glitter of a low sun.
+    float streak = smoothstep(0.56, 0.75, clouds(float2(p.x * 3 - time * 0.02, p.y * 60), 3));
+    color = lerp(color, blend4(w, 0xdbe2f2, 0xd2ecfa, 0xffd9a0, 0xe8e4e0), streak * 0.28 * smoothstep(0.02, 0.08, deep));
+    float2 g = p * float2(130, 420) / (0.55 + deep * 3), id = floor(g), at = frac(g) - 0.5;
+    float blink = pow(saturate(0.5 + 0.5 * sin(time * (1.5 + 2 * hash(id + 2)) + hash(id) * 40)), 6);
+    color += float3(3.0, 1.9, 0.75) * w.z * step(0.80, hash(id + 5)) * blink * saturate(1 - length(at * float2(1, 2.4)) * 2) * exp(-pow((p.x - wide * 0.86 - deep * 0.2) / (0.11 + deep * 0.6), 2));
+    // The ice, with snow blown over it. It opens in patches.
+    float2 flat_ = float2(p.x, deep / (0.25 + deep * 2.2));
+    float ice = lying(flat_ * float2(5, 14) + 3, w.x);
+    [branch] if (ice > 0) {
+        float3 sheet = lerp(hex(0xc2d2ea), hex(0x6f92c0), smoothstep(0.0, 0.33, deep)) * (0.93 + 0.14 * clouds(flat_ * float2(9, 30), 4));
+        sheet = lerp(sheet, color, 0.13);
+        float blown = smoothstep(0.50, 0.72, clouds(float2(flat_.x * 4 + flat_.y * 6, flat_.y * 45), 5));
+        sheet = lerp(sheet, hex(0xf3eef8), blown * 0.85);
+        sheet += hex(0xffc9c0) * 0.12 * exp(-deep * 14);
+        float crack = abs(clouds(flat_ * float2(7, 22) + 9, 4) - 0.5);
+        sheet = lerp(sheet, hex(0x6f8cb4), smoothstep(0.008, 0.001, crack) * (1 - blown) * 0.28);
+        color = lerp(color, sheet, ice);
+    }
+    color = lerp(color, color * 0.62 + 0.02, smoothstep(0.012, 0.0, deep) * 0.55);
+    return jetty(color, p, wide, w, px);
+}
+
+float knoll(float x) {
+    return 0.215 * exp(-pow(abs(x - 0.26) / 0.50, 4)) - 0.012 + (noise(float2(x * 9, 3)) - 0.5) * 0.012;
+}
+
+float3 grassTone(float4 w, float lit) {
+    return lerp(blend4(w, 0x6a6a58, 0x2f6a2a, 0x2e5a22, 0x6e4c22), blend4(w, 0xc4b088, 0xa9d848, 0xcdbf42, 0xd9a43c), lit);
+}
+
+/// Grass on the knoll, tuft by tuft, in rows from the top and forward. The rows `from` to `end`.
+float3 grass(float3 color, float2 p, float4 w, int from, int end, float px) {
+    float ground = knoll(p.x), tall = dot(w, float4(0.018, 0.022, 0.050, 0.030));
+    float bend = flow.x * 1.4 + 0.10 * sin(time * 1.1 + p.x * 14) + 0.05 * sin(time * 2.3 + p.x * 37);
+    [branch] if (p.y < ground + tall * 1.3 && p.x < 1.1) {
+        [loop] for (int r = from; r < end; r++) {
+            float wid = 0.0050 + 0.0007 * r, cell = floor(p.x / wid + r * 0.37);
+            float drop = r * r * 0.0050 + r * 0.008;
+            [loop] for (int i = -2; i <= 2; i++) {
+                float id = cell + i, h = hash(float2(id, r + 61)), g = hash(float2(id, r + 67));
+                float x0 = (id + h - r * 0.37) * wid, base = knoll(x0) - drop - 0.022 * frac(h * 9.7) * min(r, 1);
+                float high = tall * (0.40 + 0.9 * g * g) * (0.6 + 0.8 * noise(float2(x0 * 19, r))) * (1 + 0.14 * r);
+                float t = (p.y - base) / high;
+                if (t < 0 || t > 1 || x0 > 1.02 || (w.x > 0.5 && h < 0.82)) continue;
+                float lean = (h - 0.5) * 0.9 + bend;
+                float off = p.x - x0 - lean * high * t * t;
+                float blade_ = saturate(0.5 + (wid * 0.26 * (1 - t * 0.85) - abs(off)) / px);
+                float shade_ = exp(-pow((p.x - 0.34) / 0.25, 2)) * step(0.12, base);
+                float3 tone_ = grassTone(w, saturate(t * 0.85 + 0.45 * g - 0.15 + 0.35 * (x0 - 0.45))) * (1 - 0.30 * shade_ * (1 - w.x));
+                color = lerp(color, tone_, blade_);
+                // Seed heads in summer.
+                if (g > 0.86) color = lerp(color, hex(0xf5d98a), w.z * saturate(0.5 + (0.0022 - length(float2(p.x - x0 - lean * high, (p.y - base - high) * 0.45))) / px));
+            }
+        }
+    }
+    return color;
+}
+
+/// The knoll that the tree stands on: earth, snow, leaves and flowers.
+float3 hill(float3 color, float2 p, float4 w, float px) {
+    float ground = knoll(p.x), lies = ground - p.y;
+    float slope = (knoll(p.x + 0.02) - knoll(p.x - 0.02)) / 0.04;
+    if (lies > 0) {
+        float patch_ = clouds(float2(p.x * 14, p.y * 34), 4), sunny = saturate(0.45 - slope * 1.5 - lies * 2.2 + (patch_ - 0.5) * 1.6 + 0.6 * (p.x - 0.35) * step(p.x, 1));
+        float3 turf = grassTone(w, sunny * 0.8) * (0.72 + 0.45 * noise(float2(p.x * 260, p.y * 130)));
+        // Shade below the crown, with spots of sun in summer.
+        float shade_ = exp(-pow((p.x - 0.34) / 0.25, 2)) * smoothstep(0.10, 0.19, p.y);
+        float dapple = smoothstep(0.55, 0.68, noise(float2(p.x * 34 + 0.25 * sin(time * 0.7), p.y * 80)));
+        turf *= 1 - shade_ * (0.45 - 0.35 * dapple) * (1 - w.x);
+        float3 snow = lerp(hex(0x8fa3d0), hex(0xf7f2fb), saturate(sunny * 1.3 + 0.15)) * (0.95 + 0.1 * patch_);
+        snow = lerp(snow, hex(0x93a4cc), shade_ * 0.35);
+        float drift = clouds(float2(p.x * 6 - p.y * 9, p.y * 30), 4) - clouds(float2(p.x * 6 - p.y * 9 + 0.12, p.y * 30 + 0.3), 4);
+        snow = lerp(snow, drift > 0 ? hex(0xfffaf6) : hex(0x8c9cc8), saturate(abs(drift) * 3.2 - 0.05));
+        snow = lerp(snow, hex(0xffd8d4), saturate(-slope) * 0.5);
+        snow += step(0.992, hash(floor(p * 500))) * pow(0.5 + 0.5 * sin(time * 1.3 + hash(floor(p * 500) + 5) * 40), 6) * 0.7;
+        turf = lerp(turf, snow, lying(p * float2(9, 26) + 5, w.x));
+        color = lerp(color, turf, saturate(0.5 + lies / px));
+    }
+    // Leaves that have fallen, and flowers: both lie on the ground, smaller further back.
+    [branch] if (lies > 0.004 && p.x < 1.0 && (w.w > 0.01 || w.y > 0.01)) {
+        [loop] for (int k = 0; k < 3; k++) {
+            float2 g = (p + k * 0.37) * float2(62 - 9 * k, 125 - 20 * k), id = floor(g), at = frac(g) - 0.5;
+            float seed = hash(id + k * 7), thick = exp(-pow((p.x - 0.42) / 0.30, 2)) * 0.95 + 0.10;
+            at += (float2(hash(id + 1), hash(id + 2)) - 0.5) * 0.3;
+            if (seed < thick * w.w * 1.1) {
+                float2 o = turned(at, seed * 40);
+                float leaf = smoothstep(0.42, 0.30, length(o * float2(1, 1.5)) + 0.08 * cos(atan2(o.y, o.x) * 5));
+                float3 skin = frac(seed * 17) < 0.3 ? hex(0xc8381c) : frac(seed * 17) < 0.65 ? hex(0xe9801f) : frac(seed * 17) < 0.9 ? hex(0xf2bb36) : hex(0x8a4a22);
+                color = lerp(color, skin * (0.75 + 0.5 * o.x + 0.2 * frac(seed * 31)), leaf);
+            }
+            if (seed > 1 - w.y * 0.16 * smoothstep(0.55, 0.75, noise(id * 0.13 + k))) {
+                float r = length(at * float2(1, 1.1)), petals_ = 0.30 + 0.09 * cos(atan2(at.y, at.x) * 5 + seed * 9);
+                float3 flower = frac(seed * 23) < 0.6 ? hex(0xffffff) : hex(0x6f8ff2);
+                flower = lerp(flower, hex(0xffcf3a), smoothstep(0.13, 0.08, r));
+                color = lerp(color, flower, smoothstep(petals_, petals_ - 0.14, r));
+            }
+        }
+    }
+    return color;
+}
+
+/// The trunk and branches: xyz is what shows here, w how much. `snow` covers their upper sides.
+float3 boughs(float3 color, float2 p, float px) {
+    float4 near_ = float4(9, 0, 0, 0); // how far the nearest branch is, which piece, and how far along it
+    float2 round_ = 0; // how far to the lit side of the wood, blended over the joints
+    float cap = 9;
+    float2 sway = float2(flow.x * 0.10 + 0.0016 * sin(time * 0.8 + p.y * 9), 0) * smoothstep(0.30, 0.75, p.y);
+    float2 q = p - sway;
+    [loop] for (int g = 0; g < LIMBS; g++) {
+        float4 box_ = LIMB_BOX[g];
+        if (q.x < box_.x || q.y < box_.y || q.x > box_.z || q.y > box_.w) continue;
+        [loop] for (int i = LIMB_FROM[g]; i < LIMB_FROM[g + 1]; i++) {
+            float4 s = BOUGH[i];
+            float2 a = s.xy, ab = s.zw - s.xy, qa = q - a;
+            float t = saturate(dot(qa, ab) / dot(ab, ab));
+            float r = lerp(BOUGH_R[i].x, BOUGH_R[i].y, t);
+            float2 off = qa - ab * t;
+            float d = length(off) - r;
+            float flat_ = saturate(abs(ab.x) / length(ab) * 1.5 - 0.25);
+            float lid = length(off - float2(0, r * 0.85 + 0.0016)) - (r * 0.55 + 0.0030) * flat_ - 0.0004;
+            cap = min(cap, lid);
+            float heed = exp(-clamp(d, -0.04, 0.03) * 450) * r;
+            round_ += heed * float2(dot(off, float2(0.90, 0.44)) / r, 1);
+            near_ = d < near_.x ? float4(d, i, t, 0) : near_;
+        }
+    }
+    int at = (int)(near_.y + 0.5);
+    float best = near_.x, wid = lerp(BOUGH_R[at].x, BOUGH_R[at].y, near_.z);
+    float side = clamp(round_.x / max(round_.y, 1e-9), -1, 1);
+    float4 w = parts(yearAt(p).x);
+    [branch] if (best < px) {
+        // Furrows run along the wood: they follow its side, and change slowly the other way.
+        float across = side * (1.6 + wid * 60) + 3, up_ = (q.x * 0.6 + q.y) * 14;
+        float ridges = noise(float2(across * 1.3 + 1.1 * noise(q * 38), up_)) * 0.72 + noise(float2(across * 3, up_ * 3.3)) * 0.28;
+        float lit = saturate(0.36 + side * 0.55 + (ridges - 0.5) * 2.2 * saturate(wid * 90));
+        float3 bark = lerp(hex(0x241a20), blend4(w, 0x8a7276, 0x9a7658, 0xb5834a, 0x96684a), lit * lit);
+        bark = lerp(bark, hex(0x49536a), saturate(-side - 0.3) * 0.5);
+        bark = lerp(bark, hex(0x1c1218), smoothstep(0.42, 0.28, ridges) * 0.6 * saturate(wid * 70));
+        // Moss at the foot, on the shady side.
+        bark = lerp(bark, hex(0x5c6e2a) * (0.6 + lit), smoothstep(0.55, 0.75, noise(q * 55)) * smoothstep(0.30, 0.18, p.y) * saturate(0.4 - side) * (1 - w.x));
+        color = lerp(color, bark, saturate(0.5 - best / px));
+    }
+    float snow_ = saturate(0.5 - (cap + (noise(q * 90) - 0.5) * 0.004) / px) * smoothstep(0.15, 0.75, w.x + (noise(q * 37) - 0.5) * 0.5);
+    return lerp(color, lerp(hex(0xa9b8e0), hex(0xfbf6ff), saturate(0.6 + side * 0.6 + (noise(q * 130) - 0.5))), snow_);
+}
+
+/// The leaves of the clusters from `first` to `end`, each cluster over the one before.
+float3 foliage(float3 color, float2 p, int first, int end, float behind, float px) {
+    float2 gust = float2(flow.x * 0.22, flow.y * 0.12);
+    const float2 sun = float2(0.72, 0.70);
+    [loop] for (int i = first; i < end; i++) {
+        float4 c = CLUSTER[i];
+        float2 sway = float2(sin(time * 0.9 + c.w * 40), cos(time * 0.7 + c.w * 23)) * 0.0028 + gust * (0.5 + c.w);
+        float2 off = p - c.xy - sway;
+        float r = c.z * 1.08;
+        if (dot(off, off) > r * r * 2.6) continue;
+        float3 year = yearAt(c.xy);
+        float4 w = parts(year.x + (frac(c.w * 7.7) - 0.5) * 0.24);
+        // Leaves come and go cluster by cluster.
+        float have = saturate((dot(w, float4(0, 0.95, 1.10, 1.00)) - 0.16 - frac(c.w * 13.3) * 0.46) / 0.34);
+        // Fine twigs, which the leaves hide.
+        [branch] if (have < 1 && dot(off, off) < r * r * 1.5) {
+            [loop] for (int t = 0; t < 7; t++) {
+                float h = hash(float2(t, i)), a = t * 0.9 + h * 1.6 - 1.1;
+                float2 from = (float2(hash(float2(i, t + 3)), hash(float2(i, t + 9))) - 0.5) * r * 0.7;
+                float2 way = float2(cos(a), sin(a) * 0.8 + 0.2) * r * (0.55 + 0.6 * h), rel = off - from;
+                float s = saturate(dot(rel, way) / dot(way, way));
+                float2 gap = rel - way * s - float2(-way.y, way.x) * 0.16 * sin(s * 5 + h * 9) * (1 - s * 0.5);
+                float thick = lerp(0.0020, 0.0005, s);
+                color = lerp(color, hex(0x3d2c34) * behind, saturate(0.5 - (length(gap) - thick) / px) * (1 - have));
+                color = lerp(color, hex(0xeef0ff), saturate(0.5 - (length(gap - float2(0, thick + 0.0008)) - thick * 0.6) / px) * saturate(parts(year.x).x * 1.4 - 0.3) * step(abs(way.y), abs(way.x) * 1.4));
+            }
+        }
+        if (have <= 0) continue;
+        float rr = r * (0.55 + 0.45 * have) * (1 + 0.08 * w.z);
+        float own = frac(c.w * 31.7);
+        float3 autumn_ = own < 0.30 ? hex(0xcf3d1c) : own < 0.62 ? hex(0xee8a1e) : own < 0.86 ? hex(0xf7c030) : hex(0x9e2620);
+        float far_ = length(off * float2(1, 1.12)) / rr, up = dot(off / rr, sun);
+        // A dense heart in summer and autumn, with holes that the light comes through.
+        float ragged = far_ + (noise((p - sway) * 46) - 0.5) * 0.62 + (noise((p - sway) * 120) - 0.5) * 0.30;
+        float heart = smoothstep(0.86, 0.72, ragged) * saturate(w.z + w.w * 0.75) * have;
+        float3 deep_ = (w.z * lerp(hex(0x0f3426), hex(0x39681f), saturate(up * 0.8 + 0.45)) + w.w * autumn_ * (0.34 + 0.34 * saturate(up + 0.4))) / max(w.z + w.w, 0.01);
+        color = lerp(color, deep_ * behind, heart * 0.97);
+        [loop] for (int j = 0; j < 2; j++) {
+            float many = 1 / (0.0150 + 0.0026 * j), turn = c.w * 9 + j * 1.7;
+            float2 f = turned(p - sway, turn) * many + i * 3.7 + j * 11.3, id = floor(f), at = frac(f) - 0.5;
+            float seed = hash(id), kind = hash(id + 19);
+            at -= (float2(hash(id + 3), hash(id + 9)) - 0.5) * 0.30;
+            float2 middle = off - turned(at, -turn) / many; // where this leaf sits in its cluster
+            float out_ = length(middle * float2(1, 1.12)) / rr;
+            if (out_ > 1.12 - 0.35 * seed || seed > have * (0.97 - 0.30 * w.y * j)) continue;
+            float sunny = saturate(0.46 + dot(middle / rr, sun) * 0.62 + (kind - 0.5) * 0.55 + 0.10 * j - 0.10);
+            bool blossom = frac(seed * 17) < 0.62;
+            float2 o = turned(at, seed * 30 + 0.25 * sin(time * 2.2 + seed * 50));
+            float d = length(o * float2(1, 1.75)) + abs(o.x) * 0.10 - 0.50;
+            float3 summer_ = lerp(hex(0x174a2c), hex(0x4f8c26), saturate(sunny * 1.5));
+            summer_ = lerp(summer_, hex(0xd2d444), saturate(sunny * 2.2 - 1.15));
+            float3 fall_ = autumn_ * (0.48 + 0.75 * sunny);
+            fall_ = lerp(fall_, hex(0xffdc5a), saturate(sunny * 2 - 1.3) * 0.6);
+            float3 spring_ = blossom ? lerp(kind < 0.45 ? hex(0xf29ab8) : hex(0xfbd6e2), hex(0xfffaf6), saturate(sunny * 1.5 - 0.35)) * (0.72 + 0.36 * sunny)
+                                     : lerp(hex(0x5f9a3c), hex(0xd2ea72), sunny);
+            if (w.y > 0.5 && blossom) d = length(o) - 0.36 - 0.11 * cos(atan2(o.y, o.x) * 5);
+            float3 leaf = spring_ * w.y + summer_ * w.z + fall_ * w.w + summer_ * w.x;
+            if (blossom) leaf = lerp(leaf, hex(0xf0b040), smoothstep(0.13, 0.07, length(o)) * w.y);
+            leaf *= 1 + 0.12 * sign(o.y) * w.z; // the two halves of a leaf
+            color = lerp(color, leaf * behind, saturate(0.5 - d / (many * px)));
+        }
+    }
+    return color;
+}
+
+/// What falls and drifts: snow, petals, seeds and leaves, in the season of the place where each is.
+float3 adrift(float3 color, float2 p, float wide) {
+    float grip = alive * (held + (1 - held) * exp(-freed * 2.5));
+    float2 from = freed < 90 && held < 0.5 ? freed_at : pointer, away = p - from;
+    float2 blown = normalize(away + 1e-4) * 0.09 * exp(-dot(away, away) * 30) * grip;
+    [loop] for (int k = 0; k < 6; k++) {
+        // kind: 0-2 snow from far to near, 3 petals, 4 leaves, 5 seeds
+        float many = k == 0 ? 24 : k == 1 ? 13 : k == 2 ? 6 : k == 3 ? 9 : k == 4 ? 7.5 : 11;
+        float2 speed = k < 3 ? float2(0.006 + 0.004 * k, 0.020 + 0.016 * k) : k == 3 ? float2(-0.030, 0.040) : k == 4 ? float2(-0.022, 0.062) : float2(-0.016, -0.009);
+        float2 q = p - (flow.xy * (1.0 + 0.4 * (k % 3)) + blown * (0.5 + 0.2 * (k % 3)));
+        float2 f = (q + time * speed) * many + k * 13.7;
+        f.x += (k < 3 ? 0.20 : 0.55) * sin(f.y * 1.9 + time * (k < 3 ? 0.35 : 0.9) + k);
+        float2 id = floor(f), at = frac(f) - 0.5;
+        float seed = hash(id + k * 31);
+        float often = k < 3 ? 0.62 - 0.16 * k : k == 3 ? 0.10 : k == 4 ? 0.13 : 0.16, gust = saturate(flow.z * 1.6); // the wind of a drag whirls up more
+        if (seed > often + 0.6 * gust) continue;
+        at -= (float2(hash(id + 4), hash(id + 8)) - 0.5) * 0.55;
+        float2 o = at / many;
+        float reach = k == 2 ? 0.020 : 0.015;
+        if (dot(o, o) > reach * reach) continue;
+        float4 w = parts(yearAt(q - o).x);
+        float much = k < 3 ? w.x : k == 3 ? w.y : k == 4 ? w.w : w.z;
+        much *= seed > often ? smoothstep(0, 0.25, gust - (seed - often) / 0.6) : 1;
+        if (much <= 0.02) continue;
+        float other = hash(id + 77);
+        if (k < 3) {
+            float big = k == 0 ? 0.0022 + 0.0014 * other : k == 1 ? 0.0036 + 0.0022 * other : 0.0085 + 0.0075 * other;
+            float soft = smoothstep(big, big * (k == 2 ? 0.05 : 0.4), length(o));
+            color = lerp(color, hex(0xfbfaff), soft * much * (k == 2 ? 0.78 : 0.92));
+        } else if (k == 5) {
+            float2 s = turned(o, sin(time * 0.6 + seed * 90) * 0.5);
+            float fluff = exp(-dot(s, s) * 160000) + 0.5 * exp(-dot(s - float2(0, 0.0055), s - float2(0, 0.0055)) * 60000) * (0.6 + 0.4 * cos(atan2(s.y - 0.0055, s.x) * 9));
+            color += float3(2.4, 1.8, 0.75) * fluff * much * (0.65 + 0.35 * sin(time * 1.4 + seed * 70));
+        } else {
+            float2 s = turned(o, time * (seed * 14 - 1) + seed * 40) / (k == 3 ? 0.0075 : 0.0095 + 0.004 * other);
+            s.y /= 0.30 + 0.70 * abs(sin(time * (1.2 + other) + seed * 60)); // it tumbles
+            float d = length(s * float2(1, 1.6)) - 0.9 + (k == 4 ? 0.18 * cos(atan2(s.y, s.x) * 5) : 0.25 * smoothstep(0.5, 1, s.x) * step(abs(s.y), 0.2));
+            float3 skin = k == 3 ? lerp(hex(0xf6a8c4), hex(0xfff4f4), other) : other < 0.35 ? hex(0xd2411c) : other < 0.7 ? hex(0xee8a1e) : hex(0xf6bd30);
+            color = lerp(color, skin * (0.85 + 0.3 * s.y), saturate(0.5 - d * 6) * much);
+        }
+    }
+    return color;
+}
+
+/// Along an edge, what belongs to the season that comes is stirred up; along a drag, what belongs to this one.
+float3 flurry(float3 color, float2 p, float3 year) {
+    float gust = saturate(flow.z) * 0.85, band = max(year.y, gust);
+    [branch] if (band < 0.03) return color;
+    float4 w = parts(year.y > gust ? year.z : year.x);
+    color = lerp(color, blend4(w, 0xf4f4ff, 0xffe4ee, 0xffe9a0, 0xffbe58), band * band * 0.10);
+    [loop] for (int k = 0; k < 3; k++) {
+        float many = 34 - 9 * k;
+        float2 q = (p - flow.xy * (0.8 + 0.3 * k)) * many + float2(sin(p.y * 13 + time * 3.1 + k), cos(p.x * 11 - time * 2.6 + k * 2)) * 0.6 + float2(time * 1.3, -time * 0.7) * (1 + 0.3 * k);
+        float2 id = floor(q), at = frac(q) - 0.5;
+        float seed = hash(id + k * 17);
+        at -= 0.24 * float2(cos(time * (4 + 3 * seed) + seed * 40), sin(time * (4 + 3 * seed) + seed * 40));
+        if (seed > band * 0.75) continue;
+        float2 s = turned(at, time * (seed * 12 - 4) + seed * 30);
+        float shape = w.x + w.z > 0.5 ? smoothstep(0.24, 0.08, length(s)) : smoothstep(0.27, 0.19, length(s * float2(1, 1.9)));
+        float3 skin = blend4(w, 0xffffff, 0xfbc0d4, 0xffe27a, 0x000000);
+        skin += w.w * (frac(seed * 9) < 0.4 ? hex(0xd2411c) : frac(seed * 9) < 0.75 ? hex(0xee8a1e) : hex(0xf6bd30));
+        if (w.y > 0.5 && frac(seed * 7) < 0.3) skin = hex(0xffffff);
+        color = lerp(color, skin * (1 + 0.5 * w.z), shape * smoothstep(0.03, 0.2, band));
+    }
+    return color;
+}
+
+float3 seasons(float2 p, float wide) {
+    float px = 1.2 / size.y;
+    float3 year = yearAt(p);
+    float4 w = parts(year.x);
+    // What the lake shows lies mirrored and rippled.
+    float ground = knoll(p.x), deep = SHORE_Y - p.y;
+    bool water = deep > 0 && p.y > ground - 0.002;
+    float2 q = p;
+    float3 there = year;
+    float blur = px;
+    [branch] if (water) {
+        float stirs = saturate(flow.z) * 0.006 * sin(p.y * 210 - time * 3);
+        float ripple = noise(float2(p.x * 11 + time * 0.05, p.y * 130 / (1 + deep * 3) - time * 0.25)) - 0.5;
+        float wave = ripple * (0.0015 + 0.022 * deep) + stirs;
+        q = float2(p.x + wave * 0.5, SHORE_Y + deep * 1.45 + wave);
+        there = yearAt(q);
+        blur = px * (1 + deep * 8);
+    }
+    float3 color = 0;
+    [branch] if (p.y > ground - 0.002) {
+        color = farAway(q, wide, there.x, blur);
+        float2 at = water ? float2(q.x, (SHORE_Y - 0.018) * 2 - p.y) : p;
+        color = jetty(color, at, wide, parts(there.x), px);
+        [branch] if (water) {
+            color = mere(color, p, wide, w, px);
+            color = jetty(color, p, wide, w, px);
+        }
+    }
+    // Mist that lies on the water on autumn mornings.
+    [branch] if (w.w > 0.01) {
+        float mist = exp(-pow((p.y - SHORE_Y + 0.012) / (p.y > SHORE_Y ? 0.050 : 0.028), 2)) * smoothstep(0.30, 0.70, clouds(float2(p.x * 2.6 - time * 0.02, p.y * 14 + time * 0.008), 5));
+        mist *= 1 - 0.8 * saturate(flow.z);
+        color = lerp(color, hex(0xfdeede), mist * w.w * 0.88);
+    }
+    color = grass(hill(color, p, w, px), p, w, 0, 2, px);
+    bool near_ = p.x < 1.08 && p.y > 0.11;
+    [branch] if (near_) {
+        color = foliage(color, p, 0, BACK, 0.66, px);
+        color = boughs(color, p, px);
+        color = foliage(color, p, BACK, CLUSTERS, 1.0, px);
+    }
+    color = grass(color, p, w, 2, 6, px);
+    color = adrift(color, p, wide);
+    return flurry(color, p, year);
+}
+
 /// Ten signs from dark to light, each five dots wide and six high, one bit for each dot from the top left.
 static const uint SIGNS[10] = { 0, 134217728, 4194432, 458752, 14694400, 139432064, 22511061, 368389098, 416354675, 500889134 };
 
@@ -7117,7 +7658,7 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 38
     float3 color = impasto(p, wide);
 #elif SCENE == 39
-    float3 color = autumn(p, wide);
+    float3 color = seasons(p, wide);
 #elif SCENE == 40
     float3 color = retroSun(p, wide);
 #elif SCENE == 41
