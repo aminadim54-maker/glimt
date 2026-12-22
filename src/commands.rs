@@ -34,7 +34,7 @@ pub struct Hit {
 }
 
 /// What to do, the words for it (first English, Swedish, German and Spanish), the name, the symbol and whether only a whole word finds it.
-const COMMANDS: [(&str, &str, &str, &str, bool); 24] = [
+const COMMANDS: &[(&str, &str, &str, &str, bool)] = &[
     ("dark", "dark|mörkt|dunkel|oscuro|dark mode|mörkt läge|dunkelmodus|modo oscuro", "Mörkt läge", "\u{E793}", false),
     ("light", "light|ljust|hell|claro|light mode|ljust läge|hellmodus|modo claro", "Ljust läge", "\u{E706}", false),
     ("night", "night light|nattljus|nachtlicht|luz nocturna", "Nattljus", "\u{F08C}", false),
@@ -58,10 +58,14 @@ const COMMANDS: [(&str, &str, &str, &str, bool); 24] = [
     ("altlook:2", "alt tab fan|alt tab solfjäder|alt tab fächer|alt tab abanico", "Alt+Tab: Solfjäder", "\u{E7C4}", false),
     ("altlook:3", "alt tab cascade|alt tab kaskad|alt tab kaskade|alt tab cascada", "Alt+Tab: Kaskad", "\u{E7C4}", false),
     ("clean", "clean up|rensa|aufräumen|limpiar|clean|debloat|rensa windows", "Rensa Windows", "\u{E74D}", false),
+    ("micoff", "microphone off|mikrofon av|mikrofon aus|micrófono apagado|mic off|mik av", "Stäng av mikrofonen", "\u{EC54}", false),
+    ("micon", "microphone on|mikrofon på|mikrofon an|micrófono encendido|mic on|mik på", "Sätt på mikrofonen", "\u{E720}", false),
+    ("awake", "keep awake|håll vaken|wach halten|mantener activo|awake|vaken", "Håll vaken", "\u{EC32}", false),
+    ("rest", "stop keep awake|sluta hålla vaken|nicht mehr wach halten|no mantener activo|awake stop|vaken stopp", "Sluta hålla vaken", "\u{EC32}", false),
     // Only in the list of all commands, see `find`: these need a number or a name.
     ("", "commands|kommandon|befehle|comandos|?", "", "", true),
 ];
-const LIST: &str = COMMANDS[23].1;
+const LIST: &str = COMMANDS[COMMANDS.len() - 1].1;
 // The same order, with | between: these are words to type and not texts to translate.
 const TIMER: &str = "timer|timer|timer|temporizador";
 const VOLUME: &str = "volume|volym|lautstärke|volumen";
@@ -102,7 +106,7 @@ pub fn find(query: &str, known: &Known) -> Vec<Hit> {
     let words_alone = |first, name: String, id: String, symbol| Hit { gives_way: true, ..hit(first, name, id, symbol) };
     let save_hint = || write_hit(fill("Skriv {} och ett namn för att spara ett läge", word(SAVE, language)), &format!("{} ", word(SAVE, language)), "\u{E74E}");
     if LIST.split('|').any(|w| w == typed) {
-        for (id, words, name, symbol, _) in &COMMANDS[..23] {
+        for (id, words, name, symbol, _) in &COMMANDS[..COMMANDS.len() - 1] {
             found.push(hit(true, format!("{}  ·  {}", t(name), word(words, language)), (*id).into(), *symbol));
         }
         let timer = format!("{} 10", word(TIMER, language));
@@ -129,7 +133,7 @@ pub fn find(query: &str, known: &Known) -> Vec<Hit> {
     let fits = |words: &str, whole_only: bool| {
         if words.split('|').any(|w| w == typed) { Some(true) } else { (begins && !whole_only && words.split('|').any(|w| w.starts_with(&typed))).then_some(false) }
     };
-    for (id, words, name, symbol, whole_only) in &COMMANDS[..23] {
+    for (id, words, name, symbol, whole_only) in &COMMANDS[..COMMANDS.len() - 1] {
         if let Some(first) = fits(words, *whole_only) {
             found.push(words_alone(first, t(name).into(), (*id).into(), *symbol));
         }
@@ -227,6 +231,9 @@ impl Glimt {
             "sleep" => return self.carry_out(Action::Power(Power::Sleep)),
             "restart" => return self.carry_out(Action::Power(Power::Restart)),
             "off" => return self.carry_out(Action::Power(Power::Off)),
+            "micoff" | "micon" if !self.app.has_mic => self.mic_said(t("Ingen mikrofon hittades")),
+            "micoff" | "micon" => self.mic_switch(what == "micoff", false),
+            "awake" | "rest" => _ = self.carry_out(Action::Awake((what == "awake").then_some(0))),
             "timer" => _ = self.carry_out(Action::Timer(number.min(600) as u16)),
             "pomodoro" => _ = self.carry_out(Action::Timer(view::POMODORO)),
             "volume" => {
@@ -341,7 +348,7 @@ mod tests {
         let only = |query: &str, id: &str| assert_eq!(targets(query, &known), [(true, format!("do:{id}"))], "{query}");
         for (query, id) in [
             ("  MÖRKT ", "dark"), ("dark   mode", "dark"), ("claro", "light"), ("nattljus", "night"), ("lås", "lock"), ("neu starten", "restart"), ("shut down", "off"),
-            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("volume 40", "volume:40"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
+            ("timer 10", "timer:10"), ("temporizador  600", "timer:600"), ("timer stop", "timer:0"), ("volume 40", "volume:40"), ("håll vaken", "awake"), ("sluta hålla vaken", "rest"), ("mikrofon av", "micoff"), ("micrófono encendido", "micon"), ("volym 0 %", "volume:0"), ("lautstärke 100%", "volume:100"),
             ("überrasch mich", "surprise"), ("debloat", "clean"), ("Rensa", "clean"), ("clean", "clean"), ("semester", "desktop:0"), ("jobb", "mode:Jobb"), ("läge jobb", "mode:Jobb"), ("modo JOBB", "mode:Jobb"),
             ("spara läge Kväll med te", "save:Kväll med te"), ("save mode jobb", "save:jobb"), ("ta bort läge jobb", "drop:Jobb"), ("delete mode JOBB", "drop:Jobb"), ("alt tab orbit", "altlook:1"),
         ] {
@@ -365,7 +372,7 @@ mod tests {
 
     #[test]
     fn every_command_has_a_name_in_every_language() {
-        for (_, words, name, ..) in &COMMANDS[..23] {
+        for (_, words, name, ..) in &COMMANDS[..COMMANDS.len() - 1] {
             assert!(words.split('|').count() >= 4 && include_str!("words.tsv").lines().any(|l| l.split('\t').next() == Some(*name)), "{name}");
         }
     }

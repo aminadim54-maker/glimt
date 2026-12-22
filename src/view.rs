@@ -14,7 +14,7 @@ use crate::look::{self, LOOKS, Look, Parts, Places, Shape, Tile};
 use crate::media::{Command, Song};
 use crate::net::{Battery, Lock, Nearby, Network};
 use crate::settings::{Notice, Power, Report};
-use crate::shell::{self, MASTER, SYSTEM_SOUNDS, Sound, Speaker, Status};
+use crate::shell::{self, MASTER, Route, SYSTEM_SOUNDS, Sound, Speaker, Status};
 use crate::sys;
 use crate::wallpaper::{self, Motif, SCENES, STILLS};
 
@@ -197,6 +197,10 @@ pub enum Action {
     Close(Kind),
     /// Lets the sound come out there.
     Speaker(usize),
+    /// Opens or closes the list of loudspeakers for the program on this row of the sound panel.
+    Route(usize),
+    /// Gives that program the loudspeaker of this number in the list, 0 the computer's own.
+    RouteTo(usize),
     Media(Command),
     /// Opens the player in the island, or closes it.
     Player,
@@ -204,6 +208,10 @@ pub enum Action {
     Days,
     /// Turns the microphone of the call off or on.
     CallMic,
+    /// Turns every microphone off or on.
+    Mic,
+    /// Keeps the computer awake: None lets it rest, 0 goes on until told otherwise, any other number is so many minutes.
+    Awake(Option<u16>),
     /// Shows the program of the call.
     CallOpen,
     /// Turns the calendar so many months, 0 back to today.
@@ -270,6 +278,7 @@ enum Quick {
     Bright,
     Timer,
     Tools,
+    Switches,
     Power,
 }
 
@@ -804,6 +813,13 @@ pub struct App {
     pub mixer: Vec<Channel>,
     /// Where the sound can come out.
     pub speakers: Vec<Speaker>,
+    /// The programs with a loudspeaker of their own. None where Windows has no such choice.
+    pub routes: Option<Vec<Route>>,
+    /// The program that is being given a loudspeaker.
+    pub routing: Option<String>,
+    /// How high the sound panel may be where it stands, and how many rows of programs are above the first one that shows.
+    pub mixer_room: f32,
+    pub mixer_scroll: usize,
     /// Radios and notifications. None until Windows has answered.
     pub outside: Option<Report>,
     /// The keyboard languages of Windows, see `sys::keyboard_layouts`, and the one in use.
@@ -898,6 +914,11 @@ pub struct App {
     pub talk: Option<Talk>,
     /// A program that uses the microphone and is no call, and whether its name is still shown beside the dot.
     pub mic: Option<(String, bool)>,
+    /// Every microphone is turned off, and whether there is one at all.
+    pub mic_off: bool,
+    pub has_mic: bool,
+    /// Kept awake: until this second of `sys::seconds`, if it ends by itself, and that time as the clock shows it.
+    pub awake: Option<(Option<u64>, String)>,
     pub work: Work,
     pub work_since: Option<Instant>,
     /// Shows for a moment that the work is done.
@@ -1399,6 +1420,10 @@ impl App {
             clean: Clean::default(),
             mixer: vec![],
             speakers: vec![],
+            routes: None,
+            routing: None,
+            mixer_room: f32::MAX,
+            mixer_scroll: 0,
             outside: None,
             layouts: vec![],
             layout: 0,
@@ -1458,6 +1483,9 @@ impl App {
             used: HWND::default(),
             talk: None,
             mic: None,
+            mic_off: false,
+            has_mic: false,
+            awake: None,
             work: Work::default(),
             dance: 0,
             timer: None,
@@ -2044,6 +2072,7 @@ impl App {
                 }
             })
             .collect();
+        self.routing.take_if(|program| !mixer.iter().any(|c| c.sound.program == *program));
         // The loudspeaker first, Windows' own sounds last and the programs by name between them.
         mixer.sort_by_key(|c| (c.sound.program != MASTER, c.sound.program == SYSTEM_SOUNDS, c.name.to_lowercase()));
         self.mixer = mixer;
@@ -2068,7 +2097,7 @@ impl App {
             Kind::Clean => (CLEAN + 2.0 * SIDE, TOP + 610.0 + self.clean_more() + SIDE),
             Kind::Mixer if self.page.is_some() => (MIXER + 2.0 * SIDE, TOP + 122.0 + self.near_rows() as f32 * NEAR + SIDE),
             Kind::Mixer if self.quick => (MIXER + 2.0 * SIDE, TOP + 54.0 + self.quick_rows().iter().map(|row| row.1 + 10.0).sum::<f32>() + SIDE),
-            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.mixer.len().clamp(1, CHANNELS) as f32 * CHANNEL + self.speakers_high() + SIDE),
+            Kind::Mixer => (MIXER + 2.0 * SIDE, TOP + 56.0 + self.channels_shown().1.max(1) as f32 * CHANNEL + self.speakers_high() + SIDE),
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings if self.guide.is_some() => (SETTINGS.0 + 2.0 * SIDE, TOP + 590.0 + SIDE),
@@ -4906,7 +4935,9 @@ impl App {
         let sound = self.mixer.first().is_some_and(|c| c.sound.program == MASTER);
         let rows = [
             (Quick::Radios, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
-            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true), (Quick::Power, 56.0, true),
+            (Quick::Timer, 48.0, true), (Quick::Tools, 60.0, true),
+            (Quick::Switches, 48.0, true),
+            (Quick::Power, 56.0, true),
         ];
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
     }
@@ -5028,6 +5059,30 @@ impl App {
                     hits.push((area, action));
                 }
             }
+            Quick::Switches => {
+                // As the radios, with a press on all of it: the symbol, what it is, how it stands and the fill it has when it is not as usual.
+                let mic = self.has_mic.then(|| if self.mic_off { ("\u{EC54}", t("Mikrofon"), t("Avstängd").to_string(), Some(hex(MUTED)), Action::Mic) } else { ("\u{E720}", t("Mikrofon"), t("Påslagen").to_string(), None, Action::Mic) });
+                // A press goes on to the next: off, one hour, on, off.
+                let (stands, next) = match &self.awake {
+                    None => (t("Avstängd").to_string(), Some(60)),
+                    Some((Some(_), clock)) => (fill("till {}", clock), Some(0)),
+                    Some((None, _)) => (t("Påslagen").to_string(), None),
+                };
+                let awake = ("\u{EC32}", t("Håll vaken"), stands, self.awake.is_some().then(|| tone(g.light, 1.0)), Action::Awake(next));
+                let switches: Vec<_> = mic.into_iter().chain([awake]).collect();
+                for (tile, (symbol, name, state, lit, action)) in places(switches.len()).zip(switches) {
+                    match lit {
+                        Some(color) => g.fill(tile, 13.0, color),
+                        None => back(&tile),
+                    }
+                    let color = |alpha: f32| if lit.is_some() { Color { a: alpha, ..INK } } else { white(alpha) };
+                    let wide = tile.right - tile.left - 50.0;
+                    g.symbol(symbol, rect(tile.left + 8.0, tile.top, 30.0, 48.0), 17.0, color(1.0));
+                    g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide, 18.0), 13.0, 600, Align::Left, color(1.0));
+                    g.text(&state, rect(tile.left + 44.0, tile.top + 24.0, wide, 16.0), 11.5, 400, Align::Left, color(0.75));
+                    hits.push((tile, action));
+                }
+            }
             Quick::Power => {
                 let ways = [("\u{E72E}", t("Lås"), Power::Lock), ("\u{E708}", t("Vila"), Power::Sleep), ("\u{E72C}", t("Starta om"), Power::Restart), ("\u{E7E8}", t("Stäng av"), Power::Off)];
                 for (area, (symbol, name, power)) in places(4).zip(ways) {
@@ -5038,9 +5093,54 @@ impl App {
         }
     }
 
+    fn route_of(&self, program: &str) -> Option<&Route> {
+        self.routes.as_ref()?.iter().find(|r| r.program.eq_ignore_ascii_case(program))
+    }
+
+    /// Windows can give it a loudspeaker of its own, and there is more than one to choose from.
+    fn can_route(&self, program: &str) -> bool {
+        self.routes.is_some() && self.speakers.len() >= 2 && program != MASTER && program != SYSTEM_SOUNDS
+    }
+
+    /// The row of the program whose list of loudspeakers is open.
+    fn routing_row(&self) -> Option<&Channel> {
+        let program = self.routing.as_ref().filter(|p| self.can_route(p))?;
+        self.mixer.iter().find(|c| c.sound.program == *program)
+    }
+
+    fn away(&self, route: &Route) -> bool {
+        !self.speakers.iter().any(|s| s.id.eq_ignore_ascii_case(&route.id))
+    }
+
+    /// The list under the programs: its symbols, names, which one is ticked and what a press does. A loudspeaker that is away cannot be pressed.
+    fn speaker_list(&self) -> Vec<(&'static str, &str, bool, Option<Action>)> {
+        let Some(row) = self.routing_row() else {
+            return self.speakers.iter().enumerate().take(SPEAKERS).map(|(i, s)| ("\u{E7F5}", s.name.as_str(), s.used, Some(Action::Speaker(i)))).collect();
+        };
+        let own = self.route_of(&row.sound.program);
+        let away = own.filter(|route| self.away(route));
+        let mut list = vec![("\u{E7F4}", t("Samma som datorn"), own.is_none(), Some(Action::RouteTo(0)))];
+        list.extend(self.speakers.iter().enumerate().take(SPEAKERS - away.is_some() as usize).map(|(i, s)| ("\u{E7F5}", s.name.as_str(), own.is_some_and(|route| s.id.eq_ignore_ascii_case(&route.id)), Some(Action::RouteTo(i + 1)))));
+        list.extend(away.map(|route| ("\u{E7F5}", if route.name.is_empty() { t("Inte ansluten") } else { route.name.as_str() }, true, None)));
+        list
+    }
+
     /// With a single one there is nothing to choose.
     fn speakers_high(&self) -> f32 {
-        if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speakers.len().min(SPEAKERS) as f32 * SPEAKER }
+        if self.speakers.len() < 2 { 0.0 } else { 34.0 + self.speaker_list().len() as f32 * SPEAKER }
+    }
+
+    /// The first row of programs that shows, and how many do: no more than there is room for. The wheel reaches the others.
+    pub fn channels_shown(&self) -> (usize, usize) {
+        let room = ((self.mixer_room - TOP - 56.0 - self.speakers_high() - SIDE) / CHANNEL).floor().max(1.0) as usize;
+        let shown = self.mixer.len().min(CHANNELS).min(room);
+        (self.mixer_scroll.min(self.mixer.len() - shown), shown)
+    }
+
+    pub fn scroll_mixer(&mut self, lines: isize) -> bool {
+        let (first, shown) = self.channels_shown();
+        self.mixer_scroll = first.saturating_add_signed(lines).min(self.mixer.len() - shown);
+        self.mixer_scroll != first
     }
 
     fn mixer_panel(&self, g: &Gfx) -> Hits {
@@ -5064,10 +5164,21 @@ impl App {
         if self.mixer.is_empty() {
             g.text(t("Ingen ljudenhet hittades"), rect(r.left, r.top + 26.0, r.right - r.left, CHANNEL), 14.0, 400, Align::Center, white(0.6));
         }
-        for (i, channel) in self.mixer.iter().enumerate().take(CHANNELS) {
+        let (first, shown) = self.channels_shown();
+        if self.mixer.len() > shown {
+            let (high, all) = (shown as f32 * CHANNEL, self.mixer.len() as f32);
+            g.fill(rect(r.right + 7.0, r.top + 28.0 + high * first as f32 / all, 3.0, high * shown as f32 / all), 1.5, white(0.3));
+        }
+        let routing = self.routing_row().map(|c| c.sound.program.as_str());
+        for (i, channel) in self.mixer.iter().enumerate().skip(first).take(shown) {
             let Sound { level, muted, .. } = channel.sound;
-            let top = r.top + 28.0 + i as f32 * CHANNEL;
+            let top = r.top + 28.0 + (i - first) as f32 * CHANNEL;
             let alpha = if muted { 0.4 } else { 1.0 };
+            let program = channel.sound.program.as_str();
+            let choosing = routing == Some(program);
+            if choosing {
+                g.fill(rect(r.left - 4.0, top + 1.0, r.right - r.left + 8.0, CHANNEL - 2.0), 9.0, white(0.07));
+            }
             let mute = rect(r.left - 4.0, top + 6.0, 36.0, 36.0);
             if self.pointed(Kind::Mixer, &mute) {
                 g.fill(mute, 9.0, white(0.10));
@@ -5078,7 +5189,24 @@ impl App {
                 Some(icon) => g.picture(icon, place, 0.0, 1.0),
                 None => g.symbol(if i == 0 { "\u{E995}" } else { "\u{E7F4}" }, place, 16.0, white(0.9)),
             }
-            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - 92.0, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
+            // A press on the name opens the list of loudspeakers. Before the number stands an arrow for that, or the sign of a
+            // loudspeaker when the program has one of its own, grey while that is away.
+            let (own, can) = (self.route_of(program), self.can_route(program));
+            let way = rect(r.left + 38.0, top + 2.0, r.right - r.left - 88.0, 20.0);
+            let pointed = can && self.pointed(Kind::Mixer, &way);
+            if pointed {
+                g.fill(way, 9.0, white(0.07));
+            }
+            if can {
+                hits.push((way, Action::Route(i)));
+            }
+            let sign = rect(r.right - 64.0, top + 4.0, 14.0, 18.0);
+            if let Some(route) = own {
+                g.symbol("\u{E7F5}", sign, 12.0, if self.away(route) { white(0.45 * alpha) } else { tone(g.light, alpha) });
+            } else if can {
+                g.symbol(if choosing { "\u{E70E}" } else { "\u{E70D}" }, sign, 9.0, white(if pointed || choosing { 0.9 } else { 0.45 }));
+            }
+            g.text(&channel.name, rect(r.left + 42.0, top + 4.0, r.right - r.left - if can || own.is_some() { 114.0 } else { 92.0 }, 18.0), 13.0, 500, Align::Left, white(0.95 * alpha));
             g.text(&format!("{:.0}", level * 100.0), rect(r.right - 44.0, top + 4.0, 44.0, 18.0), 12.0, 500, Align::Right, white(0.75 * alpha));
             let slider = rect(r.left + 42.0, top + 22.0, r.right - r.left - 42.0, 22.0);
             let (middle, wide) = (slider.top + 11.0, slider.right - slider.left);
@@ -5090,18 +5218,21 @@ impl App {
         }
         if self.speakers_high() > 0.0 {
             let top = r.bottom - self.speakers_high() + 10.0;
-            g.text(t("Spela upp i"), rect(r.left, top, r.right - r.left, 18.0), 12.5, 600, Align::Left, white(0.75));
-            for (i, speaker) in self.speakers.iter().enumerate().take(SPEAKERS) {
+            // While a program is being given one, the heading says which, in the accent colour.
+            let (heading, color) = self.routing_row().map_or((t("Spela upp i").to_string(), white(0.75)), |c| (fill("Ljud från {}", &c.name), tone(g.light, 1.0)));
+            g.text(&heading, rect(r.left, top, r.right - r.left, 18.0), 12.5, 600, Align::Left, color);
+            for (i, (symbol, name, ticked, action)) in self.speaker_list().into_iter().enumerate() {
                 let row = rect(r.left - 4.0, top + 24.0 + i as f32 * SPEAKER, r.right - r.left + 8.0, SPEAKER - 2.0);
-                if speaker.used || self.pointed(Kind::Mixer, &row) {
-                    g.fill(row, 9.0, white(if speaker.used { 0.12 } else { 0.07 }));
+                if ticked || action.is_some() && self.pointed(Kind::Mixer, &row) {
+                    g.fill(row, 9.0, white(if ticked { 0.12 } else { 0.07 }));
                 }
-                g.symbol("\u{E7F5}", rect(row.left + 6.0, row.top, 28.0, row.bottom - row.top), 15.0, white(0.9));
-                g.text(&speaker.name, rect(row.left + 42.0, row.top, row.right - row.left - 78.0, row.bottom - row.top), 13.0, if speaker.used { 600 } else { 500 }, Align::Left, white(0.95));
-                if speaker.used {
+                let strength = if action.is_some() { 1.0 } else { 0.5 };
+                g.symbol(symbol, rect(row.left + 6.0, row.top, 28.0, row.bottom - row.top), 15.0, white(0.9 * strength));
+                g.text(name, rect(row.left + 42.0, row.top, row.right - row.left - 78.0, row.bottom - row.top), 13.0, if ticked { 600 } else { 500 }, Align::Left, white(0.95 * strength));
+                if ticked {
                     g.symbol("\u{E73E}", rect(row.right - 34.0, row.top, 28.0, row.bottom - row.top), 13.0, tone(g.light, 1.0));
                 }
-                hits.push((row, Action::Speaker(i)));
+                hits.extend(action.map(|action| (row, action)));
             }
         }
         hits
@@ -5315,12 +5446,22 @@ impl App {
 
     /// Width that the closed island wants: the clock, the program in use and any AI at work.
     pub fn closed_pill(&self) -> f32 {
-        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 } + self.mic_room()
+        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 } + self.mic_room() + self.awake_room()
     }
 
     /// What the microphone's dot, and the name beside it, take at the end of the closed island.
     fn mic_room(&self) -> f32 {
-        match self.mic { Some((_, true)) => 112.0, Some(_) => 16.0, None => 0.0 }
+        match self.mic { Some((_, true)) => 112.0, Some(_) => 16.0, None if self.shows_mic_off() => 16.0, None => 0.0 }
+    }
+
+    /// What the cup takes, which stands for a computer that is kept awake.
+    fn awake_room(&self) -> f32 {
+        if self.awake.is_some() { 20.0 } else { 0.0 }
+    }
+
+    /// A call has the sign of its own.
+    fn shows_mic_off(&self) -> bool {
+        self.mic_off && self.talk.is_none()
     }
 
     pub fn shows_load(&self) -> bool {
@@ -5332,7 +5473,7 @@ impl App {
         // Wider with the sentence about the microphone, which would run into whoever works.
         const SHORT: f32 = 320.0;
         const TOLD_OF_MIC: f32 = 400.0;
-        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else if self.mic.is_some() { TOLD_OF_MIC } else { SHORT }
+        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else if self.mic.is_some() || self.mic_off { TOLD_OF_MIC } else { SHORT }
     }
 
     /// Whether the open island is about the call and nothing else.
@@ -5434,17 +5575,25 @@ impl App {
         if self.shows_load() && shown < 0.98 {
             g.clipped(pill, || {
                 for (i, (name, value)) in [("CPU", self.cpu), ("GPU", self.gpu), ("RAM", self.ram)].into_iter().enumerate() {
-                    let place = rect(edge + self.pill - self.mic_room() - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
+                    let place = rect(edge + self.pill - self.mic_room() - self.awake_room() - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
                     g.text(name, rect(place.left - 4.0, pill.top, 28.0, 38.0), 10.5, 600, Align::Right, tone(g.light, 1.0 - shown));
                     g.text(&format!("{value:.0}%"), rect(place.left + 30.0, pill.top, 32.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
                 }
             });
         }
-        if let Some((name, told)) = self.mic.as_ref().filter(|_| shown < 0.98) {
+        if self.awake.is_some() && shown < 0.98 {
+            g.clipped(pill, || g.symbol("\u{EC32}", rect(edge + self.pill - self.mic_room() - 26.0, pill.top + 11.0, 16.0, 16.0), 12.0, tone(g.light, 1.0 - shown)));
+        }
+        if (self.mic.is_some() || self.shows_mic_off()) && shown < 0.98 {
             g.clipped(pill, || {
                 let x = edge + self.pill - self.mic_room() - 6.0;
-                g.fill(rect(x, pill.top + 15.0, 8.0, 8.0), 4.0, Color { a: 1.0 - shown, ..hex(MIC) });
-                if *told {
+                // The red sign of a microphone that is off stands where the dot of one in use does.
+                if self.shows_mic_off() {
+                    g.symbol("\u{EC54}", rect(x - 4.0, pill.top + 11.0, 16.0, 16.0), 12.0, self.talk_color(true, 1.0 - shown));
+                } else {
+                    g.fill(rect(x, pill.top + 15.0, 8.0, 8.0), 4.0, Color { a: 1.0 - shown, ..hex(MIC) });
+                }
+                if let Some((name, true)) = &self.mic {
                     g.text(name, rect(x + 14.0, pill.top, 94.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
                 }
             });
@@ -5518,17 +5667,27 @@ impl App {
                     Some(bitmap) => g.picture(bitmap, cover, 8.0, shown),
                     None => g.symbol("\u{E8D6}", cover, 15.0, tone(g.light, shown)),
                 }
-                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, if self.mic.is_some() { 168.0 } else { 132.0 }, h), size, weight, Align::Left, ink(alpha * shown));
-                // What the dot means has the lower line, and the artist goes up beside the title.
-                let (first, below) = match &self.mic {
-                    Some((name, _)) => (if song.artist.is_empty() { song.title.clone() } else { format!("{} · {}", song.title, song.artist) }, fill("Mikrofon: {}", name)),
-                    None => (song.title.clone(), song.artist.clone()),
+                let off = self.mic_off_words();
+                let room = if self.mic.is_some() || off.is_some() { 168.0 } else { 132.0 };
+                let place = |y, h| rect(left + 41.0, pill.top + y, room, h);
+                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, place(y, h), size, weight, Align::Left, ink(alpha * shown));
+                // What the sign means has the lower line, and the artist goes up beside the title.
+                let told = off.is_some() || self.mic.is_some();
+                let first = if told && !song.artist.is_empty() { format!("{} · {}", song.title, song.artist) } else { song.title.clone() };
+                let below = match (&off, &self.mic) {
+                    (Some(words), _) => words.clone(),
+                    (None, Some((name, _))) => fill("Mikrofon: {}", name),
+                    (None, None) => song.artist.clone(),
                 };
                 if below.is_empty() {
                     text(0.0, 38.0, 12.5, 600, &first, 1.0);
                 } else {
                     text(4.0, 16.0, 12.0, 600, &first, 1.0);
-                    text(19.0, 15.0, 11.0, 400, &below, 0.75);
+                    if off.is_some() {
+                        g.text(&below, place(19.0, 15.0), 11.0, 400, Align::Left, self.talk_color(true, 0.9 * shown));
+                    } else {
+                        text(19.0, 15.0, 11.0, 400, &below, 0.75);
+                    }
                 }
             } else {
                 let date = format!("{} {} {}", capitalised(WEEKDAYS[self.now.wDayOfWeek as usize % 7]), self.now.wDay, lang::inside(MONTHS[(self.now.wMonth as usize + 11) % 12]));
@@ -5541,9 +5700,10 @@ impl App {
                     Some((name, false)) => fill("{} är klar", name),
                     None => date,
                 };
-                if let Some((name, _)) = &self.mic {
+                let off = self.mic_off_words();
+                if let Some((below, color)) = off.map(|words| (words, self.talk_color(true, 0.9 * shown))).or_else(|| self.mic.as_ref().map(|(name, _)| (fill("{} använder mikrofonen", name), ink(0.75 * shown)))) {
                     g.text(&text, rect(left + 18.0, pill.top + 3.0, 212.0, 17.0), 12.5, 500, Align::Left, ink(0.9 * shown));
-                    g.text(&fill("{} använder mikrofonen", name), rect(left + 18.0, pill.top + 19.0, 212.0, 15.0), 11.0, 400, Align::Left, ink(0.75 * shown));
+                    g.text(&below, rect(left + 18.0, pill.top + 19.0, 212.0, 15.0), 11.0, 400, Align::Left, color);
                 } else {
                     g.text(&text, rect(left + 18.0, pill.top, 164.0, 38.0), 13.0, 400, Align::Left, ink(0.8 * shown));
                 }
@@ -5561,6 +5721,14 @@ impl App {
             }
         });
         hits
+    }
+
+    /// What the open island says while the microphones are off, with whoever listens meanwhile.
+    fn mic_off_words(&self) -> Option<String> {
+        self.shows_mic_off().then(|| match &self.mic {
+            Some((name, _)) => format!("{} · {name}", t("Mikrofonen är av")),
+            None => t("Mikrofonen är av").into(),
+        })
     }
 
     /// The files that wait in the island, or a place to drop them.
@@ -7679,6 +7847,19 @@ mod tests {
     }
 
     /// No text is cut or lies on another one in any language, where the words are not the same.
+    fn made_up_sounds() -> Vec<Sound> {
+        [MASTER, r"C:\x\Spotify.exe", r"C:\x\Counter-Strike 2.exe", r"C:\x\Discord.exe", SYSTEM_SOUNDS].into_iter().map(|p| Sound { program: p.into(), level: 0.6, muted: p.ends_with("Discord.exe") }).collect()
+    }
+
+    fn made_up_speakers() -> Vec<Speaker> {
+        ["Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4 Stereo)"].into_iter().enumerate().map(|(i, name)| Speaker { name: name.into(), id: name.into(), used: i == 0 }).collect()
+    }
+
+    /// One has the headphones, one has something that is away.
+    fn made_up_routes() -> Vec<Route> {
+        [(r"C:\x\Spotify.exe", "gone", "LG ULTRAGEAR (NVIDIA)"), (r"C:\x\Counter-Strike 2.exe", "Headphones (WH-1000XM4 Stereo)", "Headphones")].into_iter().map(|(program, id, name)| Route { program: program.into(), id: id.into(), name: name.into() }).collect()
+    }
+
     #[test]
     fn every_language_has_room() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -7701,8 +7882,23 @@ mod tests {
         (app.layouts, app.layout) = (vec![(1, "English (United Kingdom) · Svenska".into(), "EN-GB".into()), (2, "English (United States) · Svenska".into(), "EN-US".into())], 2);
         app.outside = Some(Report { wifi: Some(true), bluetooth: Some(true), allowed: true, notices: vec![] });
         app.bright = Some(0.9);
+        app.has_mic = true;
         for (language, name) in ["en", "sv", "de", "es"].into_iter().enumerate() {
             lang::choose(language);
+            // The microphones off: the tile, and the open island with a song and without, also while somebody listens.
+            let was = (app.open, app.pill, app.mic.clone(), app.song.take());
+            (app.mic_off, app.open) = (true, 1.0);
+            draw(&app, &g, Kind::Mixer, &format!("glimt-snabbval-mik-av-{name}.png"));
+            for (i, (mic, song)) in [(None, false), (Some("Audacity"), false), (None, true), (Some("Audacity"), true)].into_iter().enumerate() {
+                app.mic = mic.map(|m| (m.into(), false));
+                app.song = song.then(|| Song { title: "Creep".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None });
+                app.pill = app.open_pill();
+                draw(&app, &g, Kind::Island, &format!("glimt-o-mik-av-{name}-{i}.png"));
+            }
+            (app.mic_off, app.open, app.pill, app.mic, app.song) = (false, was.0, was.1, was.2, was.3);
+            app.awake = Some((Some(0), "15:30".into()));
+            draw(&app, &g, Kind::Mixer, &format!("glimt-snabbval-vaken-{name}.png"));
+            app.awake = None;
             for step in 0..GUIDE {
                 app.guide = Some(step);
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
@@ -7719,6 +7915,16 @@ mod tests {
                 draw(&app, &g, Kind::Mixer, &format!("glimt-{page:?}-{name}.png"));
             }
             app.page = None;
+            // The sound panel: programs with a loudspeaker of their own, one of them away, and the list of one.
+            {
+                (app.quick, app.speakers, app.routes) = (false, made_up_speakers(), Some(made_up_routes()));
+                app.set_sounds(&g, 1.0, made_up_sounds());
+                draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-{name}.png"));
+                app.routing = Some(r"C:\x\Spotify.exe".into());
+                draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-{name}-valj.png"));
+                (app.quick, app.speakers, app.routes, app.routing) = (true, vec![], None, None);
+                app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.9, muted: false }]);
+            }
             for kind in Kind::ASKED_FOR {
                 draw(&app, &g, kind, &format!("glimt-widget-{kind:?}-{name}.png"));
             }
@@ -8226,6 +8432,40 @@ mod tests {
         assert!(page(&mut app, Page::Networks, "glimt-internet-dolt.png").contains(&Action::AllowPlace));
         app.page = None;
 
+        // The sound panel with programs that have a loudspeaker of their own, and the list of one, in the usual style and in others.
+        {
+            app.quick = false;
+            let before = (std::mem::take(&mut app.mixer), app.state.look, app.state.corners);
+            (app.speakers, app.routes) = (made_up_speakers(), Some(made_up_routes()));
+            app.set_sounds(&g, 1.0, made_up_sounds());
+            for (style, look, corners) in [("", before.1, before.2), ("-95", look::named("Windows 95").unwrap(), before.2), ("-kant", before.1, 0)] {
+                (app.state.look, app.state.corners) = (look, corners);
+                for (file, routing) in [("", None), ("-valj", Some(r"C:\x\Spotify.exe".to_string()))] {
+                    app.routing = routing;
+                    draw(&app, &g, Kind::Mixer, &format!("glimt-ljud-prog{file}{style}.png"));
+                }
+            }
+            (app.mixer, app.state.look, app.state.corners) = before;
+            (app.speakers, app.routes, app.routing) = (vec![], None, None);
+            // The tile of the microphone, on and off.
+            (app.quick, app.has_mic) = (true, true);
+            for (name, look, off) in [("", before.1, false), ("-av", before.1, true), ("-av-95", look::named("Windows 95").unwrap(), true), ("-av-ljus", 5, true)] {
+                (app.state.look, app.mic_off) = (look, off);
+                let hits = draw(&app, &g, Kind::Mixer, &format!("glimt-center-mik{name}.png"));
+                assert!(hits.contains(&Action::Mic));
+            }
+            for (name, look, awake) in [("", before.1, Some((Some(0), "15:30".to_string()))), ("-pa", before.1, Some((None, String::new()))), ("-95", look::named("Windows 95").unwrap(), Some((Some(0), "15:30".to_string()))), ("-ljus", 5, Some((None, String::new())))] {
+                (app.state.look, app.awake, app.mic_off) = (look, awake, name == "-95");
+                let next = if app.awake.as_ref().is_some_and(|a| a.0.is_some()) { Some(0) } else { None };
+                assert!(draw(&app, &g, Kind::Mixer, &format!("glimt-center-vaken{name}.png")).contains(&Action::Awake(next)));
+            }
+            app.awake = None;
+            (app.state.look, app.mic_off, app.has_mic, app.quick) = (before.1, false, false, true);
+            assert!(draw(&app, &g, Kind::Mixer, "glimt-center-utan-mik.png").contains(&Action::Awake(Some(60))), "it has the row for itself");
+            app.quick = false;
+            assert!(!draw(&app, &g, Kind::Mixer, "glimt-ljud-utan-mik.png").contains(&Action::Mic));
+        }
+
         app.splash = Some(Splash { icon: app.icon(&g, r"C:\Windows\regedit.exe", 72.0), name: "Registereditorn".into(), from: (0.0, 0.0), t: Spring::resting(1.0), since: Instant::now(), front: HWND::default() });
         draw(&app, &g, Kind::Splash, "glimt-oppnar.png");
         app.state.opening = 2;
@@ -8500,6 +8740,20 @@ mod tests {
             app.pill = app.closed_pill();
             draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
         }
+        // The microphones off: the red sign closed, the sentence open.
+        for (name, look, open, mic) in [("av", 0, 0.0, None), ("av-oppen", 0, 1.0, None), ("av-lyssnar", 0, 0.0, Some(true)), ("av-95", LOOKS.iter().position(|l| l.name == "Windows 95").unwrap(), 0.0, None), ("av-ljus", 5, 0.0, None), ("av-ljus-oppen", 5, 1.0, Some(false))] {
+            (app.mic_off, app.mic, app.state.look, app.open) = (true, mic.map(|told| ("Audacity".into(), told)), look, open);
+            app.pill = if open > 0.0 { app.open_pill() } else { app.closed_pill() };
+            draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
+        }
+        app.mic_off = false;
+        // The cup of a computer that is kept awake, alone and with the microphone's sign, and beside the load.
+        for (name, look, off, mic) in [("vaken", 0, false, None), ("vaken-mik", 0, true, None), ("vaken-lyssnar", 0, false, Some(true)), ("vaken-mik-95", LOOKS.iter().position(|l| l.name == "Windows 95").unwrap(), true, None), ("vaken-mik-ljus", 5, true, None)] {
+            (app.awake, app.mic_off, app.mic, app.state.look, app.open) = (Some((None, String::new())), off, mic.map(|told| ("Audacity".into(), told)), look, 0.0);
+            app.pill = app.closed_pill();
+            draw(&app, &g, Kind::Island, &format!("glimt-o-{name}.png"));
+        }
+        (app.awake, app.mic_off, app.mic, app.state.look, app.open) = (None, false, None, 0, 1.0);
         // Nothing of what the island otherwise says is lost meanwhile.
         (app.mic, app.state.look, app.open, app.song) = (Some(("Audacity".into(), false)), 0, 1.0, Some(Song { title: "Everything In Its Right Place".into(), artist: "Radiohead".into(), playing: true, cover: vec![], source: "x".into(), time: None }));
         draw(&app, &g, Kind::Island, "glimt-o-mik-lat.png");
@@ -8710,6 +8964,49 @@ mod tests {
         let mut hits = vec![];
         g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, "glimt-ljud.png", w as u32, h as u32, pixels)).unwrap();
         assert!(hits.iter().any(|h| h.1 == Action::Speaker(0)) && hits.iter().any(|h| h.1 == Action::Speaker(1)));
+        // One with a loudspeaker of its own, and one whose own is away.
+        let draw = |app: &App, g: &Gfx, file: &str| {
+            let (w, h) = app.size(Kind::Mixer);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, pixels| save_png(&g.images, file, w as u32, h as u32, pixels)).unwrap();
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+        assert!(!hits.iter().any(|h| matches!(h.1, Action::Route(_))), "a Windows without such a choice shows none");
+        let route = |program: &str, id: &str, name: &str| Route { program: program.into(), id: id.into(), name: name.into() };
+        app.routes = Some(vec![route(r"C:\Windows\regedit.exe", "LG Monitor (HDMI)", "LG Monitor (HDMI)"), route(r"C:\Windows\explorer.exe", "gone", "Headphones (WH-1000XM4 Hands-Free AG Audio)")]);
+        let explorer = app.mixer.iter().position(|c| c.sound.program.ends_with("explorer.exe")).unwrap();
+        let pressed = draw(&app, &g, "glimt-ljud-egen.png");
+        assert_eq!(pressed.iter().filter(|h| matches!(h, Action::Route(_))).count(), 2, "not all sound and not Windows' own");
+        let closed = app.size(Kind::Mixer).1;
+        app.routing = Some(app.mixer[explorer].sound.program.clone());
+        assert_eq!(app.size(Kind::Mixer).1, closed + 2.0 * SPEAKER, "the computer's own and the one that is away");
+        let pressed = draw(&app, &g, "glimt-ljud-valj.png");
+        assert!([Action::RouteTo(0), Action::RouteTo(1), Action::RouteTo(2), Action::Route(explorer)].iter().all(|a| pressed.contains(a)));
+        assert!(!pressed.iter().any(|h| matches!(h, Action::Speaker(_) | Action::RouteTo(3))), "the one that is away cannot be pressed");
+        app.speakers.truncate(1);
+        assert!(!draw(&app, &g, "glimt-ljud-en-hogtalare.png").iter().any(|h| matches!(h, Action::Route(_) | Action::RouteTo(_))), "with one there is nothing to choose");
+
+        // Nine programs and five loudspeakers on a screen of 1280 x 720: the panel stays on it, and the wheel reaches every row.
+        app.speakers = (0..5).map(|i| speaker(["Speakers (Realtek(R) Audio)", "LG Monitor (HDMI)", "Headphones (WH-1000XM4 Stereo)", "Buds (Stereo)", "Digital Output"][i], i == 0)).collect();
+        let nine: Vec<Sound> = [MASTER.to_string(), SYSTEM_SOUNDS.into()].into_iter().chain((1..=8).map(|i| format!(r"C:\x\Program {i}.exe"))).map(|p| sound(&p, 0.5, false)).collect();
+        app.set_sounds(&g, 1.0, nine);
+        assert!(app.routing.is_none(), "a program that is gone takes its list with it");
+        for (room, routing) in [(630.0, false), (630.0, true), (678.0, false)] {
+            app.mixer_room = room;
+            app.routing = routing.then(|| r"C:\x\Program 1.exe".into());
+            app.mixer_scroll = 0;
+            let mut reached = BTreeSet::new();
+            loop {
+                assert!(app.size(Kind::Mixer).1 <= room, "{} in {room}", app.size(Kind::Mixer).1);
+                reached.extend(draw(&app, &g, "glimt-ljud-lag.png").into_iter().filter_map(|a| if let Action::Level(i) = a { Some(i) } else { None }));
+                if !app.scroll_mixer(2) {
+                    break;
+                }
+            }
+            assert_eq!(reached.len(), 10, "{room}");
+        }
+        (app.mixer_room, app.mixer_scroll) = (f32::MAX, 0);
+        assert_eq!(app.channels_shown(), (0, CHANNELS));
         let slider = hits.iter().find(|h| h.1 == Action::Level(0)).unwrap().0;
         assert_eq!([level_at(&slider, -50.0), level_at(&slider, (slider.left + slider.right) / 2.0), level_at(&slider, 9999.0)], [0.0, 0.5, 1.0]);
     }

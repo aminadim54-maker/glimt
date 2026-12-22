@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::S_OK;
@@ -34,9 +35,19 @@ pub type Use = (String, String);
 pub struct Heard {
     pub listens: Vec<Use>,
     pub plays: Vec<Use>,
-    /// The microphones in use, and whether each is turned off in Windows.
-    pub muted: Vec<(String, bool)>,
+    /// Every microphone there is, and whether it is turned off in Windows.
+    pub muted: Mics,
+    /// Those that Windows uses when a program asks for no special one.
+    pub usual: Vec<String>,
+    /// How many orders had been carried out before this look, and the microphones that refused to be turned off.
+    pub told: u32,
+    pub refused: Vec<String>,
 }
+
+pub type Mics = Vec<(String, bool)>;
+
+/// Turns these microphones off or on.
+pub type Order = (Vec<String>, bool);
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Call {
@@ -174,8 +185,8 @@ fn device(id: &str) -> Result<IMMDevice> {
     unsafe { devices()?.GetDevice(&HSTRING::from(id)) }
 }
 
-/// Everything that uses a microphone or a speaker right now. Windows' own sounds do not count.
-fn in_use(flow: EDataFlow) -> Result<Vec<Use>> {
+/// Everything that uses a microphone or a speaker right now. Windows' own sounds do not count. Of the microphones it also says which are off.
+fn in_use(flow: EDataFlow, mics: &mut Mics) -> Result<Vec<Use>> {
     let mut found = vec![];
     unsafe {
         let all = devices()?.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
@@ -186,6 +197,9 @@ fn in_use(flow: EDataFlow) -> Result<Vec<Use>> {
                 let letters = device.GetId()?;
                 let id = letters.to_string().unwrap_or_default();
                 CoTaskMemFree(Some(letters.0 as _));
+                if flow == eCapture && let Ok(volume) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) && let Ok(muted) = volume.GetMute() {
+                    mics.push((id.clone(), muted.as_bool()));
+                }
                 let sessions = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
                 for j in 0..sessions.GetCount()? {
                     let Ok(session) = sessions.GetSession(j).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
@@ -204,22 +218,37 @@ fn in_use(flow: EDataFlow) -> Result<Vec<Use>> {
 pub static CALLING: AtomicBool = AtomicBool::new(false);
 
 fn look(calling: bool) -> Heard {
-    let listens = in_use(eCapture).unwrap_or_default();
-    let muted = listens.iter().filter_map(|u| Some((u.1.clone(), is_muted(&u.1)?))).collect();
-    Heard { listens, plays: if calling { in_use(eRender).unwrap_or_default() } else { vec![] }, muted }
+    let mut muted = vec![];
+    let listens = in_use(eCapture, &mut muted).unwrap_or_default();
+    let usual = [eConsole, eCommunications].into_iter().filter_map(|role| unsafe { shell::speaker_id(&devices().ok()?.GetDefaultAudioEndpoint(eCapture, role).ok()?).ok() }).collect();
+    Heard { listens, plays: if calling { in_use(eRender, &mut vec![]).unwrap_or_default() } else { vec![] }, muted, usual, ..Default::default() }
 }
 
 /// What was heard last, None until it has looked once.
 pub type Shared = Arc<Mutex<Option<Heard>>>;
 
 /// Looks every second on a thread of its own, because Windows can take long to answer about a headset that comes or goes.
-pub fn start(shared: Shared) {
+/// The orders are carried out there too, so that no look is older than the order it says it has seen.
+pub fn start(shared: Shared, orders: Receiver<Order>) {
     std::thread::Builder::new().name("calls".into()).spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let (mut told, mut refused) = (0, vec![]);
         loop {
             let heard = look(CALLING.load(Relaxed));
-            *shared.lock().unwrap() = Some(heard);
-            std::thread::sleep(Duration::from_secs(1));
+            *shared.lock().unwrap() = Some(Heard { told, refused: refused.clone(), ..heard });
+            match orders.recv_timeout(Duration::from_secs(1)) {
+                Ok((ids, muted)) => {
+                    for id in ids {
+                        refused.retain(|r| *r != id);
+                        if mute(&id, muted).is_err() && muted {
+                            refused.push(id);
+                        }
+                    }
+                    told += 1;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         }
     }).unwrap();
 }
@@ -228,6 +257,7 @@ pub fn meter(id: &str) -> Option<IAudioMeterInformation> {
     unsafe { device(id).ok()?.Activate(CLSCTX_ALL, None).ok() }
 }
 
+#[cfg(test)]
 fn is_muted(id: &str) -> Option<bool> {
     unsafe { device(id).ok()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?.GetMute().ok().map(|m| m.as_bool()) }
 }
@@ -236,9 +266,67 @@ pub fn mute(id: &str, muted: bool) -> Result<()> {
     unsafe { device(id)?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?.SetMute(muted, std::ptr::null()) }
 }
 
-/// The microphone that Glimt has turned off, so that it is turned on again after the call also if Glimt is ended before that.
+// ---------- the microphones turned off ----------
+
+/// The microphones that Glimt has turned off. It is written to a file before the first one is, so that a crash leaves none off without Glimt knowing.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Hush {
+    pub noted: Vec<String>,
+    /// Turned off by hand, not with the button of a call: it stays when the call ends.
+    pub stays: bool,
+}
+
+/// The line in the file for one that stays. A file with an id alone is for a call.
+const STAYS: &str = "kvar";
+
+impl Hush {
+    pub fn read(text: &str) -> Hush {
+        let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+        Hush { noted: lines().filter(|l| *l != STAYS).map(str::to_string).collect(), stays: lines().any(|l| l == STAYS) }
+    }
+
+    /// No file when none is off.
+    pub fn write(&self, folder: &Path) -> std::io::Result<()> {
+        let file = note_file(folder);
+        if self.noted.is_empty() {
+            return match std::fs::remove_file(file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        let stays = self.stays.then_some(STAYS);
+        std::fs::write(file, self.noted.iter().map(String::as_str).chain(stays).collect::<Vec<_>>().join("\n"))
+    }
+}
+
 pub fn note_file(folder: &Path) -> PathBuf {
     folder.join("mikrofon.txt")
+}
+
+/// Nobody can be heard: there is a microphone, and every one that can be turned off is.
+pub fn all_off(mics: &[(String, bool)], refused: &[String]) -> bool {
+    let mut others = mics.iter().filter(|m| !refused.contains(&m.0)).peekable();
+    others.peek().is_some() && others.all(|m| m.1)
+}
+
+/// Which to turn off: every one that is on.
+pub fn to_hush(mics: &[(String, bool)]) -> Vec<String> {
+    mics.iter().filter(|m| !m.1).map(|m| m.0.clone()).collect()
+}
+
+/// Which to turn on: those that Glimt turned off. When it has turned off none of those there are, only the usual ones, so that
+/// what the user has turned off on purpose stays off.
+pub fn to_wake(mics: &[(String, bool)], noted: &[String], usual: &[String]) -> Vec<String> {
+    let there = |ids: &[String]| mics.iter().filter(|m| ids.contains(&m.0)).map(|m| m.0.clone()).collect::<Vec<_>>();
+    let ours = there(noted);
+    if ours.is_empty() { there(usual).into_iter().filter(|id| mics.iter().any(|m| m.0 == *id && m.1)).collect() } else { ours }
+}
+
+/// What a look asks for while Glimt keeps them off, after the look `before` it: the ones to turn off, such as a headset that was just
+/// connected. None when one that was off is on again: the user did that somewhere else, and Glimt lets go.
+pub fn keep_off(before: &[(String, bool)], mics: &[(String, bool)], refused: &[String]) -> Option<Vec<String>> {
+    let on = || mics.iter().filter(|m| !m.1 && !refused.contains(&m.0));
+    (!on().any(|m| before.contains(&(m.0.clone(), true)))).then(|| on().map(|m| m.0.clone()).collect())
 }
 
 #[cfg(test)]
@@ -262,6 +350,38 @@ mod tests {
             println!("{:?}: listens {:?} plays {:?}", at.elapsed(), short(&heard.listens), short(&heard.plays));
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn what_glimt_does_with_the_microphones() {
+        let mics = |all: &[(&str, bool)]| all.iter().map(|m| (m.0.to_string(), m.1)).collect::<Mics>();
+        let ids = |all: &[&str]| all.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let (on, off) = (mics(&[("desk", false), ("cam", true)]), mics(&[("desk", true), ("cam", true)]));
+        // All off: none at all is not, and one that refuses does not count.
+        assert!(all_off(&off, &[]) && !all_off(&on, &[]) && !all_off(&[], &[]) && all_off(&on, &ids(&["desk"])) && !all_off(&on[..1], &ids(&["desk"])));
+        assert_eq!(to_hush(&on), ids(&["desk"]), "the one the user has turned off is not Glimt's to turn on again");
+        assert_eq!(to_wake(&off, &ids(&["desk"]), &ids(&["cam"])), ids(&["desk"]));
+        assert_eq!(to_wake(&off, &[], &ids(&["cam", "cam2"])), ids(&["cam"]), "nothing noted");
+        assert_eq!(to_wake(&off, &ids(&["gone"]), &ids(&["desk"])), ids(&["desk"]), "the noted one is unplugged");
+        assert!(to_wake(&[], &[], &[]).is_empty() && to_hush(&[]).is_empty());
+        // A new one while off is turned off, also the first look after a start and one that comes back.
+        let headset = mics(&[("desk", true), ("head", false)]);
+        assert_eq!(keep_off(&off, &headset, &[]), Some(ids(&["head"])));
+        assert_eq!(keep_off(&[], &on, &[]), Some(ids(&["desk"])));
+        assert_eq!(keep_off(&off, &headset, &ids(&["head"])), Some(vec![]), "it refuses, and is not asked again");
+        assert_eq!(keep_off(&off, &on, &[]), None, "turned on somewhere else");
+        assert_eq!(keep_off(&off, &[], &[]), Some(vec![]));
+        // The note there and back. A file from before has one id and was for a call.
+        let hush = Hush { noted: ids(&["{0.0.1.00000000}.{a}", "b"]), stays: true };
+        let folder = std::env::temp_dir().join(format!("glimt-mik-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        hush.write(&folder).unwrap();
+        assert_eq!(Hush::read(&std::fs::read_to_string(note_file(&folder)).unwrap()), hush);
+        Hush::default().write(&folder).unwrap();
+        Hush::default().write(&folder).unwrap();
+        assert!(!note_file(&folder).exists());
+        assert_eq!(Hush::read("old"), Hush { noted: ids(&["old"]), stays: false });
+        _ = std::fs::remove_dir(&folder);
     }
 
     #[test]
@@ -296,7 +416,7 @@ mod tests {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let uses = |names: &[&str]| names.iter().map(|n| (format!(r"C:\x\{n}.exe"), "mic".to_string())).collect::<Vec<_>>();
-        let heard = |listens: &[&str], plays: &[&str]| Heard { listens: uses(listens), plays: uses(plays), muted: vec![] };
+        let heard = |listens: &[&str], plays: &[&str]| Heard { listens: uses(listens), plays: uses(plays), ..Default::default() };
         let none = |_: &str| vec![];
         let mut calls = Calls::default();
         // Games and recorders are no calls, and neither is a program that only plays.
