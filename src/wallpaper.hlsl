@@ -1000,6 +1000,46 @@ float3 lava(float2 p, float wide) {
     float2 to = p - pointer;
     glow += (alive * 0.45 * exp(-dot(to, to) * 60) + flow.z * 0.55) * (0.4 + melt); // it melts under the pointer
 
+    // A blow breaks the crust: a star of jagged cracks and the small pieces around it, white hot and then cooling.
+    float3 gobs = 0;
+    [branch] if (marks[0].z < 15) {
+        [loop] for (int k = 0; k < 16 && marks[k].z < 15; k++) {
+            float age = marks[k].z, far = 1 / (1.24 - marks[k].y * 0.80), seed = hash(marks[k].xy) * 6.28;
+            float2 from = float2((marks[k].x - wide / 2 + alive * (pointer.x - wide / 2) * 0.015) * far * 2.3, far * 3.1 + (time - age * pace) * 0.010);
+            float2 v = ground - from;
+            float d = length(v);
+            [branch] if (d < 0.9) {
+                float cool = exp(-age / 4.5) * smoothstep(15, 10, age), reach = 0.72 * sqrt(smoothstep(0, 0.30, age));
+                float jag = d + (melt - 0.5) * 0.35 + (c.y - 0.5) * 0.12;
+                float turn = atan2(v.y, v.x + 1e-5) * 2.5 + seed + (clouds(q * 5 + seed, 3) - 0.45) * 2.6;
+                float ray = d * abs(sin(turn)) / 2.5;
+                float cracks = exp(-ray * lerp(30, 100, saturate(d / 0.7))) * smoothstep(reach * 1.35, reach * 0.3, jag);
+                float shards = (exp(-fine.x * 11) * 0.95 + exp(-fine.x * 3.5) * 0.25) * smoothstep(reach, reach * 0.45, jag);
+                float hole_ = smoothstep(0.17, 0.02, jag) * (0.30 + 1.0 * melt);
+                float broken = max(max(cracks, shards), hole_);
+                // Between the fissures the pieces are dark again, so that the break shows on the brightest melt.
+                glow *= 1 - 0.88 * smoothstep(reach, reach * 0.45, jag) * saturate(cool * 2.2) * smoothstep(0.02, 0.12, age);
+                glow = max(glow, broken * (0.30 + 1.05 * cool) * smoothstep(0, 0.25, cool));
+                glow += exp(-d * d * 10) * 0.24 * cool;
+            }
+            // Gobs of the melt are flung up and fall back.
+            float2 o = p - marks[k].xy;
+            [branch] if (age < 1.2 && dot(o, o) < 0.16) {
+                float near_ = lerp(1.15, 0.45, marks[k].y);
+                for (int n = 0; n < 10; n++) {
+                    float a = hash(float2(n, seed)), b = hash(float2(seed, n + 3.3)), life_ = 0.55 + 0.55 * b;
+                    float2 speed = float2((a - 0.5) * 0.42, 0.28 + 0.34 * b) * near_;
+                    float2 at = o - speed * age + float2(0, 0.62 * near_ * age * age);
+                    float2 way = normalize(speed - float2(0, 1.24 * near_ * age));
+                    at -= way * clamp(dot(at, way), -0.012 * near_, 0);
+                    float size_ = (0.004 + 0.008 * a * a) * near_;
+                    float shown = step(age, life_) * smoothstep(life_, life_ * 0.6, age);
+                    gobs += heat(1.05 - 0.45 * age / life_) * smoothstep(size_, size_ * 0.35, length(at)) * shown;
+                }
+            }
+        }
+    }
+
     const float e = 0.012;
     float here = clouds(q * 6, 5);
     float2 slope = float2(clouds((q + float2(e, 0)) * 6, 5) - here, clouds((q + float2(0, e)) * 6, 5) - here) / e;
@@ -1011,6 +1051,7 @@ float3 lava(float2 p, float wide) {
     float back = smoothstep(0.50, 1.05, p.y);
     float smoke = clouds(float2(p.x * 1.7 + time * 0.015, p.y * 2.4 - time * 0.05), 5);
     color = lerp(color, float3(0.52, 0.10, 0.035) * (0.25 + 1.5 * smoke * smoke), back * (0.55 + 0.45 * smoke));
+    color += gobs;
     for (int n = 0; n < 44; n++) {
         float seed = hash(float2(n, 7)), other = hash(float2(n, 19)), rise = frac(seed * 9 + time * (0.035 + 0.06 * other));
         float2 at = float2(wide * frac(seed * 3.7 + other) + 0.05 * sin(time * 0.7 + n + rise * 6) + 0.06 * (smoke - 0.5), -0.05 + rise * 1.15);
@@ -1236,15 +1277,37 @@ float3 cabin(float2 p, float wide) {
 
 // ---------- Krom ----------
 
-float metal(float3 p) {
+// The latest presses: a bead of the metal left there, and the small drops that are flung out of it (and whether they are still out).
+static float4 bead[3], flung[12];
+static float4 spray[3]; // where the press was, whether drops are out, and how the bead quivers
+static int beads = 0;
+static float3 great[6]; // where the great drops are, worked out once for a ray that is marched past a bead
+
+float3 blobAt(int i) {
+    float t = time * (0.11 + 0.017 * i) + i * 2.4;
+    return float3(sin(t * 1.1 + i) * 1.75, cos(t * 0.9 + i * 1.7) * 0.78, sin(t * 0.7 + i * 2.1) * 0.65);
+}
+
+float metal(float3 p, uniform bool touched) {
     float d = 9;
     for (int i = 0; i < 6; i++) {
-        float t = time * (0.11 + 0.017 * i) + i * 2.4;
-        float3 at = float3(sin(t * 1.1 + i) * 1.75, cos(t * 0.9 + i * 1.7) * 0.78, sin(t * 0.7 + i * 2.1) * 0.65);
+        float3 at;
+        if (touched) at = great[i];
+        else at = blobAt(i);
         d = blend(d, length(p - at) - 0.46 - 0.16 * sin(i * 2.3), 0.85);
     }
     float2 aim = (pointer - float2(size.x / size.y / 2, 0.5)) * 3.1;
     if (alive > 0) d = blend(d, length(p - float3(aim, 0.1)) - 0.24, 0.80); // a drop that follows the pointer
+    if (touched) {
+        [loop] for (int k = 0; k < beads; k++) {
+            // It quivers as liquid does, drawn out one way and then the other.
+            float3 v = p - bead[k].xyz;
+            d = blend(d, length(v * float3(1 - spray[k].w, 1 + spray[k].w, 1)) - bead[k].w, 0.42);
+            [branch] if (spray[k].z > 0 && length(p.xy - spray[k].xy) < d + 1.2) {
+                for (int n = 0; n < 4; n++) d = blend(d, length(p - flung[k * 4 + n].xyz) - flung[k * 4 + n].w, 0.22);
+            }
+        }
+    }
     return d + 0.018 * sin(p.x * 4.1 + time * 0.5) * sin(p.y * 4.7 - time * 0.4) * sin(p.z * 3.9);
 }
 
@@ -1258,24 +1321,20 @@ float3 studio(float3 v) {
     return color;
 }
 
-float3 chrome(float2 p, float wide) {
-    float2 q = (p - float2(wide / 2, 0.5)) * 2;
-    float3 back = lerp(float3(0.030, 0.016, 0.085), float3(0.12, 0.045, 0.24), smoothstep(1.3, -0.2, length(q - float2(-0.5, 0.4))));
-    back += float3(0.04, 0.16, 0.34) * smoothstep(1.5, 0.0, length(q - float2(1.1, -0.6)));
-    back += float3(0.34, 0.06, 0.22) * smoothstep(1.2, 0.0, length(q - float2(-1.3, -0.8))) * 0.7;
-    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.24));
+/// What the ray finds: the metal, or the dark behind it.
+float3 liquid(float3 from, float3 way, float3 back, uniform bool touched) {
     float far = 2.2, near = 9;
     float3 at = from;
     for (int i = 0; i < 64; i++) {
         at = from + way * far;
-        float d = metal(at);
+        float d = metal(at, touched);
         near = min(near, d);
         if (d < 0.002 || far > 7) break;
         far += d * 0.82;
     }
     if (far > 7 || near > 0.01) return back + float3(0.30, 0.16, 0.60) * exp(-near * 7) * 0.30;
     const float2 e = float2(0.004, 0);
-    float3 normal = normalize(float3(metal(at + e.xyy) - metal(at - e.xyy), metal(at + e.yxy) - metal(at - e.yxy), metal(at + e.yyx) - metal(at - e.yyx)));
+    float3 normal = normalize(float3(metal(at + e.xyy, touched) - metal(at - e.xyy, touched), metal(at + e.yxy, touched) - metal(at - e.yxy, touched), metal(at + e.yyx, touched) - metal(at - e.yyx, touched)));
     float facing = saturate(-dot(normal, way)), rim = pow(1 - facing, 3);
     float3 reflection = reflect(way, normal);
     float3 color = studio(reflection);
@@ -1287,8 +1346,42 @@ float3 chrome(float2 p, float wide) {
     float3 rainbow = 0.55 + 0.45 * cos(2 * PI * (film + float3(0.0, 0.33, 0.67)));
     color *= lerp(1.0, rainbow * 1.45, 0.38);
     color += lerp(rainbow, 1.0, 0.45) * rim * 0.65 + float3(0.07, 0.06, 0.12) * rainbow;
-    float inner = saturate(metal(at + normal * 0.35) / 0.35);
+    float inner = saturate(metal(at + normal * 0.35, touched) / 0.35);
     return color * (0.40 + 0.60 * inner);
+}
+
+float3 chrome(float2 p, float wide) {
+    float2 q = (p - float2(wide / 2, 0.5)) * 2;
+    float3 back = lerp(float3(0.030, 0.016, 0.085), float3(0.12, 0.045, 0.24), smoothstep(1.3, -0.2, length(q - float2(-0.5, 0.4))));
+    back += float3(0.04, 0.16, 0.34) * smoothstep(1.5, 0.0, length(q - float2(1.1, -0.6)));
+    back += float3(0.34, 0.06, 0.22) * smoothstep(1.2, 0.0, length(q - float2(-1.3, -0.8))) * 0.7;
+    float3 from = float3(0, 0, -4.2), way = normalize(float3(q, 2.24));
+    [branch] if (marks[0].z < 4) for (int j = 0; j < 6; j++) great[j] = blobAt(j);
+    [loop] for (int k = 0; k < 16 && beads < 3 && marks[k].z < 4; k++) {
+        float age = marks[k].z, seed = hash(marks[k].xy) * 40;
+        float3 home = float3((marks[k].xy - float2(wide / 2, 0.5)) * 3.1, 0.1), to = great[0];
+        for (int i = 1; i < 6; i++) {
+            if (distance(great[i].xy, home.xy) < distance(to.xy, home.xy)) to = great[i];
+        }
+        // It splashes, hangs a moment, and then flows to the nearest of the great drops, which swallows it.
+        float size_ = lerp(-0.45, 0.27, smoothstep(0, 0.12, age)) - 0.8 * smoothstep(2.9, 3.9, age);
+        float3 at = lerp(home, to, smoothstep(0.7, 3.2, age));
+        // Only what this ray can meet is kept: marching past all of them would be dear.
+        bool out_now = age < 1.5 && length(cross(home - from, way)) < 1.4;
+        if (!out_now && length(cross(at - from, way)) > size_ + 0.75) continue;
+        bead[beads] = float4(at, size_);
+        spray[beads] = float4(home.xy, out_now, 0.36 * spring(age, 2.4, 4) * smoothstep(0, 0.07, age));
+        [branch] if (out_now) for (int n = 0; n < 4; n++) {
+            float one = hash(float2(seed, n)), two = hash(float2(n + 7, seed));
+            float turn = n * 1.5708 + seed + (one - 0.5) * 0.8, u = age / (0.85 + 0.45 * two);
+            float fly = sin(PI * saturate(u));
+            float3 drop = home + float3(cos(turn), sin(turn), -0.2) * (0.45 + 0.4 * one) * fly - float3(0, 0.22 * fly * fly, 0);
+            flung[beads * 4 + n] = float4(drop, lerp(-0.3, 0.07 + 0.07 * two, smoothstep(0, 0.07, age)) - 0.45 * smoothstep(0.85, 1.2, u));
+        }
+        beads++;
+    }
+    [branch] if (beads > 0) return liquid(from, way, back, true);
+    return liquid(from, way, back, false);
 }
 
 // ---------- Pastell ----------
@@ -1523,7 +1616,7 @@ float3 planet(float2 p, float wide) {
     float grit = clouds(turned(p, 0.6) * 185, 3);
     float3 ground = float3(0.088, 0.050, 0.122) * (0.28 + 1.6 * grit)
         + float3(0.22, 0.11, 0.14) * exp(-max(sand - p.y, 0) * 48) * (0.20 + 1.55 * grit);
-    for (int n = 0; n < 9; n++) {
+    for (int n = 0; n < 10; n++) {
         float seed = hash(float2(n, 3)), other = hash(float2(n, 17));
         float x0 = n < 5 ? wide * (0.80 + 0.030 * n) + 0.02 * seed : wide * (0.055 + 0.030 * (n - 5)) + 0.02 * seed;
         float foot = 0.085 + 0.060 * sin(x0 * 1.7 + 0.4) - 0.015, tall = (0.07 + 0.13 * other) * (n % 3 == 1 ? 1.35 : 1);
@@ -1837,6 +1930,48 @@ float3 meadow(float2 p, float wide) {
 // ---------- Bläck ----------
 
 float3 ink(float2 p, float wide) {
+    // A drop of ink lets itself down into the water: it shoves the colours aside in rings, as in marbling,
+    // lies there with a feathered edge and is drawn out into the swirl. The newest drop is on top.
+    float2 place = p + flow.xy, moved = 0, bead_ = 0;
+    float3 falling = 0;
+    float4 drop = 0; // what the ink here takes away, and how much of the water it covers
+    float rim = 0, veins = 0;
+    [branch] if (marks[0].z < 14) {
+        float2 here = place;
+        [loop] for (int k = 0; k < 16 && marks[k].z < 14; k++) {
+            float age = marks[k].z, seed = hash(marks[k].xy);
+            float2 v = here - marks[k].xy;
+            float far = length(v) + 1e-5;
+            float2 off = 0; // how the water has drawn this drop out of round
+            float grown = smoothstep(0.06, 0.45, age), radius = grown * (0.075 + 0.07 * sqrt(min(age, 7)));
+            [branch] if (drop.w < 0.98 && far < radius * 3 + 0.15) {
+                float swirl = smoothstep(0.1, 8, age);
+                off = float2(clouds(v * 8 + seed * 40, 3), clouds(v * 8 + seed * 40 + 17, 3)) - 0.44;
+                float2 carried = v + off * (0.06 + 0.26 * swirl);
+                float d = length(carried) + (noise(v * 40 + seed * 9) - 0.5) * 0.026;
+                // Small drops are thrown off around it.
+                float turn = atan2(v.y, v.x + 1e-5) / (2 * PI) * 11 + seed * 11, one = hash(float2(fmod(floor(turn) + 22, 11), seed * 30));
+                float2 fleck = float2((frac(turn) - 0.5) * far * 0.571, far - radius * (1.25 + 0.45 * one));
+                float gone = smoothstep(6, 9, age);
+                d = min(d, radius + length(fleck) - 0.011 * step(0.35, one) * (0.4 + one) * grown * (1 - gone) + 0.06 * gone);
+                float cover = smoothstep(radius + 0.004 + 0.03 * swirl, radius - 0.004 - 0.02 * swirl, d) * smoothstep(11.5, 3.5, age);
+                float3 takes = seed < 0.34 ? float3(5.0, 3.1, 0.55) : seed < 0.67 ? float3(0.35, 4.2, 1.3) : float3(4.4, 0.75, 1.1);
+                float middle = lerp(0.55, 1.15, smoothstep(0.2, 1.0, d / (radius + 0.001))); // pale in the middle, gathered at the edge
+                drop.rgb += takes * middle * cover * (1 - drop.w);
+                [branch] if (cover > 0) veins += clouds(carried * 6 + off * 5 + seed * 30, 3) * cover * (1 - drop.w);
+                rim += exp(-pow((d - radius) * 130, 2)) * cover * (1 - drop.w) * 2;
+                drop.w += cover * (1 - drop.w);
+            }
+            // Falling: large and near at first.
+            [flatten] if (age < 0.12) falling = seed < 0.34 ? float3(0.02, 0.05, 0.35) : seed < 0.67 ? float3(0.45, 0.01, 0.18) : float3(0.01, 0.22, 0.24);
+            bead_ = max(bead_, float2(smoothstep(1.0, 0.7, far / (0.052 - 0.26 * age)) * step(age, 0.12),
+                smoothstep(0.012, 0.0, length(v - float2(-0.012, 0.014))) * step(age, 0.12)));
+            float push = radius * (1 - smoothstep(2.5, 9, age)) * smoothstep(radius * 3 + 0.15, radius, far);
+                        here = marks[k].xy + v * sqrt(max(1 - push * push / max(dot(v + off * 0.1, v + off * 0.1), 1e-5), 0.0004));
+        }
+        moved = here - place;
+    }
+    p += moved;
     float t = time * 0.014;
     float2 q = p * 1.15 + float2(3, 1);
     float2 a = float2(clouds(q * 1.3 + float2(t, -t * 1.4), 4), clouds(q * 1.3 + float2(5.2, 1.3) - t, 4));
@@ -1856,7 +1991,16 @@ float3 ink(float2 p, float wide) {
     color += float3(1.35, 0.80, 0.22) * edge * smoothstep(0.50, 0.68, fine) * 0.62 * (0.6 + 0.4 * sin(time * 0.9 + fine * 60)); // gold in the edges
     float2 slope = float2(clouds((w + float2(0.02, 0)) * 4.5 + 3 * b, 5), clouds((w + float2(0, 0.02)) * 4.5 + 3 * b, 5)) - fine;
     color *= 1 + clamp(dot(slope, float2(-0.6, 0.8)) * 3.2, -0.22, 0.28);
-    return color;
+    [branch] if (drop.w > 0) {
+        // The fresh ink has veins of its own, and the light lies on it as on the rest.
+        float thick = 0.3 + 0.9 * smoothstep(0.34, 0.66, veins / max(drop.w, 1e-4)) + 0.45 * rim;
+        float3 water = float3(2.00, 1.90, 1.74) * exp(-drop.rgb / max(drop.w, 1e-4) * thick);
+        water *= 1 + clamp(dot(slope, float2(-0.6, 0.8)) * 3.2, -0.22, 0.28);
+        color = lerp(color, water, drop.w * 0.94);
+        color += float3(1.35, 0.80, 0.22) * rim * smoothstep(0.45, 0.66, fine) * 0.5;
+    }
+    color = lerp(color, falling, bead_.x);
+    return color + bead_.y * 1.6;
 }
 
 // ---------- Dimskog ----------
@@ -2609,7 +2753,7 @@ float3 leaves(float2 p, float wide) {
         float2 q = turned(m.xy - l.at, -(l.angle + sway_(i, l.a, then, 0.9))) / l.long_;
         q.y += bend_(l.b, saturate(q.x));
         float2 first = floor(q * 15 * l.long_ / 0.45 + i * 3.1) - 1;
-        for (int n = 0; n < 9; n++) {
+        for (int n = 0; n < 10; n++) {
             float2 cell = first + float2(n % 3, n / 3);
             float3 was = dropAt(i, l, cell, then);
             float seed = hash(cell + i), age = frac(then * 0.02 + seed * 9);
@@ -3120,11 +3264,41 @@ float2 melt(float2 p) {
 }
 
 float3 gold(float2 p, float wide) {
+    // Where the hand holds, gold wells up from below, and it slumps again by itself: the thin trail that
+    // remembers where the button was down is its height (in z), with a little swell of its own for every press.
+    float2 place = p + flow.xy, rise = 0;
+    float up = 0;
+    [branch] if (alive > 0 && (marks[0].z < 15 || held > 0 || freed < 15)) {
+        const float r = 0.045;
+        // Nothing liquid wells up round: the edge is drawn about by the currents.
+        place += (float2(clouds(place * 9 + time * 0.04, 3), clouds(place * 9 + 7 - time * 0.03, 3)) - 0.44) * 0.11;
+        float2 uv = float2(place.x / wide, 1 - place.y), across = float2(r / wide, 0), along = float2(0, r);
+        float left = stirred.SampleLevel(smooth_, uv - across, 0).z, right = stirred.SampleLevel(smooth_, uv + across, 0).z;
+        float below = stirred.SampleLevel(smooth_, uv + along, 0).z, above_ = stirred.SampleLevel(smooth_, uv - along, 0).z;
+        up = max((left + right + below + above_ + 2 * flow.z) / 6 - 0.02, 0);
+        rise = float2(right - left, above_ - below) / (2 * r) * step(0.005, up);
+        [loop] for (int k = 0; k < 16 && marks[k].z < 8; k++) {
+            float age = marks[k].z;
+            float2 v = place - marks[k].xy;
+            float swell = 0.95 * smoothstep(0, 0.16, age) * exp(-age / 1.7) * smoothstep(8, 5, age);
+            float wide_ = 0.0028 + 0.006 * smoothstep(0, 2.5, age); // it spreads as it sinks
+            float here = swell * exp(-dot(v, v) / wide_);
+            up += here;
+            rise += -2 * v / wide_ * here;
+        }
+    }
     const float e = 0.0022;
-    float2 m = melt(p);
-    float2 slope = float2(melt(p + float2(e, 0)).x - m.x, melt(p + float2(0, e)).x - m.x) / e;
-    float3 n = normalize(float3(-slope * 0.85, 1));
+    float2 shoved = p + rise * 0.0014; // what lay there is pushed outwards
+    float2 m = melt(shoved);
+    float2 slope = float2(melt(shoved + float2(e, 0)).x - m.x, melt(shoved + float2(0, e)).x - m.x) / e;
+    // Its edge runs out in tongues along the currents, and draws in as it sinks.
+    float brim = 0;
+    [branch] if (up > 0.004) brim = up * (1 + 2.6 * (clouds(shoved * 19 + m.y * 9, 4) - 0.47) + 2.4 * (m.x - 0.5));
+    float welled = smoothstep(0.135, 0.175, brim);
+    float3 n = normalize(float3(-slope * 0.85 * (1 - 0.4 * welled) - rise * 0.10 * saturate(up * 4), 1));
     float vein = smoothstep(0.45, 0.50, m.x) * smoothstep(0.585, 0.535, m.x), milk = smoothstep(0.585, 0.64, m.x);
+    vein = max(vein, welled);
+    milk *= 1 - welled;
     float3 v = reflect(float3(0, 0, -1), n);
     float lamp = smoothstep(0.16, 0.0, abs(v.y - 0.50 - 0.2 * v.x)) + 0.7 * smoothstep(0.10, 0.0, abs(v.x + 0.55 + 0.2 * v.y)) + 0.35 * smoothstep(0.2, 0.0, abs(v.x - 0.6));
     float sky = saturate(0.5 + 0.5 * v.y);
@@ -3133,9 +3307,12 @@ float3 gold(float2 p, float wide) {
     float3 cream = float3(0.62, 0.57, 0.50) * (0.25 + 0.95 * sky) + 0.55 * lamp;
     float3 color = lerp(black, metal_, vein);
     color = lerp(color, cream, milk);
+    color *= 1 - 0.85 * exp(-pow((brim - 0.115) * 22, 2)) * saturate(up * 9); // the shadow where it breaks the surface
+    color += float3(2.2, 1.5, 0.55) * exp(-pow((brim - 0.19) * 38, 2)) * saturate(0.35 - n.x * 0.9 + n.y * 1.4) * saturate(up * 6); // and the light on its lip
+    color += welled * float3(0.9, 0.55, 0.16) * pow(saturate(1 - n.z), 1.5) * 0.7;
     // Fine flakes of gold where the black begins.
     float2 grid = (p + 0.02 * float2(m.y, m.x)) * 170, cell = floor(grid);
-    float flake = step(0.90, hash(cell)) * smoothstep(0.36, 0.45, m.x) * (1 - vein) * (1 - milk);
+    float flake = step(0.90, hash(cell)) * max(smoothstep(0.36, 0.45, m.x), saturate(up * 6)) * (1 - vein) * (1 - milk);
     color += float3(1.7, 1.05, 0.35) * flake * smoothstep(0.42, 0.1, length(frac(grid) - 0.5)) * (0.25 + 0.75 * pow(0.5 + 0.5 * sin(time * (0.8 + hash(cell + 3)) + hash(cell + 7) * 60), 6));
     return color;
 }
@@ -3778,11 +3955,48 @@ float paintHeight(float2 q) {
     return h + 0.05 * sin((r.x + r.y * 0.6) * 36 + h * 9); // the ridges the brush leaves
 }
 
+/// Where a knife has gone: a short bowed stroke `along` the blade's way, as far as it has come. Below 0 is scraped.
+float scrape(float2 v, float2 way, float bow, float come) {
+    float a = dot(v, way), b = dot(v, float2(-way.y, way.x)) - bow * a * a;
+    float2 out_ = float2(max(-0.19 - a, a - come), abs(b) - 0.078 * (1 - 10 * a * a));
+    return length(max(out_, 0)) + min(max(out_.x, out_.y), 0);
+}
+
 /// Thick oil paint in swirls, with light on every ridge of the brush. The pointer smears it.
 float3 impasto(float2 p, float wide) {
     float2 q = p * 3.2;
     float e = 0.004, h = paintHeight(q), hx = paintHeight(q + float2(e, 0)), hy = paintHeight(q + float2(0, e));
     float3 normal = normalize(float3(-(hx - h) / e * 0.035, -(hy - h) / e * 0.035, 1));
+    // A press scrapes the paint down to the canvas, leaving it heaped along the knife. Then it creeps back.
+    float2 place = p + flow.xy, way = float2(1, 0);
+    float bare = 0, shade = 0;
+    [branch] if (marks[0].z < 8) {
+        float2 slope = float2(hx - h, hy - h) / e * 0.035;
+        [loop] for (int k = 15; k >= 0; k--) {
+            float age = marks[k].z;
+            float2 v = place - marks[k].xy;
+            [branch] if (age < 8 && dot(v, v) < 0.1) {
+                float seed = hash(marks[k].xy), turn = 0.35 + (seed - 0.5) * 1.3, bow = (hash(marks[k].xy + 5) - 0.5) * 5;
+                float2 w = float2(cos(turn), sin(turn));
+                float come = lerp(-0.12, 0.18, smoothstep(0, 0.3, age)), back = smoothstep(1.2, 7.2, age);
+                // The edge is ragged, most where the blade was set down.
+                float torn = (clouds(v * 60 + seed * 30, 4) - 0.45) * (0.02 + 0.05 * smoothstep(0.0, -0.19, dot(v, w)) + 0.035 * back) + back * 0.095;
+                float d = scrape(v, w, bow, come) + torn;
+                float2 grad = float2(scrape(v + float2(0.002, 0), w, bow, come), scrape(v + float2(0, 0.002), w, bow, come)) + torn - d;
+                grad /= max(length(grad), 1e-5);
+                float here = smoothstep(0.002, -0.002, d);
+                // The heap: a lip along both sides, and a thick roll where the knife stopped.
+                float heap = (1 - back) * smoothstep(0, 0.08, age), end_ = exp(-pow((dot(v, w) - come - 0.012) * 34, 2));
+                float x = (d - 0.008 - 0.012 * end_) / (0.008 + 0.011 * end_);
+                float tall = (1.1 + 2.6 * end_) * heap * exp(-x * x);
+                slope = slope * (1 - here) + grad * tall * -2 * x * 0.9;
+                shade = shade * (1 - here) + here * (1 - back) * smoothstep(-0.022, 0, d) * saturate(dot(grad, float2(-0.64, 0.77)) * 1.4); // the paint's wall throws a shadow
+                bare = max(bare, here);
+                [flatten] if (here > 0.5) way = w;
+            }
+        }
+        normal = normalize(float3(-slope, 1));
+    }
     float2 warp = float2(clouds(q * 0.7 + 3, 3), clouds(q * 0.7 + 8, 3));
     float3 a = lerp(hex(0x1b2f8a), hex(0x3fa0c8), smoothstep(0.3, 0.6, warp.x));
     float3 b = lerp(hex(0xf2c64a), hex(0xf07ca0), smoothstep(0.35, 0.65, warp.y));
@@ -3790,6 +4004,22 @@ float3 impasto(float2 p, float wide) {
     paint = lerp(paint, hex(0xf4efe4), smoothstep(0.68, 0.76, h) * 0.85);
     float3 sun_ = normalize(float3(-0.5, 0.6, 0.65));
     float shine = pow(saturate(dot(reflect(-sun_, normal), float3(0, 0, 1))), 22);
+    [branch] if (bare > 0) {
+        // Linen: threads over and under each other, with what the knife left of the colour in streaks.
+        float2 g = place * 135, cell = floor(g), in_ = frac(g);
+        float over = fmod(abs(cell.x + cell.y), 2);
+        float2 bulge = sin(PI * in_);
+        float thread = over > 0.5 ? bulge.x * (0.75 + 0.25 * bulge.y) : bulge.y * (0.75 + 0.25 * bulge.x);
+        float2 tilt = over > 0.5 ? float2(-cos(PI * in_.x), -0.3 * cos(PI * in_.y)) : float2(-0.3 * cos(PI * in_.x), -cos(PI * in_.y));
+        float3 linen = hex(0xe6dabc) * (0.6 + 0.36 * thread + 0.2 * noise(over > 0.5 ? float2(cell.x * 7.3, g.y * 0.07) : float2(g.x * 0.07, cell.y * 7.3)));
+        linen *= 1 + 0.22 * dot(tilt, float2(-0.6, 0.7));
+        float2 knife = float2(dot(place, way), dot(place, float2(-way.y, way.x)));
+        float streak = smoothstep(0.50, 0.68, noise(knife * float2(14, 240)) * 0.7 + noise(knife * float2(5, 90)) * 0.5 - 0.1 * thread);
+        linen = lerp(linen, paint * (0.75 + 0.3 * thread), streak * 0.85);
+        float edge_ = 1 - 0.55 * shade;
+        float3 oil = paint * (0.45 + 0.75 * saturate(dot(normal, sun_))) * (1 + saturate(flow.z) * 0.3) + shine * 0.35;
+        return lerp(oil, linen * edge_, bare);
+    }
     return paint * (0.45 + 0.75 * saturate(dot(normal, sun_))) * (1 + saturate(flow.z) * 0.3) + shine * 0.35;
 }
 
@@ -3807,10 +4037,34 @@ float ridged(float2 p) {
 
 /// Pearl white satin that breathes. It gives way under the pointer, and shines where a hand has stroked it.
 float3 silk(float2 p, float wide) {
-    float2 to = pointer - p;
+    float2 place = p + flow.xy, to = pointer - p, drawn = 0; // presses are places on the screen
     p -= to * alive * 0.10 * exp(-dot(to, to) * 12);
-    float3 color = satin(p, wide, hex(0x7486ae), hex(0xfafcff), hex(0x5b6cb4), hex(0xffffff), 2.2, time * 1.5);
-    return color * 0.92 + hex(0xdfe8ff) * saturate(flow.z) * 0.35;
+    float light_ = 1;
+    [branch] if (marks[0].z < 6) {
+        [loop] for (int k = 0; k < 16 && marks[k].z < 6; k++) {
+            float age = marks[k].z;
+            float2 v = place - marks[k].xy;
+            float q = sqrt(dot(v, v) + 0.0006);
+            [branch] if (q < 0.36) {
+                // A finger's dent: the cloth is drawn down into it, pleats run out from it, and it wobbles back.
+                float deep = smoothstep(0, 0.08, age) * spring(max(age - 0.12, 0), 3.6, 3), g = exp(-q * 8);
+                float wall = dot(v / q, float2(0.6, -0.8)) * exp(-q * 6.5) * smoothstep(0.02, 0.07, q);
+                float angle = atan2(v.y, v.x + 1e-5), seed = hash(marks[k].xy) * 6;
+                float pleat = sin(angle * 7 + seed + 1.6 * sin(angle * 3 + seed * 2) + sin(q * 21) * 1.2); // no two pleats alike
+                pleat *= (0.65 + 0.35 * sin(angle * 2 - seed)) * smoothstep(0.02, 0.09, q) * exp(-q * q * 17);
+                deep *= smoothstep(0.36, 0.2, q);
+                drawn += v * deep * 0.9 * g + float2(-v.y, v.x) / q * pleat * deep * 0.012;
+                light_ += deep * (1.0 * wall - 0.45 * exp(-q * 17) + 0.22 * pleat);
+            }
+        }
+    }
+    float3 color = satin(p + drawn, wide, hex(0x7486ae), hex(0xfafcff), hex(0x5b6cb4), hex(0xffffff), 2.2, time * 1.5);
+    color = color * 0.92 + hex(0xdfe8ff) * saturate(flow.z) * 0.35;
+    [branch] if (light_ != 1) {
+        color *= exp(min(light_ - 1, 0) * float3(2.6, 2.2, 1.35)); // shadow on white silk has to be deep to be seen
+        color = lerp(color, 2.8, saturate((light_ - 1) * 0.9));
+    }
+    return color;
 }
 
 /// One broad leaf: how much of it is here in w, and its colour.
