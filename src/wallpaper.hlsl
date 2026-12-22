@@ -719,6 +719,46 @@ float3 lava(float2 p, float wide) {
     float2 to = p - pointer;
     glow += (alive * 0.45 * exp(-dot(to, to) * 60) + flow.z * 0.55) * (0.4 + melt); // it melts under the pointer
 
+    // A blow breaks the crust: a star of jagged cracks and the small pieces around it, white hot and then cooling.
+    float3 gobs = 0;
+    [branch] if (marks[0].z < 15) {
+        [loop] for (int k = 0; k < 16 && marks[k].z < 15; k++) {
+            float age = marks[k].z, far = 1 / (1.24 - marks[k].y * 0.80), seed = hash(marks[k].xy) * 6.28;
+            float2 from = float2((marks[k].x - wide / 2 + alive * (pointer.x - wide / 2) * 0.015) * far * 2.3, far * 3.1 + (time - age * pace) * 0.010);
+            float2 v = ground - from;
+            float d = length(v);
+            [branch] if (d < 0.9) {
+                float cool = exp(-age / 4.5) * smoothstep(15, 10, age), reach = 0.72 * sqrt(smoothstep(0, 0.30, age));
+                float jag = d + (melt - 0.5) * 0.35 + (c.y - 0.5) * 0.12;
+                float turn = atan2(v.y, v.x + 1e-5) * 2.5 + seed + (clouds(q * 5 + seed, 3) - 0.45) * 2.6;
+                float ray = d * abs(sin(turn)) / 2.5;
+                float cracks = exp(-ray * lerp(30, 100, saturate(d / 0.7))) * smoothstep(reach * 1.35, reach * 0.3, jag);
+                float shards = (exp(-fine.x * 11) * 0.95 + exp(-fine.x * 3.5) * 0.25) * smoothstep(reach, reach * 0.45, jag);
+                float hole_ = smoothstep(0.17, 0.02, jag) * (0.30 + 1.0 * melt);
+                float broken = max(max(cracks, shards), hole_);
+                // Between the fissures the pieces are dark again, so that the break shows on the brightest melt.
+                glow *= 1 - 0.88 * smoothstep(reach, reach * 0.45, jag) * saturate(cool * 2.2) * smoothstep(0.02, 0.12, age);
+                glow = max(glow, broken * (0.30 + 1.05 * cool) * smoothstep(0, 0.25, cool));
+                glow += exp(-d * d * 10) * 0.24 * cool;
+            }
+            // Gobs of the melt are flung up and fall back.
+            float2 o = p - marks[k].xy;
+            [branch] if (age < 1.2 && dot(o, o) < 0.16) {
+                float near_ = lerp(1.15, 0.45, marks[k].y);
+                for (int n = 0; n < 10; n++) {
+                    float a = hash(float2(n, seed)), b = hash(float2(seed, n + 3.3)), life_ = 0.55 + 0.55 * b;
+                    float2 speed = float2((a - 0.5) * 0.42, 0.28 + 0.34 * b) * near_;
+                    float2 at = o - speed * age + float2(0, 0.62 * near_ * age * age);
+                    float2 way = normalize(speed - float2(0, 1.24 * near_ * age));
+                    at -= way * clamp(dot(at, way), -0.012 * near_, 0);
+                    float size_ = (0.004 + 0.008 * a * a) * near_;
+                    float shown = step(age, life_) * smoothstep(life_, life_ * 0.6, age);
+                    gobs += heat(1.05 - 0.45 * age / life_) * smoothstep(size_, size_ * 0.35, length(at)) * shown;
+                }
+            }
+        }
+    }
+
     const float e = 0.012;
     float here = clouds(q * 6, 5);
     float2 slope = float2(clouds((q + float2(e, 0)) * 6, 5) - here, clouds((q + float2(0, e)) * 6, 5) - here) / e;
@@ -730,6 +770,7 @@ float3 lava(float2 p, float wide) {
     float back = smoothstep(0.50, 1.05, p.y);
     float smoke = clouds(float2(p.x * 1.7 + time * 0.015, p.y * 2.4 - time * 0.05), 5);
     color = lerp(color, float3(0.52, 0.10, 0.035) * (0.25 + 1.5 * smoke * smoke), back * (0.55 + 0.45 * smoke));
+    color += gobs;
     for (int n = 0; n < 44; n++) {
         float seed = hash(float2(n, 7)), other = hash(float2(n, 19)), rise = frac(seed * 9 + time * (0.035 + 0.06 * other));
         float2 at = float2(wide * frac(seed * 3.7 + other) + 0.05 * sin(time * 0.7 + n + rise * 6) + 0.06 * (smoke - 0.5), -0.05 + rise * 1.15);
@@ -1068,7 +1109,7 @@ float3 planet(float2 p, float wide) {
     float grit = clouds(turned(p, 0.6) * 185, 3);
     float3 ground = float3(0.088, 0.050, 0.122) * (0.28 + 1.6 * grit)
         + float3(0.22, 0.11, 0.14) * exp(-max(sand - p.y, 0) * 48) * (0.20 + 1.55 * grit);
-    for (int n = 0; n < 9; n++) {
+    for (int n = 0; n < 10; n++) {
         float seed = hash(float2(n, 3)), other = hash(float2(n, 17));
         float x0 = n < 5 ? wide * (0.80 + 0.030 * n) + 0.02 * seed : wide * (0.055 + 0.030 * (n - 5)) + 0.02 * seed;
         float foot = 0.085 + 0.060 * sin(x0 * 1.7 + 0.4) - 0.015, tall = (0.07 + 0.13 * other) * (n % 3 == 1 ? 1.35 : 1);
@@ -1974,7 +2015,7 @@ float3 leaves(float2 p, float wide) {
         float2 q = turned(m.xy - l.at, -(l.angle + sway_(i, l.a, then, 0.9))) / l.long_;
         q.y += bend_(l.b, saturate(q.x));
         float2 first = floor(q * 15 * l.long_ / 0.45 + i * 3.1) - 1;
-        for (int n = 0; n < 9; n++) {
+        for (int n = 0; n < 10; n++) {
             float2 cell = first + float2(n % 3, n / 3);
             float3 was = dropAt(i, l, cell, then);
             float seed = hash(cell + i), age = frac(then * 0.02 + seed * 9);
