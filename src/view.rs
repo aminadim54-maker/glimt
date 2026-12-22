@@ -147,6 +147,9 @@ pub enum Action {
     /// The open folder of Start: a click beside it closes it, a click on its sheet does nothing.
     CloseFolder,
     Sheet,
+    /// The menu of folders that a program can be moved to, from this place among them, and a choice in it: a place in `menu_folders`.
+    MoveMenu(usize),
+    MoveTo(usize),
     /// One of the programs in `App::often`.
     Often(usize),
     /// A file in one of the boxes on the desktop: the box and the file.
@@ -593,6 +596,10 @@ pub struct Search {
     /// The folder that is on its way back into its tile, and how far the sheet is out.
     pub closing: Option<String>,
     pub unfold: Spring,
+    /// The address of a program that is being carried to a folder.
+    pub carried: Option<String>,
+    /// The folder that something was just dropped on, and how much its square is still swollen.
+    pub pop: Option<(String, Spring)>,
 }
 
 /// A question that has to be answered before anything happens.
@@ -2997,6 +3004,13 @@ impl App {
             g.text(&found.name, rect(row.left + 48.0, row.top, room, ROW), 14.0, 400, Align::Left, white(0.97));
             hits.push((row, Action::Result(i)));
         }
+        if let Some((found, (_, x, y))) = search.carried.as_ref().and_then(|carried| search.results.iter().find(|r| r.target == *carried)).zip(self.pointer.filter(|p| p.0 == Kind::Search)) {
+            let place = rect(x - 23.0, y - 23.0, 46.0, 46.0);
+            match &found.icon {
+                Some(picture) => g.picture(picture, place, 0.0, 0.92),
+                None => g.symbol(found.symbol, place, 26.0, white(0.9)),
+            }
+        }
         if search.power {
             let choices = [("\u{E72E}", t("Lås"), Power::Lock), ("\u{E708}", t("Vila"), Power::Sleep), ("\u{E72C}", t("Starta om"), Power::Restart), ("\u{E7E8}", t("Stäng av"), Power::Off)];
             let list = rect(r.right + 4.0 - 190.0, field.bottom + 6.0, 190.0, choices.len() as f32 * LINE + 12.0);
@@ -3066,6 +3080,11 @@ impl App {
         hits.push((veil, Action::CloseFolder));
     }
 
+    /// How much is seen of a program's place while it is carried away from it.
+    fn faded(&self, target: &str) -> f32 {
+        if self.search.carried.as_deref() == Some(target) { 0.3 } else { 1.0 }
+    }
+
     /// The icon of a program over its name.
     fn program_tile(&self, g: &Gfx, found: &Found, tile: Rect, fade: f32) {
         let place = rect(((tile.left + tile.right - BIG) / 2.0).round(), tile.top + 9.0, BIG, BIG);
@@ -3079,9 +3098,12 @@ impl App {
     /// A folder: a small square with the four programs used most in it, over its name.
     fn folder_tile(&self, g: &Gfx, folder: &Shown, tile: Rect) {
         let mid = ((tile.left + tile.right) / 2.0).round();
-        let square = rect(mid - 25.0, tile.top + 4.0, 50.0, 50.0);
-        g.fill(square, self.corner(12.0), white(0.08));
-        g.outline(square, self.corner(12.0), white(0.16), 1.0);
+        // It swells for a moment when something lands in it.
+        let swell = self.search.pop.as_ref().filter(|pop| pop.0 == folder.id).map_or(0.0, |pop| pop.1.at * 4.0);
+        let square = rect(mid - 25.0 - swell, tile.top + 4.0 - swell, 50.0 + 2.0 * swell, 50.0 + 2.0 * swell);
+        let over = self.search.carried.is_some() && self.pointed(Kind::Search, &tile);
+        g.fill(square, self.corner(12.0), if over { tone(g.light, 0.22) } else { white(0.08) });
+        g.outline(square, self.corner(12.0), if over { tone(g.light, 0.95) } else { white(0.16) }, if over { 1.5 } else { 1.0 });
         for (n, i) in folder.members.iter().take(4).enumerate() {
             // Half the size that the icons are made in, which scales down cleanly.
             let place = rect(square.left + 4.0 + (n % 2) as f32 * 22.0, square.top + 4.0 + (n / 2) as f32 * 22.0, 20.0, 20.0);
@@ -3102,9 +3124,9 @@ impl App {
         let behind = |area: Rect, i: usize, round: f32| if !modal && (i == search.chosen || self.pointed(Kind::Search, &area)) {
             g.fill(area, round, white(if i == search.chosen { 0.12 } else { 0.07 }));
         };
-        let icon = |found: &Found, place: Rect| match &found.icon {
-            Some(picture) => g.picture(picture, place, 0.0, 1.0),
-            None => g.symbol(found.symbol, place, (place.right - place.left) * 0.55, white(0.6)),
+        let icon = |found: &Found, place: Rect, fade: f32| match &found.icon {
+            Some(picture) => g.picture(picture, place, 0.0, fade),
+            None => g.symbol(found.symbol, place, (place.right - place.left) * 0.55, white(0.6 * fade)),
         };
         if search.pins > 0 {
             title(t("Fästa"), r.top + 10.0);
@@ -3112,7 +3134,7 @@ impl App {
             for (i, found) in search.results.iter().enumerate().take(search.pins) {
                 let tile = rect(r.left + (i % COLUMNS) as f32 * wide + 1.0, r.top + 34.0 + (i / COLUMNS) as f32 * TILE, wide - 2.0, TILE - 2.0);
                 behind(tile, i, 12.0);
-                self.program_tile(g, found, tile, 1.0);
+                self.program_tile(g, found, tile, self.faded(&found.target));
                 hits.push((tile, Action::Result(i)));
             }
         }
@@ -3179,8 +3201,9 @@ impl App {
             for (i, found) in search.results.iter().enumerate().skip(line.first).take(line.count) {
                 let row = rect(r.left + LETTER + (i - line.first) as f32 * wide + 1.0, y + 2.0, wide - 2.0, LINE_HIGH - 4.0);
                 behind(row, i, 9.0);
-                icon(found, rect(row.left + 8.0, row.top + 5.0, 28.0, 28.0));
-                g.text(&found.name, rect(row.left + 45.0, row.top, wide - 53.0, LINE_HIGH - 4.0), 13.0, 400, Align::Left, white(0.95));
+                let fade = self.faded(&found.target);
+                icon(found, rect(row.left + 8.0, row.top + 5.0, 28.0, 28.0), fade);
+                g.text(&found.name, rect(row.left + 45.0, row.top, wide - 53.0, LINE_HIGH - 4.0), 13.0, 400, Align::Left, white(0.95 * fade));
                 hits.push((row, Action::Result(i)));
             }
             y += line.high;
@@ -3276,7 +3299,9 @@ impl App {
                 g.fill(row, 9.0, white(0.12));
             }
             g.symbol(symbol, rect(row.left + 6.0, row.top, 28.0, LINE), 14.0, tone(g.light, 1.0));
-            g.text(t(text), rect(row.left + 42.0, row.top, MENU - 62.0, LINE), 13.5, 400, Align::Left, white(0.97));
+            // A folder's name may be the user's own, which is not to be translated.
+            let text = if matches!(action, Action::MoveTo(_)) { text.as_str() } else { t(text) };
+            g.text(text, rect(row.left + 42.0, row.top, MENU - 62.0, LINE), 13.5, 400, Align::Left, white(0.97));
             hits.push((row, *action));
         }
         hits
