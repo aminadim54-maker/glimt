@@ -54,13 +54,15 @@ pub enum Kind {
     Splash,
     /// The open windows of the program in the dock that the pointer rests on.
     Windows,
+    /// All open windows, while Glimt's own Alt+Tab is held.
+    Switch,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 35] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows];
+    pub const ALL: [Kind; 36] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash, Kind::Windows, Kind::Switch];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
-        self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash | Kind::Windows)
+        self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash | Kind::Windows | Kind::Switch)
     }
 
     /// Closes by itself when the user goes on with something else.
@@ -111,6 +113,7 @@ impl Kind {
             Kind::Ask => "Fråga",
             Kind::Splash => "Öppnar",
             Kind::Windows => "Fönster",
+            Kind::Switch => "Byt fönster",
         }
     }
 }
@@ -129,6 +132,9 @@ pub enum Action {
     /// One of the windows in `App::windows`, and the button that closes it.
     Window(usize),
     CloseWindow(usize),
+    /// The same two in the panel of Alt+Tab.
+    Switch(usize),
+    SwitchClose(usize),
     Tray,
     TrayIcon(usize),
     Notices,
@@ -442,6 +448,8 @@ pub enum Setting {
     Apps,
     DesktopIcons,
     WindowsKey,
+    /// Glimt's own Alt+Tab.
+    AltTab,
     Start,
 }
 
@@ -794,6 +802,7 @@ pub struct App {
     /// The panels that are open, measured like the dock. They lie above it.
     pub over_dock: Vec<Rect>,
     pub tap: Option<Tap>,
+    pub switch: crate::switch::Shown,
     /// The programs in the dock as they were last, with their icons. None before the first time.
     stood: Option<Vec<(String, Option<ID2D1Bitmap>)>>,
     /// Those that are on their way in, and how much of their place they have.
@@ -1404,6 +1413,7 @@ impl App {
             boxes: Default::default(),
             bitmaps: HashMap::new(),
             photo: None,
+            switch: Default::default(),
             pointer: None,
             keyboard: None,
             looks: HashMap::new(),
@@ -1894,6 +1904,10 @@ impl App {
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
             Kind::Windows => (2.0 * SIDE + 28.0 + self.windows.len().max(1) as f32 * (PICTURE.0 + PICTURE_GAP) - PICTURE_GAP, TOP + 54.0 + PICTURE.1 + SIDE),
+            Kind::Switch => {
+                let (wide, high) = self.switch.grid.size();
+                (wide + 2.0 * SIDE, TOP + high + SIDE)
+            }
             Kind::Island => (ISLAND.1 + 2.0 * (SHELF + 7.0 + 20.0), if self.player || self.shelf_open || self.days || self.grow > 0.0 || self.peek.as_ref().is_some_and(|p| p.card) { PLAYER + 28.0 } else { 66.0 }),
             Kind::Computer => card(196.0),
             Kind::Month => card(206.0),
@@ -2026,6 +2040,7 @@ impl App {
             Kind::Ask => self.ask_panel(g),
             Kind::Splash => self.splash(g),
             Kind::Windows => self.windows_panel(g),
+            Kind::Switch => self.switch_panel(g),
         };
         if let Some((at, index)) = self.keyboard
             && at == kind
@@ -2038,12 +2053,12 @@ impl App {
         hits
     }
 
-    fn pointed(&self, kind: Kind, r: &Rect) -> bool {
+    pub(crate) fn pointed(&self, kind: Kind, r: &Rect) -> bool {
         self.pointer.is_some_and(|(at, x, y)| at == kind && contains(r, x, y))
     }
 
     /// How round the panels are.
-    fn round(&self) -> f32 {
+    pub(crate) fn round(&self) -> f32 {
         let own = if self.state.look == 0 || !self.state.style_all { 20.0 } else { LOOKS[self.state.look].card.radius };
         [0.0, own, own + 10.0][self.state.corners]
     }
@@ -2078,7 +2093,7 @@ impl App {
 
     /// A button with a text or a symbol. One without an action is grey.
     #[allow(clippy::too_many_arguments)]
-    fn button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, area: Rect, text: &str, strong: bool, action: Option<Action>) {
+    pub(crate) fn button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, area: Rect, text: &str, strong: bool, action: Option<Action>) {
         let on = action.is_some();
         let ink = |a: f32| if kind == Kind::Island { self.island_ink()(a) } else { white(a) };
         let pointed = on && self.pointed(kind, &area);
@@ -3933,6 +3948,8 @@ impl App {
                 self.switch(g, &mut hits, area, state.auto_update, Setting::AutoUpdate);
                 let area = row(t("Windows-knappen öppnar Glimts Start"), t("Även i spel och helskärm"));
                 self.switch(g, &mut hits, area, !state.windows_start, Setting::WindowsKey);
+                let area = row(t("Glimts Alt+Tab"), t("Stora levande bilder av fönstren. Spel i helskärm behåller Windows egen"));
+                self.switch(g, &mut hits, area, state.alt_tab, Setting::AltTab);
                 let area = row(t("Urklippshistorik"), t("Skriv urklipp i Start för de senaste texterna. De sparas aldrig på disken"));
                 self.switch(g, &mut hits, area, state.clips, Setting::Clips);
                 let area = row(t("Textfiler"), t("Visa Glimt under Öppna med i Utforskaren"));

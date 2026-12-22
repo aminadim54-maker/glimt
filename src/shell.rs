@@ -1482,6 +1482,11 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         if takes_volume(key, down, VOLUME_TO.load(Ordering::Relaxed)) {
             return LRESULT(1);
         }
+        // Real keys only: Glimt's own presses come back here.
+        let flags = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags };
+        if !flags.contains(LLKHF_INJECTED) && crate::switch::hook_key(key, down, flags.contains(LLKHF_ALTDOWN)) {
+            return LRESULT(1);
+        }
         if alone(&LATEST, key, down) && OWN_START.load(Ordering::Relaxed) {
             let press = |key, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } };
             let keys = [press(START, Default::default()), press(START, KEYEVENTF_KEYUP), press(VIRTUAL_KEY(key as u16), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];

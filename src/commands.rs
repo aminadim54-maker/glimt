@@ -34,7 +34,7 @@ pub struct Hit {
 }
 
 /// What to do, the words for it (first English, Swedish, German and Spanish), the name, the symbol and whether only a whole word finds it.
-const COMMANDS: [(&str, &str, &str, &str, bool); 18] = [
+const COMMANDS: [(&str, &str, &str, &str, bool); 19] = [
     ("dark", "dark|mörkt|dunkel|oscuro|dark mode|mörkt läge|dunkelmodus|modo oscuro", "Mörkt läge", "\u{E793}", false),
     ("light", "light|ljust|hell|claro|light mode|ljust läge|hellmodus|modo claro", "Ljust läge", "\u{E706}", false),
     ("night", "night light|nattljus|nachtlicht|luz nocturna", "Nattljus", "\u{F08C}", false),
@@ -52,10 +52,11 @@ const COMMANDS: [(&str, &str, &str, &str, bool); 18] = [
     ("text", "text from screen|text från skärmen|text vom bildschirm|texto de la pantalla|read text|läs text", "Text från skärmen…", "\u{E8C8}", false),
     ("surprise", "surprise me|överraska mig|überrasch mich|sorpréndeme", "Överraska mig", "\u{E8B1}", false),
     ("pin", "pin window|fäst fönster|fenster anheften|fijar ventana|pin|håll överst", "Håll överst i litet format", "\u{E718}", false),
+    ("altab", "alt tab|alt tab|alt tab|alt tab|alt+tab|alttab", "Glimts Alt+Tab", "\u{E7C4}", false),
     // Only in the list of all commands, see `find`: these need a number or a name.
     ("", "commands|kommandon|befehle|comandos|?", "", "", true),
 ];
-const LIST: &str = COMMANDS[17].1;
+const LIST: &str = COMMANDS[18].1;
 // The same order, with | between: these are words to type and not texts to translate.
 const TIMER: &str = "timer|timer|timer|temporizador";
 const VOLUME: &str = "volume|volym|lautstärke|volumen";
@@ -96,7 +97,7 @@ pub fn find(query: &str, known: &Known) -> Vec<Hit> {
     let words_alone = |first, name: String, id: String, symbol| Hit { gives_way: true, ..hit(first, name, id, symbol) };
     let save_hint = || write_hit(fill("Skriv {} och ett namn för att spara ett läge", word(SAVE, language)), &format!("{} ", word(SAVE, language)), "\u{E74E}");
     if LIST.split('|').any(|w| w == typed) {
-        for (id, words, name, symbol, _) in &COMMANDS[..17] {
+        for (id, words, name, symbol, _) in &COMMANDS[..18] {
             found.push(hit(true, format!("{}  ·  {}", t(name), word(words, language)), (*id).into(), *symbol));
         }
         let timer = format!("{} 10", word(TIMER, language));
@@ -123,7 +124,7 @@ pub fn find(query: &str, known: &Known) -> Vec<Hit> {
     let fits = |words: &str, whole_only: bool| {
         if words.split('|').any(|w| w == typed) { Some(true) } else { (begins && !whole_only && words.split('|').any(|w| w.starts_with(&typed))).then_some(false) }
     };
-    for (id, words, name, symbol, whole_only) in &COMMANDS[..17] {
+    for (id, words, name, symbol, whole_only) in &COMMANDS[..18] {
         if let Some(first) = fits(words, *whole_only) {
             found.push(words_alone(first, t(name).into(), (*id).into(), *symbol));
         }
@@ -227,6 +228,12 @@ impl Glimt {
             "surprise" => _ = self.set(Setting::Surprise),
             "theme" => _ = self.set(Setting::Ready(number)),
             "desktop" => _ = self.set(Setting::Preset(number)),
+            "altab" => {
+                _ = self.set(Setting::AltTab);
+                self.peek(Some(settings::Notice::own("Alt+Tab", crate::switch::state_line(self.app.state.alt_tab).into())));
+                self.stale(Kind::Island);
+                self.draw();
+            }
             // The keyboard goes back only to a window that is still there to take it.
             "pin" => return After::Pin(front, matches!(back, After::Show(_)).then_some(front)),
             "save" => {
@@ -325,7 +332,7 @@ mod tests {
 
     #[test]
     fn every_command_has_a_name_in_every_language() {
-        for (_, words, name, ..) in &COMMANDS[..17] {
+        for (_, words, name, ..) in &COMMANDS[..18] {
             assert!(words.split('|').count() >= 4 && include_str!("words.tsv").lines().any(|l| l.split('\t').next() == Some(*name)), "{name}");
         }
     }
