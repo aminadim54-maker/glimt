@@ -899,7 +899,20 @@ unsafe fn is_secret() -> bool {
     }
 }
 
-fn add_clip(clips: &mut Vec<String>, text: String) {
+/// How many copied texts can be pinned.
+pub const MOST_PINNED: usize = 10;
+
+/// Pins a copied text or takes the pin away. A text that lost its pin is given back, to be kept as the others are.
+pub fn pin_clip(pinned: &mut Vec<String>, text: &str) -> Option<String> {
+    match pinned.iter().position(|p| p == text) {
+        Some(i) => return Some(pinned.remove(i)),
+        None if pinned.len() < MOST_PINNED => pinned.push(text.into()),
+        None => {}
+    }
+    None
+}
+
+pub fn add_clip(clips: &mut Vec<String>, text: String) {
     const MOST: usize = 20; // more than are shown, for those who search among them
     const LONGEST: usize = 100_000;
     if text.trim().is_empty() || text.len() > LONGEST {
@@ -919,6 +932,8 @@ pub struct Status {
     pub online: bool,
     /// Percent and whether it is charging. None on a desktop computer.
     pub battery: Option<(u8, bool)>,
+    /// Windows saves battery, so nothing moves just to look nice.
+    pub saver: bool,
 }
 
 /// Asking about the network is slower, so that is only done when wanted.
@@ -935,6 +950,7 @@ pub fn status(with_network: bool) -> Status {
             volume: sound().ok(),
             online: with_network && network().is_ok_and(|yes| yes.as_bool()),
             battery: (power.BatteryLifePercent <= 100 && power.BatteryFlag & 128 == 0).then_some((power.BatteryLifePercent, power.ACLineStatus == 1)),
+            saver: power.SystemStatusFlag == 1,
         }
     }
 }

@@ -74,6 +74,8 @@ const DANCE: usize = 6;
 const WAVE: usize = 7;
 const GLANCE: usize = 8;
 const GLIDE: usize = 9;
+/// Its step while the played part is a wave: 25 pictures a second.
+const RIPPLE: u32 = 40;
 const LATE: usize = 10;
 const FULL: usize = 11;
 /// The rest of what `draw` did not have the time for.
@@ -298,6 +300,8 @@ struct Glimt {
     late: bool,
     /// How far the bar of the song had come when it was drawn. See `glide`.
     glided: f32,
+    /// How often the timer for that runs, in milliseconds.
+    gliding: Option<u32>,
     cpu: sys::Cpu,
     media: Sender<Option<media::Command>>,
     song: media::Shared,
@@ -325,6 +329,7 @@ struct Glimt {
     waving: bool,
     heard: calls::Shared,
     calls: calls::Calls,
+    recorders: calls::Others,
     /// The microphone that Glimt has turned off, see `calls::note_file`.
     hushed: Option<String>,
     /// How loud the microphone and the speakers are during a call.
@@ -868,6 +873,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             sliding: None,
             sought: None,
             glided: 0.0,
+            gliding: None,
             on_desktop: None,
             late: false,
             cpu: Default::default(),
@@ -889,6 +895,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             waving: false,
             heard,
             calls: Default::default(),
+            recorders: Default::default(),
             hushed,
             ears: vec![],
             quiet: 0,
@@ -3741,6 +3748,7 @@ impl Glimt {
         let items = &self.app.items;
         self.calls.step(&heard, Instant::now(), &|program| items.iter().filter(|i| i.program.eq_ignore_ascii_case(program)).flat_map(|i| &i.windows).map(|w| media::title_of(*w)).collect());
         calls::CALLING.store(self.calls.now.is_some(), Ordering::Relaxed);
+        self.mic_dot(&heard);
         let Some(call) = self.calls.now.clone() else {
             if self.calls.none() {
                 self.hear_again();
@@ -3781,6 +3789,20 @@ impl Glimt {
             }
         }
         self.stale(Kind::Island);
+    }
+
+    /// The dot in the island for a program that uses the microphone and is no call.
+    fn mic_dot(&mut self, heard: &calls::Heard) {
+        let now = Instant::now();
+        let own = std::env::current_exe().unwrap_or_default();
+        self.recorders.step(heard, now, &own.to_string_lossy(), &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), &sys::display_name);
+        let told = |since: Instant| now - since < Duration::from_secs(4);
+        let dot = self.recorders.now.as_ref().filter(|_| !self.app.state.no_news && !self.full_screen).map(|o| (o.1.clone(), told(o.2)));
+        if dot != self.app.mic {
+            self.app.mic = dot;
+            self.stale(Kind::Island);
+            self.start_moving();
+        }
     }
 
     /// Turns the microphone off or on for every program, because only the program itself could do it for the call alone.
@@ -4431,6 +4453,7 @@ impl Glimt {
                 state.clips ^= true;
                 let on = state.clips;
                 self.app.clips.clear();
+                self.app.pinned_clips.clear();
                 shell::keep_clips(self.surfaces[0].window, on);
             }
             Setting::Glance => state.no_glance ^= true,
@@ -4801,16 +4824,36 @@ impl Glimt {
     /// The bar of the song moves on between the seconds too, while somebody can see it.
     fn update_glide(&mut self) {
         let seen = (self.app.player || self.surface(Kind::Music).visible) && !self.full_screen && self.animated();
-        let window = Some(self.surfaces[0].window);
-        unsafe { if seen && self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some()) { SetTimer(window, GLIDE, 100, None); } else { _ = KillTimer(window, GLIDE); } }
+        let playing = self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some());
+        // The wave of what has been played moves while the song does, and goes down when it stops. Otherwise it is straight at once.
+        let ripples = seen && !self.app.status.saver;
+        if !ripples {
+            self.app.swell = 0.0;
+        }
+        let every = if ripples && (playing || self.app.swell > 0.0) { Some(RIPPLE) } else { (seen && playing).then_some(100) };
+        if every != self.gliding {
+            self.gliding = every;
+            let window = Some(self.surfaces[0].window);
+            unsafe { if let Some(every) = every { SetTimer(window, GLIDE, every, None); } else { _ = KillTimer(window, GLIDE); } }
+        }
     }
 
     /// Draws it again only when it has come half a pixel further, so a few times a second for an ordinary song.
     fn glide(&mut self) -> After {
         const WIDE: f32 = 420.0; // about as wide as the larger of the two bars
+        let rippling = self.gliding == Some(RIPPLE);
+        if rippling {
+            let playing = self.app.song.as_ref().is_some_and(|s| s.playing && s.time.is_some());
+            // All the way up or down in a little over a quarter of a second.
+            self.app.swell = (self.app.swell + if playing { 0.13 } else { -0.13 }).clamp(0.0, 1.0);
+            self.app.ripple = (self.app.ripple + 0.16) % std::f32::consts::TAU;
+            if self.app.swell == 0.0 {
+                self.update_glide();
+            }
+        }
         let Some((now, length)) = self.app.song.as_ref().and_then(|s| s.position()).filter(|p| p.1 > 0.0) else { return After::Nothing };
         let at = now / length * WIDE;
-        if (at - self.glided).abs() >= 0.5 && self.app.scrub.is_none() {
+        if rippling || (at - self.glided).abs() >= 0.5 && self.app.scrub.is_none() {
             self.glided = at;
             if self.app.player {
                 self.stale(Kind::Island);
@@ -5722,6 +5765,16 @@ impl Glimt {
                 }
             }
             Action::Letter(line) => self.app.search.scroll = line.min(self.app.last_scroll()),
+            Action::PinClip(i) => {
+                let Some(text) = self.app.search.results.get(i).and_then(|r| r.target.strip_prefix(view::COPY)) else { return After::Nothing };
+                if let Some(back) = shell::pin_clip(&mut self.app.pinned_clips, text) {
+                    shell::add_clip(&mut self.app.clips, back.clone());
+                    if !cfg!(test) {
+                        shell::add_clip(&mut shell::CLIPS.lock().unwrap(), back);
+                    }
+                }
+                self.search();
+            }
             Action::Result(i) => {
                 let Some((target, name)) = self.app.search.results.get(i).map(|r| (r.target.clone(), r.name.clone())) else { return After::Nothing };
                 if let Some(answer) = target.strip_prefix(view::COPY) {
@@ -6315,7 +6368,7 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow => true,
+            Action::Search | Action::Clips | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::PinWindow | Action::PinClip(_) => true,
             _ => false,
         }
     }
@@ -6622,6 +6675,20 @@ mod tests {
         for (i, item) in g.app.items.iter_mut().enumerate() {
             item.windows = if i < 2 { vec![window] } else { vec![] };
         }
+        // The star pins a copied text, and turning the history off forgets that one too.
+        let had = (g.app.state.clips, std::mem::replace(&mut g.app.clips, vec!["x".into(), "y".into()]));
+        (g.app.state.clips, g.app.search.query) = (true, "urklipp".into());
+        g.open(Kind::Search);
+        g.app.search.query = "urklipp".into();
+        g.find();
+        _ = g.act(Action::PinClip(1));
+        assert!(g.app.pinned_clips == ["y"] && g.app.search.results[0].target == "copy:y");
+        _ = g.act(Action::PinClip(0));
+        assert!(g.app.pinned_clips.is_empty() && g.app.clips[0] == "y", "kept with the others again");
+        _ = g.act(Action::PinClip(0));
+        _ = g.set(Setting::Clips);
+        assert!(!g.app.state.clips && g.app.clips.is_empty() && g.app.pinned_clips.is_empty());
+        (g.app.state.clips, g.app.clips) = had;
         assert!(matches!(run(g, "lock", "do:lock"), After::Power(Power::Lock)));
         _ = run(g, "restart", "do:restart");
         assert!(g.surface(Kind::Ask).visible && !g.surface(Kind::Search).visible, "it asks first");
@@ -6998,6 +7065,26 @@ mod tests {
         g.app.pointer = None;
         rest(g);
         assert!(!g.app.days && !g.days_wanted && g.app.grow == 0.0, "closed");
+        // The wave of the song's bar has a timer only while there is something to move.
+        if g.animated() {
+            let had = (g.app.song.take(), g.app.player, g.app.status.saver);
+            let song = |playing| Some(media::Song { title: "a".into(), artist: String::new(), playing, cover: vec![], source: "x".into(), time: Some(media::Time { at: 5.0, seen: Instant::now(), length: 100.0 }) });
+            (g.app.song, g.app.player, g.app.status.saver) = (song(true), true, false);
+            g.update_glide();
+            assert_eq!(g.gliding, Some(RIPPLE));
+            (0..20).for_each(|_| _ = g.glide());
+            assert_eq!(g.app.swell, 1.0);
+            g.app.song = song(false);
+            g.update_glide();
+            assert_eq!(g.gliding, Some(RIPPLE), "on its way down");
+            (0..8).for_each(|_| _ = g.glide());
+            assert!(g.app.swell == 0.0 && g.gliding.is_none(), "no timer when paused");
+            (g.app.song, g.app.status.saver) = (song(true), true);
+            g.update_glide();
+            assert!(g.gliding == Some(100) && g.app.swell == 0.0, "straight while Windows saves battery");
+            (g.app.song, g.app.player, g.app.status.saver) = had;
+            g.update_glide();
+        }
         // A call comes to the island by itself, can be silenced there, and tells how long it was.
         let was = (std::mem::replace(&mut g.full_screen, false), g.app.peek.take(), std::mem::take(&mut g.app.state.no_news), g.app.pointer.take(), g.app.player, g.days_wanted, g.shelf_wanted);
         (g.app.player, g.days_wanted, g.shelf_wanted) = (false, false, false);
@@ -7018,6 +7105,25 @@ mod tests {
         (g.calls.now, g.calls) = (None, Default::default());
         g.look_for_calls();
         assert!(g.app.talk.is_none() && g.hushed.is_none(), "the microphone is on again");
+        // Another program on the microphone gets a dot, not in a full-screen game and not when news are off.
+        let recorder = |g: &mut Glimt, since: u64| {
+            g.recorders = Default::default();
+            g.recorders.now = Some((r"C:\nowhere\rec.exe".into(), "Rec".into(), Instant::now() - Duration::from_secs(since)));
+            *g.heard.lock().unwrap() = Some(calls::Heard { listens: vec![(r"C:\nowhere\rec.exe".into(), "mic".into())], ..Default::default() });
+            g.look_for_calls();
+        };
+        let narrow = g.app.closed_pill();
+        recorder(g, 0);
+        assert!(g.app.mic == Some(("Rec".into(), true)) && g.app.closed_pill() == narrow + 112.0 && g.app.talk.is_none());
+        recorder(g, 9);
+        assert!(g.app.mic == Some(("Rec".into(), false)) && g.app.closed_pill() == narrow + 16.0);
+        g.full_screen = true;
+        recorder(g, 9);
+        assert!(g.app.mic.is_none());
+        (g.full_screen, g.app.state.no_news) = (false, true);
+        recorder(g, 9);
+        assert!(g.app.mic.is_none());
+        g.recorders = Default::default();
         *g.heard.lock().unwrap() = None;
         (g.full_screen, g.app.peek, g.app.state.no_news, g.app.pointer, g.app.player, g.days_wanted, g.shelf_wanted) = was;
         // The ring lights up what the pointer is turned to, also outside of it.

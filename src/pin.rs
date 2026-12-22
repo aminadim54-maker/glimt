@@ -139,6 +139,11 @@ pub fn open(source: HWND) {
     if cfg!(test) || !shell::app_windows().iter().any(|w| w.0 == source) {
         return;
     }
+    pin_window(source);
+}
+
+/// The pin itself, for any window.
+fn pin_window(source: HWND) {
     let old = pins();
     let spare = old.iter().find(|p| p.source == source).or_else(|| (old.len() >= MOST).then(|| &old[0]));
     if let Some(spare) = spare {
@@ -241,8 +246,11 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
         _ => {}
     }
     let Some(mut pin) = pin else { return unsafe { DefWindowProcW(window, message, wparam, lparam) } };
-    let mut pointer = POINT::default();
-    _ = unsafe { GetCursorPos(&mut pointer) };
+    // Where the message says that the pointer was: the wheel tells it on the screen, buttons and moves within the window.
+    let mut pointer = POINT { x: point(lparam).0, y: point(lparam).1 };
+    if message != WM_MOUSEWHEEL {
+        _ = unsafe { ClientToScreen(window, &mut pointer) };
+    }
     let r = bounds(window);
     match message {
         WM_NCHITTEST => {
@@ -348,6 +356,8 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 
     fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT { left, top, right, bottom }
@@ -396,5 +406,181 @@ mod tests {
         assert_eq!(corner(area, (400, 200), 10, &[]), (590, 590));
         assert_eq!(corner(area, (400, 200), 10, &[r(590, 590, 990, 790)]), (590, 10));
         assert_eq!(corner(area, (400, 200), 10, &[area]), (590, 590));
+    }
+
+    const COLOURS: [u32; 2] = [0x0000_00E6, 0x0000_C800]; // red on the left, green on the right
+
+    unsafe extern "system" fn two_colours(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if message != WM_PAINT {
+            return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+        }
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(window, &mut paint);
+            let mut r = RECT::default();
+            _ = GetClientRect(window, &mut r);
+            for (i, colour) in COLOURS.into_iter().enumerate() {
+                let brush = CreateSolidBrush(COLORREF(colour));
+                let half = RECT { left: r.right / 2 * i as i32, right: r.right / 2 * (i as i32 + 1), ..r };
+                FillRect(dc, &half, brush);
+                _ = DeleteObject(brush.into());
+            }
+            _ = EndPaint(window, &paint);
+        }
+        LRESULT(0)
+    }
+
+    /// Takes messages for a while, or until `done`. Says whether it was.
+    fn pump(millis: u64, done: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_millis(millis);
+        loop {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&message) };
+            }
+            if done() {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn send(window: HWND, message: u32, wparam: usize, (x, y): (i32, i32)) {
+        unsafe { SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize))) };
+    }
+
+    /// The colour of the screen at these parts of a window.
+    fn seen(window: HWND, across: f32) -> u32 {
+        let r = bounds(window);
+        unsafe {
+            let screen = GetDC(None);
+            let colour = GetPixel(screen, r.left + ((r.right - r.left) as f32 * across) as i32, (r.top + r.bottom) / 2).0;
+            ReleaseDC(None, screen);
+            colour
+        }
+    }
+
+    fn near(a: u32, b: u32) -> bool {
+        (0..3).all(|i| ((a >> (8 * i)) as u8).abs_diff((b >> (8 * i)) as u8) < 40)
+    }
+
+    fn two_show(window: HWND) -> bool {
+        near(seen(window, 0.25), COLOURS[0]) && near(seen(window, 0.75), COLOURS[1])
+    }
+
+    fn follows(pin: HWND) -> bool {
+        let Some(p) = find(pin) else { return false };
+        let (r, mut now) = (bounds(pin), RECT::default());
+        _ = unsafe { GetClientRect(p.source, &mut now) };
+        // DWM's size of a window is its frame as seen, a little more than its client area.
+        ((r.bottom - r.top) as f32 / (r.right - r.left) as f32 - shape(p.size)).abs() < 0.02 && (p.size.0 - now.right).abs() < 40
+    }
+
+    /// The pin tried for real, with windows of its own: `cargo test --release pin_for_real -- --ignored --nocapture`.
+    /// Messages go only to those, the pointer stays where it is and the keyboard stays with what has it.
+    #[test]
+    #[ignore = "shows windows on the screen for a few seconds"]
+    fn a_pin_for_real() {
+        let start = Instant::now();
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(two_colours), hInstance: instance, lpszClassName: w!("GlimtPinTest"), ..Default::default() });
+            let mut area = RECT::default();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), Default::default()).unwrap();
+            let sources: Vec<HWND> = (0..5)
+                .map(|i| {
+                    let window = CreateWindowExW(Default::default(), w!("GlimtPinTest"), w!("Glimt pin test"), WS_OVERLAPPEDWINDOW, area.left + 10 + 40 * i, area.top + 10 + 30 * i, 400, 300, None, None, Some(instance), None).unwrap();
+                    _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                    _ = UpdateWindow(window);
+                    window
+                })
+                .collect();
+            pump(400, || false);
+            let pin_of = |source: HWND| pins().into_iter().find(|p| p.source == source).map(|p| p.window);
+            let now = |pin: HWND| find(pin).unwrap();
+
+            // It is there, on top, in the shape of its source, and shows it.
+            pin_window(sources[0]);
+            let pin = pin_of(sources[0]).expect("no pin");
+            assert!(IsWindowVisible(pin).as_bool() && GetWindowLongW(pin, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0);
+            assert!(pump(2000, || follows(pin)), "not the shape of the source: {:?} {:?}", bounds(pin), now(pin).size);
+            assert!(pump(2000, || two_show(pin)), "shows {:06x} {:06x}", seen(pin, 0.25), seen(pin, 0.75));
+
+            // The wheel, over a point three quarters across.
+            let r = bounds(pin);
+            let (wide, high) = (r.right - r.left, r.bottom - r.top);
+            send(pin, WM_MOUSEWHEEL, 120 << 16, (r.left + wide * 3 / 4, r.top + high / 2));
+            let expected = zoomed(1.0, (0.5, 0.5), ((wide * 3 / 4) as f32 / wide as f32, (high / 2) as f32 / high as f32), 1.0);
+            assert_eq!((now(pin).zoom, now(pin).centre), expected);
+            // The right button pulls the picture.
+            let before = now(pin).centre;
+            send(pin, WM_RBUTTONDOWN, 0, (100, 60));
+            send(pin, WM_MOUSEMOVE, 0, (110, 60));
+            pump(100, || false); // the pointer is elsewhere, so Windows says at once that it left
+            assert!(now(pin).pull.is_some(), "leaving ended the pull");
+            send(pin, WM_RBUTTONUP, 0, (110, 60));
+            let wanted = held((before.0 - 10.0 / wide as f32 / 1.25, before.1), 1.25);
+            assert!(now(pin).pull.is_none() && (now(pin).centre.0 - wanted.0).abs() < 1e-4 && (now(pin).centre.1 - wanted.1).abs() < 1e-4, "{:?} {wanted:?}", now(pin).centre);
+            // The left one pulls the window.
+            send(pin, WM_LBUTTONDOWN, 0, (100, 60));
+            send(pin, WM_MOUSEMOVE, 0, (70, 40));
+            send(pin, WM_LBUTTONUP, 0, (100, 60));
+            let moved = bounds(pin);
+            assert_eq!((moved.left, moved.top, moved.right - moved.left), (r.left - 30, r.top - 20, wide));
+            // Resizing keeps the shape.
+            let mut pulled = RECT { right: moved.right + 100, ..moved };
+            SendMessageW(pin, WM_SIZING, Some(WPARAM(WMSZ_RIGHT as usize)), Some(LPARAM(&mut pulled as *mut _ as isize)));
+            assert_eq!(pulled, shaped(RECT { right: moved.right + 100, ..moved }, WMSZ_RIGHT, shape(now(pin).size), scaled(pin, SMALLEST)));
+
+            // The source grows and the pin follows.
+            SetWindowPos(sources[0], None, 0, 0, 600, 280, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+            let size = now(pin).size;
+            assert!(pump(2000, || find(pin).is_some_and(|p| p.size != size) && follows(pin)), "did not follow: {:?}", now(pin).size);
+
+            // Hidden away, then destroyed.
+            _ = ShowWindow(sources[0], SW_HIDE);
+            assert!(pump(2000, || pins().is_empty()) && !IsWindow(Some(pin)).as_bool(), "hidden");
+            pin_window(sources[1]);
+            let pin = pin_of(sources[1]).unwrap();
+            DestroyWindow(sources[1]).unwrap();
+            assert!(pump(2000, || pins().is_empty()) && !IsWindow(Some(pin)).as_bool(), "destroyed");
+
+            // A minimised window gives a useful picture too, and takes no keyboard.
+            _ = ShowWindow(sources[2], SW_SHOWMINNOACTIVE);
+            pump(600, || false);
+            pin_window(sources[2]);
+            let pin = pin_of(sources[2]).expect("no pin of a minimised window");
+            let shown = pump(2000, || two_show(pin));
+            println!("minimised: iconic {}, size {:?}, seen {:06x} {:06x}", IsIconic(sources[2]).as_bool(), now(pin).size, seen(pin, 0.25), seen(pin, 0.75));
+            let size = now(pin).size;
+            assert!(shown && (size.0 - 400).abs() < 40 && (size.1 - 300).abs() < 40, "nothing useful from a minimised window: {size:?}");
+            assert!(IsIconic(sources[2]).as_bool() && GetForegroundWindow() != sources[2], "it stays minimised");
+            send(pin, WM_KEYDOWN, VK_ESCAPE.0 as usize, (0, 0));
+            assert!(pins().is_empty() && !IsWindow(Some(pin)).as_bool(), "Esc");
+
+            // A fifth replaces the oldest, and the middle button closes.
+            _ = ShowWindow(sources[0], SW_SHOWNOACTIVATE);
+            let extra = CreateWindowExW(Default::default(), w!("GlimtPinTest"), w!("Glimt pin test"), WS_OVERLAPPEDWINDOW, area.left + 250, area.top + 200, 300, 200, None, None, Some(instance), None).unwrap();
+            _ = ShowWindow(extra, SW_SHOWNOACTIVATE);
+            let five = [sources[0], sources[2], sources[3], sources[4], extra];
+            five.iter().for_each(|source| pin_window(*source));
+            pump(200, || false);
+            assert_eq!(pins().iter().map(|p| p.source.0).collect::<Vec<_>>(), five[1..].iter().map(|s| s.0).collect::<Vec<_>>());
+            for pin in pins() {
+                send(pin.window, WM_MBUTTONUP, 0, (10, 10));
+            }
+            assert!(pins().is_empty(), "middle button");
+
+            five.iter().for_each(|window| _ = DestroyWindow(*window));
+            pump(100, || false);
+            let front = GetForegroundWindow();
+            assert!(!sources.contains(&front) && front != extra);
+        }
+        println!("{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(15));
     }
 }

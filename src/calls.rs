@@ -114,6 +114,46 @@ impl Calls {
     }
 }
 
+/// A voice search flickers on and off, so a program must have listened this long before it shows, and be gone this long before it hides.
+const FLICKER: Duration = Duration::from_secs(2);
+
+/// A program that listens to the microphone and is nothing that people talk in.
+#[derive(Default)]
+pub struct Others {
+    /// The one that shows: the program, its name and since when it has.
+    pub now: Option<(String, String, Instant)>,
+    /// Listens, but not for long enough to show.
+    maybe: Option<(String, Instant)>,
+    /// When the one that shows stopped listening.
+    gone: Option<Instant>,
+}
+
+impl Others {
+    /// Takes in who listens. `own` is Glimt's program and `windows` the folder of Windows, whose services can listen all the time: neither shows. `name` is asked once, when a program begins to show.
+    pub fn step(&mut self, heard: &Heard, now: Instant, own: &str, windows: &str, name: &dyn Fn(&str) -> String) {
+        let listens = |program: &str| heard.listens.iter().any(|u| u.0.eq_ignore_ascii_case(program));
+        if let Some((program, ..)) = &self.now {
+            if listens(program) {
+                self.gone = None;
+            } else if now - *self.gone.get_or_insert(now) >= FLICKER {
+                (self.now, self.gone) = (None, None);
+            }
+            if self.now.is_some() {
+                return;
+            }
+        }
+        let windows = format!(r"{}\", windows.to_lowercase());
+        let other = |program: &&String| !PROGRAMS.iter().any(|p| p.0 == stem(program)) && !is_browser(program) && !program.eq_ignore_ascii_case(own) && !program.to_lowercase().starts_with(&windows);
+        let before = self.maybe.take().filter(|m| listens(&m.0));
+        let Some((program, since)) = before.or_else(|| heard.listens.iter().map(|u| &u.0).find(other).map(|p| (p.clone(), now))) else { return };
+        if now - since >= FLICKER {
+            self.now = Some((program.clone(), name(&program), now));
+        } else {
+            self.maybe = Some((program, since));
+        }
+    }
+}
+
 /// Whether a notification is somebody who calls right now.
 pub fn rings(title: &str, text: &str) -> bool {
     const WORDS: [&str; 14] = ["inkommande samtal", "inkommande videosamtal", "inkommande röstsamtal", "ringer dig", "incoming call", "incoming voice call", "incoming video call", "incoming audio call", "is calling", "eingehender anruf", "eingehender videoanruf", "ruft dich an", "llamada entrante", "videollamada entrante"];
@@ -225,6 +265,27 @@ mod tests {
             println!("{:?}: listens {:?} plays {:?}", at.elapsed(), short(&heard.listens), short(&heard.plays));
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn another_program_on_the_microphone_shows_after_a_moment() {
+        let start = Instant::now();
+        let mut others = Others::default();
+        let mut hear = |second: u64, listens: &[&str]| {
+            let heard = Heard { listens: listens.iter().map(|p| (p.to_string(), "mic".to_string())).collect(), ..Default::default() };
+            others.step(&heard, start + Duration::from_secs(second), r"C:\g\Glimt.exe", r"C:\WINDOWS", &|p| stem(p).to_uppercase());
+            others.now.as_ref().map(|o| (o.1.clone(), (o.2 - start).as_secs()))
+        };
+        // Calls, browsers, Glimt and Windows' own are not for this.
+        let never = [r"C:\x\Discord.exe", r"C:\x\chrome.exe", r"c:\g\glimt.exe", r"C:\Windows\SystemApps\a\SearchHost.exe"];
+        assert!((0..5).all(|s| hear(s, &never).is_none()));
+        // A flicker is not shown.
+        assert_eq!((hear(10, &[r"C:\x\audacity.exe"]), hear(11, &[]), hear(12, &[r"C:\x\audacity.exe"]), hear(13, &[r"C:\x\audacity.exe"])), (None, None, None, None));
+        let shown = Some(("AUDACITY".to_string(), 14));
+        assert_eq!(hear(14, &[r"C:\x\obs.exe", r"C:\x\audacity.exe"]), shown, "the one that was first");
+        // A moment without it is no end, two seconds are.
+        assert_eq!((hear(15, &[]), hear(16, &[r"C:\x\audacity.exe"]), hear(17, &[]), hear(18, &[])), (shown.clone(), shown.clone(), shown.clone(), shown));
+        assert_eq!(hear(19, &[]), None);
     }
 
     #[test]

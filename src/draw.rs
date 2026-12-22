@@ -629,13 +629,17 @@ impl Gfx {
 
     /// A shape with straight sides between these points.
     fn path(&self, points: &[(f32, f32)]) -> Result<ID2D1PathGeometry> {
+        self.path_to(points, D2D1_FIGURE_END_CLOSED)
+    }
+
+    fn path_to(&self, points: &[(f32, f32)], end: D2D1_FIGURE_END) -> Result<ID2D1PathGeometry> {
         let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
         unsafe {
             let path = self.factory.CreatePathGeometry()?;
             let sink = path.Open()?;
             sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
             sink.AddLines(&points[1..]);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.EndFigure(end);
             sink.Close()?;
             Ok(path)
         }
@@ -653,6 +657,18 @@ impl Gfx {
             self.target.FillGeometry(&path, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?, None);
             Ok::<(), windows::core::Error>(())
         })();
+    }
+
+    /// A line through the points that does not go back to the first, with round ends.
+    pub fn line(&self, points: &[(f32, f32)], color: Color, width: f32) {
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return };
+        _ = (|| unsafe {
+            self.target.DrawGeometry(&self.path_to(points, D2D1_FIGURE_END_OPEN)?, &self.solid(color)?, width, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+        for (x, y) in [first, last] {
+            self.fill(rect(x - width / 2.0, y - width / 2.0, width, width), width / 2.0, color);
+        }
     }
 
     pub fn shape_line(&self, points: &[(f32, f32)], color: Color, width: f32) {

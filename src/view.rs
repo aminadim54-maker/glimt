@@ -234,6 +234,8 @@ pub enum Action {
     HideProgram,
     /// Keeps a small live picture of the window of the program in the menu on top.
     PinWindow,
+    /// The star of a copied text in Start, which pins it or takes the pin away.
+    PinClip(usize),
     Pin(bool),
     /// Choose an own icon, or take back the old one.
     Icon(bool),
@@ -814,6 +816,8 @@ pub struct App {
     pub own_lock: bool,
     /// The texts that were copied last, newest first. Only here, never in the settings file.
     pub clips: Vec<String>,
+    /// Those that are pinned: first in the list, and only forgotten with the history itself.
+    pub pinned_clips: Vec<String>,
     pub opens_text: bool,
     /// The dock lies on a bar of its own instead of on glass.
     pub starts: bool,
@@ -850,6 +854,8 @@ pub struct App {
     /// The last window in use that belongs to a program in the dock.
     pub used: HWND,
     pub talk: Option<Talk>,
+    /// A program that uses the microphone and is no call, and whether its name is still shown beside the dot.
+    pub mic: Option<(String, bool)>,
     pub work: Work,
     pub work_since: Option<Instant>,
     /// Shows for a moment that the work is done.
@@ -903,6 +909,9 @@ pub struct App {
     pub song: Option<Song>,
     /// Where in the song the pointer holds the bar, from 0 to 1.
     pub scrub: Option<f32>,
+    /// How high the wave of the bar stands, from 0 when it is straight, and how far it has moved, in radians.
+    pub swell: f32,
+    pub ripple: f32,
     pub cover: Option<ID2D1Bitmap>,
     /// The colour that stands out most in the cover.
     pub cover_color: Option<Color>,
@@ -1275,6 +1284,8 @@ const CLEAN_ROWS: usize = 12;
 const TALK: (f32, f32) = (72.0, 32.0);
 const TALKING: u32 = 0x30d158;
 const MUTED: u32 = 0xff6b5e;
+/// The orange of the dot that phones show for a microphone in use.
+const MIC: u32 = 0xff9f0a;
 const ISLAND: (f32, f32) = (96.0, 460.0);
 const PLAYER: f32 = 158.0;
 /// How far the island grows around a notification, of the way to the player.
@@ -1328,6 +1339,7 @@ impl App {
             lock_back: false,
             own_lock: false,
             clips: vec![],
+            pinned_clips: vec![],
             opens_text: false,
             starts: false,
             scenes: vec![],
@@ -1354,6 +1366,7 @@ impl App {
             other_wallpaper: false,
             used: HWND::default(),
             talk: None,
+            mic: None,
             work: Work::default(),
             dance: 0,
             timer: None,
@@ -1386,6 +1399,8 @@ impl App {
             caret: true,
             song: None,
             scrub: None,
+            swell: 0.0,
+            ripple: 0.0,
             cover: None,
             cover_color: None,
             shelf: vec![],
@@ -1647,13 +1662,17 @@ impl App {
         let words = clip_query(&query);
         if let Some(words) = words.as_ref().filter(|_| self.state.clips) {
             const SHOWN: usize = 8; // no higher than Start with all the programs
-            let shown = self.clips.iter().filter(|text| text.to_lowercase().contains(words)).take(SHOWN);
+            let fits = |text: &&String| text.to_lowercase().contains(words);
+            let pinned = &self.pinned_clips;
+            let others = self.clips.iter().filter(|text| !pinned.contains(text));
+            // Room for what was just copied, however many are pinned.
+            let shown = pinned.iter().filter(fits).chain(others.clone().filter(fits).take(SHOWN.saturating_sub(pinned.len()).max(3)));
             search.results = shown.map(|text| Found { name: text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect(), target: format!("{COPY}{text}"), icon: None, symbol: "\u{E8C8}" }).collect();
-            search.results.push(if self.clips.is_empty() {
-                Found { name: t("Kopiera en text, så finns den här").into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" }
-            } else {
-                Found { name: t("Glöm allt som är kopierat").into(), target: FORGET.into(), icon: None, symbol: "\u{E74D}" }
-            });
+            if others.count() > 0 {
+                search.results.push(Found { name: t("Glöm allt som är kopierat").into(), target: FORGET.into(), icon: None, symbol: "\u{E74D}" });
+            } else if pinned.is_empty() {
+                search.results.push(Found { name: t("Kopiera en text, så finns den här").into(), target: CLIPS.into(), icon: None, symbol: "\u{E77F}" });
+            }
             return;
         }
         let settings = windows_settings(&query);
@@ -2596,7 +2615,19 @@ impl App {
                 Some(icon) => g.picture(icon, place, 0.0, 1.0),
                 None => g.symbol(found.symbol, place, 16.0, white(0.85)),
             }
-            g.text(&found.name, rect(row.left + 48.0, row.top, row.right - row.left - 60.0, ROW), 14.0, 400, Align::Left, white(0.97));
+            let mut room = row.right - row.left - 60.0;
+            // A copied text has a star at its end. Its hit comes before the row's.
+            if let Some(text) = found.target.strip_prefix(COPY).filter(|_| self.state.clips && clip_query(&search.query).is_some()) {
+                let pinned = self.pinned_clips.iter().any(|p| p == text);
+                if pinned || self.pinned_clips.len() < crate::shell::MOST_PINNED {
+                    let star = rect(row.right - 40.0, row.top + 5.0, 34.0, ROW - 10.0);
+                    let color = if pinned || self.pointed(Kind::Search, &star) { tone(g.light, 1.0) } else { white(0.55) };
+                    g.symbol(if pinned { "\u{E735}" } else { "\u{E734}" }, star, 14.0, color);
+                    hits.push((star, Action::PinClip(i)));
+                    room -= 34.0;
+                }
+            }
+            g.text(&found.name, rect(row.left + 48.0, row.top, room, ROW), 14.0, 400, Align::Left, white(0.97));
             hits.push((row, Action::Result(i)));
         }
         if search.power {
@@ -4755,7 +4786,12 @@ impl App {
 
     /// Width that the closed island wants: the clock, the program in use and any AI at work.
     pub fn closed_pill(&self) -> f32 {
-        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 }
+        ISLAND.0 + if self.used_icon().is_some() { 24.0 } else { 0.0 } + if self.working().is_some() { 48.0 } else { 0.0 } + if self.talk.is_some() { TALK.0 + TALK.1 } else { 0.0 } + if self.shows_load() { LOAD } else { 0.0 } + self.mic_room()
+    }
+
+    /// What the microphone's dot, and the name beside it, take at the end of the closed island.
+    fn mic_room(&self) -> f32 {
+        match self.mic { Some((_, true)) => 112.0, Some(_) => 16.0, None => 0.0 }
     }
 
     pub fn shows_load(&self) -> bool {
@@ -4764,8 +4800,10 @@ impl App {
 
     /// Width of the open island. Without anything to play it only has the date and the time.
     pub fn open_pill(&self) -> f32 {
+        // Wider with the sentence about the microphone, which would run into whoever works.
         const SHORT: f32 = 320.0;
-        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else { SHORT }
+        const TOLD_OF_MIC: f32 = 400.0;
+        if self.song.is_some() || self.talk.is_some() || self.shelf_open || self.peek.as_ref().is_some_and(|p| p.notice.is_some()) { ISLAND.1 } else if self.days { SHORT + (ISLAND.1 - SHORT) * self.grow.min(1.0) } else if self.mic.is_some() { TOLD_OF_MIC } else { SHORT }
     }
 
     /// Whether the open island is about the call and nothing else.
@@ -4860,9 +4898,18 @@ impl App {
         if self.shows_load() && shown < 0.98 {
             g.clipped(pill, || {
                 for (i, (name, value)) in [("CPU", self.cpu), ("GPU", self.gpu), ("RAM", self.ram)].into_iter().enumerate() {
-                    let place = rect(edge + self.pill - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
+                    let place = rect(edge + self.pill - self.mic_room() - LOAD + i as f32 * 62.0, pill.top, 28.0, 38.0);
                     g.text(name, place, 10.5, 600, Align::Left, tone(g.light, 1.0 - shown));
                     g.text(&format!("{value:.0}%"), rect(place.left + 26.0, pill.top, 36.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
+                }
+            });
+        }
+        if let Some((name, told)) = self.mic.as_ref().filter(|_| shown < 0.98) {
+            g.clipped(pill, || {
+                let x = edge + self.pill - self.mic_room() - 6.0;
+                g.fill(rect(x, pill.top + 15.0, 8.0, 8.0), 4.0, Color { a: 1.0 - shown, ..hex(MIC) });
+                if *told {
+                    g.text(name, rect(x + 14.0, pill.top, 94.0, 38.0), 12.0, 600, Align::Left, ink(1.0 - shown));
                 }
             });
         }
@@ -4935,16 +4982,19 @@ impl App {
                     Some(bitmap) => g.picture(bitmap, cover, 8.0, shown),
                     None => g.symbol("\u{E8D6}", cover, 15.0, tone(g.light, shown)),
                 }
-                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, 132.0, h), size, weight, Align::Left, ink(alpha * shown));
-                if song.artist.is_empty() {
+                let text = |y, h, size, weight, content: &str, alpha: f32| g.text(content, rect(left + 41.0, pill.top + y, if self.mic.is_some() { 168.0 } else { 132.0 }, h), size, weight, Align::Left, ink(alpha * shown));
+                // What the dot meant takes the artist's line while it is there.
+                let below = self.mic.as_ref().map_or_else(|| song.artist.clone(), |(name, _)| fill("{} använder mikrofonen", name));
+                if below.is_empty() {
                     text(0.0, 38.0, 12.5, 600, &song.title, 1.0);
                 } else {
                     text(4.0, 16.0, 12.0, 600, &song.title, 1.0);
-                    text(19.0, 15.0, 11.0, 400, &song.artist, 0.75);
+                    text(19.0, 15.0, 11.0, 400, &below, 0.75);
                 }
             } else {
                 let date = format!("{} {} {}", capitalised(WEEKDAYS[self.now.wDayOfWeek as usize % 7]), self.now.wDay, lang::inside(MONTHS[(self.now.wMonth as usize + 11) % 12]));
                 let text = match working {
+                    _ if let Some((name, _)) = &self.mic => fill("{} använder mikrofonen", name),
                     Some((name, true)) => {
                         let jobs = self.work.claude + self.work.codex;
                         let minutes = self.work_since.map_or(0, |t| t.elapsed().as_secs() / 60);
@@ -4953,7 +5003,7 @@ impl App {
                     Some((name, false)) => fill("{} är klar", name),
                     None => date,
                 };
-                g.text(&text, rect(left + 18.0, pill.top, 164.0, 38.0), 13.0, 400, Align::Left, ink(0.8 * shown));
+                g.text(&text, rect(left + 18.0, pill.top, if self.mic.is_some() { 212.0 } else { 164.0 }, 38.0), 13.0, 400, Align::Left, ink(0.8 * shown));
             }
             let Some(song) = &self.song else { return };
             for (i, (symbol, command)) in [("\u{E892}", Command::Previous), (if song.playing { "\u{E769}" } else { "\u{E768}" }, Command::Toggle), ("\u{E893}", Command::Next)].into_iter().enumerate() {
@@ -5597,8 +5647,16 @@ impl App {
         let (held, near) = (self.scrub.is_some(), self.scrub.is_some() || self.pointed(kind, bar));
         let (wide, half) = (bar.right - bar.left, if near { 3.0 } else { 2.0 });
         let come = wide * part.clamp(0.0, 1.0);
-        g.fill(rect(bar.left, y - half, wide, 2.0 * half), half, ink(0.16));
-        if come > 0.5 {
+        // Under a wave the track would show as a second line, so there it begins at the knob.
+        let from = if self.swell > 0.0 && come > 2.0 * half { come - half } else { 0.0 };
+        g.fill(rect(bar.left + from, y - half, wide - from, 2.0 * half), half, ink(0.16));
+        if from > 0.0 || self.swell > 0.0 && come > 2.0 * half {
+            const LONG: f32 = 14.0;
+            let line = 2.0 * half - 1.0;
+            let at = |x: f32| (bar.left + x, y + 1.8 * self.swell * (x / LONG * std::f32::consts::TAU - self.ripple).sin() * ((come - x) / 10.0).min(1.0));
+            let points: Vec<_> = (0..).map(|i| line / 2.0 + i as f32 * 1.5).take_while(|x| *x < come).chain([come]).map(at).collect();
+            g.line(&points, full, line);
+        } else if come > 0.5 {
             g.fill(rect(bar.left, y - half, come, 2.0 * half), half.min(come / 2.0), full);
         }
         if near {
@@ -6196,7 +6254,7 @@ mod tests {
         app.state.away.remove(&gone);
         assert!(app.follow_row(true) && app.dock_width() == halfway && app.ghosts.is_empty(), "back from where it was");
         assert!(!app.follow_row(false) && app.dock_width() == wide && !app.row_moves(), "at once without animations");
-        app.status = Status { volume: Some(60), online: true, battery: None };
+        app.status = Status { volume: Some(60), online: true, battery: None, saver: false };
         (app.cpu, app.ram, app.note) = (23.0, 64.0, "Ring tandläkaren\nKöp kaffe".into());
         let song = Song { title: "En ganska lång låttitel".into(), artist: "Artisten".into(), playing: true, cover: vec![1, 2, 3], source: "Chrome".into(), time: Some(crate::media::Time { at: 63.0, seen: Instant::now(), length: 201.0 }) };
         app.set_song(&g, Some(song));
@@ -6272,7 +6330,7 @@ mod tests {
         g.screen = (1600.0, 900.0);
         let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 17, wDayOfWeek: 4, wHour: 20, wMinute: 26, ..Default::default() });
         app.load_pins(&g, ZOOM);
-        app.status = Status { volume: Some(60), online: true, battery: None };
+        app.status = Status { volume: Some(60), online: true, battery: None, saver: false };
         app.set_windows(&g, ZOOM, &[(HWND(1 as _), r"C:\Windows\explorer.exe".into())], HWND::default());
         app.set_song(&g, Some(Song { title: "Night drive".into(), artist: "Glimt".into(), playing: true, cover: vec![], source: "Music".into(), time: None }));
         for (file, scene, clock, look, colour, song) in [
@@ -6481,7 +6539,7 @@ mod tests {
         app.state.pins = Some(["explorer.exe", "regedit.exe", "notepad.exe", r"System32\mspaint.exe", r"System32\control.exe"].map(|f| format!(r"C:\Windows\{f}")).into());
         app.load_pins(&g, 1.0);
         app.set_windows(&g, 1.0, &[(HWND(1 as _), r"C:\Windows\regedit.exe".into()), (HWND(2 as _), r"C:\Windows\explorer.exe".into())], HWND(1 as _));
-        app.status = Status { volume: Some(60), online: true, battery: None };
+        app.status = Status { volume: Some(60), online: true, battery: None, saver: false };
         (app.cpu, app.ram) = (31.0, 58.0);
         app.set_song(&g, Some(Song { title: "Night drive".into(), artist: "Glimt".into(), playing: true, cover: vec![], source: "Music".into(), time: None }));
         (app.open, app.pill) = (1.0, app.closed_pill());
@@ -6789,6 +6847,27 @@ mod tests {
         app.find(&g, &programs);
         assert_eq!((app.search.results[0].name.as_str(), app.search.results[0].target.as_str(), app.search.results[3].target.as_str()), ("Hej på dig", "copy:Hej\r\n  på dig", FORGET));
         draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
+        // A pinned one is first, stays through new copies and "forget", and goes when its star is clicked.
+        app.find(&g, &programs);
+        let hits = draw(&app, &g, Kind::Search, "glimt-start-urklipp.png");
+        assert!(hits.iter().position(|h| *h == Action::PinClip(1)) < hits.iter().position(|h| *h == Action::Result(1)) && !hits.contains(&Action::PinClip(3)), "a star on each text, none on forget");
+        let link = app.clips[1].clone();
+        assert_eq!(crate::shell::pin_clip(&mut app.pinned_clips, &link), None);
+        (0..9).for_each(|i| crate::shell::add_clip(&mut app.clips, format!("ny {i}")));
+        app.find(&g, &programs);
+        assert_eq!((app.search.results[0].target.clone(), app.search.results.len()), (format!("{COPY}{link}"), 9), "pinned, seven new and forget");
+        draw(&app, &g, Kind::Search, "glimt-start-fast.png");
+        app.clips.clear();
+        app.find(&g, &programs);
+        assert!(app.search.results.len() == 1 && app.search.results[0].target == format!("{COPY}{link}"), "forget leaves it, and then there is nothing to forget");
+        (0..12).for_each(|i| _ = crate::shell::pin_clip(&mut app.pinned_clips, &format!("fast {i}")));
+        app.clips = vec!["fri".into()];
+        app.find(&g, &programs);
+        assert!(app.pinned_clips.len() == 10 && app.search.results.len() == 12, "ten at most, and still room for a new one");
+        assert!(!draw(&app, &g, Kind::Search, "glimt-start-fast-full.png").contains(&Action::PinClip(10)), "no star when no more fit");
+        assert_eq!(crate::shell::pin_clip(&mut app.pinned_clips, &link), Some(link.clone()));
+        app.pinned_clips.clear();
+        app.clips = vec!["Hej".into(), "https://github.com/aminadim54-maker/glimt".into()];
         app.search.query = "clipboard GITHUB".into();
         app.find(&g, &programs);
         assert!(app.search.results.len() == 2 && app.search.results[0].name.starts_with("https"));
@@ -7342,6 +7421,13 @@ mod tests {
         (app.state.look, app.state.icon_look, app.pointer, app.room) = (0, 0, before.0, before.1);
         (app.player, app.grow) = (true, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare.png");
+        // The played part is a wave while the song plays, here at two moments of it.
+        for (name, ripple, look) in [("", 0.0, 0), ("-sen", 3.0, 0), ("-95", 0.0, LOOKS.iter().position(|l| l.name == "Windows 95").unwrap()), ("-ljus", 0.0, 5)] {
+            (app.swell, app.ripple, app.state.look) = (1.0, ripple, look);
+            assert_eq!(draw(&app, &g, Kind::Island, &format!("glimt-o-vag{name}.png")), hits, "clicked and pulled as before");
+            draw(&app, &g, Kind::Music, &format!("glimt-musik-vag{name}.png"));
+        }
+        (app.swell, app.state.look) = (0.0, 0);
         assert!([Action::Source, Action::Seek, Action::Media(Command::Toggle)].iter().all(|a| hits.contains(a)));
         // Windows of a program over the dock, one of them in front and one pointed at.
         (app.windows, app.pointer) = (vec![(app.front, "Anteckningar – Handla till helgen.txt".into()), (HWND(91 as _), "Glimt på GitHub och ett namn som är alldeles för långt".into())], Some((Kind::Windows, 330.0, 80.0)));
@@ -7376,6 +7462,14 @@ mod tests {
         (app.dropping, app.shelf, app.shelf_open, app.grow) = (false, vec![], false, 0.0);
         app.open = 1.0;
         assert_eq!(draw(&app, &g, Kind::Island, "glimt-o-tyst.png"), [Action::Days], "no buttons without anything to play");
+        // A program on the microphone: its name at first, then only the dot, and the whole sentence when the island is open.
+        for (name, look, told, open) in [("ny", 0, true, 0.0), ("punkt", 0, false, 0.0), ("oppen", 0, false, 1.0), ("ljus", 5, true, 0.0), ("95", LOOKS.iter().position(|l| l.name == "Windows 95").unwrap(), true, 0.0)] {
+            (app.mic, app.state.look, app.open) = (Some(("Audacity".into(), told)), look, open);
+            app.pill = app.closed_pill();
+            draw(&app, &g, Kind::Island, &format!("glimt-o-mik-{name}.png"));
+        }
+        (app.mic, app.state.look, app.open) = (None, 0, 1.0);
+        app.pill = app.closed_pill();
         // The calendar, also in a month that needs six rows.
         let before = (app.open, app.grow, app.state.look);
         (app.days, app.open) = (true, 1.0);
