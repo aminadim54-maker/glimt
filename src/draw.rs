@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -156,7 +157,7 @@ pub struct Gfx {
     pub face: Cell<Face>,
     /// The latest canvases, the oldest first: making a new one for every picture takes as long as much of the painting.
     /// The small ones are those of the widgets, which are painted again and again, so they live on.
-    canvases: RefCell<Vec<(i32, i32, HBITMAP, *mut c_void)>>,
+    canvases: RefCell<Vec<Canvas>>,
     /// How many canvases have been made, for the tests.
     #[cfg(test)]
     pub made: Cell<u32>,
@@ -187,10 +188,15 @@ struct Looks {
     numbers: [f32; 12],
 }
 
+/// Its width and height, the picture, where its pixels are, and when it was last painted on.
+type Canvas = (i32, i32, HBITMAP, *mut c_void, Instant);
+
 /// Up to this many bytes a canvas is small.
 const SMALL: i32 = 1 << 20;
+/// What is painted every second, such as the clock on a screen with a large scale, has a canvas that is as good as new.
+const LATELY: Duration = Duration::from_millis(1500);
 
-fn bytes(canvas: &(i32, i32, HBITMAP, *mut c_void)) -> i32 {
+fn bytes(canvas: &Canvas) -> i32 {
     canvas.0 * canvas.1 * 4
 }
 
@@ -251,8 +257,8 @@ impl Gfx {
             read: None,
             turn: 0,
             canvases: RefCell::new(vec![]),
-                #[cfg(test)]
-                made: Cell::new(0),
+            #[cfg(test)]
+            made: Cell::new(0),
             })
         }
     }
@@ -269,7 +275,7 @@ impl Gfx {
             let found = self.canvases.borrow().iter().position(|c| (c.0, c.1) == (width, height));
             let kept = found.map(|i| self.canvases.borrow_mut().remove(i));
             let (bitmap, bits) = match kept {
-                Some((_, _, bitmap, bits)) => (bitmap, bits),
+                Some((_, _, bitmap, bits, _)) => (bitmap, bits),
                 None => {
                     let mut bits: *mut c_void = std::ptr::null_mut();
                     #[cfg(test)]
@@ -296,7 +302,7 @@ impl Gfx {
             })();
             SelectObject(self.dc, old);
             let mut canvases = self.canvases.borrow_mut();
-            canvases.push((width, height, bitmap, bits));
+            canvases.push((width, height, bitmap, bits, Instant::now()));
             // At most eight small ones, 4 MB of them in all, and three large ones.
             loop {
                 let (count, all) = canvases.iter().map(bytes).filter(|b| *b <= SMALL).fold((0, 0), |(count, all), b| (count + 1, all + b));
@@ -311,14 +317,18 @@ impl Gfx {
         }
     }
 
-    /// Gives back the memory of the large canvases, when nothing moves any more: Start, the settings, Alt+Tab.
+    /// Gives back the memory of the large canvases that are not painted on any more: Start, the settings, Alt+Tab. For when nothing moves.
     pub fn rest(&self) {
+        self.give_back(LATELY);
+    }
+
+    fn give_back(&self, unused: Duration) {
         self.canvases.borrow_mut().retain(|c| {
-            let small = bytes(c) <= SMALL;
-            if !small {
+            let stays = bytes(c) <= SMALL || c.4.elapsed() < unused;
+            if !stays {
                 _ = unsafe { DeleteObject(c.2.into()) };
             }
-            small
+            stays
         });
     }
 
@@ -557,7 +567,9 @@ impl Gfx {
 
     /// The same from pixels that are not a picture of their own, so that they are not copied first.
     pub fn bitmap_of(&self, width: u32, height: u32, pixels: &[u8]) -> Result<ID2D1Bitmap> {
-        assert!(pixels.len() >= (width * height * 4) as usize);
+        if pixels.len() < (width * height * 4) as usize {
+            return Err(E_INVALIDARG.into());
+        }
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0 };
         let size = D2D_SIZE_U { width, height };
         unsafe { self.target.CreateBitmap(size, Some(pixels.as_ptr() as *const c_void), width * 4, &properties) }
@@ -1436,8 +1448,12 @@ mod tests {
         paint(600, 600);
         g.rest();
         paint(600, 600);
-        assert_eq!(g.made.get(), 7, "a large one is given back");
-        g.rest();
+        assert_eq!(g.made.get(), 6, "a large one that is painted every second lives on too");
+        g.give_back(Duration::ZERO);
+        paint(600, 600);
+        assert_eq!(g.made.get(), 7, "and is given back when it is not");
+        g.give_back(Duration::ZERO);
+        assert!(g.bitmap_of(4, 4, &[0; 63]).is_err());
         (100..110).for_each(|side| paint(side, side));
         assert_eq!(sizes(), (102..110).map(|side| (side, side)).collect::<Vec<_>>(), "the eight latest");
         (500..505).for_each(|width| paint(width, 500));

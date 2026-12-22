@@ -551,7 +551,11 @@ pub fn covered() -> bool {
 }
 
 /// Whether this window in front hides the desktop of the main screen: maximised there, or over all of it.
+/// Once all is minimised Windows may leave the keyboard with a minimised window, which still says that it is maximised.
 pub fn covered_by(front: HWND) -> bool {
+    if unsafe { IsIconic(front) }.as_bool() {
+        return false;
+    }
     unsafe { IsZoomed(front) }.as_bool() && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } || sys::fills_screen(front)
 }
 

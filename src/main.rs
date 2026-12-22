@@ -305,8 +305,8 @@ struct Glimt {
     sought: Option<Instant>,
     /// The files on the desktop and the boxes that were shown, when they were last put in them.
     on_desktop: Option<(Vec<(String, bool)>, Vec<usize>)>,
-    /// What is done every second waits for a movement to end.
-    late: bool,
+    /// What is done every second waits for a movement to end, since then.
+    late: Option<Instant>,
     /// How far the bar of the song had come when it was drawn. See `glide`.
     glided: f32,
     /// How often the timer for that runs, in milliseconds.
@@ -918,7 +918,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             glided: 0.0,
             gliding: None,
             on_desktop: None,
-            late: false,
+            late: None,
             cpu: Default::default(),
             media,
             song,
@@ -1009,7 +1009,9 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
                 _ = unsafe { ReleaseCapture() };
             }
             let after = g.pointer_moved(window, point);
-            g.update_dance(); // the friend wakes up
+            if g.app.pointer.is_some_and(|p| p.0 == Kind::Buddy) {
+                g.update_dance(); // the friend wakes up
+            }
             after
         }),
         WM_MOUSELEAVE => with(|g| {
@@ -1044,14 +1046,20 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
         AGAIN => with(|g| if g.kind_of(window).is_some_and(|kind| g.surface(kind).visible) { After::Focus(window) } else { After::Nothing }),
         WM_KILLFOCUS => with(|g| g.focus_lost(window, HWND(wparam.0 as _))),
         // It takes longer than a frame, and would be seen as a jerk in the middle of a movement.
-        WM_TIMER if wparam.0 == SECOND => with(|g| if g.moving.load(Ordering::Acquire) && !g.late {
-            g.late = true;
+        WM_TIMER if wparam.0 == SECOND => with(|g| if g.moving.load(Ordering::Acquire) && g.late.is_none() {
+            g.late = Some(Instant::now());
             _ = unsafe { SetTimer(Some(window), LATE, 600, None) };
             After::Nothing
         } else {
             g.second_now()
         }),
-        WM_TIMER if wparam.0 == LATE => with(|g| g.second_now()),
+        // The user may already have begun the next movement, and then it waits for that one too, but never for long.
+        WM_TIMER if wparam.0 == LATE => with(|g| if g.moving.load(Ordering::Acquire) && g.late.is_some_and(|since| since.elapsed() < Duration::from_millis(500)) {
+            _ = unsafe { SetTimer(Some(window), LATE, 600, None) };
+            After::Nothing
+        } else {
+            g.second_now()
+        }),
         WM_TIMER if wparam.0 == REST => with(|g| {
             _ = unsafe { KillTimer(Some(window), REST) };
             g.draw();
@@ -1590,7 +1598,12 @@ impl Glimt {
                     let bitmap = self.g.bitmap_of(width, height, pixels);
                     mark();
                     // Only a dock that comes apart has to know where it ends.
-                    Ok((tucks.then(|| Picture { width, height, pixels: pixels.to_vec() }), bitmap))
+                    let copy = || {
+                        #[cfg(test)]
+                        tests::COPIES.set(tests::COPIES.get() + 1);
+                        Picture { width, height, pixels: pixels.to_vec() }
+                    };
+                    Ok((tucks.then(copy), bitmap))
                 });
                 let edge = self.app.state.edge();
                 let surface = &mut self.surfaces[i];
@@ -2333,7 +2346,7 @@ impl Glimt {
     // ---------- time ----------
 
     fn second_now(&mut self) -> After {
-        if std::mem::take(&mut self.late) {
+        if self.late.take().is_some() {
             _ = unsafe { KillTimer(Some(self.surfaces[0].window), LATE) };
         }
         self.second()
@@ -2353,9 +2366,6 @@ impl Glimt {
             mark();
         }
         self.look_for_update();
-        self.update_dance(); // the friend may have been shown, hidden or covered
-        mark();
-        self.update_wave();
         self.tick_timer();
         mark();
         // Windows changes the wallpaper a moment after it has been asked to, so the still that is marked can be an old one.
@@ -2825,6 +2835,14 @@ impl Glimt {
 
     /// Runs every second and at once when the user switches window.
     fn windows_changed(&mut self) {
+        self.look_in_front();
+        // The friend and the wave may have been shown, hidden or covered.
+        self.update_dance();
+        self.update_wave();
+        mark();
+    }
+
+    fn look_in_front(&mut self) {
         let front = front_window();
         if wallpaper::is_desktop(front) {
             self.over_desktop(front);
@@ -2934,9 +2952,6 @@ impl Glimt {
         self.front_reaches = shell::reaches(self.last_front, &area);
         mark();
         self.draw();
-        // What was covered begins again as soon as the window has gone.
-        self.update_dance();
-        self.update_wave();
     }
 
     /// Windows can take a fifth of a second to tell which windows there are, just when a game begins or ends. So a thread asks.
@@ -3836,7 +3851,7 @@ impl Glimt {
 
     fn update_dance(&mut self) {
         let awake = matches!(self.app.pointer, Some((Kind::Buddy, ..))) || self.app.poked.is_some_and(|at| at.elapsed().as_secs_f32() < view::POKE);
-        let wanted = (self.app.working().is_some_and(|w| w.1) && !self.full_screen && !self.behind(Kind::Buddy) || awake) && self.animated() && self.surface(Kind::Buddy).visible;
+        let wanted = self.surface(Kind::Buddy).visible && self.animated() && (awake || self.app.working().is_some_and(|w| w.1) && !self.full_screen && !self.behind(Kind::Buddy));
         if wanted != self.dancing {
             self.dancing = wanted;
             self.stale(Kind::Buddy);
@@ -6320,7 +6335,7 @@ impl Glimt {
         // nobody sees would still paint the whole dock for every step of it.
         let grows = play != view::NO_PLAY;
         let wide_start = self.app.start_width() > 60.0;
-        if over_start && !self.over_start {
+        if over_start && !self.over_start && !wide_start {
             view::kick(play, &mut self.app.start_play);
         }
         self.over_start = over_start;
@@ -6328,9 +6343,13 @@ impl Glimt {
             | go(&mut self.app.start_play, 0.0, view::swing_feel(play));
         for (i, item) in self.app.items.iter_mut().enumerate() {
             let Some((_, middle)) = middles.iter().find(|m| m.0 == i) else { continue };
-            // One that does not grow rests where it is, 0 or, after a hop under the pointer, 1. Both look the same.
+            // One that does not grow stays at 0, and comes down to 1 after a hop, which is where the hop is no longer seen.
             let goal = if grows { pointer.map_or(0.0, |x| logic::wave((x - middle) / view::STEP)) } else { item.lift.at.round().min(1.0) };
-            lifted |= go(&mut item.lift, goal, LIVELY);
+            if go(&mut item.lift, goal, LIVELY) {
+                lifted = true;
+            } else if !grows && goal > 0.0 {
+                (item.lift, lifted) = (Spring::resting(0.0), true); // with the small, sharp picture again
+            }
         }
         let over = pointer.and_then(|x| middles.iter().find(|m| (x - m.1).abs() <= view::STEP / 2.0).map(|m| m.0));
         if let Some(item) = over.filter(|_| over != self.over_item).and_then(|i| self.app.items.get_mut(i)) && animated {
@@ -6496,7 +6515,7 @@ impl Glimt {
             if late > 0 {
                 note_slow(format!("moved {frames} {late} {}", worst.as_millis())); // pictures in all, those that came too late, and the longest wait
             }
-            if self.late {
+            if self.late.is_some() {
                 // What the user has done meanwhile goes first: Windows gives a timer only when nothing else waits.
                 _ = unsafe { SetTimer(Some(self.surfaces[0].window), LATE, USER_TIMER_MINIMUM, None) };
             }
@@ -6519,6 +6538,8 @@ mod tests {
         pub static LISTED: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
         /// How much longer every frame takes.
         pub static SLOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        /// How many pictures of surfaces have been copied.
+        pub static COPIES: Cell<u32> = const { Cell::new(0) };
     }
 
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
@@ -6580,6 +6601,16 @@ mod tests {
         FRONT.set(small);
         g.windows_changed();
         assert!(g.dancing, "at once when the window has gone");
+        unsafe {
+            let large = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None).unwrap();
+            _ = ShowWindow(large, SW_SHOWMAXIMIZED);
+            FRONT.set(large);
+            assert!(g.hidden_behind());
+            _ = ShowWindow(large, SW_SHOWMINNOACTIVE);
+            assert!(!g.hidden_behind(), "minimised, though the keyboard is still there");
+            FRONT.set(small);
+            _ = DestroyWindow(large);
+        }
 
         let had = (g.app.song.take(), g.app.player, g.app.status.saver);
         g.app.song = Some(media::Song { title: "a".into(), artist: String::new(), playing: true, cover: vec![], source: "x".into(), time: Some(media::Time { at: 5.0, seen: Instant::now(), length: 100.0 }) });
@@ -6616,7 +6647,9 @@ mod tests {
             let s = g.surface(kind);
             let had = (s.visible, s.shown, s.wanted, s.stale, s.progress, s.ends, s.snapshot.take());
             (s.visible, s.shown, s.wanted, s.stale, s.progress, s.ends) = (true, true, true, true, Spring::resting(0.5), (0.0, 0.0));
+            COPIES.set(0);
             g.draw();
+            assert_eq!(COPIES.get(), (kind == Kind::Dock) as u32, "{kind:?}");
             let s = g.surface(kind);
             assert!(s.snapshot.is_some(), "{kind:?}");
             assert_eq!(s.ends.1 > s.ends.0, tuck != logic::GLIDE && kind == Kind::Dock, "{kind:?} {:?}", s.ends);
@@ -6628,7 +6661,7 @@ mod tests {
     /// A second that was put off for a movement waits its turn after it, and runs once.
     fn a_late_second_waits(mut g: Glimt) -> Glimt {
         g.start_moving();
-        g.late = true;
+        g.late = Some(Instant::now());
         for _ in 0..1000 {
             g.frame();
             if !g.moving.load(Ordering::Acquire) {
@@ -6636,12 +6669,24 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!g.moving.load(Ordering::Acquire) && g.late, "not in the same message as the last picture");
+        assert!(!g.moving.load(Ordering::Acquire) && g.late.is_some(), "not in the same message as the last picture");
         let window = g.surfaces[0].window;
-        GLIMT.set(Some(g));
-        on_message(window, WM_TIMER, WPARAM(LATE), LPARAM(0));
-        let g = GLIMT.take().unwrap();
-        assert!(!g.late);
+        let tell = |mut g: Glimt, moving: bool, since: Instant| {
+            g.moving.store(moving, Ordering::Release);
+            g.late = Some(since);
+            GLIMT.set(Some(g));
+            on_message(window, WM_TIMER, WPARAM(LATE), LPARAM(0));
+            let g = GLIMT.take().unwrap();
+            let waits = g.late.is_some();
+            (g, waits)
+        };
+        let now = Instant::now();
+        let (g, waits) = tell(g, true, now);
+        assert!(waits, "the user has already begun the next movement");
+        let (g, waits) = tell(g, true, now - Duration::from_millis(700));
+        assert!(!waits, "but it never waits for long");
+        let (g, waits) = tell(g, false, now);
+        assert!(!waits);
         g
     }
 
@@ -6703,18 +6748,24 @@ mod tests {
         let windows = std::mem::take(&mut g.app.items[item].windows);
         assert!(matches!(g.act(Action::Item(item)), After::Launch(_)));
         assert!(painted(g) > 0, "the hop is still seen");
+        painted(g);
+        assert!(g.app.items[item].lift == Spring::resting(0.0), "and then the small, sharp picture");
+        assert_eq!(painted(g), 0);
         g.app.items[item].windows = windows;
         g.app.splash = None;
         g.close(Kind::Splash);
         // An icon that grows is painted as before, but not the wide Start button, which does not.
         g.app.state.play = 0;
         assert!(painted(g) > 0);
-        g.app.pointer = None;
-        painted(g);
-        g.app.state.look = (0..look::LOOKS.len()).find(|&i| look::LOOKS[i].start_width() > 60.0).unwrap();
-        g.app.pointer = middle(start);
-        g.app.state.play = view::NO_PLAY;
-        assert_eq!(painted(g), 0, "a wide Start button");
+        let wide = (0..look::LOOKS.len()).find(|&i| look::LOOKS[i].start_width() > 60.0).unwrap();
+        for (look, play) in [(0, 1), (wide, view::NO_PLAY), (wide, 1)] {
+            (g.app.state.look, g.app.state.play, g.app.pointer) = (look, play, None);
+            painted(g);
+            g.app.pointer = middle(start);
+            g.step(0.016);
+            assert_eq!(g.app.start_play != Spring::resting(0.0), look == 0, "the Start of look {look} swings with {play}");
+            assert!(look == 0 || g.app.start_lift == Spring::resting(0.0));
+        }
         (g.app.state.play, g.app.state.look, g.app.pointer, g.full_screen) = was;
         painted(g);
         let s = g.surface(Kind::Dock);
