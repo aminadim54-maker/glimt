@@ -923,6 +923,17 @@ impl State {
         look.map(String::from).chain(dock).chain(picture).collect::<Vec<_>>().join("\t")
     }
 
+    /// `worn`, for what the user goes back to themselves: under the glass dock also the dock that it took the place of, and a
+    /// desktop of the macOS layout is marked as one.
+    pub fn worn_here(&self, picture: Option<&str>) -> String {
+        let more = if self.mac() {
+            Some("\tmac_layout".into())
+        } else {
+            self.liquid_before.as_ref().filter(|_| self.liquid()).map(|before| format!("\tliquid_before {before}"))
+        };
+        self.worn(picture) + &more.unwrap_or_default()
+    }
+
     /// Older desktops have no taskbar width and leave the extra settings alone.
     pub fn includes_layout(worn: &str) -> bool {
         worn.split('\t').any(|line| line.starts_with("bar "))
@@ -1011,7 +1022,7 @@ impl State {
             return;
         }
         let before = self.to_text();
-        let kept = before.lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""), "dock" | "bar" | "place" | "play" | "flight" | "icon_look" | "deep" | "no_hover" | "lights" | "dock_song"));
+        let kept = before.lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""), "dock" | "bar" | "place" | "play" | "flight" | "icon_look" | "deep" | "no_hover" | "no_tiles" | "square" | "lights" | "dock_song"));
         self.liquid_before = Some(kept.collect::<Vec<_>>().join("|"));
         (self.dock, self.wide, self.place) = (2, 0, 0);
         (self.play, self.flight, self.icon_look) = (3, 1, 0);
@@ -1024,6 +1035,7 @@ impl State {
             (self.dock, self.wide, self.place) = (old.dock, old.wide, old.place);
             (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
             (self.no_hover, self.lights, self.dock_song) = (old.no_hover, old.lights, old.dock_song);
+            (self.no_tiles, self.square) = (old.no_tiles, old.square);
         }
     }
 
@@ -1033,6 +1045,7 @@ impl State {
             (self.dock, self.wide, self.place, self.look) = (old.dock, old.wide, old.place, old.look);
             self.windows_start = old.windows_start;
             self.liquid_before = old.liquid_before;
+            (self.no_tiles, self.square) = (old.no_tiles, old.square);
             (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
             (self.no_field, self.no_hover, self.lights, self.style_all) = (old.no_field, old.no_hover, old.lights, old.style_all);
             (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (old.dock_song, old.windows_taskbar, old.hide_dock, old.keep_dock);
@@ -1041,7 +1054,7 @@ impl State {
             }
         } else {
             self.mac_before = Some(self.to_text().lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""),
-                "dock" | "bar" | "place" | "look" | "play" | "flight" | "icon_look" | "deep" | "no_field" | "no_hover" |
+                "dock" | "bar" | "place" | "look" | "play" | "flight" | "icon_look" | "deep" | "no_field" | "no_hover" | "no_tiles" | "square" |
                 "windows_start" | "lights" | "plain_panels" | "dock_song" | "windows_taskbar" | "hide_dock" | "keep_dock" | "auto_dock" | "hidden" | "shown" | "liquid_before"
             )).collect::<Vec<_>>().join("\t"));
             (self.dock, self.wide, self.place, self.look) = (2, 0, 0, 1);

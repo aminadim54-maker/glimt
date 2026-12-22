@@ -1521,7 +1521,9 @@ impl Glimt {
                 self.surfaces[i].moved = true; // so that it is looked at
             }
         }
-        self.start_moving(); // the glass may have to go from dark to light
+        if self.app.state.liquid() {
+            self.start_moving(); // the glass may have to go from dark to light
+        }
         self.draw();
         self.glass.took(began.elapsed());
     }
@@ -4103,9 +4105,9 @@ impl Glimt {
 
     /// Remembers the look, unless it can be found among the desktops anyway.
     fn keep_mine(&mut self) {
-        let (now, state) = (self.app.worn(), &mut self.app.state);
+        let (now, here, state) = (self.app.worn(), self.app.worn_here(), &mut self.app.state);
         if state.ready().is_none() && !state.presets.iter().any(|p| State::matches_desktop(&p.1, &now)) {
-            state.mine = now;
+            state.mine = here;
         }
     }
 
@@ -4156,6 +4158,10 @@ impl Glimt {
         if worn.split('\t').any(|line| line == "glass_dock") {
             self.app.state.look = wanted.look;
             self.app.state.bring_glass_dock();
+            // What the user's own dock was like, when the desktop says so.
+            if self.app.state.liquid_before.is_some() && let Some(own) = wanted.liquid_before.clone().filter(|own| !own.is_empty()) {
+                self.app.state.liquid_before = Some(own);
+            }
         }
         let still = picture.and_then(App::still_named);
         let picture = picture.and_then(|name| self.app.pictures.iter().position(|p| p.0 == name));
@@ -4231,7 +4237,8 @@ impl Glimt {
                 None => _ = self.app.state.positions.remove(kind.name()),
             }
         }
-        if self.app.state.liquid() != glass {
+        // Leaving the glass dock and bringing it again changes its size without a word.
+        if glass || self.app.state.liquid() {
             self.redock();
         }
     }
@@ -4286,14 +4293,15 @@ impl Glimt {
             Setting::ResetPage => {
                 // All of it is taken back in one step, in the opposite order.
                 let changed = self.app.changed_on_page();
-                let mut settings = vec![];
+                let (mut settings, mut worn) = (vec![], None);
                 for setting in changed {
                     if let Some(back) = self.app.back_from(setting) {
                         settings.splice(0..0, back.settings);
+                        worn = worn.or(back.worn);
                     }
                     self.set(setting);
                 }
-                self.app.undo.push(view::Back { settings, worn: None });
+                self.app.undo.push(view::Back { settings, worn });
             }
             Setting::Kinds(kinds) => {
                 (self.app.kinds, self.app.adjusting) = (kinds, false);
@@ -4429,7 +4437,16 @@ impl Glimt {
                 self.g.forget_behind();
             }
             Setting::Mac => {
+                let before = state.mac_before.clone();
                 state.switch_mac();
+                // The card with one's own desktop must not bring the dock of the macOS layout with it, nor may undo.
+                if let Some(before) = before && let Some(mine) = state.mine.strip_suffix("\tmac_layout") {
+                    let (mut own, picture) = State::from_worn(mine);
+                    own.mac_before = Some(before);
+                    own.switch_mac();
+                    state.mine = own.worn_here(picture);
+                }
+                self.app.undo.clear();
                 pointer::wear(state.mac_pointer(), self.scale);
                 self.app.prefs=Default::default();
                 self.app.sidebar=None;
@@ -5819,6 +5836,7 @@ impl Glimt {
             Action::MacEdit(tool) => {
                 if let Some(i) = tool {
                     self.app.state.mac_tools ^= 1 << i;
+                    self.unsaved = true;
                     self.save();
                 } else { self.app.mac_edit ^= true; }
                 self.app.keyboard = None;
@@ -5925,10 +5943,15 @@ impl Glimt {
                     self.start_moving();
                 }
                 let after = self.set(setting);
+                if let Setting::Look(i) = setting && look::LOOKS[i].tiles == look::Tile::Bubble && self.app.state.no_tiles {
+                    self.set(Setting::Behind(0)); // leaving the glass dock brought the old choice back
+                }
                 // The glass dock comes with the style only when the style is chosen by hand.
                 if let Setting::Look(_) = setting && !self.app.state.liquid() {
                     self.app.state.bring_glass_dock();
                     if self.app.state.liquid() {
+                        self.unsaved = true;
+                        self.save();
                         self.redock();
                         self.draw();
                     }
@@ -6265,7 +6288,7 @@ impl Glimt {
             Action::CallOpen => {
                 let Some(call) = self.app.talk.as_ref().map(|t| t.call.clone()) else { return After::Nothing };
                 // The window with the call itself, when a browser has more than one.
-                let window = self.app.items.iter().filter(|i| i.program.eq_ignore_ascii_case(&call.program)).flat_map(|i| &i.windows).copied().find(|w| media::title_of(*w).contains(call.name.trim_start_matches("Google ")));
+                let window = self.app.items.iter().filter(|i| view::same_program(&i.program, &call.program)).flat_map(|i| &i.windows).copied().find(|w| media::title_of(*w).contains(call.name.trim_start_matches("Google ")));
                 return window.or_else(|| self.app.open_window(&call.program)).map_or(After::Launch(call.program), After::Show);
             }
             Action::Turn(by) => {
@@ -6760,6 +6783,54 @@ mod tests {
 
     /// Clicks, pulls, types and opens things in an order that nobody would think of, on a desktop that nobody sees.
     /// GLIMT_SEED repeats a run.
+    /// Undo, "Tillbaka till mitt" and "Återställ sidan" give back what the user had, also in and out of the glass dock and the macOS layout.
+    #[test]
+    fn what_was_the_users_own_comes_back() {
+        std::thread::spawn(|| {
+            unsafe {
+                let hidden = CreateDesktopW(w!("GlimtAngra"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+                SetThreadDesktop(hidden).unwrap();
+                OleInitialize(None).unwrap();
+            }
+            let folder = std::env::temp_dir().join("glimt-angra");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder.clone()).unwrap();
+            g.place_everything();
+            fn press(g: &mut Glimt, settings: &[Setting]) {
+                settings.iter().for_each(|&setting| _ = g.act(Action::Set(setting)));
+            }
+            let dock = |g: &Glimt| { let s = &g.app.state; (s.dock, s.wide, s.place, s.play, s.flight, s.icon_look, s.lights, s.no_hover, s.no_tiles) };
+            let (liquid, other) = (look::named("Liquid Glass").unwrap(), look::named("Paper").unwrap());
+            let christmas = logic::READY.iter().position(|ready| ready.0 == logic::CHRISTMAS).unwrap();
+            press(&mut g, &[Setting::Look(other), Setting::Dock(0), Setting::Play(1)]);
+            let own = dock(&g);
+            // Out of the glass dock and back. It is saved at once.
+            press(&mut g, &[Setting::Look(liquid)]);
+            assert!(std::fs::read_to_string(folder.join("state.txt")).unwrap().contains("liquid_before "));
+            let (glass, kept) = (dock(&g), g.app.state.liquid_before.clone());
+            press(&mut g, &[Setting::Look(other)]);
+            assert_eq!(dock(&g), own);
+            press(&mut g, &[Setting::Undo]);
+            assert!(g.app.state.liquid() && dock(&g) == glass && g.app.state.liquid_before == kept);
+            // A theme from the glass dock, taken back.
+            press(&mut g, &[Setting::Ready(christmas), Setting::Undo]);
+            assert!(g.app.state.liquid() && g.app.state.liquid_before == kept);
+            press(&mut g, &[Setting::Look(other)]);
+            assert_eq!(dock(&g), own);
+            // A theme in the macOS layout, and later one's own again.
+            press(&mut g, &[Setting::Mac, Setting::Ready(christmas), Setting::Mac]);
+            assert!(g.app.undo.is_empty() && dock(&g) == own);
+            press(&mut g, &[Setting::Ready(logic::READY.len())]);
+            assert_eq!((dock(&g), g.app.state.look), (own, other));
+            // Nothing to reset in a glass dock that has just come.
+            press(&mut g, &[Setting::Look(liquid)]);
+            for tab in [view::page::DOCK, view::page::DOCK_MORE, view::page::SHAPE, view::page::ICONS] {
+                g.set(Setting::Tab(tab));
+                assert!(g.app.changed_on_page().is_empty(), "{tab}");
+            }
+        }).join().unwrap();
+    }
+
     #[test]
     fn a_monkey_cannot_break_it() {
         let folder = std::env::temp_dir().join(format!("glimt-apa-{}", std::process::id()));

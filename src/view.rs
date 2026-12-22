@@ -1780,7 +1780,7 @@ impl App {
             search.results = self.items.iter().filter(|i| i.pinned && !(mac && mac::explorer(i))).take(if mac { COLUMNS } else { 2 * COLUMNS }).map(|i| Found { name: i.name.clone(), target: i.launch.clone(), icon: i.big.clone(), symbol: "\u{E7C3}" }).collect();
             search.pins = search.results.len();
             // From A to Z, and every letter begins on a line of its own.
-            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| mac || !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target))).map(|p| (letter_of(&p.name), p)).collect();
+            let mut order: Vec<((u32, char), &Program)> = programs.iter().filter(|p| !mac || !search.results.iter().any(|pin| pin.target.eq_ignore_ascii_case(&p.target))).map(|p| (letter_of(&p.name), p)).collect();
             order.sort_by_key(|o| o.0.0); // they come in order by name already
             search.lines.clear();
             if mac {
@@ -1905,9 +1905,18 @@ impl App {
 
     /// The look of the desktop right now, see `State::worn`.
     pub fn worn(&self) -> String {
+        self.state.worn(self.picture_worn().as_deref())
+    }
+
+    /// See `State::worn_here`.
+    pub fn worn_here(&self) -> String {
+        self.state.worn_here(self.picture_worn().as_deref())
+    }
+
+    fn picture_worn(&self) -> Option<String> {
         // No file can have a name with such a sign in it.
         let still = self.still_now.and_then(|i| wallpaper::stills().get(i).copied()).map(|(family, number)| format!(":{family}-{number}"));
-        self.state.worn(still.as_deref().or(self.picture_now.and_then(|i| self.pictures.get(i)).map(|p| p.0.as_str())))
+        still.or_else(|| self.picture_now.and_then(|i| self.pictures.get(i)).map(|p| p.0.clone()))
     }
 
     /// The still that a saved desktop has written down, see `worn`.
@@ -3771,7 +3780,7 @@ impl App {
             }
             page::READY => {
                 let (now, worn) = (state.outfit(), self.worn());
-                let cards = if self.own_ready { 0 } else { READY.len() + 1 + (!state.mine.is_empty() && state.mine != worn && state.mine != now) as usize };
+                let cards = if self.own_ready { 0 } else { READY.len() + 1 + (!state.mine.is_empty() && state.mine != self.worn_here() && state.mine != now) as usize };
                 let (gap, high) = (8.0, if cards > 12 { 100.0 } else { 126.0 }); // a fifth row has to fit too
                 let wide = (r.right - left - 2.0 * gap) / 3.0;
                 let place = |i: usize| rect(left + (i % 3) as f32 * (wide + gap), top.get() + (i / 3) as f32 * (high + gap), wide, high);
@@ -4502,6 +4511,10 @@ impl App {
         let s = &self.state;
         let scene = SCENES.iter().position(|name| *name == s.wallpaper).map_or(0, |i| i + 1);
         let shows = if s.hide_dock { 0 } else if s.keep_dock { 2 } else { 1 };
+        // The glass dock comes and goes with its style, and some styles bring a wallpaper: then all of the desktop is kept.
+        if let Look(i) = setting && (!s.mac() && s.has_liquid_look() && s.liquid() != (LOOKS[i].name == "Liquid Glass") || crate::pictures::paired(s.pair_wallpaper, LOOKS[i].name).is_some()) {
+            return Some(Back { settings: vec![Look(s.look)], worn: Some(self.worn_here()) });
+        }
         // Those that have a value go back to the one they have.
         let before = match setting {
             Wide(_) => Some(Wide(s.wide)),
@@ -4552,11 +4565,11 @@ impl App {
             WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
             Mac => None,
             MacStatus(_) | PairWallpaper => Some(Back { settings: vec![setting], worn: None }),
-            MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
+            MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn_here()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
-            Wallpaper(_) | Ready(_) | Surprise | Preset(_) => Some(Back { settings: vec![], worn: Some(self.worn()) }),
-            StillPicture(_) if scene > 0 || self.still_now.is_some() || self.picture_now.is_some() => Some(Back { settings: vec![], worn: Some(self.worn()) }),
+            Wallpaper(_) | Ready(_) | Surprise | Preset(_) => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
+            StillPicture(_) if scene > 0 || self.still_now.is_some() || self.picture_now.is_some() => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
             _ => None,
         }
     }
@@ -4564,18 +4577,26 @@ impl App {
     /// What on the open page is not as it is for someone new.
     pub fn changed_on_page(&self) -> Vec<Setting> {
         use Setting::*;
-        let (s, plain) = (&self.state, State::new());
+        let (s, mut plain) = (&self.state, State::new());
+        // The dock of the macOS layout and the glass one have defaults of their own.
+        if s.mac() {
+            plain.switch_mac();
+        } else if s.liquid() {
+            plain.look = s.look;
+            plain.bring_glass_dock();
+        }
+        let look = if s.mac() { plain.look } else { State::new().look };
         let switches = |all: &[(bool, Setting)]| all.iter().filter(|(changed, _)| *changed).map(|(_, setting)| *setting).collect::<Vec<_>>();
         let hidden = |kind: Kind| s.hidden.contains(kind.name()) != plain.hidden.contains(kind.name());
         match self.tab {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock))]),
-            page::DOCK_MORE => switches(&[(s.full_dock, FullDock), (s.behind() != 0, Behind(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
-            page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
+            page::DOCK_MORE => switches(&[(s.full_dock, FullDock), (s.behind() != 0, Behind(0)), (s.tap != 0, Tap(0)), (s.play != plain.play, Play(plain.play))]),
+            page::LOOK => switches(&[(s.look != look, Look(look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.icon_look != 0, IconLook(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength))]),
             page::LOOK_MORE => switches(&[(!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SYSTEM => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.through != plain.through, Through), (s.mac_pointer() != s.mac(), Pointer), (s.plain_desktop, Mouse)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != 0, Flight(0)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
+            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.still, Still), (s.flight != plain.flight, Flight(plain.flight)), (s.tuck != 0, Tuck(0)), (s.no_glance, Glance)]),
             page::DESKTOP => switches(&[(s.picker != 0, Picker(0)), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_wheel, Wheel)]),
             page::SOUND_MORE => switches(&[(s.no_effects, Effects), (s.ads != plain.ads, Ads(plain.ads))]),
@@ -5415,7 +5436,7 @@ impl App {
             }
             // Round buttons from the right. Nothing to open when it is in front already.
             let mut buttons = vec![];
-            if !self.items.iter().any(|i| i.windows.contains(&self.front) && i.program.eq_ignore_ascii_case(&talk.call.program)) {
+            if !self.items.iter().any(|i| i.windows.contains(&self.front) && same_program(&i.program, &talk.call.program)) {
                 buttons.push(("\u{E8A7}", Action::CallOpen));
             }
             buttons.push((if talk.muted { "\u{EC54}" } else { "\u{E720}" }, Action::CallMic));
