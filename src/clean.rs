@@ -370,7 +370,6 @@ pub fn question(rows: &[Row]) -> (String, String) {
     }
     if rows.iter().any(Row::admin) {
         parts.push(t("Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå.").into());
-        parts.extend(rows.iter().find(|r| r.admin()).map(|r| format!("{}.", r.detail)));
     }
     if fixes + starts > 0 || rows.iter().any(|r| !r.store().is_empty()) {
         parts.push(t("Inställningar ångrar du under Rensat. Appar med Hämta kan du installera igen, men tomma.").into());
@@ -786,6 +785,9 @@ mod tests {
     fn looking_works_and_a_test_never_changes_anything() {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         installed().unwrap();
+        // Only read: what the panel asks about this computer.
+        assert!(facts().build >= 10000 && app_data().is_some_and(|data| data.join("Local").is_dir()));
+        _ = (pending(), hiber_size());
         assert!(remove("Glimt.FinnsInte_1.0.0.0_x64__8wekyb3d8bbwe").is_err());
         assert_eq!((hibernate(false, HWND::default()), hibernate(true, HWND::default())), (Err(1223), Err(1223)));
         let asked = Mutex::new(0);

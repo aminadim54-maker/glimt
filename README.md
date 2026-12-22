@@ -70,7 +70,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **If you want:** music in the dock in the colour of the cover, the load of the computer in the island when something covers the screen, and windows that share the screen by themselves.
 - **Four languages:** English, Swedish, German and Spanish. Change it in Settings → General.
 - **Your own window theme, app icons and lock screen.**
-- **Clean up Windows** (write rensa, clean or debloat in Start): preinstalled apps, adverts, tracking, AI, programs that start with Windows and old files in one panel. Nothing is ticked and nothing happens before you have said yes to a list of it. Settings and start-up programs can be put back under Cleaned; many apps cannot be fetched again, and deleted files are gone, which is said first. It never touches Defender, the firewall or Windows Update, and nothing runs as administrator; only turning off hibernation makes Windows ask. If you throw away Glimt.exe without "Remove Glimt", what was changed stays in Windows.
+- **Clean up Windows** (write rensa, clean or debloat in Start): preinstalled apps, adverts, tracking, AI, programs that start with Windows and old files in one panel. Nothing is ticked and nothing happens before you have said yes to a list of it. Settings and start-up programs can be put back under Cleaned; many apps cannot be fetched again, and deleted files are gone, which is said first. It never touches Defender, the firewall or Windows Update, and no part of Glimt's cleaner runs as administrator; only hibernation, which Windows' own program turns off, makes Windows ask. If you throw away Glimt.exe without "Remove Glimt", what was changed stays in Windows.
 
 ## Pictures
 
@@ -92,7 +92,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 2. Start it. The file is not signed, so Windows may warn you the first time. If you would rather not trust it, build it yourself as described below.
 3. **Alt + Space** opens Start, but never while a game fills the screen. Right-click the dock for the settings.
 
-To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has changed in Windows is then put back.
+To stop using it: Settings → Uninstall → Remove Glimt. What Glimt has changed in Windows is then put back, except apps and files that were removed with Clean up Windows, and hibernation that was turned off.
 
 ## Good to know
 

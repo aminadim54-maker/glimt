@@ -3662,7 +3662,7 @@ impl Glimt {
 
     pub(crate) fn show_cleaner(&mut self) -> After {
         let after = if self.surface(Kind::Clean).visible { After::Focus(self.surface(Kind::Clean).window) } else { self.toggle(Kind::Clean) };
-        self.app.clean.back = self.came_back.clone();
+        self.app.clean.back = std::mem::take(&mut self.came_back);
         self.stale(Kind::Clean);
         self.draw();
         after
@@ -3701,7 +3701,7 @@ impl Glimt {
             self.arrange();
             self.draw();
         } else if !back.is_empty() {
-            let mut notice = settings::Notice::own("Rensa Windows", if back.len() == 1 { t("1 sak som du rensade är tillbaka").into() } else { fill("{} saker som du rensade är tillbaka", back.len()) });
+            let mut notice = settings::Notice::own(t("Rensa Windows"), if back.len() == 1 { t("1 sak som du rensade är tillbaka").into() } else { fill("{} saker som du rensade är tillbaka", back.len()) });
             notice.target = view::CLEAN_BACK.into();
             self.came_back = back.into_iter().map(|b| b.1).collect();
             self.peek(Some(notice));
@@ -3851,7 +3851,11 @@ impl Glimt {
     fn confirm_clean_back(&mut self) -> After {
         let state = &self.app.state;
         let count = state.before.keys().filter(|id| *id != "dark").count() + state.cleaned.iter().filter(|key| !key.starts_with("app ")).count();
-        let text = fill("{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.", count);
+        let mut text = fill("{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.", count);
+        // It is asked for nothing that has not been said first.
+        if state.cleaned.contains("sleep") {
+            text = format!("{text}\n\n{}", t("Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå."));
+        }
         self.ask(t("Sätta tillbaka allt?").into(), text, t("Sätt tillbaka"), Some(Question::CleanBack))
     }
 

@@ -1999,7 +1999,7 @@ impl App {
                 // About 58 letters fit on a line.
                 let lines = |per: usize| -> usize { self.ask.iter().flat_map(|a| a.text.lines()).map(|line| line.chars().count() / per + 1).sum() };
                 // A long text gets a wider card, or its buttons would leave a small screen.
-                let (wide, lines) = if lines(58) > 18 { (LONG_ASK, lines(90)) } else { (ASK, lines(58)) };
+                let (wide, lines) = if lines(58) > 18 { (LONG_ASK, lines(100)) } else { (ASK, lines(58)) };
                 (wide + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
             }
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
@@ -4890,7 +4890,8 @@ impl App {
         let ticked = self.clean.ticked.iter().filter(|&&i| self.clean.rows.get(i).is_some_and(|r| r.group == tab)).count();
         match ticked {
             0 => (number.to_string(), grey),
-            _ => (format!("{ticked} / {number}"), false),
+            // With rows ticked by hand, out of all of them.
+            _ => (format!("{ticked} / {}", if ticked > number { here().count() } else { number }), false),
         }
     }
 
@@ -7960,9 +7961,9 @@ mod tests {
             app.clean.asking = true;
             draw(&app, "fragar");
             (app.clean.busy, app.clean.asking, app.clean.ticked) = (false, false, Default::default());
-            (app.clean.tab, app.clean.message) = (tab::APPS, "9 rensade. 1,3 GB frigjort. En del syns först när du loggat ut och in.".into());
+            (app.clean.tab, app.clean.message) = (tab::APPS, format!("{} {}", fill("{} rensade.", 9), t("En del syns först när du loggat ut och in.")));
             draw(&app, "klart");
-            (app.clean.message, app.clean.back) = (String::new(), ["Nyheter", "Stoppa reklam och tips", "OneDrive", "Skype", "Väder"].map(String::from).to_vec());
+            (app.clean.message, app.clean.back) = (String::new(), ["Nyheter", "Stoppa reklam och tips", "OneDrive", "Skype", "Väder"].map(|n| t(n).to_string()).to_vec());
             draw(&app, "tillbaka");
             app.clean = Clean { rows: app.clean.rows.iter().filter(|r| r.what == What::Link).cloned().collect(), ..Default::default() };
             draw(&app, "tom");
@@ -7988,7 +7989,10 @@ mod tests {
         app.ask = Some(Ask { title: title.clone(), text: text.clone(), yes: t("Rensa valda"), other: "" });
         assert!(app.size(Kind::Ask).1 <= 620.0, "{}", app.size(Kind::Ask).1);
         assert!(draw(&app, &g, Kind::Ask, "glimt-rensa-fraga.png") == [Action::No, Action::Yes]);
-        app.ask = Some(Ask { title: "Ta bort Glimt?".into(), text: ["Aktivitetsfältet, temat, låsskärmen och inställningarna du ändrat i Windows blir som förut.\n\nDina val och anteckningen på skrivbordet hamnar i papperskorgen. Till sist visas Glimt.exe i Utforskaren, så att du kan slänga den.", "Appar du har rensat kommer inte tillbaka av sig själva: hämta dem först under Rensat, de som går att hämta.", "Viloläget förblir avstängt."].join("\n\n"), yes: "Ta bort", other: "" });
+        app.state.look = look::named("Windows 95").unwrap();
+        draw(&app, &g, Kind::Ask, "glimt-rensa-95-fraga.png");
+        app.state.look = 0;
+        app.ask = Some(Ask { title: t("Ta bort Glimt?").into(), text: ["Aktivitetsfältet, temat, låsskärmen och inställningarna du ändrat i Windows blir som förut.\n\nDina val och anteckningen på skrivbordet hamnar i papperskorgen. Till sist visas Glimt.exe i Utforskaren, så att du kan slänga den.", "Appar du har rensat kommer inte tillbaka av sig själva: hämta dem först under Rensat, de som går att hämta.", "Viloläget förblir avstängt."].map(t).join("\n\n"), yes: t("Ta bort"), other: "" });
         draw(&app, &g, Kind::Ask, "glimt-rensa-tabort-glimt.png");
     }
 
