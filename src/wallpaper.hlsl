@@ -2464,11 +2464,38 @@ float3 blade(float2 p, float wide) {
     q.y -= 0.085 * q.x * q.x - 0.02; // the bend
     const float guard_ = -0.40, tip = 0.82;
     float u = (q.x - guard_) / (tip - guard_), high = 0.0240 - 0.0050 * u;
+    // A press strikes the blade: it rings from the guard out to the point, and a glint runs from the blow to the point.
+    float swing = 0, reach = 0, glint = 0, arrive = 0;
+    [branch] if (marks[0].z < 5) {
+        float bend = saturate(u) * saturate(u) * (1.5 - 0.5 * saturate(u)); // stiff at the guard, loose at the point
+        [loop] for (int m = 0; m < 16; m++) {
+            float age = marks[m].z;
+            [branch] if (age < 5) {
+                float2 at = turned(marks[m].xy - float2(wide * 0.5, 0.5), -0.50);
+                at.x += 0.02;
+                at.y -= 0.085 * at.x * at.x - 0.02;
+                float struck = saturate((at.x - guard_) / (tip - guard_));
+                float force = 0.050 * (0.65 + 0.35 * struck) * exp(-age * 1.7) * (at.y > 0 ? -1 : 1);
+                swing += force * (sin(age * 47) + 0.16 * sin(age * 119) * sin(u * 9) * exp(-age * 3));
+                reach += abs(force);
+                glint += 2.0 * exp(-age * 1.1) * exp(-pow((u - struck - age * 1.3) * 11, 2)) * smoothstep(0.0, 0.05, age);
+                arrive += bump(age - (1 - struck) / 1.3, 0.06, 0.22);
+            }
+        }
+        reach *= bend;
+        swing *= bend;
+        glint = min(glint, 1.5);
+    }
+    float still = q.y; // where the blade lies when it is quiet
+    q.y -= swing;
     float top = high, low = -high;
     float point_ = saturate((q.x - tip + 0.065) / 0.065);
     low = lerp(low, high, point_ * point_);
     float d = max(max(q.y - top, low - q.y), max(guard_ - q.x, q.x - tip));
     color *= 1 - 0.5 * exp(-max(d, 0) * 30);
+    // Too quick to follow: the steel it sweeps through shows faintly.
+    float swept = max(max(still - top - reach, low - reach - still), max(guard_ - q.x, q.x - tip));
+    color = lerp(color, float3(0.50, 0.36, 0.40), smoothstep(0.003, -0.003, swept) * saturate(reach * 45) * 0.34);
     if (d < 0.002) {
         float v = saturate((q.y - low) / max(top - low, 0.001)); // 0 at the edge, 1 at the back
         float wave = 0.30 + 0.055 * sin(q.x * 62) + 0.030 * sin(q.x * 151 + 1) + 0.03 * noise(float2(q.x * 80, 3));
@@ -2478,12 +2505,12 @@ float3 blade(float2 p, float wide) {
         steel *= 0.75 + 0.45 * noise(float2(q.x * 3.5 + 1, 2)) + 0.05 * noise(q * float2(900, 40));
         steel += float3(0.45, 0.010, 0.008) * smoothstep(0.30, 0.10, abs(length(sun) - 0.10)) * 0.30;
         // The glint runs to the point.
-        float run = frac(time * 0.10) * 1.9 - 0.2, glint = exp(-pow((u - run - 0.03 * (v - 0.5)) * 26, 2));
-        glint += 1.6 * alive * exp(-since * 2.5) * exp(-pow((u - since * 1.1) * 12, 2));
+        float run = frac(time * 0.10) * 1.9 - 0.2;
+        glint += exp(-pow((u - run - 0.03 * (v - 0.5)) * 26, 2));
         steel += glint * (1.2 + 1.2 * (1 - v));
         color = lerp(color, steel, smoothstep(0.0012, -0.0008, d));
     }
-    float end = exp(-pow((frac(time * 0.10) * 1.9 - 1.22) * 9, 2)); // and shines there
+    float end = exp(-pow((frac(time * 0.10) * 1.9 - 1.22) * 9, 2)) + min(arrive, 1.6) * 1.3; // and shines there
     float2 s = q - float2(tip - 0.02, high * 0.6);
     color += end * (exp(-length(s) * 26) * 0.9 + 0.0016 / (abs(s.x) + 0.004) * exp(-abs(s.y) * 190) + 0.0016 / (abs(s.y) + 0.004) * exp(-abs(s.x) * 190));
     // Guard and handle.
