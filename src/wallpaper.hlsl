@@ -2496,7 +2496,7 @@ float3 gold(float2 p, float wide) {
     // remembers where the button was down is its height (in z), with a little swell of its own for every press.
     float2 place = p + flow.xy, rise = 0;
     float up = 0;
-    [branch] if (alive > 0) {
+    [branch] if (alive > 0 && (marks[0].z < 15 || held > 0 || freed < 15)) {
         const float r = 0.045;
         // Nothing liquid wells up round: the edge is drawn about by the currents.
         place += (float2(clouds(place * 9 + time * 0.04, 3), clouds(place * 9 + 7 - time * 0.03, 3)) - 0.44) * 0.11;
@@ -2520,7 +2520,8 @@ float3 gold(float2 p, float wide) {
     float2 m = melt(shoved);
     float2 slope = float2(melt(shoved + float2(e, 0)).x - m.x, melt(shoved + float2(0, e)).x - m.x) / e;
     // Its edge runs out in tongues along the currents, and draws in as it sinks.
-    float brim = up > 0.004 ? up * (1 + 2.6 * (clouds(shoved * 19 + m.y * 9, 4) - 0.47) + 2.4 * (m.x - 0.5)) : 0;
+    float brim = 0;
+    [branch] if (up > 0.004) brim = up * (1 + 2.6 * (clouds(shoved * 19 + m.y * 9, 4) - 0.47) + 2.4 * (m.x - 0.5));
     float welled = smoothstep(0.135, 0.175, brim);
     float3 n = normalize(float3(-slope * 0.85 * (1 - 0.4 * welled) - rise * 0.10 * saturate(up * 4), 1));
     float vein = smoothstep(0.45, 0.50, m.x) * smoothstep(0.585, 0.535, m.x), milk = smoothstep(0.585, 0.64, m.x);
