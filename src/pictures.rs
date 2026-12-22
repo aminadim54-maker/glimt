@@ -48,6 +48,16 @@ pub fn still_now(folder: &Path) -> Option<usize> {
     wallpaper::stills().iter().position(|still| *still == wanted)
 }
 
+/// Painted before the Glimt that runs was put where it is, so maybe by an older one that drew it otherwise.
+pub fn outdated(picture: &Path) -> bool {
+    std::env::current_exe().is_ok_and(|glimt| older(picture, &glimt))
+}
+
+fn older(picture: &Path, than: &Path) -> bool {
+    let changed = |file: &Path| file.metadata().and_then(|about| about.modified()).ok();
+    changed(picture).zip(changed(than)).is_some_and(|(picture, than)| picture < than)
+}
+
 /// In a process of its own, because the code for the graphics card would otherwise stay in memory.
 fn use_still(folder: &Path, still: usize) -> Result<()> {
     let (family, number) = *wallpaper::stills().get(still).ok_or(E_INVALIDARG)?;
@@ -344,6 +354,16 @@ pub fn leave(folder: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_was_painted_before_is_outdated() {
+        let file = |name: &str| std::env::temp_dir().join(format!("glimt-{name}-{}", std::process::id()));
+        let (old, new) = (file("old"), file("new"));
+        std::fs::File::create(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        std::fs::write(&new, "").unwrap();
+        assert!(older(&old, &new) && !older(&new, &old) && !older(&file("none"), &new));
+        _ = (std::fs::remove_file(old), std::fs::remove_file(new));
+    }
 
     /// Never touches the wallpaper of this computer.
     #[test]

@@ -12,10 +12,11 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
@@ -319,12 +320,80 @@ const TRAIL: (u32, u32) = (480, 270);
 /// After this many seconds nothing is left of it.
 const CALM: f32 = 9.0;
 
+/// The maps of the earth, Mars and the moon that a scene reads, each with the texture slot that the shader has it in.
+fn maps(scene: usize) -> &'static [(u32, &'static [u8])] {
+    const DAY: (u32, &[u8]) = (1, include_bytes!("../bilder/jord-dag.jpg"));
+    const NIGHT: (u32, &[u8]) = (2, include_bytes!("../bilder/jord-natt.jpg"));
+    const CLOUDS: (u32, &[u8]) = (3, include_bytes!("../bilder/jord-moln.jpg"));
+    const NEAR: (u32, &[u8]) = (4, include_bytes!("../bilder/jord-natt-nara.jpg"));
+    const MARS: (u32, &[u8]) = (5, include_bytes!("../bilder/mars.jpg"));
+    const MOON: (u32, &[u8]) = (6, include_bytes!("../bilder/mane.jpg"));
+    let name = SCENES.get(scene).copied().unwrap_or_else(|| FAMILIES[scene - SCENES.len()]);
+    match name {
+        "Rymdfönster" => &[DAY, NIGHT, CLOUDS],
+        "Planetens kant" => &[DAY, NIGHT, CLOUDS, NEAR, MARS],
+        "Horisont" | "Eldflugor" | "Snöstuga" | "Röd skog" | "Drömträdet" | "Toppar" | "Bergskedjor" | "Dyner" | "Bergssjö" | "Ovan molnen" => &[MOON],
+        _ => &[],
+    }
+}
+
+/// A JPEG as rows of pixels: its width and height, whether it is grey with one byte a pixel (else it is RGBA), and the pixels.
+fn decoded(images: &IWICImagingFactory, file: &[u8]) -> Result<(u32, u32, bool, Vec<u8>)> {
+    unsafe {
+        let stream = images.CreateStream()?;
+        stream.InitializeFromMemory(file)?;
+        let frame = images.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        let grey = frame.GetPixelFormat()? == GUID_WICPixelFormat8bppGray;
+        let converter = images.CreateFormatConverter()?;
+        converter.Initialize(&frame, if grey { &GUID_WICPixelFormat8bppGray } else { &GUID_WICPixelFormat32bppRGBA }, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let (mut width, mut height) = (0, 0);
+        converter.GetSize(&mut width, &mut height)?;
+        let row = width * if grey { 1 } else { 4 };
+        let mut pixels = vec![0; (row * height) as usize];
+        converter.CopyPixels(std::ptr::null(), row, &mut pixels)?;
+        Ok((width, height, grey, pixels))
+    }
+}
+
+/// Puts the maps in their slots, with all their smaller copies, and the sampler that goes round the ball with them. `paint` never touches these.
+fn bind(device: &ID3D11Device, context: &ID3D11DeviceContext, maps: &[(u32, &[u8])]) -> Result<()> {
+    unsafe {
+        let mut round = None;
+        let about = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_ANISOTROPIC, MaxAnisotropy: 8, AddressU: D3D11_TEXTURE_ADDRESS_WRAP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, MaxLOD: f32::MAX, ..Default::default() };
+        device.CreateSamplerState(&about, Some(&mut round))?;
+        context.PSSetSamplers(1, Some(&[round]));
+        if maps.is_empty() {
+            return Ok(());
+        }
+        // Decoding needs COM. A thread that has it already, of either kind, keeps what it has.
+        _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let images: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let one_channel = device.CheckFormatSupport(DXGI_FORMAT_R8_UNORM)? & D3D11_FORMAT_SUPPORT_MIP_AUTOGEN.0 as u32 != 0;
+        for &(slot, file) in maps {
+            let (width, height, grey, mut pixels) = decoded(&images, file)?;
+            if grey && !one_channel {
+                pixels = pixels.iter().flat_map(|&v| [v, v, v, 255]).collect();
+            }
+            let single = grey && one_channel;
+            let about = D3D11_TEXTURE2D_DESC { Width: width, Height: height, MipLevels: 0, ArraySize: 1, Format: if single { DXGI_FORMAT_R8_UNORM } else { DXGI_FORMAT_R8G8B8A8_UNORM }, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32, ..Default::default() };
+            let (mut texture, mut view) = (None, None);
+            device.CreateTexture2D(&about, None, Some(&mut texture))?;
+            let texture: ID3D11Texture2D = texture.unwrap();
+            context.UpdateSubresource(&texture, 0, None, pixels.as_ptr() as *const c_void, width * if single { 1 } else { 4 }, 0);
+            device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+            context.GenerateMips(view.as_ref());
+            context.PSSetShaderResources(slot, Some(&[view]));
+        }
+        Ok(())
+    }
+}
+
 impl Painter {
     pub fn new(scene: usize) -> Result<Self> {
-        Self::from_code(COMPILED[scene])
+        Self::from_code(COMPILED[scene], maps(scene))
     }
 
-    fn from_code(code: [&[u8]; 3]) -> Result<Self> {
+    fn from_code(code: [&[u8]; 3], maps: &[(u32, &[u8])]) -> Result<Self> {
         unsafe {
             let (mut device, mut context) = (None, None);
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
@@ -352,6 +421,7 @@ impl Painter {
             let about = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: D3D11_TEXTURE_ADDRESS_CLAMP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, MaxLOD: f32::MAX, ..Default::default() };
             device.CreateSamplerState(&about, Some(&mut soft))?;
             context.PSSetSamplers(0, Some(&[soft]));
+            bind(&device, &context, maps)?;
             context.VSSetShader(corners.as_ref(), None);
             context.PSSetConstantBuffers(0, Some(&[now.clone()]));
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -856,7 +926,7 @@ mod tests {
 
     fn painter(scene: usize) -> Painter {
         let code = compiled(scene);
-        Painter::from_code([&code[0], &code[1], &code[2]]).unwrap()
+        Painter::from_code([&code[0], &code[1], &code[2]], maps(scene)).unwrap()
     }
 
     /// The scenes in GLIMT_LOOK, as in 24,25, or all the live ones.
@@ -897,16 +967,16 @@ mod tests {
         }
     }
 
-    /// GLIMT_LOOK=24,25 draws those scenes, and the sheet with the stills if it is empty.
+    /// GLIMT_LOOK=24,25 draws those scenes, as large as in GLIMT_SIZE, and the sheet with the stills if it is empty.
     #[test]
     #[ignore = "only for looking at"]
     fn look() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let images = Gfx::new().unwrap().images.clone();
         let wanted = std::env::var("GLIMT_LOOK").unwrap_or_default();
-        let size = (1600, 900);
+        let size = std::env::var("GLIMT_SIZE").ok().and_then(|s| s.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap()))).unwrap_or((1600, 900));
         for scene in wanted.split(',').filter_map(|n| n.parse::<usize>().ok()) {
-            let painter = Painter::new(scene).unwrap();
+            let painter = painter(scene);
             for number in 0..scene.checked_sub(SCENES.len()).map_or(1, |family| STILLS[family]) {
                 let pixels = painter.still(size, if scene < SCENES.len() { 60.0 } else { number as f32 }, 18.0).unwrap();
                 save_png(&images, &format!("glimt-look-{scene}-{number}.png"), size.0, size.1, &pixels).unwrap();
@@ -1087,12 +1157,12 @@ mod tests {
 
     /// What a scene does with a hand, in thousandths of the picture that change: after a press in each of `places` (across, down), at the end of a drag and when it
     /// has just been let go. And how many dots are not as if nothing had happened after a minute and a half.
-    fn answers(code: &[Vec<u8>; 3], places: (usize, usize)) -> (Vec<f32>, [f32; 2], usize) {
+    fn answers(scene: usize, code: &[Vec<u8>; 3], places: (usize, usize)) -> (Vec<f32>, [f32; 2], usize) {
         const SMALL: (u32, u32) = (480, 270);
         let hand = |to: &[([f32; 2], bool, bool)], looks: &[usize]| {
             // One is touched, the other only pointed at.
             let two = [true, false].map(|touches| {
-                let painter = Painter::from_code([&code[0], &code[1], &code[2]]).unwrap();
+                let painter = Painter::from_code([&code[0], &code[1], &code[2]], maps(scene)).unwrap();
                 let canvas = canvas(&painter.device, SMALL).unwrap();
                 (touches, painter, canvas, Finger::new(to[0].0))
             });
@@ -1129,9 +1199,9 @@ mod tests {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         for scene in wanted() {
             let code = compiled(scene);
-            let (new, old) = (Painter::from_code([&code[0], &code[1], &code[2]]).unwrap(), Painter::new(scene).unwrap());
+            let (new, old) = (Painter::from_code([&code[0], &code[1], &code[2]], maps(scene)).unwrap(), Painter::new(scene).unwrap());
             let unlike = [(60.0, 18.0), (207.0, 12.0), (3000.0, 23.0)].map(|(time, hour)| differing(&new.still((480, 270), time, hour).unwrap(), &old.still((480, 270), time, hour).unwrap(), 0));
-            let (presses, drag, left) = answers(&code, (8, 4));
+            let (presses, drag, left) = answers(scene, &code, (8, 4));
             println!("{scene} {}: untouched {unlike:?} dots differ. Held {:.0}, let go {:.0} thousandths. After 90 s {left} dots differ. Presses, top row first:", SCENES[scene], drag[0], drag[1]);
             presses.chunks(8).for_each(|row| println!("   {}", row.iter().map(|part| format!("{part:>5.0}")).collect::<String>()));
         }
@@ -1228,6 +1298,75 @@ mod tests {
         }).join().unwrap();
         assert!(std::fs::metadata(&file).unwrap().len() > 100_000);
         _ = std::fs::remove_file(file);
+    }
+
+    /// What the maps add to the start of a scene: the milliseconds a painter takes without them and with them.
+    #[test]
+    #[ignore = "only for timing"]
+    fn how_long_a_painter_takes() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        for scene in wanted() {
+            let taken = |maps: &[(u32, &[u8])]| {
+                let began = Instant::now();
+                (0..5).for_each(|_| _ = Painter::from_code(COMPILED[scene], maps).unwrap());
+                began.elapsed().as_secs_f32() * 200.0
+            };
+            taken(&[]); // the first device of a process is slow to make
+            println!("{scene}: {:.0} ms without maps, {:.0} ms with them", taken(&[]), taken(maps(scene)));
+        }
+    }
+
+    /// What must be true of the maps, also when the files are changed: they lie the right way, and the near one of the lights lies on the whole one.
+    #[test]
+    fn the_maps_lie_right() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let images = Gfx::new().unwrap().images.clone();
+        let planets = SCENES.len() + FAMILIES.iter().position(|name| *name == "Planetens kant").unwrap();
+        let read = |slot: u32| decoded(&images, maps(planets).iter().find(|map| map.0 == slot).unwrap().1).unwrap();
+        let (day, night, near) = (read(1), read(2), read(4));
+        // The mean colour of the half degree around a place, in a map that covers these degrees from west to east and north to south.
+        let around = |map: &(u32, u32, bool, Vec<u8>), (west, east, north, south): (f32, f32, f32, f32), lon: f32, lat: f32| {
+            let (width, height, grey, pixels) = map;
+            let (bytes, x, y) = (if *grey { 1 } else { 4 }, (lon - west) / (east - west) * *width as f32, (north - lat) / (north - south) * *height as f32);
+            let reach = (0.25 * *width as f32 / (east - west)).max(1.0);
+            let mut sum = [0.0; 3];
+            let mut many = 0.0;
+            for row in (y - reach) as usize..=(y + reach) as usize {
+                for col in (x - reach) as usize..=(x + reach) as usize {
+                    (0..3).for_each(|i| sum[i] += pixels[(row * *width as usize + col) * bytes + i % bytes] as f32);
+                    many += 1.0;
+                }
+            }
+            sum.map(|s| s / many)
+        };
+        const WHOLE: (f32, f32, f32, f32) = (-180.0, 180.0, 90.0, -90.0);
+        const NEAR: (f32, f32, f32, f32) = (-12.0, 58.0, 72.0, 14.0);
+        let light = |lon, lat| around(&night, WHOLE, lon, lat)[0];
+        let dark = [(-150.0, 0.0), (10.0, 23.0), (-35.0, 30.0)].map(|(lon, lat)| light(lon, lat)).into_iter().fold(0.0, f32::max);
+        for (town, lon, lat) in [("Cairo", 31.25, 30.05), ("London", -0.12, 51.5), ("Tokyo", 139.7, 35.7), ("New York", -74.0, 40.7)] {
+            assert!(light(lon, lat) > dark + 60.0, "{town} {} is much brighter than the dark places {dark}", light(lon, lat));
+        }
+        let (sand, sea) = (around(&day, WHOLE, 10.0, 23.0), around(&day, WHOLE, -150.0, 0.0));
+        assert!(sand[0] > sand[2] && sea[2] > sea[0], "the Sahara is {sand:?} and the Pacific {sea:?}");
+        // Coasts of Africa and the Mediterranean, which a mirrored or a moved map does not have there.
+        for (lon, lat, land) in [(-20.0, 23.0, false), (-13.0, 23.0, true), (18.0, 34.0, false), (18.0, 28.0, true)] {
+            let there = around(&day, WHOLE, lon, lat);
+            assert_eq!(there[0] > there[2], land, "{lon} {lat} is {there:?}");
+        }
+        // Mars: the high ground of Tharsis is much brighter than the dark land in the south of the other side.
+        let mars = read(5);
+        let (high, low) = (around(&mars, WHOLE, -90.0, 30.0)[0], around(&mars, WHOLE, 90.0, -20.0)[0]);
+        assert!(high > low + 60.0, "Tharsis is {high} and the dark land {low}");
+        // The moon, in sixteenths of its picture from the lower left: highland below and right of the middle, a sea above and left of it.
+        let toppar = SCENES.iter().position(|name| *name == "Toppar").unwrap();
+        let moon = decoded(&images, maps(toppar)[0].1).unwrap();
+        let (bright, sea) = (around(&moon, (0.0, 16.0, 16.0, 0.0), 11.0, 6.0)[0], around(&moon, (0.0, 16.0, 16.0, 0.0), 7.0, 9.0)[0]);
+        assert!(bright > sea + 40.0, "the highland is {bright} and the sea {sea}");
+        let near_ = |lon, lat| around(&near, NEAR, lon, lat)[0];
+        for (town, lon, lat) in [("Cairo", 31.25, 30.05), ("London", -0.12, 51.5), ("Moscow", 37.6, 55.75)] {
+            let (close, whole) = (near_(lon, lat), light(lon, lat));
+            assert!(close > near_(20.0, 24.0) + 60.0 && (close - whole).abs() < 70.0, "{town} is {close} in the near map and {whole} in the whole one");
+        }
     }
 
     #[test]
