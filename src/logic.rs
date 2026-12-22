@@ -99,7 +99,7 @@ pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
 /// The size of the panels, see `State::panels`.
 /// How small and large the dock and the panels can be, in hundredths of their usual size.
 pub const DOCK_RANGE: (usize, usize) = (70, 150);
-pub const PANEL_RANGE: (usize, usize) = (80, 120);
+pub const PANEL_RANGE: (usize, usize) = (80, 110); // Start reaches the dock above that
 /// Before they could have any size there were three, saved as 0, 1 and 2. They still are, so that older desktops and versions know them.
 const DOCK_STEPS: [usize; 3] = [85, 100, 120];
 const PANEL_STEPS: [usize; 3] = [90, 100, 110];

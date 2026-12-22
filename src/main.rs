@@ -1856,6 +1856,12 @@ impl Glimt {
                 self.app.sidebar = None;
                 self.app.selection = None;
                 self.app.finding.clear();
+                // A line that is still held goes back to where it was.
+                if let Some((which, _, before)) = self.app.pulling.take() {
+                    self.sliding = None;
+                    _ = unsafe { ReleaseCapture() };
+                    self.try_out(which, before);
+                }
             }
             Kind::Menu => {
                 self.app.menu.clear();
@@ -4629,6 +4635,8 @@ impl Glimt {
                     state.mine = own.worn_here(picture);
                 }
                 self.app.undo.clear();
+                (self.app.finding, self.app.sought) = Default::default(); // the rows that were found belong to the other style
+                self.last_scan = None; // Spotlight has fewer programs than Start
                 pointer::wear(state.mac_pointer(), self.scale);
                 self.app.prefs=Default::default();
                 self.app.sidebar=None;
@@ -7739,6 +7747,12 @@ mod tests {
             }
             _ = g.act(Action::Set(Setting::Undo));
             assert_eq!(which.value(&g.app.state), before);
+            // Esc while it is held gives it up.
+            g.pressed(settings, at(0.5));
+            g.pointer_moved(settings, at(0.8));
+            g.close(Kind::Settings);
+            assert!(g.app.pulling.is_none() && g.sliding.is_none() && which.value(&g.app.state) == before && g.app.undo.len() == steps, "{which:?}");
+            _ = g.act(Action::SettingsAt(None));
         }
         if closed {
             g.close(Kind::Settings);
