@@ -345,6 +345,8 @@ pub enum Setting {
     Wide(usize),
     /// How far the floating dock is pulled out, see `State::long`.
     Long(usize),
+    /// Windows that are let go in motion glide on, see `State::throw`.
+    Throw,
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
     Watch,
     Night(usize),
@@ -4164,6 +4166,9 @@ impl App {
                 self.switch(g, &mut hits, area, !state.windows_taskbar, Setting::Taskbar);
                 let area = row(t("Ordna fönster automatiskt"), t("Fönster delar på skärmen när ett öppnas eller stängs"));
                 self.switch(g, &mut hits, area, state.tiles, Setting::Tiles);
+                let moves = !state.still && sys::animations_on();
+                let area = row(t("Kasta fönster"), if moves { t("Släpp det i farten, så glider det vidare och stannar mjukt") } else { t("Kräver att animationer är på") });
+                self.switch(g, &mut hits, area, state.throw, Setting::Throw);
                 for (i, tweak) in TWEAKS.iter().enumerate().skip(1) {
                     let area = row(t(tweak.name), t(tweak.detail));
                     self.switch(g, &mut hits, area, self.tweaks[i], Setting::Tweak(i));
@@ -4452,7 +4457,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Throw | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -7039,6 +7044,28 @@ mod tests {
     }
 
     #[test]
+    fn throwing_windows_has_its_row() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        let mut app = App::new(State::new(), sys::now());
+        app.tab = page::WINDOWS;
+        // Inside the panel, and it says when it cannot work.
+        for (still, detail) in [(true, "Kräver att animationer är på"), (false, "Släpp det i farten, så glider det vidare och stannar mjukt")] {
+            app.state.still = still;
+            app.seen_rows.borrow_mut().clear();
+            let (w, h) = app.size(Kind::Settings);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Settings), |_, pixels| save_png(&g.images, "glimt-installningar-kasta.png", w as u32, h as u32, pixels)).unwrap();
+            assert!(hits.iter().any(|h| h.1 == Action::Set(Setting::Throw)) && hits.iter().all(|h| h.0.bottom <= TOP + SETTINGS.1 - 14.0));
+            if still || sys::animations_on() {
+                assert!(app.seen_rows.borrow().iter().any(|row| row.1 == t("Kasta fönster") && row.2 == t(detail)));
+            }
+        }
+        assert!(app.back_from(Setting::Throw).is_some_and(|back| back.settings == [Setting::Throw]));
+    }
+
+    #[test]
     fn shelf_and_hotbar_hover() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
@@ -7157,6 +7184,8 @@ mod tests {
             lang::choose(language);
             app.tab = page::DOCK;
             draw(&app, &g, Kind::Settings, &format!("glimt-installningar-langd-{name}.png"));
+            app.tab = page::WINDOWS;
+            draw(&app, &g, Kind::Settings, &format!("glimt-installningar-kasta-{name}.png"));
         }
         lang::choose(1);
     }

@@ -716,6 +716,7 @@ fn main() -> Result<()> {
         SetTimer(Some(main_window), SECOND, 1000, None);
         shortcuts(main_window, !gaming); // it may have been started again after a crash in the middle of one
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_other_window), 0, 0, WINEVENT_OUTOFCONTEXT);
+        SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART, None, Some(on_pull), 0, 0, WINEVENT_OUTOFCONTEXT);
 
         if let Some(file) = file {
             run(Some(After::OpenNote(file, None)));
@@ -985,6 +986,13 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
 
 extern "system" fn on_other_window(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with(|g| g.windows_changed());
+}
+
+/// A window has begun to be pulled or sized.
+extern "system" fn on_pull(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 {
+        with(|g| g.pull_begun(window));
+    }
 }
 
 /// The window in use has moved or changed size.
@@ -1811,6 +1819,21 @@ impl Glimt {
     }
 
     /// The glass of the dock, in pixels on the screen.
+    /// Another program's window that may be thrown is followed, see `shell::follow_pull`.
+    fn pull_begun(&mut self, window: HWND) {
+        if !self.app.state.throw || !self.animated() || self.full_screen {
+            return;
+        }
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        if process == std::process::id() || unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32 & WS_CHILD.0 != 0 {
+            return;
+        }
+        // A dock that waits out of sight for the pointer keeps no strip.
+        let dock = (!self.app.state.hide_dock && self.surface(Kind::Dock).visible).then(|| (self.dock_area(), self.app.state.edge()));
+        shell::follow_pull(window, dock);
+    }
+
     fn dock_area(&mut self) -> RECT {
         let (zoom, (w, h)) = (self.zoom(Kind::Dock), self.pixels(Kind::Dock));
         let (at, side) = (self.surface(Kind::Dock).at, (view::SIDE * zoom) as i32);
@@ -4544,6 +4567,7 @@ impl Glimt {
                     self.stop_skipping_ads();
                 }
             }
+            Setting::Throw => state.throw ^= true,
             Setting::Tiles => {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
