@@ -991,6 +991,10 @@ Windows frågar efter administratör för vilolägesfilen. Säger du nej görs a
 Inställningar ångrar du under Rensat. Appar med Hämta kan du installera igen, men tomma.	Settings are undone under Cleaned. Apps with Get can be installed again, but empty.	Einstellungen machst du unter Aufgeräumt rückgängig. Apps mit Holen lassen sich neu installieren, aber leer.	Los ajustes se deshacen en Limpiado. Las apps con Obtener se pueden reinstalar, pero vacías.
 Rensa en sak?	Clean up one thing?	Eine Sache aufräumen?	¿Limpiar una cosa?
 1 rensad.	1 cleaned up.	1 aufgeräumt.	1 limpiada.
+AI	AI	KI	IA
+Grafikkortets filer får vara kvar medan ett spel körs.	The graphics files stay while a game is running.	Die Grafikdateien bleiben, solange ein Spiel läuft.	Los archivos gráficos se quedan mientras hay un juego abierto.
+Viloläget är på igen.	Hibernation is on again.	Der Ruhezustand ist wieder an.	La hibernación vuelve a estar activada.
+1 inställning eller program som startar blir som förut. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.	1 setting or start-up program becomes as it was. Apps are fetched one at a time, those that can be. Deleted files do not come back.	1 Einstellung oder Autostart-Programm wird wie vorher. Apps holst du einzeln, soweit das geht. Gelöschte Dateien kommen nicht zurück.	1 ajuste o programa de inicio queda como estaba. Las apps se obtienen una a una, las que se puedan. Los archivos borrados no vuelven.
 En del syns först när du loggat ut och in.	Some of it shows only after you sign out and in.	Manches zeigt sich erst nach Ab- und Anmelden.	Parte se nota solo al cerrar sesión y volver a entrar.
 Administratören sa nej: vilolägesfilen är kvar.	The administrator said no: the hibernation file is still there.	Der Administrator hat abgelehnt: Die Ruhezustandsdatei ist noch da.	El administrador dijo que no: el archivo de hibernación sigue ahí.
 Administratören sa nej: viloläget är fortfarande avstängt.	The administrator said no: hibernation is still off.	Der Administrator hat abgelehnt: Der Ruhezustand ist weiter aus.	El administrador dijo que no: la hibernación sigue desactivada.

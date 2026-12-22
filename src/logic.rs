@@ -371,7 +371,7 @@ pub const BY_HAND: u8 = 2;
 /// The only apps Glimt offers to remove: exact package name, name for the user, what disappears with it, level,
 /// and the id that fetches it again from Microsoft Store. Without an id it cannot be fetched again, which is said before it is removed.
 /// Left out on purpose: the Store, codecs, drivers, what games need, basic tools, parental controls, apps that keep the user's own notes,
-/// and every package that is only the nameplate of an ordinary program (see `clean::find`).
+/// and every package that is only the nameplate of an ordinary program (see `clean::ask`).
 pub const UNWANTED: [(&str, &str, &str, u8, &str); 98] = [
     // Dead, or nothing but advertising.
     ("C27EB4BA.DropboxOEM", "Dropbox-erbjudande", "Reklam från datortillverkaren", 0, "9NXVKMG8GMTZ"),

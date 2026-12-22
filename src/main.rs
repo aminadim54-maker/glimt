@@ -3261,16 +3261,19 @@ impl Glimt {
             self.wheel_for = Some((windows == Some(true), Instant::now()));
             return After::Nothing;
         }
-        if rows != 0 && self.surface(Kind::Search).visible && self.app.scroll(-2 * rows as isize) {
-            self.stale(Kind::Search);
-            self.draw();
+        // Nobody behind a question gets the wheel, and Start and the cleaner have it alone while they are in front.
+        if rows == 0 || self.surface(Kind::Ask).visible {
+            return After::Nothing;
         }
-        if rows != 0 && self.surface(Kind::Clean).visible && self.app.scroll_clean(-2 * rows as isize) {
-            self.stale(Kind::Clean);
-            self.draw();
-        }
-        if rows != 0 && self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize) {
-            self.stale(Kind::Settings);
+        let turned = if self.surface(Kind::Search).visible {
+            self.app.scroll(-2 * rows as isize).then_some(Kind::Search)
+        } else if self.surface(Kind::Clean).visible {
+            self.app.scroll_clean(-2 * rows as isize).then_some(Kind::Clean)
+        } else {
+            (self.surface(Kind::Settings).visible && self.app.scroll_page(-rows as isize)).then_some(Kind::Settings)
+        };
+        if let Some(kind) = turned {
+            self.stale(kind);
             self.draw();
         }
         After::Nothing
@@ -3647,8 +3650,9 @@ impl Glimt {
 
     /// Looks at what there is, after the work if there is any. A quiet look is one that nobody has asked for.
     fn clean(&mut self, work: clean::Work, quiet: bool) {
+        let owner = self.surface(Kind::Clean).window.0 as isize;
         let state = &self.app.state;
-        let job = clean::Job { work, root: self.clean_root.clone(), before: state.before.keys().cloned().collect(), cleaned: state.cleaned.clone(), quiet, game: self.app.game };
+        let job = clean::Job { work, root: self.clean_root.clone(), before: state.before.keys().cloned().collect(), cleaned: state.cleaned.clone(), quiet, game: self.app.game, owner };
         if !quiet {
             self.app.clean.busy = true;
         }
@@ -3751,6 +3755,7 @@ impl Glimt {
         for row in &rows {
             let state = &mut self.app.state;
             state.told.remove(&row.key);
+            state.told.remove(&clean::fetched(&row.key));
             match row.what {
                 clean::What::App(_) | clean::What::Start(_) | clean::What::Sleep => {
                     if state.cleaned.insert(row.key.clone()) {
@@ -3759,10 +3764,17 @@ impl Glimt {
                 }
                 clean::What::Fix => {
                     let tweak = &logic::TWEAKS[row.order];
-                    // The first values are never written over.
-                    if !settings::is_on(&root, tweak) && !state.before.contains_key(tweak.id) && let Ok(values) = settings::values(&root, tweak) {
-                        state.before.insert(tweak.id.into(), values);
-                        noted.push(tweak.id);
+                    // The first values are never written over. Only the newer one for offers is added, when Windows has got it since.
+                    if !settings::is_on(&root, tweak) && let Ok(values) = settings::values(&root, tweak) {
+                        let old = state.before.get(tweak.id).cloned();
+                        let mut saved = old.clone().unwrap_or_else(|| values.clone());
+                        if tweak.id == "offers" && saved[1].is_none() {
+                            saved[1] = values[1];
+                        }
+                        if old.as_ref() != Some(&saved) {
+                            state.before.insert(tweak.id.into(), saved);
+                            noted.push((tweak.id, old));
+                        }
                     }
                 }
                 _ => {}
@@ -3770,9 +3782,10 @@ impl Glimt {
         }
         if !self.save_now() {
             work.noted.iter().for_each(|key| _ = self.app.state.cleaned.remove(key));
-            noted.iter().for_each(|id| _ = self.app.state.before.remove(*id));
+            noted.into_iter().for_each(|(id, old)| self.forget_noted(id, old));
             self.app.clean.message = fill("Glimt kan inte spara i {}.", self.folder.display());
-            return;
+            self.stale(Kind::Clean);
+            return self.draw();
         }
         for row in rows {
             match &row.what {
@@ -3785,8 +3798,8 @@ impl Glimt {
                         (work.done, work.switched) = (work.done + 1, true);
                     } else {
                         work.refused.push(row.name.clone());
-                        if noted.contains(&tweak.id) {
-                            self.app.state.before.remove(tweak.id);
+                        if let Some((id, old)) = noted.iter().find(|n| n.0 == tweak.id) {
+                            self.forget_noted(id, old.clone());
                         }
                     }
                 }
@@ -3807,14 +3820,37 @@ impl Glimt {
         self.clean(work, false);
     }
 
+    /// The saved values as they were before a change that did not happen.
+    fn forget_noted(&mut self, id: &str, old: Option<Vec<Option<u32>>>) {
+        match old {
+            Some(old) => _ = self.app.state.before.insert(id.into(), old),
+            None => _ = self.app.state.before.remove(id),
+        }
+    }
+
+    /// Windows would not let go of what was to be put back.
+    fn refused_back(&mut self, name: &str) -> After {
+        self.app.clean.message = fill("Windows vägrade: {}", name);
+        self.stale(Kind::Clean);
+        self.draw();
+        After::Nothing
+    }
+
     /// Ångra or Hämta on one row.
     fn put_back(&mut self, i: usize) -> After {
         let Some(row) = self.app.clean.rows.get(i).filter(|r| r.done && r.ours && !self.app.clean.busy).cloned() else { return After::Nothing };
         let root = self.clean_root.clone();
         let state = &mut self.app.state;
         match &row.what {
-            // It stays in the list until a look has seen it installed again.
-            clean::What::Gone => return if row.store().is_empty() { After::Nothing } else { After::Launch(logic::store_page(row.store())) },
+            // It stays in the list until a look has seen it installed again, and that is then no news.
+            clean::What::Gone => {
+                if row.store().is_empty() {
+                    return After::Nothing;
+                }
+                state.told.insert(clean::fetched(&row.key));
+                self.save_now();
+                return After::Launch(logic::store_page(row.store()));
+            }
             clean::What::Sleep => {
                 self.clean(clean::Work { sleep: Some(true), ..Default::default() }, false);
                 return After::Nothing;
@@ -3823,37 +3859,48 @@ impl Glimt {
                 let tweak = &logic::TWEAKS[row.order];
                 let Some(values) = state.before.get(tweak.id) else { return After::Nothing };
                 if settings::turn_off(&root, tweak, Some(values)).is_err() {
-                    return After::Nothing;
+                    return self.refused_back(&row.name);
                 }
                 state.before.remove(tweak.id);
             }
             clean::What::Start(name) => {
                 if settings::set_autostart(&root, name, true).is_err() {
-                    return After::Nothing;
+                    return self.refused_back(&row.name);
                 }
                 state.cleaned.remove(&row.key);
             }
             _ => return After::Nothing,
         }
         state.told.remove(&row.key);
-        self.save_now();
+        let saved = self.save_now();
         // The places stay as they are, so only this row is told apart.
         let changed = &mut self.app.clean.rows[i];
         changed.ours = false;
         changed.done = changed.what == clean::What::Fix && settings::is_on(&root, &logic::TWEAKS[row.order]);
         self.app.scroll_clean(0);
         self.clean_touched();
+        if !saved {
+            self.app.clean.message = fill("Glimt kan inte spara i {}.", self.folder.display());
+        }
         self.stale(Kind::Clean);
         self.draw();
         After::Nothing
     }
 
+    /// Whether the list shows hibernation as turned off by Glimt, with the file still missing.
+    fn slept_by_glimt(&self) -> bool {
+        self.app.clean.rows.iter().any(|r| r.what == clean::What::Sleep && r.done && r.ours)
+    }
+
     fn confirm_clean_back(&mut self) -> After {
-        let state = &self.app.state;
-        let count = state.before.keys().filter(|id| *id != "dark").count() + state.cleaned.iter().filter(|key| !key.starts_with("app ")).count();
-        let mut text = fill("{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.", count);
+        let count = self.app.clean.rows.iter().filter(|r| r.done && r.ours && r.what != clean::What::Gone).count();
+        let mut text = if count == 1 {
+            t("1 inställning eller program som startar blir som förut. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.").to_string()
+        } else {
+            fill("{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.", count)
+        };
         // It is asked for nothing that has not been said first.
-        if state.cleaned.contains("sleep") {
+        if self.slept_by_glimt() {
             text = format!("{text}\n\n{}", t("Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå."));
         }
         self.ask(t("Sätta tillbaka allt?").into(), text, t("Sätt tillbaka"), Some(Question::CleanBack))
@@ -3862,14 +3909,14 @@ impl Glimt {
     /// Everything that can be put back at once. The dark look has its own switch and is left as it is.
     fn clean_back(&mut self) {
         let root = self.clean_root.clone();
+        let sleep = self.slept_by_glimt();
         let state = &mut self.app.state;
         let dark = state.before.remove("dark");
         let result = settings::put_back(&root, &mut state.before, &mut state.cleaned);
         if let Some(dark) = dark {
             state.before.insert("dark".into(), dark);
         }
-        state.told.clear();
-        let sleep = state.cleaned.contains("sleep");
+        state.told.retain(|key| key.starts_with("get ")); // what was fetched again is still on its way
         self.save_now();
         self.clean_touched();
         let refused = result.err().map(|e| e.message()).into_iter().collect();
@@ -4832,7 +4879,7 @@ impl Glimt {
                 if !state.cleaned.is_empty() || state.before.keys().any(|id| id != "dark") {
                     text = format!("{text}\n\n{}", t("Appar du har rensat kommer inte tillbaka av sig själva: hämta dem först under Rensat, de som går att hämta."));
                 }
-                if state.cleaned.contains("sleep") {
+                if state.cleaned.contains("sleep") && clean::hiber_size().is_none() {
                     text = format!("{text}\n\n{}", t("Viloläget förblir avstängt."));
                 }
                 return self.ask(t("Ta bort Glimt?").into(), text, t("Ta bort"), Some(Question::RemoveGlimt));
@@ -6711,6 +6758,8 @@ mod tests {
             let mut g = build(State { plain_windows: true, no_work: true, ..State::new() }, folder.clone()).unwrap();
             let root = g.clean_root.clone();
             assert!(root.starts_with(r"Software\GlimtTestClean\"), "never Windows itself");
+            // A run that failed leaves its corner behind, and thread numbers come again.
+            _ = unsafe { windows::Win32::System::Registry::RegDeleteTreeW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(root.trim_end_matches('\\'))) };
             let order = |id: &str| logic::TWEAKS.iter().position(|t| t.id == id).unwrap();
             let adid = &logic::TWEAKS[order("adid")];
             let row = |what: clean::What, key: &str, order| clean::Row { group: 0, level: 0, order, what, key: key.into(), name: key.into(), detail: String::new(), done: false, ours: false, bytes: 0 };
@@ -6723,10 +6772,21 @@ mod tests {
             _ = g.answer(false);
             assert!(!settings::is_on(&root, adid) && g.app.state.before.is_empty() && g.app.state.cleaned.is_empty());
 
-            // A look that ends while the question stands changes nothing in what is done.
+            // A quiet look that ends while the question stands tells and forgets nothing, though it has rows that would do both.
             _ = g.act(Action::CleanNow);
-            g.take_report(clean::Report { rows: vec![row(clean::What::Fix, "fix ads", order("ads"))], quiet: true, ..Default::default() });
-            g.app.clean.rows.clear();
+            g.app.state.cleaned.insert("app Microsoft.BingWeather".into());
+            g.app.state.before.insert("ads".into(), vec![None; logic::TWEAKS[order("ads")].values.len()]);
+            g.app.peek = None;
+            let weather = logic::unwanted("Microsoft.BingWeather").unwrap();
+            let quiet = || clean::Report { rows: vec![row(clean::What::App("y".into()), "app Microsoft.BingWeather", weather), row(clean::What::Fix, "fix ads", order("ads"))], quiet: true, ..Default::default() };
+            assert!(!g.surface(Kind::Clean).visible && !g.app.clean.busy, "only the question stands in the way");
+            g.take_report(quiet());
+            assert!(g.app.state.cleaned.contains("app Microsoft.BingWeather") && g.app.state.told.is_empty() && g.app.peek.is_none(), "not under a question");
+            _ = g.answer(false);
+            g.take_report(quiet());
+            assert!(!g.app.state.cleaned.contains("app Microsoft.BingWeather") && g.app.state.told.contains("fix ads") && g.app.peek.is_some());
+            (g.app.state.before, g.app.state.told, g.app.peek) = Default::default();
+            _ = g.act(Action::CleanNow);
             _ = g.answer(true);
             assert!(settings::is_on(&root, adid) && !settings::is_on(&root, &logic::TWEAKS[order("ads")]));
             assert_eq!(g.app.state.before["adid"], [None]);
@@ -6735,9 +6795,9 @@ mod tests {
             assert_eq!((&saved.before, &saved.cleaned), (&g.app.state.before, &g.app.state.cleaned));
 
             // Cleaned a second time, after Windows changed it: the first value is kept.
+            let set = |key: &str, name: &str, number: u32| unsafe { windows::Win32::System::Registry::RegSetKeyValueW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{key}")), &HSTRING::from(name), windows::Win32::System::Registry::REG_DWORD.0, Some(&number as *const u32 as *const _), 4).ok().unwrap() };
             let (key, name, _) = adid.values[0];
-            let number = 1u32;
-            unsafe { windows::Win32::System::Registry::RegSetKeyValueW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(format!("{root}{key}")), &HSTRING::from(name), windows::Win32::System::Registry::REG_DWORD.0, Some(&number as *const u32 as *const _), 4).ok().unwrap() };
+            set(key, name, 1);
             g.app.clean.busy = false;
             g.clean_rows(vec![rows[0].clone()]);
             assert!(settings::is_on(&root, adid));
@@ -6746,9 +6806,25 @@ mod tests {
             // Hämta opens the Store, and the app is remembered until it is seen installed.
             let gone = clean::Row { done: true, ours: true, ..row(clean::What::Gone, "app Microsoft.BingNews", news) };
             let fix = clean::Row { done: true, ours: true, ..rows[0].clone() };
-            g.app.clean = view::Clean { rows: vec![gone, fix], tab: logic::tab::DONE, ..Default::default() };
+            g.app.clean = view::Clean { rows: vec![gone.clone(), fix], tab: logic::tab::DONE, ..Default::default() };
             assert!(matches!(g.act(Action::Back(0)), After::Launch(page) if page.ends_with("9WZDNCRFHVFW")));
             assert!(g.app.state.cleaned.contains("app Microsoft.BingNews"));
+            // A quiet look while the Store still works, and one when the app is there: neither says anything.
+            let mark = "get app Microsoft.BingNews";
+            let sak = clean::Row { done: true, ours: true, ..rows[1].clone() };
+            let look = |found: clean::Row| clean::Report { rows: vec![found, sak.clone()], quiet: true, ..Default::default() };
+            g.app.peek = None;
+            g.take_report(look(gone.clone()));
+            assert!(g.app.state.told.contains(mark) && g.app.state.cleaned.contains("app Microsoft.BingNews"));
+            g.take_report(look(rows[2].clone()));
+            assert!(g.app.peek.is_none(), "it was asked for");
+            assert!(!g.app.state.told.contains(mark) && !g.app.state.cleaned.contains("app Microsoft.BingNews") && g.app.state.cleaned.contains("start Sak"));
+            // Removed once more by the cleaner, the mark is gone with that.
+            g.app.state.told.insert(mark.into());
+            let done = std::mem::take(&mut g.app.clean);
+            g.clean_rows(vec![rows[2].clone()]);
+            assert!(!g.app.state.told.contains(mark) && g.app.state.cleaned.contains("app Microsoft.BingNews"));
+            g.app.clean = done;
             _ = g.act(Action::Back(1));
             assert!(!settings::is_on(&root, adid) && !g.app.state.before.contains_key("adid") && !g.app.clean.rows[1].done);
 
@@ -6757,7 +6833,7 @@ mod tests {
             g.clean_rows(vec![rows[0].clone()]);
             g.app.clean.busy = false;
             g.app.peek = None;
-            let back = || clean::Report { rows: vec![rows[0].clone()], quiet: true, ..Default::default() };
+            let back = || clean::Report { rows: vec![rows[0].clone(), sak.clone()], quiet: true, ..Default::default() };
             g.take_report(back());
             let told = |g: &Glimt| g.app.peek.as_ref().and_then(|p| p.notice.as_ref()).map(|n| n.target.clone());
             assert_eq!(told(&g).as_deref(), Some(view::CLEAN_BACK));
@@ -6767,11 +6843,96 @@ mod tests {
 
             // Ångra allt puts everything back but the dark look, which has its own switch.
             g.app.state.before.insert("dark".into(), vec![None, None]);
+            // The question counts what the list shows as put back, and names hibernation only while its file is missing.
+            let fix = clean::Row { done: true, ours: true, ..rows[0].clone() };
+            let sleep = |done| clean::Row { done, ours: true, ..row(clean::What::Sleep, "sleep", 0) };
+            let asked = |g: &mut Glimt, listed: Vec<clean::Row>| {
+                g.app.clean = view::Clean { rows: listed, tab: logic::tab::DONE, ..Default::default() };
+                _ = g.act(Action::BackAll);
+                let text = g.app.ask.as_ref().unwrap().text.clone();
+                _ = g.answer(false);
+                text
+            };
+            let one = t("1 inställning eller program som startar blir som förut. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.");
+            let two = fill("{} inställningar och program som startar blir som de var. Appar hämtar du en i taget, de som går att hämta. Raderade filer kommer inte tillbaka.", 2);
+            let admin = t("Windows frågar efter administratör för vilolägesfilen. Säger du nej görs allt annat ändå.");
+            g.app.state.cleaned.insert("sleep".into());
+            assert_eq!(asked(&mut g, vec![fix.clone(), gone.clone()]), one);
+            assert_eq!(asked(&mut g, vec![fix.clone(), sak.clone(), sleep(false)]), two);
+            assert_eq!(asked(&mut g, vec![fix.clone(), sleep(true)]), format!("{two}\n\n{admin}"));
+            g.app.state.cleaned.remove("sleep");
+            g.app.clean = view::Clean { rows: vec![fix, sak.clone()], tab: logic::tab::DONE, ..Default::default() };
+            assert!(g.app.state.cleaned.contains("start Sak"));
             _ = g.act(Action::BackAll);
             _ = g.answer(true);
             assert!(!settings::is_on(&root, adid));
             assert_eq!(g.app.state.before.keys().collect::<Vec<_>>(), ["dark"]);
             assert!(!g.app.state.cleaned.contains("start Sak") && g.app.state.cleaned.contains("app Microsoft.BingNews"));
+
+            // Offers: cleaned before Windows had the newer value, cleaned again after an update added it, and taken back.
+            let offers = &logic::TWEAKS[order("offers")];
+            let (key, newer, _) = offers.values[1];
+            let first = settings::values(&root, offers).unwrap()[0];
+            let fix = row(clean::What::Fix, "fix offers", order("offers"));
+            g.app.clean.busy = false;
+            g.clean_rows(vec![fix.clone()]);
+            set(key, newer, 1);
+            g.app.clean.busy = false;
+            g.clean_rows(vec![fix.clone()]);
+            assert!(settings::is_on(&root, offers));
+            assert_eq!(g.app.state.before["offers"], [first, Some(1)]);
+            g.app.clean = view::Clean { rows: vec![clean::Row { done: true, ours: true, ..fix }], tab: logic::tab::DONE, ..Default::default() };
+            _ = g.act(Action::Back(0));
+            assert_eq!(settings::values(&root, offers).unwrap(), [first, Some(1)]);
+            assert!(!g.app.state.before.contains_key("offers") && !g.app.clean.rows[0].done, "not under Rensat");
+
+            // What Windows refuses to put back is said, and so is a state that cannot be saved.
+            g.app.state.before.insert("adid".into(), vec![Some(1)]);
+            let taken = clean::Row { done: true, ours: true, ..rows[0].clone() };
+            g.app.clean = view::Clean { rows: vec![taken.clone()], tab: logic::tab::DONE, ..Default::default() };
+            g.clean_root = format!(r"{root}{}\", "x".repeat(300)); // no key can have such a name
+            _ = g.act(Action::Back(0));
+            g.clean_root = root.clone();
+            assert_eq!(g.app.clean.message, fill("Windows vägrade: {}", "fix adid"));
+            assert!(g.app.state.before.contains_key("adid"));
+            std::fs::remove_file(folder.join("state.txt")).unwrap();
+            std::fs::create_dir(folder.join("state.txt")).unwrap();
+            let unsaved = fill("Glimt kan inte spara i {}.", folder.display());
+            _ = g.act(Action::Back(0));
+            assert_eq!(g.app.clean.message, unsaved);
+            g.app.clean.message.clear();
+            g.clean_rows(vec![rows[1].clone()]);
+            assert!(g.app.clean.message == unsaved && !g.app.state.cleaned.contains("start Sak"));
+            std::fs::remove_dir(folder.join("state.txt")).unwrap();
+
+            // The wheel belongs to what is in front.
+            (g.app.state.no_wheel, g.wheel_for, g.app.pointer) = (true, None, None); // never the volume here
+            _ = g.toggle(Kind::Settings);
+            // The page with the user's pictures, with more of them than there is room for.
+            (g.app.tab, g.app.gallery, g.app.row, g.app.guide) = (view::page::WALLPAPER, 1, 0, None);
+            g.app.pictures = (0..80).map(|i| (format!("bild {i}"), None)).collect();
+            _ = g.wheel_turned(-120);
+            assert_eq!(g.app.row, 1, "the page moves");
+            _ = g.toggle(Kind::Clean);
+            let many = vec![clean::Row { group: logic::tab::APPS, ..rows[2].clone() }; 20];
+            g.app.clean = view::Clean { rows: many, ..Default::default() };
+            _ = g.wheel_turned(-120);
+            assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "the cleaner alone, not the settings behind it");
+            _ = g.ask("x".into(), "y".into(), "OK", None);
+            _ = g.wheel_turned(-120);
+            assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "nobody behind a question");
+            g.close(Kind::Ask);
+            let texts = |of: &str| (0..9).map(|i| format!("{of} {i}")).collect();
+            (g.app.state.clips, g.app.clips, g.app.pinned_clips) = (true, texts("text"), texts("mine"));
+            _ = g.toggle(Kind::Search);
+            g.app.search.query = "urklipp".into();
+            g.find();
+            _ = g.wheel_turned(-120);
+            assert!(g.app.search.scroll > 0, "Start and its clip list are in front");
+            assert_eq!((g.app.clean.scroll, g.app.row), (2, 1), "and have the wheel alone");
+            g.close(Kind::Search);
+            _ = g.wheel_turned(120);
+            assert_eq!((g.app.clean.scroll, g.app.row), (0, 1));
 
             _ = unsafe { windows::Win32::System::Registry::RegDeleteTreeW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(root.trim_end_matches('\\'))) };
             // The key above the corners goes too, when no other run has one in it.

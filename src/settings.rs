@@ -242,12 +242,12 @@ pub fn turn_on(root: &str, tweak: &Tweak) -> Result<Vec<Option<u32>>> {
 
 /// Puts back what was there, or the usual value if someone else turned it on.
 pub fn turn_off(root: &str, tweak: &Tweak, before: Option<&Vec<Option<u32>>>) -> Result<()> {
-    // The saved values say which of the two for offers was written.
-    let written = match before {
-        Some(b) if tweak.id == "offers" => if b[1].is_some() { 1..2 } else { 0..1 },
-        _ => deciding(root, tweak),
-    };
-    for i in written {
+    let places = if before.is_some() { 0..tweak.values.len() } else { deciding(root, tweak) };
+    for i in places {
+        // Glimt writes the newer value for offers only where it is: with nothing saved for it, it has not been touched.
+        if tweak.id == "offers" && i == 1 && before.is_some_and(|b| b[1].is_none()) {
+            continue;
+        }
         let (key, name, wanted) = tweak.values[i];
         set_value(root, key, name, before.map_or(Some(1 - wanted), |b| b[i]))?;
     }
@@ -286,7 +286,8 @@ pub fn autostarts(root: &str) -> Vec<Autostart> {
         match unsafe { RegEnumValueW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut long, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut size)) } {
             ERROR_NO_MORE_ITEMS => break,
             ERROR_SUCCESS => {}
-            _ => continue, // a command this long is nobody's program
+            ERROR_MORE_DATA => continue, // a command this long is nobody's program
+            _ => break, // an error that every place gives would never end
         }
         let name = String::from_utf16_lossy(&name[..long as usize]);
         if (kind != REG_SZ.0 && kind != REG_EXPAND_SZ.0) || name.eq_ignore_ascii_case("Glimt") {
@@ -744,8 +745,11 @@ mod tests {
         set_value(ROOT, key, old, Some(1)).unwrap();
         let before = turn_on(ROOT, offers).unwrap();
         assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (Some(1), Some(0)));
-        set_value(ROOT, key, old, Some(0)).unwrap(); // somebody else, which Ångra leaves
+        set_value(ROOT, key, old, Some(0)).unwrap(); // somebody else
         turn_off(ROOT, offers, Some(&before)).unwrap();
+        assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (Some(1), Some(1)), "both as they were");
+        // With nothing saved for the newer one, what Windows has added since is left.
+        turn_off(ROOT, offers, Some(&vec![Some(0), None])).unwrap();
         assert_eq!((value(ROOT, key, old), value(ROOT, key, new)), (Some(0), Some(1)));
         clear();
     }
@@ -759,6 +763,7 @@ mod tests {
         let run = format!("{ROOT}{RUN}");
         set_words(&run, "Glimt", Some("glimt.exe")).unwrap();
         set_words(&run, "Sak", Some("\"C:\\sak.exe\" /tyst")).unwrap();
+        set_words(&run, "Lång", Some(&"x".repeat(5000))).unwrap(); // too long to read, and left out
         let listed = autostarts(ROOT);
         assert_eq!(listed.iter().map(|a| (a.name.as_str(), a.command.as_str(), a.on)).collect::<Vec<_>>(), [("Sak", "\"C:\\sak.exe\" /tyst", true)]);
         set_autostart(ROOT, "Sak", true).unwrap();

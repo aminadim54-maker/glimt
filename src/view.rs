@@ -4939,7 +4939,15 @@ impl App {
         let clean = &self.clean;
         let wide = r.right - r.left;
         g.text(t("Rensa Windows"), rect(r.left, r.top - 4.0, wide - 50.0, 30.0), 20.0, 600, Align::Left, white(1.0));
-        g.text(&self.clean_info(), rect(r.left, r.top + 26.0, wide, 18.0), 12.5, 400, Align::Left, white(0.75));
+        // What went wrong can take a second line, which moves up to stay clear of the tabs. The close button is beside the first.
+        let info = self.clean_info();
+        let (first, rest) = g.two_lines(&info, wide - 36.0, 12.5, 400);
+        if rest.is_empty() {
+            g.text(&info, rect(r.left, r.top + 26.0, wide, 18.0), 12.5, 400, Align::Left, white(0.75));
+        } else {
+            g.text(first, rect(r.left, r.top + 21.0, wide - 36.0, 15.0), 12.5, 400, Align::Left, white(0.75));
+            g.text(rest, rect(r.left, r.top + 34.0, wide, 15.0), 12.5, 400, Align::Left, white(0.75));
+        }
 
         let mut hits = vec![];
         self.close_button(g, Kind::Clean, &mut hits, r);
@@ -7083,6 +7091,18 @@ mod tests {
             assert!(app.size(Kind::Ask).1 <= 620.0, "{name} {}", app.size(Kind::Ask).1);
             draw(&app, &g, Kind::Ask, &format!("glimt-rensa-{name}-fraga.png"));
         }
+        // The longest message there can be, with everything that can go wrong at once.
+        lang::choose(2);
+        let longest = |word: fn(&(&'static str, &'static str, &'static str, u8, &'static str)) -> &'static str| UNWANTED.iter().map(|a| t(word(a))).max_by_key(|n| n.chars().count()).unwrap().to_string();
+        let failed = [(longest(|a| a.1), "Die Bereitstellung ist mit einem unbekannten Fehler fehlgeschlagen.".to_string()), (String::new(), String::new())];
+        let refused = [t("Grafikkortets färdigbyggda grafik").to_string(), String::new()];
+        let message = clean::summary(98, 14 << 30, true, Some(false), &failed, &refused, false, true);
+        for (style, look) in [("", 0), ("95-", look::named("Windows 95").unwrap())] {
+            app.state.look = look;
+            app.clean = Clean { rows: made_up_cleaner(&[], &[]), message: message.clone(), ..Default::default() };
+            draw(&app, &g, Kind::Clean, &format!("glimt-rensa-{style}de-langst.png"));
+        }
+        app.state.look = 0;
         (app.clean, app.ask) = (Default::default(), None);
         lang::choose(1);
     }

@@ -199,18 +199,31 @@ pub fn rows(root: &str, seen: &Seen, before: &BTreeSet<String>, cleaned: &BTreeS
 /// What Glimt cleaned and is back, that nobody has been told about: the keys and the names.
 pub fn returned(rows: &[Row], before: &BTreeSet<String>, cleaned: &BTreeSet<String>, told: &BTreeSet<String>) -> Vec<(String, String)> {
     let ours = |key: &str| cleaned.contains(key) || key.strip_prefix("fix ").is_some_and(|id| before.contains(id));
-    rows.iter().filter(|r| !r.done && !r.key.is_empty() && ours(&r.key) && !told.contains(&r.key)).map(|r| (r.key.clone(), r.name.clone())).collect()
+    let new = |r: &&Row| !told.contains(&r.key) && !told.contains(&fetched(&r.key));
+    rows.iter().filter(|r| !r.done && !r.key.is_empty() && ours(&r.key)).filter(new).map(|r| (r.key.clone(), r.name.clone())).collect()
 }
 
-/// After a look: what is clean again may be told about another time, and an app that has been installed again is no longer a removed one.
+/// The mark in `told` for a removed app that the user has asked to fetch again: its coming back is no news.
+pub fn fetched(key: &str) -> String {
+    format!("get {key}")
+}
+
+/// After a look, and after it has been told about: what is clean again may be told about another time, and what is no longer clean is no longer cleaned.
 pub fn settle(rows: &[Row], cleaned: &mut BTreeSet<String>, told: &mut BTreeSet<String>) {
+    // A look that failed says nothing about anything.
+    if rows.is_empty() {
+        return;
+    }
     for row in rows {
         if row.done {
             told.remove(&row.key);
-        } else if matches!(row.what, What::App(_)) {
+        } else if matches!(row.what, What::App(_) | What::Start(_) | What::Sleep) {
             cleaned.remove(&row.key);
+            told.remove(&fetched(&row.key));
         }
     }
+    // A program that is gone has no row any more.
+    cleaned.retain(|key| !key.starts_with("start ") || rows.iter().any(|r| r.key == *key));
 }
 
 // ---------- the work ----------
@@ -247,6 +260,8 @@ pub struct Job {
     /// A look that nobody asked for, which measures no files.
     pub quiet: bool,
     pub game: bool,
+    /// The window that Windows' question about an administrator belongs to.
+    pub owner: isize,
 }
 
 #[derive(Default)]
@@ -272,33 +287,57 @@ pub fn start(window: HWND, message: u32, shared: Shared, job: Job) {
             shared.lock().unwrap().push(report);
             _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
         };
-        tell(carry_out(job, HWND(window as _), &tell));
+        tell(carry_out(job, &tell));
     });
 }
 
-fn carry_out(job: Job, window: HWND, tell: &dyn Fn(Report)) -> Report {
-    let Job { work, root, before, mut cleaned, quiet, game } = job;
+/// Deletes the ticked kinds of junk with `clear`. Gives how many of them freed something, the bytes, the names of those that freed nothing,
+/// and whether the graphics had to stay for a game.
+fn throw(junk: &[usize], game: bool, clear: impl Fn(usize) -> u64) -> (usize, u64, Vec<String>, bool) {
+    let (mut done, mut freed, mut stayed, mut waits) = (0, 0, vec![], false);
+    for &i in junk {
+        if game && JUNK[i].0 == "shaders" {
+            waits = true;
+            continue;
+        }
+        match clear(i) {
+            0 => stayed.push(t(JUNK[i].1).to_string()),
+            bytes => (done, freed) = (done + 1, freed + bytes),
+        }
+    }
+    (done, freed, stayed, waits)
+}
+
+fn carry_out(job: Job, tell: &dyn Fn(Report)) -> Report {
+    let Job { work, root, before, mut cleaned, quiet, game, owner } = job;
     let work = if cfg!(test) { Work::default() } else { work };
     let removed: Vec<(Result<()>, &Row)> = work.apps.iter().filter_map(|row| match &row.what {
         What::App(full_name) => Some((remove(full_name), row)),
         _ => None,
     }).collect();
-    let mut freed: u64 = work.junk.iter().map(|&i| clear(i, true)).sum();
-    let mut done = work.done + work.junk.len();
+    let (thrown, mut freed, stayed, waits) = throw(&work.junk, game, |i| clear(i, true));
+    let mut done = work.done + thrown;
     let mut refused = work.refused.clone();
+    refused.extend(stayed);
     let mut strike = vec![];
-    let mut denied = None;
+    let (mut denied, mut again) = (None, false);
     // Last, so that everything else is done whatever the answer is.
     if let Some(on) = work.sleep {
-        tell(Report { asking: true, ..Default::default() });
         let was = hiber_size();
-        let answer = hibernate(on, window);
-        // What counts is the file, not the answer.
-        if hiber_size().is_some() == on {
-            done += 1;
+        // Nobody is asked to turn on what is on already.
+        let answer = if on && was.is_some() {
+            Ok(())
+        } else {
+            tell(Report { asking: true, ..Default::default() });
+            hibernate(on, HWND(owner as _))
+        };
+        // What counts is the file, not the answer. Without Windows' folder nobody knows about the file.
+        if system_directory().is_some() && hiber_size().is_some() == on {
             if on {
+                again = true;
                 strike.push("sleep".to_string());
             } else {
+                done += 1;
                 freed += was.unwrap_or(0);
             }
         } else {
@@ -328,7 +367,7 @@ fn carry_out(job: Job, window: HWND, tell: &dyn Fn(Report)) -> Report {
         }
     }
     cleaned.retain(|key| !strike.contains(key));
-    let mut message = if work.is_empty() { String::new() } else { summary(done, freed, work.switched, denied, &failed, &refused) };
+    let mut message = if work.is_empty() { String::new() } else { summary(done, freed, work.switched, denied, &failed, &refused, again, waits) };
     let rows = match seen {
         Ok(seen) => rows(&root, &seen, &before, &cleaned),
         Err(error) => {
@@ -385,28 +424,35 @@ pub fn first_of(names: &[String], most: usize) -> String {
     if more > 0 { format!("{listed}{}", fill(" och {} till", more)) } else { listed }
 }
 
-fn summary(done: usize, freed: u64, switched: bool, denied: Option<bool>, failed: &[(String, String)], refused: &[String]) -> String {
-    let mut parts = vec![];
+/// What went wrong comes first, so that it is seen also when there is too much to say. Windows' own reason, which can be long, is last of that.
+pub fn summary(done: usize, freed: u64, switched: bool, denied: Option<bool>, failed: &[(String, String)], refused: &[String], again: bool, waits: bool) -> String {
+    let mut parts: Vec<String> = vec![];
+    match denied {
+        Some(false) => parts.push(t("Administratören sa nej: vilolägesfilen är kvar.").into()),
+        Some(true) => parts.push(t("Administratören sa nej: viloläget är fortfarande avstängt.").into()),
+        None => {}
+    }
+    if !refused.is_empty() {
+        parts.push(format!("{}.", fill("Windows vägrade: {}", first_of(refused, 1))));
+    }
+    if let Some((_, reason)) = failed.first() {
+        let names: Vec<_> = failed.iter().map(|f| f.0.clone()).collect();
+        parts.push(format!("{}. {reason}", fill("Kunde inte ta bort {}", first_of(&names, 1))).trim_end().into());
+    }
+    if waits {
+        parts.push(t("Grafikkortets filer får vara kvar medan ett spel körs.").into());
+    }
     if done > 0 {
         parts.push(if done == 1 { t("1 rensad.").into() } else { fill("{} rensade.", done) });
     }
     if freed > 0 {
         parts.push(fill("{} frigjort.", size(freed)));
     }
+    if again {
+        parts.push(t("Viloläget är på igen.").into());
+    }
     if switched && done > 0 {
         parts.push(t("En del syns först när du loggat ut och in.").into());
-    }
-    match denied {
-        Some(false) => parts.push(t("Administratören sa nej: vilolägesfilen är kvar.").into()),
-        Some(true) => parts.push(t("Administratören sa nej: viloläget är fortfarande avstängt.").into()),
-        None => {}
-    }
-    if let Some((_, reason)) = failed.first() {
-        let names: Vec<_> = failed.iter().map(|f| f.0.clone()).collect();
-        parts.push(format!("{}. {reason}", fill("Kunde inte ta bort {}", first_of(&names, 1))).trim_end().into());
-    }
-    if !refused.is_empty() {
-        parts.push(fill("Windows vägrade: {}", first_of(refused, 1)));
     }
     parts.join(" ")
 }
@@ -581,22 +627,33 @@ fn clear(junk: usize, delete: bool) -> u64 {
         return 0;
     }
     let keep = if id == "temp" { pending() } else { vec![] };
-    folders.iter().map(|folder| sweep(&data.join(folder), days, delete, &keep)).sum()
+    let own = std::env::current_exe().unwrap_or_default();
+    folders.iter().map(|folder| sweep(&data.join(folder), days, delete, &keep, &own)).sum()
+}
+
+/// The path as the disk itself writes it, as far as it exists: a short name such as LONGNA~1 must not hide that two are the same.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical(parent).join(name),
+        _ => path.to_path_buf(),
+    })
 }
 
 /// Whether one of the paths lies in the other, or they are the same.
-fn overlaps(a: &Path, b: &str) -> bool {
-    let whole = |p: &str| format!("{}\\", p.trim_end_matches('\\').to_lowercase());
-    let (a, b) = (whole(&a.to_string_lossy()), whole(b));
+fn overlaps(a: &Path, b: &Path) -> bool {
+    let whole = |p: &Path| format!("{}\\", p.to_string_lossy().trim_end_matches('\\').to_lowercase());
+    let (a, b) = (whole(a), whole(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
 
 /// Each thing that lies directly in `folder` and has not been touched for `days` days, whole or not at all.
-/// Gives their bytes, or with `delete` the bytes of those that could be removed.
+/// Gives their bytes, or with `delete` the bytes of those that could be removed. `own` is Glimt's program, which stays.
 // shortcut: the length of the files, not their size on the disk; and a file can be opened between the check and the removal.
-fn sweep(folder: &Path, days: u64, delete: bool, keep: &[String]) -> u64 {
+fn sweep(folder: &Path, days: u64, delete: bool, keep: &[String], own: &Path) -> u64 {
     let Some(limit) = SystemTime::now().checked_sub(Duration::from_secs(days * 24 * 60 * 60)) else { return 0 };
-    let own = std::env::current_exe().unwrap_or_default();
+    // Compared in the same form on both sides.
+    let (folder, own) = (canonical(folder), canonical(own));
+    let keep: Vec<PathBuf> = keep.iter().map(|k| canonical(Path::new(k))).collect();
     let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
     let mut bytes = 0;
     for path in entries.filter_map(|e| Some(e.ok()?.path())) {
@@ -619,6 +676,7 @@ fn sweep(folder: &Path, days: u64, delete: bool, keep: &[String]) -> u64 {
 /// The bytes of a file or a folder, or None if anything in it is young or in use. Links are never followed.
 fn weigh(path: &Path, limit: SystemTime, aged: bool) -> Option<u64> {
     const DELETE: u32 = 0x0001_0000;
+    const WRITE_DATA: u32 = 0x2;
     let found = std::fs::symlink_metadata(path).ok()?;
     if found.file_type().is_symlink() {
         return None;
@@ -639,22 +697,23 @@ fn weigh(path: &Path, limit: SystemTime, aged: bool) -> Option<u64> {
         }
         return Some(bytes);
     }
-    // Only when nobody else has it open.
-    std::fs::OpenOptions::new().access_mode(DELETE).share_mode(0).open(path).ok()?;
+    // Only when nobody else has it open. To write is also refused for a program or a library that is loaded.
+    std::fs::OpenOptions::new().access_mode(DELETE | WRITE_DATA).share_mode(0).open(path).ok()?;
     Some(found.len())
 }
 
 // ---------- hibernation ----------
 
-fn system_directory() -> PathBuf {
+/// None when Windows does not say, so that nothing is ever looked for or started by a name alone.
+fn system_directory() -> Option<PathBuf> {
     let mut path = [0u16; 260];
     let long = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
-    PathBuf::from(String::from_utf16_lossy(&path[..long.min(path.len())]))
+    (long > 0 && long < path.len()).then(|| PathBuf::from(String::from_utf16_lossy(&path[..long])))
 }
 
 /// The size of the hibernation file. Asking the folder about it needs no rights.
-fn hiber_size() -> Option<u64> {
-    let drive = system_directory().components().take(2).collect::<PathBuf>();
+pub fn hiber_size() -> Option<u64> {
+    let drive = system_directory()?.components().take(2).collect::<PathBuf>();
     let path: Vec<u16> = drive.join("hiberfil.sys").as_os_str().encode_wide().chain([0]).collect();
     let mut found = WIN32_FIND_DATAW::default();
     let search = unsafe { FindFirstFileW(PCWSTR(path.as_ptr()), &mut found) }.ok()?;
@@ -667,7 +726,8 @@ fn hibernate(on: bool, window: HWND) -> std::result::Result<(), u32> {
     if cfg!(test) {
         return Err(1223); // a test never starts it and never asks
     }
-    let program = HSTRING::from(system_directory().join("powercfg.exe").as_os_str());
+    let folder = system_directory().ok_or(3u32)?; // "path not found"
+    let program = HSTRING::from(folder.join("powercfg.exe").as_os_str());
     let arguments = if on { w!("/hibernate on") } else { w!("/hibernate off") };
     let mut run = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS, hwnd: window, lpVerb: w!("runas"), lpFile: PCWSTR(program.as_ptr()), lpParameters: arguments, nShow: SW_HIDE.0, ..Default::default() };
     unsafe {
@@ -743,27 +803,56 @@ mod tests {
         assert_eq!(back.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["app Microsoft.BingNews", "fix adid", "start a", "sleep"]);
         told.extend(back.into_iter().map(|b| b.0));
         settle(&found, &mut cleaned, &mut told);
-        assert_eq!(cleaned, set(&["start a", "sleep"]), "an installed app is no removed one");
+        assert_eq!(cleaned, set(&[]), "what is back is no longer cleaned");
         assert!(returned(&found, &before, &cleaned, &told).is_empty(), "only once");
-        // Clean again, and back again: that is news.
+        // Cleaned again, and back again: that is news.
+        cleaned.insert("start a".into());
         here.programs[0].on = false;
         settle(&rows(NOWHERE, &here, &before, &cleaned), &mut cleaned, &mut told);
-        assert!(!told.contains("start a") && told.contains("sleep"));
+        assert!(!told.contains("start a") && told.contains("fix adid") && cleaned.contains("start a"));
         here.programs[0].on = true;
         assert_eq!(returned(&rows(NOWHERE, &here, &before, &cleaned), &before, &cleaned, &told).len(), 1);
+
+        // A look that failed empties nothing.
+        let kept = set(&["app Microsoft.BingNews", "start a", "sleep"]);
+        let (mut cleaned, mut told) = (kept.clone(), kept.clone());
+        settle(&[], &mut cleaned, &mut told);
+        assert_eq!((&cleaned, &told), (&kept, &kept));
+        // A program that is gone is forgotten, and hibernation that is still off is not.
+        (here.programs, here.hiber) = (vec![], None);
+        settle(&rows(NOWHERE, &here, &before, &cleaned), &mut cleaned, &mut told);
+        assert_eq!(cleaned, set(&["sleep"]));
     }
 
     #[test]
     fn only_what_happened_is_said() {
-        assert_eq!(summary(0, 0, false, None, &[], &[]), "");
-        assert_eq!(summary(2, 0, false, None, &[], &[]), fill("{} rensade.", 2));
-        let freed = summary(1, 3 << 29, true, None, &[], &[]);
+        let said = |done, freed, switched, denied| summary(done, freed, switched, denied, &[], &[], false, false);
+        assert_eq!(said(0, 0, false, None), "");
+        assert_eq!(said(2, 0, false, None), fill("{} rensade.", 2));
+        let freed = said(1, 3 << 29, true, None);
         assert_eq!(freed, [t("1 rensad.").into(), fill("{} frigjort.", size(3 << 29)), t("En del syns först när du loggat ut och in.").into()].join(" "));
-        assert_eq!(summary(0, 0, false, Some(false), &[], &[]), t("Administratören sa nej: vilolägesfilen är kvar."));
+        assert_eq!(said(0, 0, false, Some(false)), t("Administratören sa nej: vilolägesfilen är kvar."));
+        assert_eq!(summary(0, 0, false, None, &[], &[], true, false), t("Viloläget är på igen."), "nothing was cleaned");
         let failed = [("A".to_string(), "Why.".to_string()), ("B".to_string(), String::new())];
-        let said = summary(0, 0, true, None, &failed, &["C".to_string()]);
-        assert_eq!(said, format!("{}{}. Why. {}", fill("Kunde inte ta bort {}", "A"), fill(" och {} till", 1), fill("Windows vägrade: {}", "C")));
+        // What went wrong comes first.
+        let said = summary(3, 0, false, Some(false), &failed, &["C".to_string()], false, true);
+        let wrong = format!("{} {}. {}{}. Why.", t("Administratören sa nej: vilolägesfilen är kvar."), fill("Windows vägrade: {}", "C"), fill("Kunde inte ta bort {}", "A"), fill(" och {} till", 1));
+        assert_eq!(said, format!("{wrong} {} {}", t("Grafikkortets filer får vara kvar medan ett spel körs."), fill("{} rensade.", 3)));
         assert_eq!((size(1), size(5 << 20), size(3 << 30).replace(',', ".")), ("1 KB".into(), "5 MB".into(), "3.0 GB".into()));
+    }
+
+    /// Nothing is deleted here: what would delete is made up.
+    #[test]
+    fn junk_counts_only_when_something_went_and_the_graphics_wait_for_the_game() {
+        let asked = Mutex::new(vec![]);
+        let clear = |i| {
+            asked.lock().unwrap().push(i);
+            [5, 0, 7][i]
+        };
+        assert_eq!(throw(&[0, 1, 2], false, clear), (2, 12, vec![t(JUNK[1].1).to_string()], false));
+        asked.lock().unwrap().clear();
+        assert_eq!(throw(&[0, 2], true, clear), (1, 5, vec![], true));
+        assert_eq!((JUNK[2].0, &*asked.lock().unwrap()), ("shaders", &vec![0]));
     }
 
     #[test]
@@ -796,7 +885,7 @@ mod tests {
         let asked = Mutex::new(0);
         let row = Row { group: 0, level: 0, order: 0, what: What::App("x".into()), key: "app x".into(), name: "x".into(), detail: String::new(), done: false, ours: false, bytes: 0 };
         let work = Work { apps: vec![row], junk: vec![0, 1], sleep: Some(false), ..Default::default() };
-        let report = carry_out(Job { work, root: NOWHERE.into(), ..Default::default() }, HWND::default(), &|_| *asked.lock().unwrap() += 1);
+        let report = carry_out(Job { work, root: NOWHERE.into(), ..Default::default() }, &|_| *asked.lock().unwrap() += 1);
         assert!(report.message.is_empty() && report.strike.is_empty() && *asked.lock().unwrap() == 0);
         assert!(!report.rows.is_empty());
     }
@@ -857,15 +946,71 @@ mod tests {
         }
         let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
         let keep = [format!("{}", waits.display()).to_uppercase()];
-        assert_eq!(sweep(&folder, 7, false, &keep), 100);
+        let nobody = Path::new("");
+        assert_eq!(sweep(&folder, 7, false, &keep, nobody), 100);
         assert!(old.exists(), "measuring removes nothing");
-        assert_eq!(sweep(&folder, 7, true, &keep), 100);
+        assert_eq!(sweep(&folder, 7, true, &keep, nobody), 100);
         assert!(!old.exists() && young.exists() && mixed.exists() && held.exists() && waits.exists() && kept.exists());
         assert!(!linked || folder.join("länk").exists());
         drop(open);
-        assert_eq!(sweep(&folder, 7, true, &[]), 200);
+        assert_eq!(sweep(&folder, 7, true, &[], nobody), 200);
         assert!(!held.exists() && !waits.exists() && kept.exists());
-        assert_eq!(sweep(&base.join("finns inte"), 7, true, &[]), 0);
+        assert_eq!(sweep(&base.join("finns inte"), 7, true, &[], nobody), 0);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// A program that lives in a folder of its own among the temporary files, with a library that it has loaded.
+    #[test]
+    fn a_folder_that_a_running_program_lives_in_is_left_whole() {
+        use windows::Win32::Foundation::FreeLibrary;
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+        let base = std::env::temp_dir().join(format!("glimt-laddad-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&base);
+        let program = base.join("program");
+        std::fs::create_dir_all(&program).unwrap();
+        let (library, data) = (program.join("glimt_prov_laddad.dll"), program.join("data.bin"));
+        std::fs::copy(system_directory().unwrap().join("version.dll"), &library).unwrap();
+        std::fs::write(&data, [0; 100]).unwrap();
+        let old = || [&library, &data, &program].into_iter().for_each(|p| age(p));
+        let loaded = unsafe { LoadLibraryW(&HSTRING::from(library.as_os_str())) }.unwrap();
+        old();
+        assert_eq!(sweep(&base, 7, true, &[], Path::new("")), 0);
+        assert!(library.exists() && data.exists());
+        unsafe { FreeLibrary(loaded) }.unwrap();
+        old();
+        assert!(sweep(&base, 7, true, &[], Path::new("")) > 100);
+        assert!(!program.exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_path_written_another_way_is_still_the_same_path() {
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let base = std::env::temp_dir().join(format!("glimt-korta-namn-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("tillfälliga filer");
+        let (waiting, program, free) = (folder.join("väntar på omstart"), folder.join("glimts egen mapp"), folder.join("övergiven mapp"));
+        for d in [&waiting, &program, &free] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("programfil.exe"), [0; 100]).unwrap();
+            age(&d.join("programfil.exe"));
+            age(d);
+        }
+        // The short name where the disk gives one, otherwise the long one again.
+        let short = |p: &Path| {
+            let mut out = [0u16; 1024];
+            let long = unsafe { GetShortPathNameW(&HSTRING::from(p.as_os_str()), Some(&mut out)) } as usize;
+            assert!(long > 0 && long < out.len());
+            String::from_utf16_lossy(&out[..long])
+        };
+        let round = |p: &Path| format!(r"{}\..\{}\{}", folder.display(), "Tillfälliga Filer", p.file_name().unwrap().to_string_lossy().to_uppercase());
+        println!("short name: {}", short(&waiting));
+        for (keep, own) in [(short(&waiting), short(&program.join("programfil.exe"))), (round(&waiting), round(&program) + r"\PROGRAMFIL.EXE"), (round(&waiting) + r"\finns inte än", round(&program) + r"\programfil.exe")] {
+            assert_eq!(sweep(&folder, 7, false, &[keep.clone()], Path::new(&own)), 100, "{keep} {own}");
+        }
+        let round_folder = PathBuf::from(format!(r"{}\..\tillfälliga filer", folder.display()));
+        assert_eq!(sweep(&round_folder, 7, true, &[short(&waiting)], Path::new(&short(&program.join("programfil.exe")))), 100);
+        assert!(waiting.exists() && program.exists() && !free.exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 }
