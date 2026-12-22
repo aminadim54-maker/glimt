@@ -3825,8 +3825,44 @@ float3 fireflies(float2 p, float wide) {
 // ---------- Dalen ----------
 
 /// A valley between steep walls of rock at dusk, with the last light on them and mist along the river.
+/// The flocks that have been startled out of the spruces under each press. They beat up past the place that was
+/// pressed and away up the valley, smaller and paler the farther they get.
+float3 flocks(float3 color, float2 p, float wide, float2 sun) {
+    float behind = dot(color, float3(0.3, 0.6, 0.1)); // before any bird is drawn over it
+    [loop] for (int k = 15; k >= 0; k--) {
+        float age = marks[k].z;
+        [branch] if (age >= 7.5) continue;
+        float2 m = marks[k].xy, from = float2(m.x, 0.15), over = float2(lerp(m.x, sun.x, 0.15), clamp(m.y + 0.04, 0.36, 0.90));
+        for (int j = 0; j < 17; j++) {
+            float h = hash(float2(j, m.x * 73 + 1)), g = hash(float2(m.y * 51, j + 5)), e = frac(h * 17 + g * 5);
+            float t = age - (j ? 0.45 * e : 0);
+            [branch] if (t <= 0) continue;
+            float u = 1 - exp(-t * (0.34 + 0.08 * g));
+            float2 at = lerp(lerp(from, over, u), lerp(over, sun + float2(0, 0.05), u), u);
+            // Scattered as they break out, drawing together on the way.
+            float loose = (1 - 0.7 * u) * smoothstep(0, 0.9, t);
+            at += float2((h - 0.5) * 0.30, (g - 0.5) * 0.17) * loose + (1 - loose) * float2(h - 0.5, g - 0.5) * 0.03;
+            at.x += (h - 0.5) * 0.10 * (1 - u);
+            at += float2(sin(t * 2.3 + j), sin(t * 3.1 + j * 2)) * 0.008 * (1 - u);
+            float size_ = lerp(0.043, 0.005, smoothstep(0, 0.95, u)) * (0.75 + 0.5 * e);
+            [branch] if (any(abs(p - at) > size_ * 1.3)) continue;
+            float2 q = turned(p - at, (h - 0.5) * 0.5) / size_;
+            float x = abs(q.x), beat = sin(t * (13 + 5 * g) + j * 2.4);
+            // Wings that bend at the wrist, over a small body.
+            float line_ = beat * (0.75 * x - 0.30 * x * x) - 0.22 * x * x * (1 - abs(beat));
+            float wing = max(abs(q.y - line_) - 0.17 * (1 - x * 0.85), x - 1);
+            float body = (length(q / float2(0.14, 0.27)) - 1) * 0.14;
+            float soft = 0.0011 / size_;
+            // Dark against the sky; in front of the dark walls the last light catches them.
+            float3 tone_ = lerp(hex(0x140a26), hex(0xa8628f), smoothstep(0.45, 0.97, u));
+            tone_ = lerp(hex(0xffb3a6), tone_, smoothstep(0.05, 0.22, behind));
+            color = lerp(color, tone_, smoothstep(soft, -soft, min(wing, body)) * smoothstep(7.5, 5, age));
+        }
+    }
+    return color;
+}
+
 float3 valley(float2 p, float wide) {
-    float clear = saturate(flow.z);
     float2 sun = float2(wide * 0.54, 0.46);
     float3 color = lerp(hex(0xffb59c), hex(0x4a3f9c), smoothstep(0.42, 1.0, p.y));
     color = lerp(color, hex(0xf07fa6), 0.55 * exp(-pow((p.y - 0.62) / 0.14, 2)));
@@ -3854,10 +3890,19 @@ float3 valley(float2 p, float wide) {
         }
         float roll = clouds(float2(p.x * 1.7 - time * 0.010 * (1 + k) + i * 4.1, p.y * 5 + i), 5);
         float level = lerp(0.44, 0.10, k), mist = smoothstep(0.10, -0.10, p.y - level - 0.14 * (roll - 0.45)) * smoothstep(0.25, 0.60, roll);
-        color = lerp(color, lerp(hex(0x7a5cae), hex(0xffd2c4), warm * 1.25), mist * lerp(0.80, 0.34, k) * (1 - 0.8 * clear));
+        color = lerp(color, lerp(hex(0x7a5cae), hex(0xffd2c4), warm * 1.25), mist * lerp(0.80, 0.34, k));
     }
     float low = 0.050 + 0.075 * pow(abs(p.x / wide - 0.52) * 2, 1.6) + 0.03 * noise(float2(p.x * 2.3, 6));
-    float wood = max(pines(float2(p.x + 2, p.y - low), 0.135, 4.2), step(p.y, low));
+    // The tops they left are still swaying.
+    float stir_ = 0;
+    [branch] if (alive > 0 && marks[0].z < 45) {
+        color = flocks(color, p, wide, sun);
+        [loop] for (int k = 0; k < 16; k++) {
+            float age = marks[k].z, off = (p.x - marks[k].x) / 0.12;
+            [branch] if (age < 3) stir_ += exp(-off * off - age * 1.8) * sin(age * 14 + p.x * 40) * 0.010;
+        }
+    }
+    float wood = max(pines(float2(p.x + 2 + stir_ * saturate((p.y - low) / 0.1), p.y - low), 0.135, 4.2), step(p.y, low));
     return lerp(color, lerp(hex(0x0d0722), hex(0x3a1f52), smoothstep(0.02, 0.20, p.y) * 0.5), wood);
 }
 
