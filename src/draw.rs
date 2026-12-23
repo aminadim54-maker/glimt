@@ -124,7 +124,6 @@ pub struct Gfx {
     modern: bool,
     symbols: bool,
     pub images: IWICImagingFactory,
-    dc: HDC,
     fonts: RefCell<HashMap<(u32, i32, u8, bool), IDWriteTextFormat>>,
     wallpaper: Option<ID2D1Bitmap>,
     /// What the wallpaper here was made from, for the one who puts windows on it.
@@ -209,15 +208,57 @@ struct Canvas {
     /// What is painted on, and what it is copied to so that the pixels can be read.
     drawn: ID2D1Bitmap1,
     read: ID2D1Bitmap1,
-    /// The finished picture as the windows take it, and where its pixels are.
-    picture: HBITMAP,
-    bits: *mut c_void,
+    /// The finished picture as the windows take it.
+    picture: Dib,
     painted: Instant,
 }
 
-impl Drop for Canvas {
+/// A bitmap of BGRA rows from the top, with a DC to paint on it. It stays chosen there: to choose one takes a lock that all programs share,
+/// and one that gets no processor can hold it for a third of a second.
+pub struct Dib {
+    pub dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    pub wide: i32,
+    pub high: i32,
+}
+
+impl Dib {
+    pub fn new(wide: i32, high: i32) -> Option<Dib> {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return None;
+            }
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let Ok(bitmap) = CreateDIBSection(Some(dc), &top_down_bitmap(wide, high), DIB_RGB_COLORS, &mut bits, None, 0) else {
+                _ = DeleteDC(dc);
+                return None;
+            };
+            let old = SelectObject(dc, bitmap.into());
+            Some(Dib { dc, bitmap, old, bits: bits as *mut u8, wide, high })
+        }
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        // SAFETY: the bitmap is wide * high * 4 bytes and lives as long as this.
+        unsafe { std::slice::from_raw_parts(self.bits, self.wide as usize * self.high as usize * 4) }
+    }
+
+    pub fn pixels_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above, and nothing else holds them while this borrow does.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, self.wide as usize * self.high as usize * 4) }
+    }
+}
+
+impl Drop for Dib {
     fn drop(&mut self) {
-        _ = unsafe { DeleteObject(self.picture.into()) };
+        unsafe {
+            SelectObject(self.dc, self.old);
+            _ = DeleteObject(self.bitmap.into());
+            _ = DeleteDC(self.dc);
+        }
     }
 }
 
@@ -253,12 +294,6 @@ fn hang(window: HWND, at: (i32, i32), size: (i32, i32), picture: HDC, opacity: f
     unsafe { UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(picture), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA) }
 }
 
-impl Drop for Gfx {
-    fn drop(&mut self) {
-        _ = unsafe { DeleteDC(self.dc) };
-    }
-}
-
 impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
@@ -289,7 +324,6 @@ impl Gfx {
                 modern,
                 symbols,
                 images: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
-                dc: CreateCompatibleDC(None),
                 fonts: Default::default(),
                 wallpaper: None,
                 backdrop: None,
@@ -342,9 +376,7 @@ impl Gfx {
             let size = D2D_SIZE_U { width: width as u32, height: height as u32 };
             let bitmap = |options| self.context.CreateBitmap(size, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXELS, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() });
             let (drawn, read) = (bitmap(D2D1_BITMAP_OPTIONS_TARGET)?, bitmap(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?);
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let picture = CreateDIBSection(Some(self.dc), &top_down_bitmap(width, height), DIB_RGB_COLORS, &mut bits, None, 0)?;
-            Ok(Canvas { size: (width, height), drawn, read, picture, bits, painted: Instant::now() })
+            Ok(Canvas { size: (width, height), drawn, read, picture: Dib::new(width, height).ok_or(E_OUTOFMEMORY)?, painted: Instant::now() })
         }
     }
 
@@ -357,7 +389,6 @@ impl Gfx {
                 Some(canvas) => canvas,
                 None => self.new_canvas(width, height)?,
             };
-            let old = SelectObject(self.dc, canvas.picture.into());
             crate::mark();
             let result = (|| {
                 self.context.SetTarget(&canvas.drawn);
@@ -376,16 +407,15 @@ impl Gfx {
                 canvas.read.CopyFromBitmap(None, &canvas.drawn, None)?;
                 let from = canvas.read.Map(D2D1_MAP_OPTIONS_READ)?;
                 _ = GdiFlush();
-                // SAFETY: the picture is width * height * 4 bytes and lives as long as the canvas. A line in `from` can be longer than that, never shorter.
-                let (line, pixels) = (width as usize * 4, std::slice::from_raw_parts_mut(canvas.bits as *mut u8, (width * height * 4) as usize));
+                let (line, dc, pixels) = (width as usize * 4, canvas.picture.dc, canvas.picture.pixels_mut());
+                // SAFETY: a line in `from` can be longer than one in the picture, never shorter.
                 for (y, to) in pixels.chunks_exact_mut(line).enumerate() {
                     std::ptr::copy_nonoverlapping(from.bits.add(y * from.pitch as usize), to.as_mut_ptr(), line);
                 }
                 canvas.read.Unmap()?;
                 crate::mark();
-                finish(self.dc, pixels)
+                finish(dc, pixels)
             })();
-            SelectObject(self.dc, old);
             canvas.painted = Instant::now();
             let mut canvases = self.canvases.borrow_mut();
             canvases.push(canvas);
@@ -1612,7 +1642,9 @@ mod tests {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
-        let (dc, bitmap) = g.canvas(32, 32, 1.0, |_| {}, |dc, _| Ok((dc, unsafe { GetCurrentObject(dc, OBJ_BITMAP) }))).unwrap();
+        let of = |side| g.canvas(side, side, 1.0, |_| {}, |dc, _| Ok((dc, unsafe { GetCurrentObject(dc, OBJ_BITMAP) }))).unwrap();
+        let (dc, bitmap) = of(32);
+        assert!(of(64) != (dc, bitmap) && unsafe { GetCurrentObject(dc, OBJ_BITMAP) } == bitmap && of(32) == (dc, bitmap), "each has its bitmap chosen for good");
         let exists = || unsafe { GetObjectW(bitmap, size_of::<BITMAP>() as i32, Some(&mut BITMAP::default() as *mut _ as _)) != 0 };
         assert!(exists());
         drop(g);

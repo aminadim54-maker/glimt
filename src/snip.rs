@@ -24,10 +24,10 @@ use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KF_FLAG_CREATE, SHGetKnown
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
 
-use crate::draw::{Align, Color, Gfx, Picture, Rect, bright, contains, rect, tone, white};
+use crate::draw::{Align, Color, Dib, Gfx, Picture, Rect, bright, contains, rect, tone, white};
 use crate::lang::t;
 use crate::view::{SIDE, TOP};
-use crate::{ocr, pin, shell, sys, wallpaper};
+use crate::{ocr, pin, shell, wallpaper};
 
 /// The window of the bar and how high its sheet is, in units.
 pub const BAR: (f32, f32) = (652.0, 126.0);
@@ -316,51 +316,6 @@ fn drawn(stroke: &mut Vec<(i32, i32)>, to: (i32, i32), piece: RECT, straight: bo
 }
 
 // ---------- the picture ----------
-
-/// A bitmap of BGRA rows from the top, with a DC to paint on it.
-struct Dib {
-    dc: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u8,
-    wide: i32,
-    high: i32,
-}
-
-impl Dib {
-    fn new(wide: i32, high: i32) -> Option<Dib> {
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let Ok(bitmap) = CreateDIBSection(Some(dc), &sys::top_down_bitmap(wide, high), DIB_RGB_COLORS, &mut bits, None, 0) else {
-                _ = DeleteDC(dc);
-                return None;
-            };
-            let old = SelectObject(dc, bitmap.into());
-            Some(Dib { dc, bitmap, old, bits: bits as *mut u8, wide, high })
-        }
-    }
-
-    fn pixels(&self) -> &[u8] {
-        // SAFETY: the bitmap is wide * high * 4 bytes and lives as long as this.
-        unsafe { std::slice::from_raw_parts(self.bits, self.wide as usize * self.high as usize * 4) }
-    }
-
-    fn pixels_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as above, and nothing else holds them while this borrow does.
-        unsafe { std::slice::from_raw_parts_mut(self.bits, self.wide as usize * self.high as usize * 4) }
-    }
-}
-
-impl Drop for Dib {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.old);
-            _ = DeleteObject(self.bitmap.into());
-            _ = DeleteDC(self.dc);
-        }
-    }
-}
 
 /// The screen in `area`, all of its alpha filled, since GDI leaves that undefined.
 // shortcut: on a screen in HDR the picture can get too bright, take it in 16 bits with Windows.Graphics.Capture when somebody asks
