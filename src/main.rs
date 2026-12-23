@@ -4633,6 +4633,10 @@ impl Glimt {
     /// A headset has changed the volume. A line that is being pulled says something newer.
     fn volume_heard(&mut self, level: u8) -> After {
         if self.sliding.is_none() {
+            // What a headset brings with it comes in the first moments of its card. After that somebody has turned it.
+            if self.app.buds_shown().is_some_and(|card| card.since.elapsed() > Duration::from_secs(2)) {
+                self.peek_away();
+            }
             self.show_volume(level);
         }
         After::Nothing
@@ -10761,8 +10765,13 @@ mod tests {
         assert!(!g.app.days);
         _ = g.volume_heard(40);
         assert!(g.app.buds_shown().is_some(), "it stays for the volume that a headset brings with it");
+        let loud = |g: &Glimt| g.app.buds_shown().is_none() && g.app.peek.as_ref().is_some_and(|p| p.notice.as_ref().is_some_and(|n| n.app == t("Ljud")));
+        g.app.buds.as_mut().unwrap().since -= Duration::from_secs(3);
+        _ = g.volume_heard(41);
+        assert!(loud(g), "and goes when somebody turns it on the headset");
+        press(g, Setting::WhatsNew(3));
         _ = g.volume_key(VK_VOLUME_UP.0);
-        assert!(g.app.buds_shown().is_none() && g.app.peek.as_ref().is_some_and(|p| p.notice.as_ref().is_some_and(|n| n.app == t("Ljud"))), "and goes for one that is set here");
+        assert!(loud(g), "or here");
         press(g, Setting::WhatsNew(3));
         _ = g.act(Action::BudsOff);
         assert!(g.app.peek.is_none() && g.app.connecting.is_empty(), "there is nothing to disconnect");
