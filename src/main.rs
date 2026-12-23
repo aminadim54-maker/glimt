@@ -2692,6 +2692,7 @@ impl Glimt {
         let used = near && (self.reached || !self.tucked)
             || self.out() // thrown from the dock, it has to have one to come back to
             || self.app.keyboard.is_some_and(|k| k.0 == Kind::Dock)
+            || self.app.news.is_some() && self.surface(Kind::Settings).visible // the page about what is new changes it, and that is to be seen
             || [Kind::Search, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Toolbox, Kind::Menu, Kind::Windows].into_iter().any(|kind| self.surface(kind).visible);
         self.reached = false;
         if std::mem::replace(&mut self.app.covered, covered || self.front_reaches) != (covered || self.front_reaches) {
@@ -10719,6 +10720,16 @@ mod tests {
         assert!(g.app.scenes.is_empty() && g.app.stills.is_empty(), "no wallpapers are loaded for a page that shows none");
         g.saved();
         assert!(!std::fs::read_to_string(g.folder.join("state.txt")).unwrap().lines().any(|line| line == "news"), "written down at once");
+        let hides = |g: &mut Glimt| {
+            let kept = (g.guarded, g.app.state.hide_dock, g.app.state.keep_dock);
+            (g.guarded, g.app.state.hide_dock, g.app.state.keep_dock, g.tucked) = (true, true, false, true);
+            g.tuck();
+            let hidden = g.tucked;
+            (g.guarded, g.app.state.hide_dock, g.app.state.keep_dock) = kept;
+            g.tuck();
+            hidden
+        };
+        assert!(!hides(g), "the dock stands there as long as the page does, because its buttons change it");
 
         let worn = (g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock);
         let press = |g: &mut Glimt, setting: Setting| _ = g.act(Action::Set(setting));
@@ -10756,7 +10767,7 @@ mod tests {
         _ = g.act(Action::BudsOff);
         assert!(g.app.peek.is_none() && g.app.connecting.is_empty(), "there is nothing to disconnect");
         press(g, Setting::WhatsNew(0));
-        assert!(g.app.news.is_none() && !g.surface(Kind::Settings).visible);
+        assert!(g.app.news.is_none() && !g.surface(Kind::Settings).visible && (hides(g) || g.out()));
         g.news_due();
         assert!(g.app.news.is_none(), "never twice");
         // It is also found by hand, in the settings.
