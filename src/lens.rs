@@ -296,7 +296,7 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
         let too_soon = desktop != 0 && desktop_seen.elapsed() < pause;
         eyes.skip = too_soon.then_some(desktop);
         let wanted: HashSet<isize> = behind.iter().flatten().map(|l| l.window).collect();
-        eyes.see(&wanted, &wanted, false, [0, 0]);
+        eyes.see(&wanted);
         if desktop != 0 && eyes.is_fresh(desktop) {
             desktop_seen = Instant::now();
         }
@@ -781,7 +781,7 @@ mod tests {
         let all = HashSet::from([window.0 as isize]);
         let (began, mut many) = (Instant::now(), 0);
         while began.elapsed() < Duration::from_secs(3) {
-            eyes.see(&all, &all, false, [0, 0]);
+            eyes.see(&all);
             many += (eyes.is_fresh(window.0 as isize) && eyes.whole(window.0 as isize).is_some()) as usize;
             std::thread::sleep(Duration::from_millis(4));
         }

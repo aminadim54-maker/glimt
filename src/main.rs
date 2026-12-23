@@ -10750,12 +10750,12 @@ mod tests {
         let (page, mut area) = (g.surface(Kind::Settings).window, RECT::default());
         unsafe { GetWindowRect(page, &mut area) }.unwrap();
         let program = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("Monkey"), WS_POPUP | WS_VISIBLE, area.left, area.top, 400, 300, None, None, None, None).unwrap() };
-        g.others.push(program);
+        let others = std::mem::replace(&mut g.others, vec![program]); // whatever else comes up on this computer meanwhile
         for (over, seen) in [(program, false), (page, true)] {
             _ = unsafe { SetWindowPos(over, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
             assert!(g.news_seen() == seen && hides(g) != (seen || g.out()));
         }
-        g.others.pop();
+        g.others = others;
         _ = unsafe { DestroyWindow(program) };
 
         let worn = (g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock);

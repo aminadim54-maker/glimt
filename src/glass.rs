@@ -8,7 +8,6 @@ use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Graphics::SizeInt32;
 use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -165,7 +164,7 @@ fn work(shared: &Shared, tell: impl Fn()) {
     let mut before: HashMap<(usize, bool), ((u32, u32), Vec<u8>)> = HashMap::new();
     let mut fluid: HashMap<usize, Picture> = HashMap::new();
     // What each of them was made from, so that nothing is made again from the same.
-    let mut made: HashMap<usize, ([i32; 4], Vec<Layer>, bool)> = HashMap::new();
+    let mut made: HashMap<usize, ((i32, i32), [i32; 4], usize, Vec<Layer>, bool)> = HashMap::new();
     let mut rested: HashMap<usize, Instant> = HashMap::new();
     let (mut seen_last, mut moved_last, mut base) = (Instant::now(), Instant::now(), None);
     loop {
@@ -209,44 +208,53 @@ fn work(shared: &Shared, tell: impl Fn()) {
         let layers = if windows { layers(&places.iter().map(|p| p.2).collect::<Vec<_>>()) } else { vec![] };
         let behind: Vec<(usize, [i32; 4], usize, Vec<Layer>)> = places.iter().map(|(surface, window, place, soft, _)| (*surface, *place, *soft, under(&layers, *window, *place))).collect();
         let wanted: HashSet<isize> = behind.iter().flat_map(|b| b.3.iter().map(|l| l.window)).collect();
-        let clear: HashSet<isize> = behind.iter().filter(|b| b.2 > 0).flat_map(|b| b.3.iter().map(|l| l.window)).collect();
-        let coarse = behind.iter().any(|b| b.2 == 0 && !b.3.is_empty());
         if !wanted.is_empty() {
             seen_last = Instant::now();
         } else if seen_last.elapsed() > Duration::from_secs(20) {
             eyes = None;
         }
         if let Some(wallpaper) = &wallpaper && shared.done.lock().unwrap().is_empty() {
+            // A new driver takes the card away without a word.
+            if eyes.as_ref().is_some_and(|eyes| unsafe { eyes.device.GetDeviceRemovedReason() }.is_err()) {
+                eyes = None;
+            }
             if !wanted.is_empty() && eyes.is_none() {
                 eyes = Eyes::new().ok();
             }
             if let Some(eyes) = &mut eyes {
-                eyes.see(&wanted, &clear, coarse, [screen.0 as u32 / wallpaper.soft.width.max(1), wallpaper.sharp.as_ref().map_or(0, |s| screen.0 as u32 / s.width.max(1))]);
+                eyes.see(&wanted);
             }
             let mut pieces = vec![];
             before.retain(|key, _| behind.iter().any(|b| b.0 == key.0));
-            made.retain(|key, _| behind.iter().any(|b| b.0 == *key && b.2 > 0));
+            made.retain(|key, _| behind.iter().any(|b| b.0 == *key));
             fluid.retain(|key, _| behind.iter().any(|b| b.0 == *key && b.2 > 0));
             for (surface, place, soft, layers) in &behind {
+                let fresh = layers.iter().any(|l| eyes.as_ref().is_some_and(|eyes| eyes.fresh.contains(&l.window)));
+                if *soft > 0 && calm >> *surface & 1 == 1 && fluid.contains_key(surface) && rested.get(surface).is_some_and(|at: &Instant| at.elapsed() < Duration::from_millis(380)) {
+                    // What was new now is still to be made then.
+                    if fresh {
+                        made.remove(surface);
+                    }
+                    continue;
+                }
+                let alone = places.iter().any(|p| p.0 == *surface && p.4); // the wallpaper is a picture too
+                let from = (screen, *place, *soft, layers.clone(), alone);
                 if *soft > 0 {
-                    if calm >> *surface & 1 == 1 && fluid.contains_key(surface) && rested.get(surface).is_some_and(|at: &Instant| at.elapsed() < Duration::from_millis(380)) {
-                        // What was new now is still to be made then.
-                        if layers.iter().any(|l| eyes.as_ref().is_some_and(|eyes| eyes.fresh.contains(&l.window))) {
-                            made.remove(surface);
-                        }
-                        continue;
-                    }
                     rested.insert(*surface, Instant::now());
-                    let alone = places.iter().any(|p| p.0 == *surface && p.4); // the wallpaper is a picture too
-                    let from = (*place, layers.clone(), alone);
-                    if made.get(surface) == Some(&from) && !layers.iter().any(|l| eyes.as_ref().is_some_and(|eyes| eyes.fresh.contains(&l.window))) {
-                        continue;
-                    }
-                    made.insert(*surface, from);
-                    let mut seen = vec![];
-                    if let Some(eyes) = &mut eyes {
-                        seen.extend(layers.iter().rev().filter_map(|l| eyes.strip(l.window, l.place, grown(*place, *soft)).ok().flatten()));
-                    }
+                }
+                if made.get(surface) == Some(&from) && !fresh {
+                    continue;
+                }
+                made.insert(*surface, from);
+                let mut look = |area: [i32; 4], level: u32, fits: bool| -> Vec<(Picture, [i32; 4])> {
+                    let Some(eyes) = &mut eyes else { return vec![] };
+                    layers.iter().rev().filter_map(|l| eyes.strip(l.window, l.place, area, level, fits).unwrap_or_else(|_| {
+                        made.remove(surface); // tried again at the next look
+                        None
+                    })).collect()
+                };
+                if *soft > 0 {
+                    let seen = look(grown(*place, *soft), FINE.ilog2(), false);
                     let (picture, covers, crisp) = if seen.is_empty() && !alone { (Picture { width: 0, height: 0, pixels: vec![] }, *place, None) } else { compose_fine(wallpaper, screen, *place, &seen, *soft) };
                     if fluid.get(surface).is_some_and(|b| (b.width, b.height) == (picture.width, picture.height) && alike(&b.pixels, &picture.pixels)) {
                         continue;
@@ -258,9 +266,13 @@ fn work(shared: &Shared, tell: impl Fn()) {
                 }
                 for (sharp, base) in [(false, Some(&wallpaper.soft)), (true, wallpaper.sharp.as_ref())] {
                     let Some(base) = base else { continue };
-                    let seen: Vec<(&Picture, [i32; 4])> = layers.iter().rev().filter_map(|l| Some((eyes.as_ref()?.pictures.get(&l.window)?.get(sharp as usize)?, l.place))).collect();
-                    let key = (*surface, sharp);
-                    let (at, picture) = compose(base, screen, *place, &seen, BLURS[sharp as usize]);
+                    let (key, soft) = ((*surface, sharp), BLURS[sharp as usize]);
+                    // Pixels of the screen to one of the backdrop, and how many of them around the surface are blurred into it.
+                    let scale = [screen.0 as f32 / base.width.max(1) as f32, screen.1 as f32 / base.height.max(1) as f32];
+                    let more = scale.map(|s| ((beside(soft) + 2) as f32 * s).ceil() as i32);
+                    let seen = look([place[0] - more[0], place[1] - more[1], place[2] + more[0], place[3] + more[1]], (scale[0] as u32).max(1).ilog2(), true);
+                    let seen: Vec<_> = seen.iter().map(|(picture, at)| (picture, *at)).collect();
+                    let (at, picture) = compose(base, screen, *place, &seen, soft);
                     if before.get(&key).is_some_and(|b| b.0 == at && alike(&b.1, &picture.pixels)) {
                         continue;
                     }
@@ -372,12 +384,10 @@ pub struct Eyes {
     pub wake: Option<isize>,
     maker: IDirect3DDevice,
     looks: HashMap<isize, Looking>,
-    /// The latest picture of each, soft and sharp.
-    pictures: HashMap<isize, Vec<Picture>>,
     /// Those that could not be looked at, and since when. They are tried again after a while.
     refused: HashMap<isize, Instant>,
     /// Where strips of windows are made smaller and fetched, by their size. Making them anew takes longer than using them.
-    strips: Vec<((u32, u32), Strip)>,
+    strips: Vec<((u32, u32, u32), Strip)>,
     /// The windows that had something new at the latest look.
     fresh: HashSet<isize>,
     /// Not looked at this time, though it is wanted. For what always moves, such as a wallpaper.
@@ -434,7 +444,6 @@ impl Eyes {
         self.looks.clear();
         self.refused.clear();
         self.parts.clear();
-        self.pictures.clear();
         self.strips.clear();
     }
 
@@ -444,14 +453,12 @@ impl Eyes {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let device: ID3D11Device = device.unwrap();
             let maker = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
-            Ok(Eyes { device, context: context.unwrap(), wake: None, maker, looks: HashMap::new(), pictures: HashMap::new(), refused: HashMap::new(), strips: vec![], fresh: HashSet::new(), skip: None, parts: HashMap::new() })
+            Ok(Eyes { device, context: context.unwrap(), wake: None, maker, looks: HashMap::new(), refused: HashMap::new(), strips: vec![], fresh: HashSet::new(), skip: None, parts: HashMap::new() })
         }
     }
 
-    /// `steps` is how many pixels of the screen there are to one of the soft and of the sharp backdrop, 0 for one that is not needed.
-    pub fn see(&mut self, wanted: &HashSet<isize>, clear: &HashSet<isize>, coarse: bool, steps: [u32; 2]) {
+    pub fn see(&mut self, wanted: &HashSet<isize>) {
         self.looks.retain(|window, _| wanted.contains(window));
-        self.pictures.retain(|window, _| wanted.contains(window));
         self.fresh.clear();
         for &window in wanted {
             if !self.looks.contains_key(&window) && !self.is_refused(window) {
@@ -466,58 +473,63 @@ impl Eyes {
                 continue;
             }
             let part = self.parts.get(&window).copied();
-            if let Some(Ok((new, pictures))) = self.looks.get_mut(&window).map(|look| look.next(&self.device, &self.context, &self.maker, coarse.then_some(steps), clear.contains(&window), part)) {
-                if new {
-                    self.fresh.insert(window);
-                }
-                if let Some(pictures) = pictures {
-                    self.pictures.insert(window, pictures);
-                }
+            if let Some(Ok(true)) = self.looks.get_mut(&window).map(|look| look.next(&self.device, &self.context, &self.maker, part)) {
+                self.fresh.insert(window);
             }
         }
     }
 
-    /// The part of a window that lies within `area`, at half its size, and what it covers of the screen.
-    fn strip(&mut self, window: isize, place: [i32; 4], area: [i32; 4]) -> Result<Option<(Picture, [i32; 4])>> {
-        let Some(whole) = self.looks.get(&window).and_then(|look| look.whole.as_ref()) else { return Ok(None) };
+    /// The part of a window that lies within `area`, halved `level` times, and what it covers of the screen. The graphics card makes it smaller,
+    /// so only a few pixels have to be fetched from it. With `fits` the picture fills the window whatever its size is.
+    fn strip(&mut self, window: isize, place: [i32; 4], area: [i32; 4], level: u32, fits: bool) -> Result<Option<(Picture, [i32; 4])>> {
+        let Some((whole, drawn)) = self.looks.get(&window).and_then(|look| Some((look.whole.clone()?, look.size))) else { return Ok(None) };
+        self.part(&whole, drawn, place, area, level, fits)
+    }
+
+    fn part(&mut self, whole: &ID3D11Texture2D, drawn: (i32, i32), place: [i32; 4], area: [i32; 4], level: u32, fits: bool) -> Result<Option<(Picture, [i32; 4])>> {
         unsafe {
             let mut about = D3D11_TEXTURE2D_DESC::default();
             whole.GetDesc(&mut about);
-            let within = |from: i32, to: i32, start: i32, end: i32, most: u32| {
-                let most = most.min((end - start).max(0) as u32) as i32;
-                let from = (from - start).clamp(0, most) / FINE * FINE;
-                (from, from + ((to - start).clamp(0, most) - from) / FINE * FINE)
+            // Where it begins and ends in the picture, and on the screen.
+            let within = |from: i32, to: i32, start: i32, end: i32, most: u32, drawn: i32| {
+                let drawn = drawn.min(most as i32); // the first picture of a window that has grown is still as small as before
+                let scale = if fits { drawn as f32 / (end - start).max(1) as f32 } else { 1.0 };
+                let most = if fits { drawn } else { (most as i32).min(end - start) }.max(0);
+                let [from, to] = [from, to].map(|at| (((at - start) as f32 * scale).round() as i32).clamp(0, most) >> level << level);
+                // The last pixels of a window that cannot be halved so many times are like those before them.
+                let last = if fits && to + (1 << level) > most { end } else { start + (to as f32 / scale).round() as i32 };
+                (from, to, start + (from as f32 / scale).round() as i32, last)
             };
-            let (x, y) = (within(area[0], area[2], place[0], place[2], about.Width), within(area[1], area[3], place[1], place[3], about.Height));
+            let (x, y) = (within(area[0], area[2], place[0], place[2], about.Width, drawn.0), within(area[1], area[3], place[1], place[3], about.Height, drawn.1));
             if x.1 <= x.0 || y.1 <= y.0 {
                 return Ok(None);
             }
-            let size = ((x.1 - x.0) as u32, (y.1 - y.0) as u32);
+            let size = ((x.1 - x.0) as u32, (y.1 - y.0) as u32, level);
             if !self.strips.iter().any(|s| s.0 == size) {
-                if self.strips.len() >= 8 {
+                if self.strips.len() >= 24 {
                     self.strips.remove(0);
                 }
                 let (mut small, mut view, mut near) = (None, None, None);
-                self.device.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 2, ArraySize: 1, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32, ..about }, None, Some(&mut small))?;
+                self.device.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: level + 1, ArraySize: 1, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32, ..about }, None, Some(&mut small))?;
                 let small: ID3D11Texture2D = small.unwrap();
                 self.device.CreateShaderResourceView(&small, None, Some(&mut view))?;
-                self.device.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0 / 2, Height: size.1 / 2, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..about }, None, Some(&mut near))?;
+                self.device.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0 >> level, Height: size.1 >> level, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..about }, None, Some(&mut near))?;
                 self.strips.push((size, Strip { small, view: view.unwrap(), near: near.unwrap() }));
             }
             let Strip { small, view, near } = &self.strips.iter().find(|s| s.0 == size).unwrap().1;
             let part = D3D11_BOX { left: x.0 as u32, top: y.0 as u32, front: 0, right: x.1 as u32, bottom: y.1 as u32, back: 1 };
             self.context.CopySubresourceRegion(small, 0, 0, 0, 0, whole, 0, Some(&part));
             self.context.GenerateMips(view);
-            self.context.CopySubresourceRegion(near, 0, 0, 0, 0, small, 1, None);
+            self.context.CopySubresourceRegion(near, 0, 0, 0, 0, small, level, None);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(near, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let (wide, high) = (size.0 / 2, size.1 / 2);
+            let (wide, high) = (size.0 >> level, size.1 >> level);
             let mut pixels = Vec::with_capacity((wide * high * 4) as usize);
             for row in 0..high as usize {
                 pixels.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(row * map.RowPitch as usize), wide as usize * 4));
             }
             self.context.Unmap(near, 0);
-            Ok(Some((Picture { width: wide, height: high, pixels }, [place[0] + x.0, place[1] + y.0, place[0] + x.1, place[1] + y.1])))
+            Ok(Some((Picture { width: wide, height: high, pixels }, [x.2, y.2, x.3, y.3])))
         }
     }
 
@@ -542,20 +554,17 @@ impl Eyes {
 }
 
 impl Looking {
-    /// The next picture, if the window has changed.
-    fn next(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, maker: &IDirect3DDevice, steps: Option<[u32; 2]>, keep: bool, part: Option<[i32; 4]>) -> Result<(bool, Option<Vec<Picture>>)> {
-        let Ok(frame) = self.pool.TryGetNextFrame() else { return Ok((false, None)) };
+    /// Keeps the next picture, and says whether there was one. There is if the window has changed.
+    fn next(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, maker: &IDirect3DDevice, part: Option<[i32; 4]>) -> Result<bool> {
+        let Ok(frame) = self.pool.TryGetNextFrame() else { return Ok(false) };
         let now = frame.ContentSize()?;
-        if keep {
-            self.keep(&frame, device, context, part)?;
-        }
-        let pictures = steps.map(|steps| small(&frame, now, device, context, steps)).transpose();
+        self.keep(&frame, device, context, part)?;
         frame.Close()?;
         if (now.Width, now.Height) != self.size && now.Width > 0 && now.Height > 0 {
             self.size = (now.Width, now.Height);
             self.pool.Recreate(maker, DirectXPixelFormat::B8G8R8A8UIntNormalized, 1, now)?;
         }
-        pictures.map(|pictures| (true, pictures))
+        Ok(true)
     }
 
     fn keep(&mut self, frame: &Direct3D11CaptureFrame, device: &ID3D11Device, context: &ID3D11DeviceContext, part: Option<[i32; 4]>) -> Result<()> {
@@ -587,40 +596,9 @@ impl Looking {
     }
 }
 
-/// The graphics card makes the picture smaller, so only a few pixels have to be fetched from it.
-fn small(frame: &Direct3D11CaptureFrame, now: SizeInt32, device: &ID3D11Device, context: &ID3D11DeviceContext, steps: [u32; 2]) -> Result<Vec<Picture>> {
-    unsafe {
-        let from: ID3D11Texture2D = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-        let mut about = D3D11_TEXTURE2D_DESC::default();
-        from.GetDesc(&mut about);
-        let deepest = about.Width.max(about.Height).max(1).ilog2();
-        let (mut all, mut view) = (None, None);
-        device.CreateTexture2D(&D3D11_TEXTURE2D_DESC { MipLevels: 0, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32, ..about }, None, Some(&mut all))?;
-        let all: ID3D11Texture2D = all.unwrap();
-        context.CopySubresourceRegion(&all, 0, 0, 0, 0, &from, 0, None);
-        device.CreateShaderResourceView(&all, None, Some(&mut view))?;
-        context.GenerateMips(view.as_ref().unwrap());
-        let mut pictures = vec![];
-        for step in steps.into_iter().filter(|step| *step > 0) {
-            let level = step.ilog2().min(deepest);
-            let (wide, high) = ((about.Width >> level).max(1), (about.Height >> level).max(1));
-            let mut near = None;
-            device.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: wide, Height: high, MipLevels: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..about }, None, Some(&mut near))?;
-            let near: ID3D11Texture2D = near.unwrap();
-            context.CopySubresourceRegion(&near, 0, 0, 0, 0, &all, level, None);
-            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&near, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            // The window can have become smaller than the picture it is drawn in.
-            let (w, h) = (((now.Width.max(1) as u32) >> level).clamp(1, wide), ((now.Height.max(1) as u32) >> level).clamp(1, high));
-            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-            for row in 0..h as usize {
-                pixels.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(row * map.RowPitch as usize), w as usize * 4));
-            }
-            context.Unmap(&near, 0);
-            pictures.push(Picture { width: w, height: h, pixels });
-        }
-        Ok(pictures)
-    }
+/// How many pixels beside a surface are blurred into what it lies on.
+fn beside(soft: usize) -> i32 {
+    3 * soft as i32 + 2
 }
 
 /// The piece of a backdrop that a surface lies on, with the windows in their places, the furthest first. Says where it begins.
@@ -632,7 +610,7 @@ fn compose(base: &Picture, screen: (i32, i32), place: [i32; 4], windows: &[(&Pic
         (start, ((to as f32 / scale).ceil() as i32 + more).clamp(start + 1, most))
     };
     // What lies beside it is blurred into it.
-    let (edge, more) = (2, 3 * soft as i32 + 2);
+    let (edge, more) = (2, beside(soft));
     let (x, y) = (within(place[0], place[2], scale.0, wide, more), within(place[1], place[3], scale.1, high, more));
     let mut picture = base.part(x.0 as u32, y.0 as u32, (x.1 - x.0) as u32, (y.1 - y.0) as u32);
     for (window, [left, top, right, bottom]) in windows {
@@ -837,6 +815,41 @@ mod tests {
         for place in [[-50, -50, 30, 30], [2540, 1430, 2700, 1500], [3000, 2000, 3100, 2100]] {
             compose(&base, screen, place, &[(&white, [0, 0, 2560, 1440])], 6);
         }
+    }
+
+    /// Each pixel of the picture says where it is, so a strip can be asked whether it covers what it says it does.
+    #[test]
+    fn strips_lie_in_their_places() {
+        let Ok(mut eyes) = Eyes::new() else { return }; // a computer without a graphics card
+        let pixels: Vec<u8> = (0..256).flat_map(|y| (0..512).flat_map(move |x| [(x / 2) as u8, y as u8, 0, 255])).collect();
+        let whole = drawn_on(&eyes, 512, 256, &pixels);
+        // As it is, one that Windows makes half as large again, and one that has just grown.
+        for (fits, drawn, place) in [(false, (512, 256), [100, 50, 612, 306]), (true, (512, 256), [100, 50, 612, 306]), (true, (512, 256), [100, 50, 868, 434]), (true, (768, 384), [100, 50, 868, 434])] {
+            for (level, area) in (0..4).flat_map(|level| [[0, 0, 2000, 2000], [301, 103, 460, 180], [90, 40, 135, 75]].map(|area| (level, area))) {
+                let (picture, at) = eyes.part(&whole, drawn, place, area, level, fits).unwrap().unwrap();
+                let step = (1 << level) * 3 / 2 + 1;
+                for i in 0..4 {
+                    let wanted = if i < 2 { area[i].max(place[i]) } else { area[i].min(place[i]) };
+                    assert!((at[i] - wanted).abs() <= step, "{at:?} for {area:?} of {place:?}, level {level}");
+                }
+                for (x, y) in [(0, 0), (picture.width - 1, picture.height - 1)] {
+                    let pixel = &picture.pixels[((y * picture.width + x) * 4) as usize..][..2];
+                    let on = |n: u32, i: usize, many: u32, most: f32| (at[i] as f32 + (n as f32 + 0.5) * (at[i + 2] - at[i]) as f32 / many as f32 - place[i] as f32) / (place[i + 2] - place[i]) as f32 * most;
+                    let (blue, green) = (on(x, 0, picture.width, 256.0), on(y, 1, picture.height, 256.0));
+                    assert!((pixel[0] as f32 + 0.5 - blue).abs() < 1.5 && (pixel[1] as f32 + 0.5 - green).abs() < 1.5, "{pixel:?} where {blue} {green} should be, level {level} of {place:?}");
+                }
+            }
+        }
+        assert!(eyes.part(&whole, (512, 256), [100, 50, 612, 306], [700, 0, 900, 40], 1, true).unwrap().is_none(), "nothing of it lies there");
+    }
+
+    fn drawn_on(eyes: &Eyes, width: u32, height: u32, pixels: &[u8]) -> ID3D11Texture2D {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let mut whole = None;
+        let first = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr() as _, SysMemPitch: width * 4, SysMemSlicePitch: 0 };
+        let about = D3D11_TEXTURE2D_DESC { Width: width, Height: height, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
+        unsafe { eyes.device.CreateTexture2D(&about, Some(&first), Some(&mut whole)) }.unwrap();
+        whole.unwrap()
     }
 
     /// A window of another program is put behind clear glass and moved about. Shows a small window for some seconds.
