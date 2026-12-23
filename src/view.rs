@@ -1146,8 +1146,8 @@ pub struct App {
     pub naming: Option<(usize, bool)>,
     /// Which step of the welcome the settings show instead.
     pub guide: Option<usize>,
-    /// The page about what is new shows instead: the style that was worn when it opened.
-    pub news: Option<usize>,
+    /// The page about what is new shows instead: the style and the clock that were worn when it opened.
+    pub news: Option<(usize, usize)>,
     /// The pictures on that page, read when it is first drawn.
     pub(crate) news_pictures: [std::cell::OnceCell<Option<ID2D1Bitmap>>; 2],
     /// The version of a newer Glimt, and whether it is being fetched.
@@ -6338,7 +6338,7 @@ impl App {
             Quick::More => {
                 let mut more = vec![(speaker_symbol(self.status.volume), t("Ljud"), Action::Mixer), ("\u{EA8F}", t("Aviseringar"), Action::Notices)];
                 if !self.tray.is_empty() {
-                    more.push(("\u{E70E}", t("Bakgrund"), Action::Tray));
+                    more.push(("\u{E70E}", t("I bakgrunden"), Action::Tray));
                 }
                 more.push(("\u{E90F}", t("Verktyg"), Action::Toolbox));
                 for (area, (symbol, name, action)) in places(more.len()).zip(more) {
@@ -6817,8 +6817,8 @@ impl App {
             return hits;
         }
         if self.grow > 0.4 {
-            // A card that was just closed shrinks as an empty plate, so that the song does not flash past in it.
-            let closing = !self.player && self.peek.is_none() && self.buds.is_some();
+            // A headphones card that is closed, or gives way to a line, shrinks as an empty plate, so that the song does not flash past in it.
+            let closing = !self.player && self.buds.is_some();
             hits.extend(if self.days { self.days_card(g, pill) } else if self.shelf_open { self.shelf(g, pill) } else if closing { vec![] } else { self.player(g, pill) });
             return hits;
         }
@@ -9477,6 +9477,7 @@ mod tests {
         g.bends = true;
         let mut state = State::new();
         state.switch_mac();
+        state.no_festive = true; // no snow in front of the words
         let mut app = App::new(state, sys::now());
         app.room = 1200.;
         app.state.pins = Some([r"C:\Windows\explorer.exe", r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\taskmgr.exe", r"C:\Windows\regedit.exe"].map(String::from).to_vec());
@@ -9702,7 +9703,8 @@ mod tests {
         (app.room, app.desktop_size) = (w - 40.0, (w, h));
         app.load_pins(&g, 2.22);
         app.items[1].windows.push(HWND(1 as _));
-        let device = crate::net::made_up().devices.unwrap().remove(0);
+        let mut device = crate::net::made_up().devices.unwrap().remove(0);
+        device.name = t("Hörlurar").into();
         let mut notice = Notice::own("Bluetooth", device.name.clone());
         notice.text = t("Ansluten").into();
         app.peek = Some(Peek { notice: Some(notice), icon: None.into(), until: Instant::now() + Duration::from_secs(60), battery: device.battery, card: true });
@@ -9794,6 +9796,7 @@ mod tests {
             (g.light, g.bends) = ([1.0; 3], true);
             let mut state = State::new();
             if mac { state.switch_mac(); } else { state.wear_look(look::named("Liquid Glass").unwrap()); state.bring_glass_dock(); }
+            state.no_festive = true; // the snow drifts by the width of the dock
             let mut app = App::new(state, sys::now());
             app.room = 1200.;
             app.state.pins = Some([r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\taskmgr.exe", r"C:\Windows\regedit.exe"].map(String::from).to_vec());
@@ -11185,7 +11188,7 @@ mod tests {
         assert!(draw(&app, &g, Kind::Ask, "glimt-spara.png") == [Action::No, Action::Yes, Action::Other]);
         draw(&app, &g, Kind::Notices, "glimt-aviseringar.png");
         let notice = Notice::made_up;
-        app.outside = Some(Report { wifi: Some(true), bluetooth: Some(false), allowed: true, notices: vec![notice("Discord", "Exempel", "Det här är en påhittad avisering", "nu"), notice("Kalender", "Möte", "Börjar om en kvart", "12 min")] });
+        app.outside = Some(Report { wifi: Some(true), bluetooth: Some(false), allowed: true, notices: vec![notice("Discord", "Exempelserver", "Det här är en påhittad avisering", "nu"), notice("Kalender", "Möte", "Börjar om en kvart", "12 min")] });
         draw(&app, &g, Kind::Notices, "glimt-aviseringar.png");
         app.set_sounds(&g, 1.0, vec![Sound { program: MASTER.into(), level: 0.6, muted: false }]);
         assert!(draw(&app, &g, Kind::Mixer, "glimt-ljud-ensamt.png").contains(&Action::Close(Kind::Mixer)), "the sound panel can always be closed");
@@ -11614,7 +11617,7 @@ mod tests {
         app.grow = TOLD;
         draw(&app, &g, Kind::Island, "glimt-o-samtal-ringer.png");
         app.grow = 0.0;
-        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None.into(), until: Instant::now(), battery: Some(Battery { left: Some(82), right: Some(64), whole: None }), card: false });
+        app.peek = Some(Peek { notice: Some({ let mut own = Notice::own("Bluetooth", "Mina hörlurar".into()); own.text = t("Ansluten").into(); own }), icon: None.into(), until: Instant::now(), battery: Some(Battery { left: Some(82), right: Some(64), whole: None }), card: false });
         draw(&app, &g, Kind::Island, "glimt-o-batteri.png");
         let volume = app.status.volume.replace(96);
         app.peek = Some(Peek { notice: Some(Notice::own(t("Ljud"), "Volym 96%".into())), icon: None.into(), until: Instant::now(), battery: None, card: false });

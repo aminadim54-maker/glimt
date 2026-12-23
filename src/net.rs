@@ -349,6 +349,21 @@ fn changed(known: &mut HashMap<String, Device>, id: &str, now: bool) -> Option<D
     (before != is_there(known, container)).then(|| Device { connected: !before, ..known[id].clone() }).filter(|d| !d.name.is_empty())
 }
 
+/// How many times each thing has come or gone, and which of the two was told last.
+type Changes = HashMap<GUID, (u32, bool)>;
+
+fn count(changes: &mut Changes, device: &Device) -> u32 {
+    let thing = changes.entry(device.container).or_insert((0, !device.connected));
+    thing.0 += 1;
+    thing.0
+}
+
+/// Whether this change is still the latest one and says something new. What jumps between this computer and a phone leaves and comes back in a moment.
+fn settles(changes: &mut Changes, device: &Device, number: u32) -> bool {
+    let news = changes.get_mut(&device.container).filter(|thing| **thing == (number, !device.connected));
+    news.map(|thing| thing.1 = device.connected).is_some()
+}
+
 /// Puts what connects or disconnects from now on in `arrived`, and posts `message` to `window` each time.
 pub fn watch(window: HWND, message: u32, arrived: Arrived) {
     let window = window.0 as isize;
@@ -356,16 +371,10 @@ pub fn watch(window: HWND, message: u32, arrived: Arrived) {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // One list for both kinds of Bluetooth, so that a thing that is there twice is only told about once.
         let known = Known::default();
-        // How many changes each thing has had. What jumps between this computer and a phone leaves and comes back in a moment, and only the last of it is told.
-        let changes = Arc::new(Mutex::new(HashMap::<GUID, u32>::new()));
+        let changes = Arc::new(Mutex::new(Changes::new()));
         let tell = move |mut device: Device| {
             let (arrived, changes) = (arrived.clone(), changes.clone());
-            let number = {
-                let mut all = changes.lock().unwrap();
-                let many = all.entry(device.container).or_default();
-                *many += 1;
-                *many
-            };
+            let number = count(&mut changes.lock().unwrap(), &device);
             std::thread::spawn(move || {
                 _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 if device.connected {
@@ -383,7 +392,7 @@ pub fn watch(window: HWND, message: u32, arrived: Arrived) {
                 } else {
                     std::thread::sleep(Duration::from_secs(2)); // it may be back at once
                 }
-                if changes.lock().unwrap().get(&device.container) != Some(&number) {
+                if !settles(&mut changes.lock().unwrap(), &device, number) {
                     return;
                 }
                 device.shape = Shape::of(&device.name, class(device.container), device.battery);
@@ -665,7 +674,7 @@ pub fn made_up() -> Nearby {
     let password = Lock::Password("WPA2PSK", "AES");
     let device = |name: &str, connected, sound, shape| Device { name: name.into(), connected, sound, battery: connected.then_some(Battery { left: Some(82), right: Some(64), whole: None }), shape, container: GUID::default(), ids: vec![] };
     Nearby {
-        devices: Some(vec![device("Hörlurar", true, true, Shape::Buds), device("Högtalare", false, true, Shape::Speaker), device("Handkontroll", false, false, Shape::Other)]),
+        devices: Some(vec![device("Mina hörlurar", true, true, Shape::Buds), device("Högtalare", false, true, Shape::Speaker), device("Handkontroll", false, false, Shape::Other)]),
         networks: Some(vec![network("Hemma", 92, password, true, "Hemma"), network("Grannen", 61, password, false, ""), network("Kafé", 38, Lock::Open, false, ""), network("Jobbet", 20, Lock::Other, false, "")]),
         hidden: false,
         cable: true,
@@ -699,6 +708,27 @@ mod tests {
         let mut news = |id, now| changed(&mut known, id, now).map(|d| d.connected);
         let told = [news("classic", true), news("small", true), news("classic", false), news("small", false), news("classic", true), news("unknown", true)];
         assert_eq!(told, [Some(true), None, None, Some(false), Some(true), None]);
+    }
+
+    #[test]
+    fn only_what_stays_changed_is_told() {
+        let device = |connected| Device { name: "x".into(), connected, sound: true, battery: None, shape: Shape::Buds, container: GUID::from_u128(1), ids: vec![] };
+        let (here, gone) = (device(true), device(false));
+        let mut all = Changes::new();
+        let one = count(&mut all, &here);
+        assert!(settles(&mut all, &here, one) && !settles(&mut all, &here, one), "once");
+        // Taken by a phone, and given back before the wait was over.
+        let (one, two) = (count(&mut all, &gone), count(&mut all, &here));
+        assert!(!settles(&mut all, &gone, one) && !settles(&mut all, &here, two), "nothing has changed for the user");
+        let one = count(&mut all, &gone);
+        assert!(settles(&mut all, &gone, one));
+        // The other way round: seen for a moment, and gone before anything was told.
+        let (one, two) = (count(&mut all, &here), count(&mut all, &gone));
+        assert!(!settles(&mut all, &here, one) && !settles(&mut all, &gone, two));
+        // One that was there already when Glimt began.
+        let mut all = Changes::new();
+        let one = count(&mut all, &gone);
+        assert!(settles(&mut all, &gone, one));
     }
 
     #[test]

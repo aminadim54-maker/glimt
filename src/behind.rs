@@ -50,6 +50,7 @@ impl Face {
             return Ok(());
         }
         if minute.is_none() {
+            self.g = None; // it takes memory for nothing until the clock is wanted again
             return painter.show_at(SLOT, 1, 1, &[0; 4]);
         }
         if self.g.is_none() {

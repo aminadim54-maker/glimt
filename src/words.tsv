@@ -994,7 +994,7 @@ Rensa {} saker?	Clean up {} things?	{} Dinge aufräumen?	¿Limpiar {} cosas?
 {} frigjort.	{} freed.	{} frei geworden.	{} liberados.
 Windows vägrade: {}	Windows refused: {}	Windows hat abgelehnt: {}	Windows se negó: {}
 Spårning	Tracking	Tracking	Rastreo
-I bakgrunden	Background	Im Hintergrund	En segundo plano
+I bakgrunden	Background	Im Hintergrund	Segundo plano
 Skräp	Junk	Datenmüll	Basura
 Nedlagd röstassistent	Voice assistant that was shut down	Eingestellter Sprachassistent	Asistente de voz ya cerrado
 Nedlagd betalapp	Payment app that was shut down	Eingestellte Bezahl-App	App de pagos ya cerrada
@@ -1188,16 +1188,14 @@ Prova glasdockan	Try the glass dock	Glasdock testen	Probar dock de cristal
 Byt tillbaka	Switch back	Zurückwechseln	Volver atrás
 Ingår i Mac-stilen	Part of the Mac style	Teil des Mac-Stils	Incluido en estilo Mac
 Hörlurar	Headphones	Kopfhörer	Auriculares
-Ön visar batteriet när de ansluts	The island shows their battery	Die Insel zeigt den Akku beim Verbinden	La isla muestra su batería
+Batteriet visas när de ansluts	Their battery shows when they connect	Der Akku erscheint beim Verbinden	Su batería aparece al conectarse
 Visa ett exempel	Show an example	Beispiel zeigen	Ver un ejemplo
 Exempel	Example	Beispiel	Ejemplo
 Exempel: hörlurar	Example: headphones	Beispiel: Kopfhörer	Ejemplo: auriculares
 Ön är avstängd	The island is off	Die Insel ist aus	La isla está oculta
 Klocka med djup	Clock with depth	Uhr mit Tiefe	Reloj con profundidad
 Tiden ligger bakom hajen eller bergen	The time lies behind the shark or hills	Die Zeit liegt hinter Hai oder Bergen	La hora queda tras el tiburón o montes
-Vald	Chosen	Gewählt	Elegido
 Alt+Tab i 3D	Alt+Tab in 3D	Alt+Tab in 3D	Alt+Tab en 3D
 Fönstren står på en scen när du byter	Your windows stand on a stage	Fenster stehen auf einer Bühne	Las ventanas en un escenario
 Klipp, spara, fäst överst eller läs text	Snip, save, pin on top or read text	Ausschneiden, anheften oder Text lesen	Recorta, guarda, fija o lee texto
 Klipp nu	Snip now	Jetzt ausschneiden	Recortar ahora
-Bakgrund	Background	Hintergrund	Fondo

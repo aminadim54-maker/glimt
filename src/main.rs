@@ -504,6 +504,8 @@ struct Glimt {
     wallpaper: Option<std::process::Child>,
     /// What that one was started with.
     shows: Option<Show>,
+    /// The sound and the look that its process has been told, see `update_wallpaper`.
+    told: (usize, usize),
     /// The ones before it, and when they are ended if they have not done so themselves.
     leaving: Vec<(std::process::Child, Instant)>,
     /// The same as in `app.pictures`, with their places on the disk.
@@ -896,7 +898,8 @@ fn main() -> Result<()> {
             state
         });
         lang::choose(state.language);
-        let stamped = news::arrive(&mut state, existed);
+        // Not on one that could not be read: that would write a fresh state over it though nobody has changed anything.
+        let stamped = (existed || first) && news::arrive(&mut state, existed);
 
         let mut glimt = build(state, folder)?;
         glimt.unsaved |= stamped;
@@ -1296,6 +1299,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             themed: HashMap::new(),
             wallpaper: None,
             shows: None,
+            told: (0, 0),
             leaving: vec![],
             picture_files: vec![],
             behind: None,
@@ -2819,6 +2823,9 @@ impl Glimt {
                 self.read_tool();
             }
             Kind::Settings => {
+                if self.surface(kind).visible {
+                    self.app.news = None; // the settings themselves are asked for
+                }
                 self.read_tweaks();
                 mark();
             }
@@ -3258,11 +3265,7 @@ impl Glimt {
     }
 
     fn second(&mut self) -> After {
-        // The page about what is new waits for its moment. The rest of this second comes with the next one.
-        let news = self.news_due();
-        if !matches!(news, After::Nothing) {
-            return news;
-        }
+        self.news_due();
         self.take_volume_keys();
         self.skip_ads();
         mark();
@@ -3787,13 +3790,26 @@ impl Glimt {
                     if owner == process.id() { self.leave_wallpaper() } else { self.wallpaper.take().into_iter().for_each(end) }
                 }
             }
-            // After a failure it waits a while before the next attempt.
-            Some(wanted) if !running && (self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10)) => {
-                let look = if let Show::Scene(scene) = wanted { wallpaper::look_of(&self.app.state, wallpaper::SCENES[scene]) } else { 0 };
-                self.wallpaper = wallpaper::start(&wanted, wallpaper::loudness(&self.app.state), look).ok();
-                self.shows = Some(wanted);
+            Some(wanted) => {
+                let told = (wallpaper::loudness(&self.app.state), if let Show::Scene(scene) = wanted { wallpaper::look_of(&self.app.state, wallpaper::SCENES[scene]) } else { 0 });
+                if !running {
+                    // After a failure it waits a while before the next attempt.
+                    if self.wallpaper.is_none() || self.app.now.wSecond.is_multiple_of(10) {
+                        self.wallpaper = wallpaper::start(&wanted, told.0, told.1).ok();
+                        (self.shows, self.told) = (Some(wanted), told);
+                    }
+                } else if told != self.told && let Some(window) = own {
+                    // What was changed while it was still on its way has reached nobody. The window can also be of the one before it.
+                    let mut owner = 0;
+                    unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+                    if self.wallpaper.as_ref().is_some_and(|process| process.id() == owner) {
+                        self.told = told;
+                        for (message, number) in [(wallpaper::SOUND, told.0), (wallpaper::LOOK, told.1)] {
+                            _ = unsafe { PostMessageW(Some(window), message, WPARAM(number), LPARAM(0)) };
+                        }
+                    }
+                }
             }
-            Some(_) => {}
         }
         self.hide_clock();
         if !desktop::marking() {
@@ -4596,6 +4612,10 @@ impl Glimt {
 
     /// Changes the volume of the computer, and the island tells how loud it became. A test must never touch the user's sound, so there it `became` this.
     fn order_volume(&mut self, order: SoundOrder, became: u8) {
+        // The headphones card gives way to what is done here, but not to the volume that a headset brings with it.
+        if self.app.buds_shown().is_some() {
+            self.peek_away();
+        }
         if cfg!(test) { self.show_volume(became) } else { self.order_sound(order) }
     }
 
@@ -4637,9 +4657,10 @@ impl Glimt {
         self.draw();
     }
 
-    /// The keys go to Glimt only while the island can show what they do.
+    /// The keys go to Glimt only while the island can show what they do. In the Mac style a notice keeps its line until it has been read.
     fn take_volume_keys(&mut self) {
-        let shows = self.surface(Kind::Island).visible && !self.full_screen;
+        let read = self.app.state.mac() && self.app.buds_shown().is_none() && self.app.peek.as_ref().is_some_and(|p| p.until > Instant::now() && p.notice.as_ref().is_some_and(|n| n.app != t("Ljud")));
+        let shows = self.surface(Kind::Island).visible && !self.full_screen && !read;
         // A game keeps Windows' own Alt+Tab and Print Screen, on another screen too.
         switch::FULL.store(self.full_screen || sys::fills_its_screen(self.last_front), Ordering::Relaxed);
         shell::VOLUME_TO.store(if shows { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
@@ -4801,7 +4822,10 @@ impl Glimt {
             peek.card = card;
             peek.until = Instant::now() + Duration::from_secs(if device.connected { 7 } else { 3 });
         }
-        self.app.buds = known.then(|| view::buds::Card { device, since: Instant::now() });
+        // Anything else leaves the old one, which its card needs while it shrinks.
+        if known {
+            self.app.buds = Some(view::buds::Card { device, since: Instant::now() });
+        }
     }
 
     /// Something the user asked for, with the name that is shown meanwhile.
@@ -5942,8 +5966,11 @@ impl Glimt {
             self.load_pictures();
             let app = &mut self.app;
             app.gallery = (app.state.wallpaper.is_empty() && app.still_now.is_none() && app.picture_now.is_some()) as usize;
-            app.load_stills(&self.g);
-            app.load_scenes(&self.g);
+            // The page about what is new shows none of these, and they take a moment and some memory.
+            if app.news.is_none() {
+                app.load_stills(&self.g);
+                app.load_scenes(&self.g);
+            }
             app.show_chosen();
         }
     }
@@ -6906,6 +6933,14 @@ impl Glimt {
         let icon = notice.as_ref().filter(|n| !n.target.is_empty()).map_or(None.into(), |n| self.app.cached_icon(&self.g, &n.target, (if card { 46.0 } else { 24.0 } * self.scale).round(), false));
         mark();
         self.app.peek = Some(Peek { until: now + Duration::from_secs(if notice.as_ref().is_some_and(|n| calls::rings(&n.title, &n.text)) { 25 } else if card { 8 } else if notice.is_some() { 6 } else { 4 }), notice, icon, battery: None, card });
+        self.take_volume_keys();
+        self.stale(Kind::Island);
+        self.start_moving();
+    }
+
+    /// Takes away what the island tells before its time is up.
+    fn peek_away(&mut self) {
+        self.app.peek = None;
         self.stale(Kind::Island);
         self.start_moving();
     }
@@ -8065,7 +8100,7 @@ impl Glimt {
             Action::TrayIcon(i) => self.click_tray(i, false),
             Action::Settings => return self.toggle(Kind::Settings),
             Action::SettingsAt(page) => {
-                if self.app.state.mac() && self.surface(Kind::Settings).visible {
+                if self.app.state.mac() && self.surface(Kind::Settings).visible && self.app.news.is_none() {
                     if let Some(tab)=page {
                         self.carry_out(Action::Set(Setting::Tab(tab)));
                     }
@@ -8518,15 +8553,9 @@ impl Glimt {
                 if let Some(device) = self.app.buds.as_ref().map(|b| b.device.clone()).filter(|d| d.container != Default::default()) {
                     self.connect(device.name.clone(), net::Job::Connect(device, false));
                 }
-                self.app.peek = None;
-                self.stale(Kind::Island);
-                self.start_moving();
+                self.peek_away();
             }
-            Action::PeekAway => {
-                self.app.peek = None;
-                self.stale(Kind::Island);
-                self.start_moving();
-            }
+            Action::PeekAway => self.peek_away(),
             Action::Peek => {
                 let target = self.app.peek.take().and_then(|p| p.notice).map(|n| n.target).filter(|target| !target.is_empty());
                 self.stale(Kind::Island);
@@ -8856,12 +8885,12 @@ impl Glimt {
         let card = at_island && (app.peek.as_ref().is_some_and(|p| p.card) || app.talk.is_some() && app.peek.as_ref().is_none_or(|p| p.notice.is_none()));
         if self.shelf_wanted {
             app.shelf_open = true;
-        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player {
+        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || app.buds_shown().is_some() {
             app.shelf_open = false;
         }
         if self.days_wanted {
             (app.days, app.shelf_open) = (true, false);
-        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || self.shelf_wanted {
+        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || self.shelf_wanted || app.buds_shown().is_some() {
             (app.days, app.turned) = (false, 0);
         }
         // The headphones card is as high as the player.
@@ -10671,19 +10700,23 @@ mod tests {
     fn the_page_about_what_is_new(g: &mut Glimt) {
         let began = std::mem::replace(&mut g.began, Instant::now());
         g.app.state.news = true;
-        assert!(matches!(g.news_due(), After::Nothing) && g.app.state.news, "not before Glimt knows what is in front");
+        g.news_due();
+        assert!(g.app.state.news, "not before Glimt knows what is in front");
         (g.began, g.full_screen) = (Instant::now() - Duration::from_secs(10), true);
-        assert!(matches!(g.news_due(), After::Nothing) && g.app.state.news && g.app.news.is_none(), "not over a game");
+        g.news_due();
+        assert!(g.app.state.news && g.app.news.is_none(), "not over a game");
         g.full_screen = false;
         _ = g.act(Action::SettingsAt(None));
         _ = g.set(Setting::Guide(0));
-        _ = g.news_due();
+        g.news_due();
         assert!(g.app.state.news && g.app.news.is_none() && g.app.guide == Some(0), "not on top of the welcome");
         _ = g.act(Action::Close(Kind::Settings));
-        _ = g.second_now();
+        g.forget(Kind::Settings); // at once, as when they have faded out
+        assert!(!matches!(g.second_now(), After::Focus(_)), "it leaves the keyboard where it is");
         g.draw();
         let there = |g: &mut Glimt| g.place_of(Kind::Settings, Action::Set(Setting::WhatsNew(0))).is_some();
         assert!(!g.app.state.news && g.app.news.is_some() && there(g));
+        assert!(g.app.scenes.is_empty() && g.app.stills.is_empty(), "no wallpapers are loaded for a page that shows none");
         g.saved();
         assert!(!std::fs::read_to_string(g.folder.join("state.txt")).unwrap().lines().any(|line| line == "news"), "written down at once");
 
@@ -10701,19 +10734,39 @@ mod tests {
         assert!(g.app.state.clock == logic::CLOCKS && g.app.state.wallpaper == "Hajen" && g.app.undo.len() > 0);
         press(g, Setting::Undo);
         assert_eq!((g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock), worn);
+        // The clock can also be put back when there is nothing left to undo, as after the Mac style.
+        press(g, Setting::WhatsNew(4));
+        g.app.undo.clear();
+        assert!(g.place_of(Kind::Settings, Action::Set(Setting::WhatsNew(4))).is_none());
+        press(g, Setting::Clock(worn.2));
+        assert!(g.place_of(Kind::Settings, Action::Set(Setting::WhatsNew(4))).is_some());
+        press(g, Setting::Wallpaper(wallpaper::SCENES.iter().position(|scene| *scene == worn.3).map_or(0, |i| i + 1)));
         g.app.peek = None;
         press(g, Setting::WhatsNew(3));
         assert!(g.app.peek.as_ref().is_some_and(|peek| peek.battery.is_some()) && g.app.buds_shown().is_some(), "the real card");
+        // A month that nobody wants any longer gives way to it at once, though the island is as high as before.
+        (g.app.days, g.grow.at) = (true, 1.0);
+        g.step(0.001);
+        assert!(!g.app.days);
+        _ = g.volume_heard(40);
+        assert!(g.app.buds_shown().is_some(), "it stays for the volume that a headset brings with it");
+        _ = g.volume_key(VK_VOLUME_UP.0);
+        assert!(g.app.buds_shown().is_none() && g.app.peek.as_ref().is_some_and(|p| p.notice.as_ref().is_some_and(|n| n.app == t("Ljud"))), "and goes for one that is set here");
+        press(g, Setting::WhatsNew(3));
         _ = g.act(Action::BudsOff);
         assert!(g.app.peek.is_none() && g.app.connecting.is_empty(), "there is nothing to disconnect");
         press(g, Setting::WhatsNew(0));
         assert!(g.app.news.is_none() && !g.surface(Kind::Settings).visible);
-        assert!(matches!(g.news_due(), After::Nothing) && g.app.news.is_none(), "never twice");
+        g.news_due();
+        assert!(g.app.news.is_none(), "never twice");
         // It is also found by hand, in the settings.
         _ = g.act(Action::SettingsAt(Some(view::page::GENERAL)));
         g.draw();
         press(g, Setting::WhatsNew(1));
         assert!(g.app.news.is_some() && there(g));
+        _ = g.act(Action::SettingsAt(Some(view::page::PARTS)));
+        g.draw();
+        assert!(g.app.news.is_none() && g.app.tab == view::page::PARTS && !g.app.scenes.is_empty() && !there(g), "the settings come when they are asked for");
         g.close(Kind::Settings);
         assert!(g.app.news.is_none());
         g.began = began;

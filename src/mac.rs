@@ -217,7 +217,8 @@ impl App {
         }
         self.buds_mac(g, &mut hits);
         if let Some(level) = self.volume_told() {
-            let r = rect(width - 272., 38., 260., 44.);
+            // In the middle, because a maximised window has its buttons at the right.
+            let r = rect((width - 260.) / 2., 38., 260., 44.);
             g.control_glass(r, 22., None, false);
             // A shade of its own: the glass of the bar cannot know that a white window lies behind it.
             g.fill(r, 22., tone([0.05, 0.07, 0.12], 0.68));

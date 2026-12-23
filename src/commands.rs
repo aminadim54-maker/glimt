@@ -272,7 +272,7 @@ impl Glimt {
             "snip" => return self.carry_out(Action::Snip(crate::snip::Tool::Copy)),
             "surprise" | "theme" | "desktop" => {
                 // Only while the settings are open is it known which pictures there are, and both the look and the way back from it need that.
-                let closed = self.app.stills.is_empty();
+                let closed = !self.surface(Kind::Settings).visible;
                 if closed {
                     self.load_pictures();
                 }

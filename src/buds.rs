@@ -503,17 +503,17 @@ mod tests {
             hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
         };
         let all = [Action::PeekAway, Action::BudsOff, Action::MacBluetooth];
-        let pair = device("Hörlurar", Shape::Buds, level(Some(82), Some(64), None));
+        let pair = device("Mina hörlurar", Shape::Buds, level(Some(82), Some(64), None));
         (app.open, app.grow, app.pill) = (1.0, 1.0, app.closed_pill());
         for (name, seconds) in [("3", 0.3), ("6", 0.6), ("9", 0.9), ("20", 2.0)] {
             arrive(&mut app, pair.clone(), seconds);
             assert_eq!(draw(&app, &format!("glimt-o-lurar-{name}.png")), all);
         }
         for (file, device) in [
-            ("en", device("Hörlurar", Shape::Buds, level(Some(18), None, None))),
+            ("en", device("Mina hörlurar", Shape::Buds, level(Some(18), None, None))),
             ("bada", device("Hörlurar med ett mycket långt namn som inte får plats", Shape::Buds, level(None, None, Some(34)))),
-            ("utan", device("Hörlurar", Shape::Buds, None)),
-            ("over", device("Hörlurar", Shape::Headphones, level(None, None, Some(100)))),
+            ("utan", device("Mina hörlurar", Shape::Buds, None)),
+            ("over", device("Mina hörlurar", Shape::Headphones, level(None, None, Some(100)))),
             ("hogtalare", device("Högtalare", Shape::Speaker, level(None, None, Some(55)))),
             ("hogtalare-utan", device("Högtalare", Shape::Speaker, None)),
         ] {
@@ -533,6 +533,11 @@ mod tests {
         assert_eq!(draw(&app, "glimt-o-lurar-tyst.png"), [Action::PeekAway, Action::MacBluetooth]);
         app.peek.as_mut().unwrap().notice.as_mut().unwrap().title = "Något annat".into();
         assert!(app.buds_shown().is_none());
+        // It shrinks empty, also for a line about something without a card: the song must not flash past in it.
+        app.song = Some(crate::media::Song { title: "a".into(), artist: String::new(), playing: true, cover: vec![], source: "x".into(), time: None });
+        app.peek.as_mut().unwrap().card = false;
+        assert_eq!(draw(&app, "glimt-o-lurar-bort.png"), []);
+        app.song = None;
         // In a game there is only the line, with the drawing in it.
         arrive(&mut app, pair.clone(), 2.0);
         app.peek.as_mut().unwrap().card = false;
