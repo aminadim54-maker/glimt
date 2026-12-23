@@ -104,7 +104,7 @@ To stop using it: Settings → Computer → General → Remove Glimt. What Glimt
 ## Good to know
 
 - Glimt is a hobby project and has only been tried on one computer with Windows 11. The dock and the wallpaper are shown on the main screen.
-- On an N edition of Windows 11, install Microsoft's Media Feature Pack first: Glimt needs the parts of Windows that play films.
+- On an N edition of Windows 11, install Microsoft's Media Feature Pack first. From 0.12.1 only films as wallpapers need it.
 - The Windows key opens Glimt's Start, also on top of games, but not while a program that runs as administrator is in front. For this Glimt listens to the keyboard, only to see whether the Windows key is pressed on its own, and Print Screen if you gave it to the snip. Nothing is saved, and you can turn it off in Settings → Computer → General.
 - For the desktop mouse Glimt listens to the mouse, only to see clicks and pulls on the empty desktop. Nothing is saved, it stops while something fills the screen, and you can turn it off in Settings → Background.
 - If Glimt crashes or stops answering, a small helper brings the taskbar of Windows back and starts Glimt again.
@@ -141,4 +141,4 @@ By sending a pull request you agree that your change is shared under the same li
 
 The maps of the earth, the moon and Mars in `bilder/` are made from pictures by NASA (Blue Marble, Black Marble, Visible Earth, LROC and the Mars map of its 3D resources), which are free to use. NASA has nothing to do with Glimt.
 
-Glimt is not made or approved by Microsoft. Windows, its logos and the names and icons of other programs belong to their owners. Glimt is built with Rust and Microsoft's `windows` crates, which are shared under MIT or Apache 2.0.
+Glimt is not made or approved by Microsoft. Windows, its logos and the names and icons of other programs belong to their owners. What Glimt is built with, and whose it is, stands in [THIRD-PARTY.txt](THIRD-PARTY.txt), and from 0.12.1 in Glimt too: write licences in Start.

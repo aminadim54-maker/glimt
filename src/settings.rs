@@ -641,7 +641,7 @@ pub fn power(power: Power, folder: &Path) {
         // Without /f and with no delay, programs may still stop it to ask about unsaved work.
         Power::Restart | Power::Off => {
             let flag = if power == Power::Off { "/s" } else { "/r" };
-            _ = std::process::Command::new(r"C:\Windows\System32\shutdown.exe").args([flag, "/t", "0"]).creation_flags(CREATE_NO_WINDOW.0).spawn();
+            _ = crate::clean::system_program("shutdown.exe").map(|mut end| end.args([flag, "/t", "0"]).creation_flags(CREATE_NO_WINDOW.0).spawn());
         }
     }
 }

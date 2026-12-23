@@ -756,11 +756,12 @@ fn hibernate(on: bool, window: HWND) -> std::result::Result<(), u32> {
 mod tests {
     use super::*;
 
-    /// People start Glimt from their downloads, where any page can put a curl.exe.
+    /// People start Glimt from their downloads, where any page can put a curl.exe. And Windows can lie on another disk.
     #[test]
-    fn programs_of_windows_are_never_started_by_name_alone() {
-        for (file, source) in [("ads", include_str!("ads.rs")), ("clean", include_str!("clean.rs")), ("main", include_str!("main.rs")), ("settings", include_str!("settings.rs")), ("shell", include_str!("shell.rs")), ("update", include_str!("update.rs")), ("watch", include_str!("watch.rs"))] {
-            assert!(!source.split("mod tests {").next().unwrap().contains("Command::new(\""), "{file}");
+    fn programs_of_windows_are_only_started_where_windows_lies() {
+        for (file, source) in [("ads", include_str!("ads.rs")), ("clean", include_str!("clean.rs")), ("main", include_str!("main.rs")), ("settings", include_str!("settings.rs")), ("shell", include_str!("shell.rs")), ("trust", include_str!("trust.rs")), ("update", include_str!("update.rs")), ("watch", include_str!("watch.rs"))] {
+            let program = source.split("mod tests {").next().unwrap();
+            assert!(!program.contains("Command::new(\"") && !program.contains("Command::new(r\""), "{file}");
         }
         assert!(system_directory().unwrap().join(r"..\explorer.exe").exists());
         assert!(system_program("curl.exe").unwrap().arg("--version").output().unwrap().stdout.starts_with(b"curl"));

@@ -1870,7 +1870,7 @@ impl App {
     fn item(&self, g: &Gfx, scale: f32, launch: String, pinned: bool, known: Option<String>, later: bool) -> Item {
         let shortcut = launch.to_lowercase().ends_with(".lnk");
         // The shortcut to File Explorer points to a place instead of a program.
-        let program = if let Some(known) = known { known } else if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| r"C:\Windows\explorer.exe".into()) } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
+        let program = if let Some(known) = known { known } else if shortcut { shell::shortcut_target(&launch).filter(|t| t.contains(':') && !t.starts_with(':')).unwrap_or_else(|| crate::trust::windows_folder() + r"\explorer.exe") } else { crate::trust::start_file(&launch).unwrap_or_else(|| launch.clone()) };
         let size = |n: f32| (n * scale).round();
         let (small, large) = (size(ICON), size(if matches!(self.state.play, 3 | 5 | 8) { RISEN } else { LIFTED }));
         let name = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().into_owned();

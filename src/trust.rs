@@ -96,12 +96,22 @@ pub fn known_folder(guid: &str) -> Option<String> {
     text
 }
 
+/// Asked of Windows and not of the environment, which any program can change.
+pub fn program_files() -> String {
+    known_folder("{6D809377-6AF0-444B-8957-A3773F02200E}").unwrap_or_else(|| r"C:\Program Files".into())
+}
+
+/// Nearly always C:\Windows, and then written so and not C:\WINDOWS, which is what Windows itself says: some paths of programs are compared letter by letter.
+pub fn windows_folder() -> String {
+    known_folder("{F38BF404-1D43-42F2-9305-67DE0B28FC23}").filter(|folder| !folder.eq_ignore_ascii_case(r"C:\Windows")).unwrap_or_else(|| r"C:\Windows".into())
+}
+
 /// Windows keeps the signatures of its own programs in a separate list, but only an administrator can put anything here.
 fn protected(program: &str) -> bool {
-    let program = program.to_lowercase();
+    let (program, windows, files) = (program.to_lowercase(), windows_folder().to_lowercase(), program_files().to_lowercase());
     // Some folders inside these two are open to everyone.
     let right_in = |folder: &str| program.strip_prefix(folder).is_some_and(|rest| !rest.contains('\\'));
-    right_in(r"c:\windows\") || right_in(r"c:\windows\system32\") || program.starts_with(r"c:\program files\windowsapps\")
+    right_in(&format!(r"{windows}\")) || right_in(&format!(r"{windows}\system32\")) || program.starts_with(&format!(r"{files}\windowsapps\"))
 }
 
 /// Whether the program has a valid signature, of any publisher.
@@ -129,7 +139,7 @@ fn signature(program: &str) -> HRESULT {
 
 /// Lets Microsoft Defender look at the one file, without removing anything.
 fn scan(program: &str) -> Verdict {
-    let result = std::process::Command::new(r"C:\Program Files\Windows Defender\MpCmdRun.exe").args(["-Scan", "-ScanType", "3", "-File", program, "-DisableRemediation"]).creation_flags(CREATE_NO_WINDOW.0).output();
+    let result = std::process::Command::new(program_files() + r"\Windows Defender\MpCmdRun.exe").args(["-Scan", "-ScanType", "3", "-File", program, "-DisableRemediation"]).creation_flags(CREATE_NO_WINDOW.0).output();
     match result.ok().map(|r| (r.status.code(), String::from_utf8_lossy(&r.stdout).to_lowercase())) {
         Some((Some(0), _)) => Verdict::Unknown("Utgivaren är okänd, men Microsoft Defender hittade inget skadligt."),
         // It also answers 2 when it could not scan at all.

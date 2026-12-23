@@ -71,6 +71,7 @@ float3 moonFace(float2 u, float r) {
     return lerp(hex(0xb2b0ac), hex(0xf6f2e8), saturate((v - MOON_SEA) / (MOON_HIGH - MOON_SEA)));
 }
 
+// Hash without Sine by David Hoskins, see THIRD-PARTY.txt.
 float hash(float2 p) {
     float3 q = frac(float3(p.xyx) * 0.1031);
     q += dot(q, q.yzx + 33.33);

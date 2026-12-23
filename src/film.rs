@@ -10,7 +10,8 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::*;
-use windows::core::{BSTR, HSTRING, IUnknown, Interface, Result, implement};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{BSTR, HSTRING, IUnknown, Interface, Result, implement, w};
 
 use crate::draw::{Gfx, save_png};
 use crate::{sound, wallpaper};
@@ -59,6 +60,8 @@ impl Film {
     pub fn open(file: &Path) -> Result<Film> {
         unsafe {
             _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            // Some editions of Windows lack it, see build.rs. Fetched by its name alone it would be looked for beside Glimt first.
+            LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
             MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
             let (mut device, mut context) = (None, None);
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;

@@ -27,9 +27,8 @@ const FILE_SYSTEM: GUID = GUID::from_u128(0x0CCE921D_69AE_11D9_BED3_505054503030
 const KINDS: [&str; 3] = ["discord", "discordptb", "discordcanary"];
 
 /// Where the notes and what the watch changed are kept, which only an administrator can change.
-/// Asked of Windows, for any program can change the environment that Glimt gets as an administrator.
 fn folder() -> PathBuf {
-    PathBuf::from(crate::trust::known_folder("{6D809377-6AF0-444B-8957-A3773F02200E}").unwrap_or_else(|| r"C:\Program Files".into())).join("Glimt")
+    PathBuf::from(crate::trust::program_files()).join("Glimt")
 }
 
 /// The notes of the last day, copied by the task.
@@ -175,9 +174,10 @@ fn task_xml(user: &str) -> String {
   <Triggers><EventTrigger><Enabled>true</Enabled><Subscription>{}</Subscription><Delay>PT3S</Delay></EventTrigger></Triggers>
   <Principals><Principal id="System"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT1M</ExecutionTimeLimit><Hidden>true</Hidden></Settings>
-  <Actions Context="System"><Exec><Command>C:\Windows\System32\wevtutil.exe</Command><Arguments>{}</Arguments></Exec></Actions>
+  <Actions Context="System"><Exec><Command>{}\System32\wevtutil.exe</Command><Arguments>{}</Arguments></Exec></Actions>
 </Task>"#,
         escape(&trigger),
+        escape(&crate::trust::windows_folder()),
         escape(&copy)
     )
 }

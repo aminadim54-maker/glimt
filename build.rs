@@ -96,6 +96,9 @@ fn main() {
     println!("cargo:rustc-link-arg-bins={out}/icon.res");
     // The parts of Windows are only taken from System32, never from beside Glimt, which often lies among the downloads.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    // An N edition of Windows comes without the library that plays films. Glimt starts there too, as it is first fetched when a film is opened, see `Film::open`.
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:mfplat.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     let scenes = (0..).take_while(|n| source.lines().any(|line| line.trim_end().ends_with(&format!("if SCENE == {n}")))).count();
     // Six at a time, for all at once took 3 GB of memory. The last ones first: the stills stand there and take the longest.
     let taken = AtomicUsize::new(0);

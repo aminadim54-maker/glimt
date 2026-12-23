@@ -4,9 +4,11 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{GEO_LATITUDE, GetGeoInfoEx, GetUserDefaultGeoName};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -22,7 +24,7 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Interface, Result, w};
+use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
 use crate::draw::{Gfx, Picture, save_png};
 use crate::logic::{light_color, Rgb};
@@ -541,13 +543,27 @@ pub fn save_picture(scene: usize, file: &str) -> Result<()> {
     save_png(&Gfx::new()?.images, file, size.0, size.1, &pixels)
 }
 
-/// The hour that a scene is painted at. For the seasons it is the time of the year: 0 is the middle of winter and 12 the middle of summer.
-/// shortcut: the seasons of the northern half of the world, add 12 for the southern when somebody there asks.
+/// The hour that a scene is painted at. For the seasons it is the time of the year where the user lives.
 pub fn hour(scene: usize, now: &SYSTEMTIME) -> f32 {
     if SCENES[scene] == "Årstider" {
-        return ((now.wMonth as f32 - 1.0 + (now.wDay as f32 - 15.0) / 31.0) * 2.0).rem_euclid(24.0);
+        static SOUTH: OnceLock<bool> = OnceLock::new(); // this is asked for every picture
+        return season(now, *SOUTH.get_or_init(|| {
+            let mut region = [0; 16];
+            unsafe { GetUserDefaultGeoName(&mut region) > 0 && south(PCWSTR(region.as_ptr())) }
+        }));
     }
     now.wHour as f32 + now.wMinute as f32 / 60.0 + now.wSecond as f32 / 3600.0
+}
+
+/// 0 is the middle of winter and 12 the middle of summer.
+fn season(now: &SYSTEMTIME, south: bool) -> f32 {
+    ((now.wMonth as f32 - 1.0 + (now.wDay as f32 - 15.0) / 31.0) * 2.0 + if south { 12.0 } else { 0.0 }).rem_euclid(24.0)
+}
+
+/// Whether a region of Windows, such as AU, lies south of the equator.
+fn south(region: PCWSTR) -> bool {
+    let mut degrees = [0; 32];
+    unsafe { GetGeoInfoEx(region, GEO_LATITUDE, Some(&mut degrees)) > 0 && degrees[0] == b'-' as u16 }
 }
 
 /// Family and number of every still, mixed so that neighbours differ.
@@ -1372,10 +1388,13 @@ mod tests {
 
     #[test]
     fn the_seasons_follow_the_calendar() {
-        let on = |month, day| hour(SCENES.len() - 1, &SYSTEMTIME { wMonth: month, wDay: day, wHour: 3, ..Default::default() });
-        for (month, season) in [(1, 0.0), (4, 6.0), (7, 12.0), (10, 18.0)] {
-            assert_eq!(on(month, 15), season);
+        let on = |month, day| season(&SYSTEMTIME { wMonth: month, wDay: day, wHour: 3, ..Default::default() }, false);
+        for (month, time) in [(1, 0.0), (4, 6.0), (7, 12.0), (10, 18.0)] {
+            let day = SYSTEMTIME { wMonth: month, wDay: 15, ..Default::default() };
+            assert_eq!((on(month, 15), season(&day, true)), (time, (time + 12.0) % 24.0), "summer in January south of the equator");
+            assert!([on(month, 15), season(&day, true)].contains(&hour(SCENES.len() - 1, &day)));
         }
+        assert!([w!("AU"), w!("NZ"), w!("ZA"), w!("AR"), w!("BR")].into_iter().all(south) && ![w!("SE"), w!("US"), w!("IN"), w!("001"), w!("")].into_iter().any(south));
         assert!((22.0..24.0).contains(&on(12, 24)) && on(1, 1) > 23.0 && on(1, 31) < 1.5);
         assert_eq!(hour(0, &SYSTEMTIME { wMonth: 7, wDay: 15, wHour: 3, wMinute: 30, ..Default::default() }), 3.5);
     }

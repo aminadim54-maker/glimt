@@ -70,6 +70,7 @@ const COMMANDS: &[(&str, &str, &str, &str, bool)] = &[
     ("tools:timer", "timer|timer|timer|temporizador", "Timer", "\u{E916}", true),
     ("tools:note", "note|anteckning|notiz|nota|notes|anteckningar", "Anteckning", "\u{E70B}", false),
     ("tools:system", "system|system|system|sistema", "System", "\u{E9D9}", false),
+    ("licences", "licences|licenser|lizenzen|licencias|licenses", "Licenser", "\u{E8A5}", false),
     // Only in the list of all commands, see `find`: these need a number or a name.
     ("", "commands|kommandon|befehle|comandos|?", "", "", true),
 ];
@@ -299,6 +300,13 @@ impl Glimt {
                 self.stale(Kind::Island);
                 self.draw();
             }
+            // What Glimt is built with asks to be named in every copy, and most have only the program.
+            "licences" => {
+                let file = self.folder.join("licences.txt");
+                if std::fs::write(&file, include_str!("../THIRD-PARTY.txt")).is_ok() {
+                    return After::OpenNote(file, None);
+                }
+            }
             // The keyboard goes back only to a window that is still there to take it.
             "pin" => return After::Pin(front, matches!(back, After::Show(_)).then_some(front)),
             "save" => {
@@ -360,6 +368,18 @@ pub fn pin(window: HWND, back: Option<HWND>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The four that are not in the text only help while Glimt is built.
+    #[test]
+    fn everything_that_is_built_in_is_named() {
+        let text = include_str!("../THIRD-PARTY.txt");
+        for part in include_str!("../Cargo.lock").lines().filter_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"')) {
+            assert!(["glimt", "proc-macro2", "quote", "syn", "unicode-ident"].contains(&part) || part.starts_with("windows") || text.contains(part), "whose is {part}? Say so in THIRD-PARTY.txt");
+        }
+        for whose in ["Microsoft Corporation", "The Rust Project Developers", "David Hoskins", "Unicode, Inc", "NASA"] {
+            assert!(text.contains(whose), "{whose}");
+        }
+    }
 
     fn targets(query: &str, known: &Known) -> Vec<(bool, String)> {
         find(query, known).into_iter().map(|h| (h.first, h.target)).collect()

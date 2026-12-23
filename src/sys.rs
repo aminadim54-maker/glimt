@@ -469,7 +469,7 @@ pub fn pinned_apps() -> Vec<String> {
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     if pins.is_empty() {
-        pins.push(r"C:\Windows\explorer.exe".into());
+        pins.push(crate::trust::windows_folder() + r"\explorer.exe");
     }
     pins
 }

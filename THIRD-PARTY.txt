@@ -1,0 +1,104 @@
+WHAT GLIMT IS BUILT WITH
+
+Glimt itself is shared under the PolyForm Noncommercial License 1.0.0, see
+https://github.com/aminadim54-maker/glimt/blob/main/LICENSE.md. Some parts of
+Glimt.exe were made by others. This says which, whose they are, and how they
+are shared.
+
+
+1. SHARED UNDER THE MIT LICENCE
+
+Rust for Windows: the crate windows and the others whose names begin with
+windows-. https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+
+The standard library of Rust. https://github.com/rust-lang/rust
+    Copyright (c) The Rust Project Developers (see https://thanks.rust-lang.org)
+With these parts in it:
+    backtrace, cfg-if, rustc-demangle: Copyright (c) 2014 Alex Crichton
+    hashbrown: Copyright (c) 2016 Amanieu d'Antras
+    std::sync::mpmc: Copyright (c) 2019 The Crossbeam Project Developers
+
+Hash without Sine, the chance in the live wallpapers (hash in
+src/wallpaper.hlsl). https://www.shadertoy.com/view/4djSRW
+    Copyright (c) 2014 David Hoskins.
+
+The licence of all of these:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+2. SHARED UNDER THE UNICODE LICENCE
+
+The tables of letters in the standard library of Rust are made from the data
+files of Unicode.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+
+3. OTHER PARTS
+
+Some of the arithmetic in the standard library of Rust comes from LLVM,
+Copyright (c) 2003-2019 University of Illinois at Urbana-Champaign, under the
+Apache License 2.0 with LLVM Exceptions (https://llvm.org/LICENSE.txt).
+
+The C runtime of Microsoft Visual C++ is built in.
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+The maps of the earth, the moon and Mars are made from pictures by NASA (Blue
+Marble, Black Marble, Visible Earth, LROC and the Mars map of its 3D
+resources). NASA has nothing to do with Glimt.
