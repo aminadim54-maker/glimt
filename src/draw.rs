@@ -214,7 +214,7 @@ struct Canvas {
 }
 
 /// A bitmap of BGRA rows from the top, with a DC to paint on it. It stays chosen there: to choose one takes a lock that all programs share,
-/// and one that gets no processor can hold it for a third of a second.
+/// and one that gets no processor can hold it for seconds. `UpdateLayeredWindow` takes it as well, so a picture still waits then, only once instead of three times.
 pub struct Dib {
     pub dc: HDC,
     bitmap: HBITMAP,
