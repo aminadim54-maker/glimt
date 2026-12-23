@@ -11,6 +11,8 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MIN_DISABLE, SetProcessWorkingSetSizeEx, VirtualLock};
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::*;
@@ -130,6 +132,26 @@ pub fn used() -> (u64, u32) {
         _ = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
     }
     (number(kernel) + number(user), memory.PageFaultCount)
+}
+
+/// Where Glimt's own code lies in memory, and its size: about 2 MB.
+fn own_code() -> Option<(*const c_void, usize)> {
+    let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as *const u8;
+    // SAFETY: Windows has put the header of the program that runs there, whole, and it says where the rest is.
+    let number = |at: usize| unsafe { (base.add(at) as *const u32).read_unaligned() } as usize;
+    let header = number(0x3c);
+    let (size, start) = (number(header + 28), number(header + 44)); // SizeOfCode and BaseOfCode
+    Some((unsafe { base.add(start) } as _, size))
+}
+
+/// Keeps Glimt's own code in memory. When memory is short Windows clears what has not been used for a minute or two, and then a press
+/// had to wait up to 0.7 s for a few kilobytes from a disk that other programs kept busy.
+pub fn keep_code() -> bool {
+    let Some((code, size)) = own_code() else { return false };
+    let least = size + (4 << 20); // no more can be locked than Glimt has been promised
+    unsafe {
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), least, 4 * least, QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE).is_ok() && VirtualLock(code, size).is_ok()
+    }
 }
 
 pub fn ram() -> f32 {
@@ -597,6 +619,18 @@ mod tests {
             _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             (0..10).for_each(|_| _ = icon(r"C:\Windows\explorer.exe", 256).unwrap());
         })));
+    }
+
+    #[test]
+    fn the_own_code_stays_when_windows_clears_the_memory() {
+        use windows::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
+        assert!(keep_code());
+        let (code, size) = own_code().unwrap();
+        assert!(unsafe { K32EmptyWorkingSet(GetCurrentProcess()) }.as_bool());
+        let mut pages: Vec<_> = (0..size.div_ceil(4096)).map(|i| PSAPI_WORKING_SET_EX_INFORMATION { VirtualAddress: unsafe { code.byte_add(i * 4096) } as _, ..Default::default() }).collect();
+        assert!(unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), pages.as_mut_ptr() as _, size_of_val(&pages[..]) as u32) }.as_bool());
+        let gone = pages.iter().filter(|page| unsafe { page.VirtualAttributes.Flags } & 1 == 0).count();
+        assert!(pages.len() > 100 && gone == 0, "{gone} of {} pages are gone", pages.len());
     }
 
     #[test]

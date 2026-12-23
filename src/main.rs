@@ -128,6 +128,8 @@ const VOLUME_DONE: u32 = WM_APP + 30;
 const SOUNDS_DONE: u32 = WM_APP + 29;
 /// A newer Glimt lies in the place of this one and is started when this one ends.
 static RENEWED: AtomicBool = AtomicBool::new(false);
+/// The most milliseconds that the desktop of Windows itself has kept a picture waiting since the last movement ended.
+static STOOD: AtomicU32 = AtomicU32::new(0);
 /// The list of open windows has come.
 const WINDOWS_DONE: u32 = WM_APP + 22;
 /// The time of the latest read of Discord's login that Glimt has told about.
@@ -860,6 +862,7 @@ fn main() -> Result<()> {
         OleInitialize(None)?;
         // The dock answers before other programs even when the computer is busy, as the taskbar of Windows does.
         _ = windows::Win32::System::Threading::SetPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), windows::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
+        std::thread::spawn(sys::keep_code);
 
         let folder = data_folder();
         if let Err(error) = std::fs::create_dir_all(&folder) {
@@ -1077,6 +1080,7 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
                     }
                     let began = Instant::now();
                     let failed = DwmFlush().is_err();
+                    STOOD.fetch_max(began.elapsed().as_millis() as u32, Ordering::Relaxed);
                     if dark_screen(began.elapsed() < Duration::from_millis(2), &mut was_quick) || failed {
                         std::thread::sleep(Duration::from_millis(5)); // the screen is off or locked
                     }
@@ -8502,9 +8506,10 @@ impl Glimt {
         self.draw();
         if !self.moving.load(Ordering::Acquire) {
             self.g.rest();
-            let (frames, late, worst) = self.gaps;
+            let ((frames, late, worst), stood) = (self.gaps, STOOD.swap(0, Ordering::Relaxed));
             if late > 0 {
-                note_slow(format!("moved {frames} {late} {}", worst.as_millis())); // pictures in all, those that came too late, and the longest wait
+                // Pictures in all, those that came too late, the longest wait, and how much of it the desktop of Windows itself stood still.
+                note_slow(format!("moved {frames} {late} {} {stood}", worst.as_millis()));
             }
             if self.late.is_some() {
                 // What the user has done meanwhile goes first: Windows gives a timer only when nothing else waits.
