@@ -88,8 +88,9 @@ const DARKEST: usize = 5;
 /// so a clear blue light in the dark is more than the dark around it.
 pub fn hues(pixels: &[u8]) -> [f32; COLOURS.len()] {
     let mut all = [0.0; COLOURS.len()];
-    let each = 4.0 / pixels.len().max(4) as f32;
-    for p in pixels.chunks_exact(4) {
+    // Every seventh dot is enough to know a colour by, and it moves on by row. All of them held up the settings for a quarter of a second.
+    let each = 7.0 * 4.0 / pixels.len().max(4) as f32;
+    for p in pixels.chunks_exact(4).step_by(7) {
         let [b, g, r] = [p[0], p[1], p[2]].map(|c| c as f32 / 255.0);
         let (high, low) = (r.max(g).max(b), r.min(g).min(b));
         let strong = high - low;

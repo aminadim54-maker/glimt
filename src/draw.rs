@@ -537,10 +537,14 @@ impl Gfx {
             frame.GetSize(&mut w, &mut h)?;
             let factor = (width as f64 / w.max(1) as f64).max(height as f64 / h.max(1) as f64);
             let (sw, sh) = (((w as f64 * factor).round() as u32).max(width), ((h as f64 * factor).round() as u32).max(height));
-            let scaler = self.images.CreateBitmapScaler()?;
-            scaler.Initialize(frame, sw, sh, WICBitmapInterpolationModeHighQualityCubic)?;
+            // One that has its size already is only read: to scale it to the same size takes longer than that.
+            let scaled = if (sw, sh) == (w, h) { frame.clone() } else {
+                let scaler = self.images.CreateBitmapScaler()?;
+                scaler.Initialize(frame, sw, sh, WICBitmapInterpolationModeHighQualityCubic)?;
+                scaler.into()
+            };
             let converter = self.images.CreateFormatConverter()?;
-            converter.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+            converter.Initialize(&scaled, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
             let mut pixels = vec![0; (width * height * 4) as usize];
             let part = WICRect { X: ((sw - width) / 2) as i32, Y: ((sh - height) / 2) as i32, Width: width as i32, Height: height as i32 };
             converter.CopyPixels(&part, width * 4, &mut pixels)?;

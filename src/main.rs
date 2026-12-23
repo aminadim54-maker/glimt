@@ -9725,6 +9725,8 @@ mod tests {
             let stills: Vec<_> = (0..wallpaper::stills().len()).map(|i| sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).collect();
             often("the colours of them all", || pictures.iter().chain(&stills).map(|p| wallpaper::hues(&p.pixels)[0]).sum::<f32>());
             often("the user's own pictures", || g.load_pictures());
+            often("the changes to Windows", || logic::TWEAKS.iter().filter(|tweak| settings::is_on(settings::REAL, tweak)).count());
+            often("the lock screen, the sizes of texts and the start", || (settings::own_lock(&g.folder), settings::opens_text(), settings::starts()));
             often("read_tweaks as the settings open", || { g.forget(Kind::Settings); g.read_tweaks(); });
             g.forget(Kind::Settings);
             // What a game has beside it: ten looks at its size and one round of everything else each second.
