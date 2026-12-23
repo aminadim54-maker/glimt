@@ -8891,7 +8891,7 @@ mod tests {
 
     /// One has the headphones, one has something that is away.
     fn made_up_routes() -> Vec<Route> {
-        [(r"C:\x\Spotify.exe", "gone", "LG ULTRAGEAR (NVIDIA)"), (r"C:\x\Counter-Strike 2.exe", "Headphones (WH-1000XM4 Stereo)", "Headphones")].into_iter().map(|(program, id, name)| Route { program: program.into(), id: id.into(), name: name.into() }).collect()
+        [(r"C:\x\Spotify.exe", "gone", "LG Monitor (HDMI)"), (r"C:\x\Counter-Strike 2.exe", "Headphones (WH-1000XM4 Stereo)", "Headphones")].into_iter().map(|(program, id, name)| Route { program: program.into(), id: id.into(), name: name.into() }).collect()
     }
 
     /// No text is cut or lies on another one in any language, where the words are not the same.

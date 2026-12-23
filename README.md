@@ -77,7 +77,7 @@ A desktop of its own for Windows 11, written in Rust. Glimt replaces the taskbar
 - **If you want:** music in the dock in the colour of the cover, the load of the computer in the island when something covers the screen, and windows that share the screen by themselves. Windows can also be thrown, which is off from the start: let go of one while your hand is still moving and it glides on and stops softly, at the latest at the edge of the screen. Turn it on in Settings → Computer → Windows.
 - **Four languages:** English, Swedish, German and Spanish. Change it in Settings → Computer → General.
 - **Your own window theme, app icons and lock screen.**
-- **Clean up Windows** (write rensa, clean or debloat in Start): preinstalled apps, adverts, tracking, AI, programs that start with Windows and old files in one panel. Nothing is ticked and nothing happens before you have said yes to a list of it. Settings and start-up programs can be put back under Cleaned; many apps cannot be fetched again, and deleted files are gone, which is said first. It never touches Defender, the firewall or Windows Update, and no part of Glimt's cleaner runs as administrator; only hibernation, which Windows' own program turns off, makes Windows ask. If you throw away Glimt.exe without "Remove Glimt", what was changed stays in Windows.
+- **Clean up Windows** (write clean up or debloat in Start): preinstalled apps, adverts, tracking, AI, programs that start with Windows and old files in one panel. Nothing is ticked and nothing happens before you have said yes to a list of it. Settings and start-up programs can be put back under Cleaned; many apps cannot be fetched again, and deleted files are gone, which is said first. It never touches Defender, the firewall or Windows Update, and no part of Glimt's cleaner runs as administrator; only hibernation, which Windows' own program turns off, makes Windows ask. If you throw away Glimt.exe without "Remove Glimt", what was changed stays in Windows.
 
 ## Pictures
 
@@ -104,6 +104,7 @@ To stop using it: Settings → Computer → General → Remove Glimt. What Glimt
 ## Good to know
 
 - Glimt is a hobby project and has only been tried on one computer with Windows 11. The dock and the wallpaper are shown on the main screen.
+- On an N edition of Windows 11, install Microsoft's Media Feature Pack first: Glimt needs the parts of Windows that play films.
 - The Windows key opens Glimt's Start, also on top of games, but not while a program that runs as administrator is in front. For this Glimt listens to the keyboard, only to see whether the Windows key is pressed on its own, and Print Screen if you gave it to the snip. Nothing is saved, and you can turn it off in Settings → Computer → General.
 - For the desktop mouse Glimt listens to the mouse, only to see clicks and pulls on the empty desktop. Nothing is saved, it stops while something fills the screen, and you can turn it off in Settings → Background.
 - If Glimt crashes or stops answering, a small helper brings the taskbar of Windows back and starts Glimt again.
@@ -139,3 +140,5 @@ By sending a pull request you agree that your change is shared under the same li
 [PolyForm Noncommercial 1.0.0](LICENSE.md). You may use, change and share Glimt privately and for other noncommercial purposes. You may not sell it or use it in a company.
 
 The maps of the earth, the moon and Mars in `bilder/` are made from pictures by NASA (Blue Marble, Black Marble, Visible Earth, LROC and the Mars map of its 3D resources), which are free to use. NASA has nothing to do with Glimt.
+
+Glimt is not made or approved by Microsoft. Windows, its logos and the names and icons of other programs belong to their owners. Glimt is built with Rust and Microsoft's `windows` crates, which are shared under MIT or Apache 2.0.
