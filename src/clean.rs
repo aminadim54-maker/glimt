@@ -759,9 +759,13 @@ mod tests {
     /// People start Glimt from their downloads, where any page can put a curl.exe. And Windows can lie on another disk.
     #[test]
     fn programs_of_windows_are_only_started_where_windows_lies() {
-        for (file, source) in [("ads", include_str!("ads.rs")), ("clean", include_str!("clean.rs")), ("main", include_str!("main.rs")), ("settings", include_str!("settings.rs")), ("shell", include_str!("shell.rs")), ("trust", include_str!("trust.rs")), ("update", include_str!("update.rs")), ("watch", include_str!("watch.rs"))] {
+        for (file, source) in [("ads", include_str!("ads.rs")), ("apps", include_str!("apps.rs")), ("clean", include_str!("clean.rs")), ("flight", include_str!("flight.rs")), ("lens", include_str!("lens.rs")), ("mac", include_str!("mac.rs")), ("mac_controls", include_str!("mac_controls.rs")), ("mac_settings", include_str!("mac_settings.rs")), ("pointer", include_str!("pointer.rs")), ("main", include_str!("main.rs")), ("settings", include_str!("settings.rs")), ("shell", include_str!("shell.rs")), ("trust", include_str!("trust.rs")), ("update", include_str!("update.rs")), ("watch", include_str!("watch.rs"))] {
             let program = source.split("mod tests {").next().unwrap();
             assert!(!program.contains("Command::new(\"") && !program.contains("Command::new(r\""), "{file}");
+        }
+        // The menus name some of them without a folder.
+        for (name, end) in [("taskmgr.exe", r"\system32\taskmgr.exe"), ("DisplaySwitch.exe", r"\system32\displayswitch.exe"), ("explorer.exe", r"windows\explorer.exe"), ("ms-settings:about", "ms-settings:about"), ("nothing.exe", "nothing.exe")] {
+            assert!(crate::sys::in_full(name).to_lowercase().ends_with(end), "{name}");
         }
         assert!(system_directory().unwrap().join(r"..\explorer.exe").exists());
         assert!(system_program("curl.exe").unwrap().arg("--version").output().unwrap().stdout.starts_with(b"curl"));

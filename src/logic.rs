@@ -29,7 +29,7 @@ pub fn light_color(hour: f32) -> Rgb {
 
 /// Colours to choose instead of the light of the day.
 pub const COLOURS: [Rgb; 6] = [[0.62, 0.91, 0.82], [0.55, 0.76, 1.0], [0.79, 0.68, 1.0], [1.0, 0.66, 0.80], [1.0, 0.78, 0.48], [0.93, 0.95, 1.0]];
-/// More colours, in the advanced settings. In `State::colour` they come after `COLOURS`.
+/// More colours. In `State::colour` they come after `COLOURS`.
 pub const MORE: [Rgb; 12] = [[1.0, 0.55, 0.55], [1.0, 0.70, 0.45], [1.0, 0.90, 0.45], [0.80, 0.95, 0.45], [0.55, 0.92, 0.55], [0.45, 0.90, 0.75], [0.45, 0.88, 0.95], [0.50, 0.70, 1.0], [0.62, 0.60, 1.0], [0.75, 0.55, 1.0], [0.95, 0.55, 0.95], [1.0, 0.55, 0.75]];
 
 /// The colour of Glimt itself, for the styles that have none of their own.
@@ -144,7 +144,20 @@ pub fn night_warmth(night: usize, strength: usize, hour: f32) -> f32 {
 /// How fast everything moves, see `State::pace`.
 pub const PACES: [f32; 3] = [0.55, 1.0, 1.7];
 /// The size of the panels, see `State::panels`.
-pub const PANEL_SIZES: [f32; 3] = [0.9, 1.0, 1.1];
+/// How small and large the dock and the panels can be, in hundredths of their usual size.
+pub const DOCK_RANGE: (usize, usize) = (70, 150);
+pub const PANEL_RANGE: (usize, usize) = (80, 110); // Start reaches the dock above that
+/// Before they could have any size there were three, saved as 0, 1 and 2. They still are, so that older desktops and versions know them.
+const DOCK_STEPS: [usize; 3] = [85, 100, 120];
+const PANEL_STEPS: [usize; 3] = [90, 100, 110];
+
+fn read_size(text: &str, steps: [usize; 3], (low, high): (usize, usize)) -> usize {
+    text.parse().ok().and_then(|n: usize| steps.get(n).copied().or((low..=high).contains(&n).then_some(n))).unwrap_or(100)
+}
+
+fn saved_size(size: usize, steps: [usize; 3]) -> usize {
+    steps.iter().position(|step| *step == size).unwrap_or(size)
+}
 /// How many ways an icon can move, see `State::play`.
 pub const PLAYS: usize = 9;
 /// How many things a click in the dock can do, see `State::tap`.
@@ -756,6 +769,7 @@ pub struct State {
     pub colour: usize,
     /// 0 to 2, with the usual look in the middle.
     pub glass: usize,
+    /// Its size in hundredths of the usual one, within `DOCK_RANGE`.
     pub dock: usize,
     /// Where the dock is, see `edge` and `along`. The numbers are in the order in which the places were added.
     pub place: usize,
@@ -769,6 +783,12 @@ pub struct State {
     pub volume: usize,
     /// The wallpaper does not answer the pointer with sounds.
     pub no_effects: bool,
+    /// Visibility of Wi-Fi, sound, battery, Spotlight, background apps and the date.
+    pub mac_status: u8,
+    pub mac_tools: u8,
+    /// Choosing a Windows style brings its wallpaper too. Off until the user turns it on.
+    pub pair_wallpaper: bool,
+    pub(crate) mac_before: Option<String>,
     /// The desktop belongs to Windows: its menu, its selection, and no touching of the wallpaper.
     pub plain_desktop: bool,
     /// How a wallpaper is chosen on the desktop: 0 in a ring, 1 in a row of pictures.
@@ -804,7 +824,7 @@ pub struct State {
     /// Night light: off, in the evening or always, and how strong, see `night_warmth`.
     pub night: usize,
     pub night_strength: usize,
-    /// The size of Start, the settings and the other panels: smaller, normal or larger.
+    /// The size of Start, the settings and the other panels, in hundredths within `PANEL_RANGE`.
     pub panels: usize,
     /// The corners of the panels: right angles, those of the style, or rounder.
     pub corners: usize,
@@ -812,6 +832,10 @@ pub struct State {
     pub style_all: bool,
     /// The glass shows the windows behind it. Not from the start, because the graphics card wants about 80 MB for it.
     pub through: bool,
+    /// What the dock was like before the Liquid Glass style, which makes it the one of the macOS layout, with | between what would be lines.
+    pub liquid_before: Option<String>,
+    /// The pointers of macOS, on or off. None as long as they follow the macOS layout.
+    pub pointer: Option<bool>,
     /// The colour and the dock follow the live wallpaper when it changes.
     pub match_style: bool,
     /// The large clock on the desktop: 0 for none, otherwise its style.
@@ -915,7 +939,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, through: false, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -942,7 +966,7 @@ impl State {
                 "wallpaper" => state.wallpaper = crate::wallpaper::still_here(rest).into(),
                 "colour" => state.colour = rest.parse().ok().filter(|n| *n <= DAYLIGHT).unwrap_or(0),
                 "glass" => state.glass = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
-                "dock" => state.dock = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "dock" => state.dock = read_size(rest, DOCK_STEPS, DOCK_RANGE),
                 "still" => state.still = true,
                 "place" => state.place = rest.parse().ok().filter(|n| *n < PLACES.len()).unwrap_or(0),
                 "no_sheet" => no_sheet = true,
@@ -950,6 +974,10 @@ impl State {
                 "no_hover" => state.no_hover = true,
                 "locked" => _ = state.locked.insert(rest.into()),
                 "volume" => state.volume = rest.parse().unwrap_or(6).min(10),
+                "mac_status" => state.mac_status = rest.parse::<u8>().unwrap_or(63) & 63,
+                "mac_tools" => state.mac_tools = rest.parse::<u8>().unwrap_or(0) & 15,
+                "mac_before" if rest.len() < 2048 => state.mac_before = Some(rest.into()),
+                "pair_wallpaper" => state.pair_wallpaper = true,
                 "no_effects" => state.no_effects = true,
                 "plain_desktop" => state.plain_desktop = true,
                 "no_field" => state.no_field = true,
@@ -978,10 +1006,12 @@ impl State {
                 "long" => state.long = rest.parse().ok().filter(|n| *n <= 100).unwrap_or(0),
                 "night" => state.night = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "night_strength" => state.night_strength = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
-                "panels" => state.panels = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
+                "panels" => state.panels = read_size(rest, PANEL_STEPS, PANEL_RANGE),
                 "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "plain_panels" => state.style_all = false,
                 "through" => state.through = true,
+                "liquid_before" => state.liquid_before = Some(rest.into()),
+                "pointer" => state.pointer = Some(rest == "1"),
                 "match_style" => state.match_style = true,
                 "clock" => state.clock = rest.parse().ok().filter(|n| *n <= CLOCKS).unwrap_or(1),
                 "mine" => state.mine = rest.into(),
@@ -1140,7 +1170,20 @@ impl State {
             (key, _) => KEYS.contains(&key),
         });
         let picture = picture.filter(|_| self.wallpaper.is_empty()).map(|name| format!("picture {name}"));
-        look.map(String::from).chain(picture).collect::<Vec<_>>().join("\t")
+        // The glass dock is part of the desktop it was saved with, and of no desktop saved before it.
+        let dock = (!self.mac() && self.liquid()).then(|| "glass_dock".to_string());
+        look.map(String::from).chain(dock).chain(picture).collect::<Vec<_>>().join("\t")
+    }
+
+    /// `worn`, for what the user goes back to themselves: under the glass dock also the dock that it took the place of, and a
+    /// desktop of the macOS layout is marked as one.
+    pub fn worn_here(&self, picture: Option<&str>) -> String {
+        let more = if self.mac() {
+            Some("\tmac_layout".into())
+        } else {
+            self.liquid_before.as_ref().filter(|_| self.liquid()).map(|before| format!("\tliquid_before {before}"))
+        };
+        self.worn(picture) + &more.unwrap_or_default()
     }
 
     /// Older desktops have no taskbar width and leave the extra settings alone.
@@ -1169,7 +1212,11 @@ impl State {
 
     /// The other way: the look in a state of its own, and the user's own wallpaper.
     pub fn from_worn(worn: &str) -> (State, Option<&str>) {
-        (State::parse(&worn.replace('\t', "\n")), worn.split('\t').find_map(|line| line.strip_prefix("picture ")))
+        let mut state = State::parse(&worn.replace('\t', "\n"));
+        if worn.split('\t').any(|line| line == "glass_dock") {
+            state.liquid_before.get_or_insert_default(); // `worn` writes the line again, so a shared desktop keeps its dock
+        }
+        (state, worn.split('\t').find_map(|line| line.strip_prefix("picture ")))
     }
 
     /// What a ready-made desktop changes: wallpaper, colour, glass, dock style and clock.
@@ -1248,8 +1295,97 @@ impl State {
         }
     }
 
+    pub fn mac(&self) -> bool {
+        self.mac_before.is_some()
+    }
+
+    /// Keep a small, reversible layout snapshot across restarts. Never copy pins or personal files.
+    pub fn has_liquid_look(&self) -> bool {
+        crate::look::LOOKS[self.look].name == "Liquid Glass"
+    }
+
+    /// Start sorts the programs into folders. The Mac style has all of them as large icons instead.
+    pub fn shelved(&self) -> bool {
+        !self.start_list && !self.mac()
+    }
+
+    pub fn mac_pointer(&self) -> bool {
+        self.pointer.unwrap_or(self.mac())
+    }
+
+    /// The dock is the one of the macOS layout, a lens that bends what lies behind it. The Liquid Glass style has it in Windows too, without
+    /// Finder, but only once the user has chosen the style by hand: see `bring_glass_dock`.
+    pub fn liquid(&self) -> bool {
+        self.mac() || self.has_liquid_look() && self.liquid_before.is_some()
+    }
+
+    /// Another style alone. The dock of the Liquid Glass style does not come with it, so that saved desktops and themes look as they did.
+    pub fn wear_look(&mut self, look: usize) {
+        self.look = look;
+        if !self.mac() && !self.has_liquid_look() {
+            self.leave_glass_dock();
+        }
+    }
+
+    /// The size, the icons and the movements of the glass dock, for who has just chosen the style. What the dock was like is kept.
+    pub fn bring_glass_dock(&mut self) {
+        if self.mac() || !self.has_liquid_look() || self.liquid_before.is_some() {
+            return;
+        }
+        let before = self.to_text();
+        let kept = before.lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""), "dock" | "bar" | "place" | "play" | "flight" | "icon_look" | "deep" | "no_hover" | "no_tiles" | "square" | "lights" | "dock_song"));
+        self.liquid_before = Some(kept.collect::<Vec<_>>().join("|"));
+        (self.dock, self.wide, self.place) = (120, 0, 0);
+        (self.play, self.flight, self.icon_look) = (3, 1, 0);
+        (self.no_hover, self.lights, self.dock_song) = (true, false, false);
+    }
+
+    pub fn leave_glass_dock(&mut self) {
+        if let Some(before) = self.liquid_before.take() {
+            let old = Self::parse(&before.replace('|', "\n"));
+            (self.dock, self.wide, self.place) = (old.dock, old.wide, old.place);
+            (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
+            (self.no_hover, self.lights, self.dock_song) = (old.no_hover, old.lights, old.dock_song);
+            (self.no_tiles, self.square) = (old.no_tiles, old.square);
+        }
+    }
+
+    pub fn switch_mac(&mut self) {
+        if let Some(before) = self.mac_before.take() {
+            let old = Self::parse(&before.replace('\t', "\n"));
+            (self.dock, self.wide, self.place, self.look) = (old.dock, old.wide, old.place, old.look);
+            self.windows_start = old.windows_start;
+            self.liquid_before = old.liquid_before;
+            (self.no_tiles, self.square) = (old.no_tiles, old.square);
+            (self.play, self.flight, self.icon_look) = (old.play, old.flight, old.icon_look);
+            (self.no_field, self.no_hover, self.lights, self.style_all) = (old.no_field, old.no_hover, old.lights, old.style_all);
+            (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (old.dock_song, old.windows_taskbar, old.hide_dock, old.keep_dock);
+            for k in [Kind::Dock, Kind::Island] {
+                if old.hidden.contains(k.name()) { self.hidden.insert(k.name().into()); } else { self.hidden.remove(k.name()); }
+            }
+        } else {
+            self.mac_before = Some(self.to_text().lines().filter(|line| matches!(line.split(' ').next().unwrap_or(""),
+                "dock" | "bar" | "place" | "look" | "play" | "flight" | "icon_look" | "deep" | "no_field" | "no_hover" | "no_tiles" | "square" |
+                "windows_start" | "lights" | "plain_panels" | "dock_song" | "windows_taskbar" | "hide_dock" | "keep_dock" | "auto_dock" | "hidden" | "shown" | "liquid_before"
+            )).collect::<Vec<_>>().join("\t"));
+            (self.dock, self.wide, self.place, self.look) = (120, 0, 0, 1);
+            self.windows_start = false;
+            self.liquid_before = None;
+            (self.play, self.flight, self.icon_look) = (3, 1, 0);
+            (self.no_field, self.no_hover, self.lights, self.style_all) = (false, true, false, true);
+            (self.dock_song, self.windows_taskbar, self.hide_dock, self.keep_dock) = (false, false, false, true);
+            self.hidden.remove(Kind::Island.name());
+            self.hidden.remove(Kind::Dock.name());
+        }
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = String::new();
+        if self.mac_status != 63 { text += &format!("mac_status {}\n",self.mac_status); }
+        if self.mac_tools != 0 { text += &format!("mac_tools {}\n",self.mac_tools); }
+        if let Some(before) = &self.mac_before {
+            text += &format!("mac_before {before}\n");
+        }
         for (name, (x, y)) in &self.positions {
             text += &format!("position {x} {y} {name}\n");
         }
@@ -1268,7 +1404,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.perch, "perch"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.snip_key, "snip_key"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.perch, "perch"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.snip_key, "snip_key"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -1278,6 +1414,12 @@ impl State {
         }
         if !self.mine.is_empty() {
             text += &format!("mine {}\n", self.mine);
+        }
+        if let Some(on) = self.pointer {
+            text += &format!("pointer {}\n", on as u8);
+        }
+        if let Some(before) = &self.liquid_before {
+            text += &format!("liquid_before {before}\n");
         }
         if self.icon_look > 1 {
             text += &format!("icon_look {}\n", self.icon_look);
@@ -1298,7 +1440,7 @@ impl State {
             let volume = mode.volume.map_or("-".into(), |v| v.to_string());
             text += &format!("mode {}\t{volume}{}\n", mode.name, mode.programs.iter().map(|p| format!("\t{p}")).collect::<String>());
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("alt_look", self.alt_look), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("long", self.long), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners), ("spotify_ads", self.ads)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", saved_size(self.dock, DOCK_STEPS)), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("unfold", self.unfold), ("tuck", self.tuck), ("alt_look", self.alt_look), ("picker", self.picker), ("tap", self.tap), ("bar", self.wide), ("long", self.long), ("night", self.night), ("night_strength", self.night_strength), ("panels", saved_size(self.panels, PANEL_STEPS)), ("corners", self.corners), ("spotify_ads", self.ads)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
@@ -1733,6 +1875,32 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_style_leaves_the_wallpaper_alone_unless_asked() {
+        for text in ["", "look Windows 95\n", "harmony\nseparate_wallpaper\n"] {
+            assert!(!State::parse(text).pair_wallpaper);
+        }
+        assert!(State::parse(&State { pair_wallpaper: true, ..State::new() }.to_text()).pair_wallpaper);
+        assert_eq!(crate::pictures::paired(false, "Windows 95"), None);
+        assert_eq!(crate::pictures::paired(true, "Windows 95"), Some(0));
+        assert_eq!(crate::pictures::paired(true, "Windows XP"), None);
+    }
+
+    #[test]
+    fn the_glass_style_of_0_11_1_comes_back_as_it_was() {
+        for text in ["look Liquid Glass\ndock 0\nplace 2\nflight 2\nplay 5\nbar 2\nauto_dock\n", "look Liquid Glass\ndock 1\nplace 4\nflight 0\nplay 0\nbar 1\nthrough\nkeep_dock\n"] {
+            let old = State::parse(text);
+            let line = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.trim().parse::<usize>().ok()).unwrap();
+            let worn = old.worn(None);
+            assert_eq!(State::parse(&old.to_text()).through, text.contains("through"));
+            for state in [&old, &State::parse(&old.to_text()), &State::from_worn(&worn).0] {
+                assert_eq!((state.dock, state.place, state.flight, state.play, state.wide), (DOCK_STEPS[line("dock ")], line("place "), line("flight "), line("play "), line("bar ")));
+                assert_eq!((state.no_hover, state.liquid()), (false, false));
+            }
+            assert!(!worn.contains("glass_dock"));
+        }
+    }
+
+    #[test]
     fn the_dock_hides_in_every_way_at_every_edge() {
         for (way, edge) in (0..TUCKS).flat_map(|way| (0..4).map(move |edge| (way, edge))) {
             let size = if edge < 2 { (900.0, 110.0) } else { (110.0, 900.0) };
@@ -1800,7 +1968,7 @@ mod tests {
         }
         assert_eq!([12.0, 20.0, 23.0, 3.0, 7.0, 7.5].map(|hour| night_warmth(1, 2, hour)), [0.0, 0.45, 0.9, 0.9, 0.45, 0.0]);
         assert!(night_warmth(0, 2, 23.0) == 0.0 && night_warmth(2, 0, 12.0) == 0.4);
-        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 0, 2, false, 8, 18));
+        assert_eq!((changed.pace, changed.panels, changed.corners, changed.style_all, changed.play, changed.colour), (2, 90, 2, false, 8, 18));
         assert_eq!((colour(0), colour(1), colour(18), colour(19)), (None, Some(COLOURS[0]), Some(MORE[11]), None));
         // A menu opened from the dock at the bottom: its last row reached under the dock.
         let (menu, dock) = ([1500, 700, 1750, 1010], [0, 960, 1920, 1080]);
@@ -1898,7 +2066,7 @@ mod tests {
         state.hidden.insert("Fokus".into());
         state.away.insert(r"C:\a b.exe".into());
         (state.paused, state.plain_windows, state.wallpaper) = (true, true, "Norrsken".into());
-        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 2, true, true, true, true, true, true, true, true, true);
+        (state.colour, state.glass, state.dock, state.still, state.no_field, state.no_game_island, state.keep_dock, state.hide_dock, state.no_apps, state.no_desktop_icons, state.windows_start, state.no_news) = (3, 0, 120, true, true, true, true, true, true, true, true, true);
         (state.place, state.square, state.language, state.look, state.play, state.sound, state.icon_look) = (2, true, 2, 13, 3, true, 1);
         state.icons.insert(r"C:\a b.lnk".into(), r"D:\min ikon.png".into());
         state.before = TWEAKS.iter().map(|t| (t.id.into(), (0..t.values.len()).map(|i| (i % 2 == 0).then_some(1)).collect())).collect();
@@ -1939,8 +2107,21 @@ mod tests {
 
         let damaged = State::parse("colour 99\nglass -1\ndock\nplace 8\nbefore dark 1\nbefore other 1\nposition x\nminutes 9 9 zz\nday q\n\u{0}\u{1}");
         assert!(damaged.positions.is_empty() && damaged.trail.minutes.iter().all(|&m| m == 0));
-        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 1, 0, 0));
+        assert_eq!((damaged.colour, damaged.glass, damaged.dock, damaged.place, damaged.before.len()), (0, 1, 100, 0, 0));
         assert_eq!(damaged.trail.minutes.len(), 1440);
+    }
+
+    #[test]
+    fn older_sizes_are_still_read() {
+        let read = |text: &str| { let s = State::parse(text); (s.dock, s.panels, s.glass) };
+        assert_eq!([read("dock 0\npanels 0\nglass 0"), read("dock 1\npanels 1\nglass 1"), read("dock 2\npanels 2\nglass 2")], [(85, 90, 0), (100, 100, 1), (120, 110, 2)]);
+        assert_eq!([read("dock 137\npanels 83"), read("dock 3\npanels 999\nglass 9"), read("dock x\npanels\nglass x")], [(137, 83, 1), (100, 100, 1), (100, 100, 1)]);
+        // Written as before where there was a step for it, and as it is in between.
+        for (dock, panels, written) in [(85, 110, "dock 0\n"), (120, 90, "dock 2\n"), (93, 104, "dock 93\n")] {
+            let state = State { dock, panels, ..State::new() };
+            assert!(state.to_text().contains(written));
+            assert_eq!(read(&state.to_text()), (dock, panels, 1));
+        }
     }
 
     #[test]
@@ -1977,6 +2158,10 @@ mod tests {
         let (name, back) = read_shared(&shared_desktop("Under vattnet", &worn)).unwrap();
         assert_eq!((name.as_str(), back.as_str()), ("Under vattnet", worn.as_str()));
         assert!(read_shared("not a desktop").is_none() && read_shared(&"x".repeat(70_000)).is_none());
+        state.wear_look(crate::look::named("Liquid Glass").unwrap());
+        state.bring_glass_dock();
+        let worn = state.worn(None);
+        assert!(worn.contains("glass_dock") && read_shared(&shared_desktop("x", &worn)).unwrap().1 == worn);
         // What Glimt does not know is left out.
         let (_, odd) = read_shared("Glimt desktop 1\nX\nshelf C:\\secret\ncolour 2\n").unwrap();
         assert!(!odd.contains("shelf") && odd.contains("colour 2"));

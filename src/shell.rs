@@ -406,6 +406,9 @@ fn rounded(pieces: usize, (w, h): (i32, i32), place: (f32, f32, f32, f32), radiu
 /// Lets a window grow out of its icon in the dock, or shrink back into it, in the way `style` says. Windows does not know where that icon is.
 /// It flies over everything, or just behind `under`.
 pub fn fly(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>) {
+    if BENT.load(Ordering::Relaxed) {
+        return fly_new(window, icon, out, style, pace, under);
+    }
     let (window, under) = (window.0 as isize, under.map(|w| w.0 as isize));
     std::thread::spawn(move || {
         let (window, under) = (HWND(window as _), under.map(|w| HWND(w as _)));
@@ -418,6 +421,288 @@ pub fn fly(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under
         std::thread::sleep(std::time::Duration::from_millis(150));
         calm(false);
     });
+}
+
+/// The flight of the Mac layout: a single picture on a mesh, and the old way when that cannot be had.
+fn fly_new(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>) {
+    // A rapid second click retires the previous overlay for this window only.
+    static ACTIVE: Mutex<Vec<(isize,u32)>> = Mutex::new(Vec::new());
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let (window, under) = (window.0 as isize, under.map(|w| w.0 as isize));
+    let ticket = (window, NEXT.fetch_add(1, Ordering::Relaxed));
+    {
+        let mut active = ACTIVE.lock().unwrap();
+        active.retain(|(w,_)| *w != window);
+        active.push(ticket);
+    }
+    std::thread::spawn(move || {
+        let (window, under) = (HWND(window as _), under.map(|w| HWND(w as _)));
+        let calm = |on: bool| _ = unsafe { DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(on) as *const _ as *const c_void, 4) };
+        let current = || ACTIVE.lock().unwrap().contains(&ticket);
+        if !current() { return; }
+        calm(true);
+        let change = || if out { show_window(window) } else { minimise(window) };
+        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let _aloft = Aloft::new();
+        let bent = fly_bent(window, icon, out, style, pace, under, &change, &current).is_ok();
+        if !bent && current() && fly_picture(window, icon, out, style, pace, under, change).is_err() {
+            change();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let mut active = ACTIVE.lock().unwrap();
+        if let Some(i) = active.iter().position(|t| *t == ticket) {
+            active.swap_remove(i);
+            calm(false);
+        }
+    });
+}
+
+/// The genie of macOS. First the side next to the icon is pulled down to it, and the others bend into a funnel while the far side still
+/// lies where it was. Then the window slides down through that funnel, whose form does not change any more.
+/// Says whether it goes up or down rather than to a side, the lines across the window, and how clear it still is. For each line: which part
+/// of the window it is, where it lies on the way to the icon, and where it begins and ends across.
+fn funnel(pieces: usize, large: RECT, icon: RECT, gone: f32) -> (bool, Vec<[f32; 4]>, f32) {
+    let between = |a: i32, b: i32, part: f32| a as f32 + (b - a) as f32 * part;
+    let ease = |from: f32, to: f32, x: f32| { let x = ((x - from) / (to - from)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    let (w, h) = (large.right - large.left, large.bottom - large.top);
+    let down = (icon.top + icon.bottom - large.top - large.bottom).abs() * w >= (icon.left + icon.right - large.left - large.right).abs() * h;
+    // Along: toward the icon. Across: the other way.
+    let (span, ispan, cross, icross) = if down { ((large.top, large.bottom), (icon.top, icon.bottom), (large.left, large.right), (icon.left, icon.right)) } else { ((large.left, large.right), (icon.left, icon.right), (large.top, large.bottom), (icon.top, icon.bottom)) };
+    let ahead = ispan.0 + ispan.1 > span.0 + span.1;
+    let (start, end) = if ahead { (span.0, ispan.0) } else { (span.1, ispan.1) };
+    let (pull, slide) = (ease(0.0, 0.46, gone), ease(0.20, 1.0, gone));
+    let near = between(if ahead { span.1 } else { span.0 }, if ahead { ispan.1 } else { ispan.0 }, pull);
+    let far = between(start, end, slide);
+    let (first, last) = if ahead { (far, near) } else { (near, far) };
+    // How narrow the funnel is at a place on the screen.
+    let neck = |at: f32| {
+        let way = if end == start { 1.0 } else { ((at - start as f32) / (end - start) as f32).clamp(0.0, 1.0) };
+        way * way * (3.0 - 2.0 * way) * pull
+    };
+    // Where the sides bend the most the strips are the thinnest, so that no steps are seen.
+    const LOOKS: usize = 64;
+    let sides = (cross.0 - icross.0).abs().max((cross.1 - icross.1).abs()) as f32;
+    let along = |f: f32| first + (last - first) * f;
+    let mut weight = [0.0f32; LOOKS + 1];
+    for i in 0..LOOKS {
+        let (a, b) = (along(i as f32 / LOOKS as f32), along((i + 1) as f32 / LOOKS as f32));
+        weight[i + 1] = weight[i] + (neck(b) - neck(a)).abs() * sides + (b - a).abs() * 0.30 + 0.01;
+    }
+    let rows = (0..=pieces).map(|k| {
+        let wanted = weight[LOOKS] * k as f32 / pieces as f32;
+        let i = weight.iter().rposition(|w| *w <= wanted).unwrap_or(0).min(LOOKS - 1);
+        let f = (i as f32 + ((wanted - weight[i]) / (weight[i + 1] - weight[i])).clamp(0.0, 1.0)) / LOOKS as f32;
+        let narrow = neck(along(f));
+        [f, along(f), between(cross.0, icross.0, narrow), between(cross.1, icross.1, narrow)]
+    }).collect();
+    (down, rows, 1.0 - ease(0.90, 1.0, gone))
+}
+
+/// Where a window is that flies in one piece, and how clear it is. Not in whole pixels, because the graphics card can show what lies between them,
+/// and a window that moves in whole ones trembles.
+fn as_one(style: usize, large: RECT, icon: RECT, gone: f32) -> Option<([f32; 4], f32)> {
+    let between = |a: i32, b: i32, part: f32| a as f32 + (b - a) as f32 * part;
+    let ease = |from: f32, to: f32, x: f32| { let x = ((x - from) / (to - from)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    let (w, h) = ((large.right - large.left) as f32, (large.bottom - large.top) as f32);
+    Some(match style {
+        ZOOM => {
+            // The whole window shrinks toward the middle of the icon and fades.
+            let scale = between(1, 0, gone).max((icon.right - icon.left) as f32 / w.max(1.0));
+            let centre = (between(large.left + large.right, icon.left + icon.right, gone) / 2.0, between(large.top + large.bottom, icon.top + icon.bottom, gone) / 2.0);
+            let (hw, hh) = (w * scale / 2.0, h * scale / 2.0);
+            ([centre.0 - hw, centre.1 - hh, centre.0 + hw, centre.1 + hh], 1.0 - ease(0.5, 1.0, gone))
+        }
+        POUR => {
+            // The sides go first, so it looks poured out of the icon.
+            let size = 1.0 - gone;
+            let sides = size.powf(1.5);
+            ([between(icon.left, large.left, sides), between(icon.top, large.top, size), between(icon.right, large.right, sides), between(icon.bottom, large.bottom, size)], (size * 4.0).min(1.0))
+        }
+        FADE => {
+            // It stays where it is, a little smaller, and fades away.
+            let (dw, dh) = (w * 0.08 * gone, h * 0.08 * gone);
+            ([large.left as f32 + dw, large.top as f32 + dh, large.right as f32 - dw, large.bottom as f32 - dh], 1.0 - gone)
+        }
+        _ => return None,
+    })
+}
+
+/// The same flight as `flight` for the graphics card: two triangles for every piece, how clear all of it is, and whether its sides are to be softened.
+fn mesh(style: usize, large: RECT, icon: RECT, gone: f32) -> (Vec<crate::flight::Corner>, f32, bool) {
+    let corner = |x: f32, y: f32, u: f32, v: f32| crate::flight::Corner { place: [x, y], at: [u, v] };
+    let quad = |[a, b, c, d]: [crate::flight::Corner; 4]| [a, b, c, b, d, c];
+    if style == GENIE {
+        let (down, rows, clear) = funnel(120, large, icon, gone);
+        let all = rows.windows(2).flat_map(|pair| {
+            let ([f0, m0, l0, r0], [f1, m1, l1, r1]) = (pair[0], pair[1]);
+            quad(if down { [corner(l0, m0, 0.0, f0), corner(r0, m0, 1.0, f0), corner(l1, m1, 0.0, f1), corner(r1, m1, 1.0, f1)] }
+                else { [corner(m0, l0, f0, 0.0), corner(m1, l1, f1, 0.0), corner(m0, r0, f0, 1.0), corner(m1, r1, f1, 1.0)] })
+        }).collect();
+        return (all, clear, true);
+    }
+    if let Some(([l, t, r, b], clear)) = as_one(style, large, icon, gone) {
+        return (quad([corner(l, t, 0.0, 0.0), corner(r, t, 1.0, 0.0), corner(l, b, 0.0, 1.0), corner(r, b, 1.0, 1.0)]).to_vec(), clear, true);
+    }
+    let (w, h) = ((large.right - large.left).max(1) as f32, (large.bottom - large.top).max(1) as f32);
+    let parts = flight(style, pieces(style), large, icon, gone);
+    let clear = parts.first().map_or(0.0, |p| p.2);
+    let all = parts.iter().filter(|(part, place, _)| part.right > part.left && part.bottom > part.top && place.right > place.left && place.bottom > place.top).flat_map(|(part, place, _)| {
+        let (l, t, r, b) = (place.left as f32, place.top as f32, place.right as f32, place.bottom as f32);
+        let (u0, v0, u1, v1) = (part.left as f32 / w, part.top as f32 / h, part.right as f32 / w, part.bottom as f32 / h);
+        quad([corner(l, t, u0, v0), corner(r, t, u1, v0), corner(l, b, u0, v1), corner(r, b, u1, v1)])
+    }).collect();
+    (all, clear, false)
+}
+
+/// How many windows are flying now. What can wait does so meanwhile.
+pub static FLYING: AtomicU32 = AtomicU32::new(0);
+
+/// Counts one in for as long as it lives, so that nothing waits for ever for a flight that went wrong.
+struct Aloft;
+impl Aloft {
+    fn new() -> Aloft {
+        FLYING.fetch_add(1, Ordering::Relaxed);
+        Aloft
+    }
+}
+impl Drop for Aloft {
+    fn drop(&mut self) {
+        FLYING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Set while the Mac layout is on and no full screen is in front. Everybody else gets the flights as they were.
+static BENT: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the new flights are wanted now. What they keep on the graphics card goes when they are not, or have not been for a while.
+pub fn bent_flights(wanted: bool) {
+    BENT.store(wanted, Ordering::Relaxed);
+    crate::flight::rest(wanted);
+}
+
+/// Gets the graphics card ready for the next flight, the first time that one is asked for.
+fn warm_flights(style: usize) {
+    if style <= BLIND && !cfg!(test) {
+        std::thread::spawn(|| {
+            _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            _ = crate::flight::gpu().and_then(|gpu| gpu.rehearse());
+        });
+    }
+}
+
+/// The genie on the mesh is quicker, and `funnel` gives it its own pace.
+fn bent_time(style: usize, pace: usize) -> f32 {
+    if style == GENIE { [1.35, 1.0, 0.7][pace.min(2)] * 0.34 } else { flight_time(style, pace) }
+}
+
+fn bent_gone(style: usize, out: bool, t: f32) -> f32 {
+    match style {
+        WARP | DROP | BLIND => gone(style, out, t),
+        GENIE => if out { 1.0 - t } else { t },
+        _ => {
+            // Enter and leave the real window at rest, in either direction.
+            let t = if out { 1.0 - t } else { t };
+            t * t * (3.0 - 2.0 * t)
+        }
+    }
+}
+
+/// Whether a window is somewhere that can be seen. For a moment after it is asked back it still says that it lies far outside, where Windows puts those
+/// that are minimised, and what flies there after it leaves an empty screen behind.
+fn arrived(place: &RECT) -> bool {
+    place.right - place.left > 1 && !unsafe { MonitorFromRect(place, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+/// Called when a button is pressed on what will minimise a window when it is let go, so that nothing has to be waited for then.
+pub fn prepare_flight(window: HWND) {
+    if BENT.load(Ordering::Relaxed) && let Some(gpu) = crate::flight::ready() {
+        gpu.prepare(window);
+    }
+}
+
+/// The flight as a single picture on a mesh. An error means that nothing has been seen and nothing was done to the window yet.
+fn fly_bent(window: HWND, icon: RECT, out: bool, style: usize, pace: usize, under: Option<HWND>, change: &impl Fn(), current: &impl Fn() -> bool) -> Result<()> {
+    #[cfg(test)]
+    let entered = std::time::Instant::now();
+    let Some(gpu) = crate::flight::ready() else {
+        warm_flights(style); // for the next one
+        return Err(windows::Win32::Foundation::E_FAIL.into());
+    };
+    let taken = if out && unsafe { IsIconic(window) }.as_bool() { gpu.recall(window).ok_or(windows::Win32::Foundation::E_FAIL)? } else { gpu.take_soon(window)? };
+    #[cfg(test)]
+    println!("    picture after {} ms", entered.elapsed().as_millis());
+    let large = taken.covers;
+    if unsafe { MonitorFromRect(&large, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL) }.is_invalid() {
+        return Err(windows::Win32::Foundation::E_FAIL.into()); // the screen that it lay on is gone
+    }
+    if !out {
+        gpu.remember(window, &taken);
+    }
+    let area = RECT { left: large.left.min(icon.left) - 2, top: large.top.min(icon.top) - 2, right: large.right.max(icon.right) + 2, bottom: large.bottom.max(icon.bottom) + 2 };
+    let stage = crate::flight::Stage::new(gpu.clone(), area)?;
+    #[cfg(test)]
+    println!("    stage after {} ms", entered.elapsed().as_millis());
+    #[cfg(test)]
+    let began = std::cell::Cell::new(std::time::Instant::now());
+    let show = |gone: f32, large: RECT, opacity: f32| {
+        #[cfg(test)]
+        let work = std::time::Instant::now();
+        let (corners, clear, soft) = mesh(style, large, icon, gone);
+        #[cfg(test)]
+        let worked = work.elapsed();
+        #[cfg(test)]
+        let soft = soft && std::env::var("GLIMT_HARD").is_err();
+        let drawn = stage.draw(&taken, &corners, clear * opacity, soft && gone > 0.0);
+        #[cfg(test)]
+        flight_tests::FRAMES.lock().unwrap().push((worked, began.replace(std::time::Instant::now()).elapsed()));
+        drawn
+    };
+    show(if out { 1.0 } else { 0.0 }, large, 1.0)?;
+    stage.appear(under);
+    #[cfg(test)]
+    println!("    seen after {} ms", entered.elapsed().as_millis());
+    if !out {
+        _ = show(0.0, large, 1.0); // seen before the window itself goes
+        if current() { change(); }
+    }
+    let long = bent_time(style, pace);
+    let since = std::time::Instant::now();
+    #[cfg(test)]
+    flight_tests::SEEN.lock().unwrap().clear();
+    while current() {
+        let t = (since.elapsed().as_secs_f32() / long).min(1.0);
+        #[cfg(test)]
+        flight_tests::SEEN.lock().unwrap().push(stage.seen().1);
+        if show(bent_gone(style, out, t), large, 1.0).is_err() || t == 1.0 {
+            break;
+        }
+    }
+    if out && current() {
+        change();
+        // Windows brings it back in its own time. The picture lies there until it has, and then fades over to it.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(220);
+        let bounds = || {
+            let mut actual = RECT::default();
+            (unsafe { !IsIconic(window).as_bool() && DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut actual as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_ok() }).then_some(actual)
+        };
+        while current() && bounds() != Some(large) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if let Some(actual) = bounds().filter(|actual| arrived(actual)) {
+            // Browsers and many others are empty until they have painted themselves again. Nobody has to see that.
+            if actual == large {
+                gpu.until_back(window, &taken, std::time::Duration::from_millis(320), current);
+            }
+            let since = std::time::Instant::now();
+            while current() {
+                let t = (since.elapsed().as_secs_f32() / 0.07).min(1.0);
+                let mix = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
+                let frame = RECT { left: mix(large.left, actual.left), top: mix(large.top, actual.top), right: mix(large.right, actual.right), bottom: mix(large.bottom, actual.bottom) };
+                if show(0.0, frame, 1.0 - t).is_err() || t == 1.0 { break; }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Where the pieces of a window are when it is `gone` of the way into its icon (0 on the screen, 1 in the icon).
@@ -605,6 +890,208 @@ mod flight_tests {
         assert_eq!(fitted((40, 20), place), RECT { left: 180, top: 150, right: 220, bottom: 170 });
     }
 
+    /// The frame that is not seen is left out, and nothing is cut away when the picture is of something else.
+    #[test]
+    fn pictures_of_windows_have_no_black_edge() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        assert_eq!(inside(r(-8, -8, 2568, 1408), r(0, 0, 2560, 1400), (2576, 1416)), Some(r(8, 8, 2568, 1408)));
+        assert_eq!(inside(r(100, 100, 900, 700), r(108, 100, 892, 692), (800, 600)), Some(r(8, 0, 792, 592)));
+        assert_eq!(inside(r(100, 100, 900, 700), r(108, 100, 892, 692), (640, 480)), None);
+    }
+
+    /// Windows rounds the picture. Shows two small squares for a second.
+    #[test]
+    #[ignore]
+    fn pictures_of_windows_are_round() {
+        unsafe {
+            windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let g = crate::draw::Gfx::new().unwrap();
+            let make = |x: i32| CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("Static"), None, WS_POPUP, x, 60, 300, 200, None, None, None, None).unwrap();
+            let (from, under) = (make(40), make(360));
+            for (window, x, colour) in [(from, 40, [1.0, 0.0, 0.0]), (under, 360, [0.0, 0.0, 1.0])] {
+                g.show(window, (x, 60), (300, 200), 1.0, 1.0, |g| g.fill(crate::draw::rect(0.0, 0.0, 300.0, 200.0), 0.0, crate::draw::tone(colour, 1.0))).unwrap();
+                _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            }
+            let pictures = Pictures::new(&[(from, RECT { left: 400, top: 90, right: 620, bottom: 230 })], true).unwrap();
+            pictures.show(1.0);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let dc = windows::Win32::Graphics::Gdi::GetDC(None);
+            let mut r = RECT::default();
+            GetWindowRect(pictures.pictures[0].0, &mut r).unwrap();
+            let line: Vec<String> = (-1..14).map(|i| format!("{:06x}", windows::Win32::Graphics::Gdi::GetPixel(dc, r.left + i, r.top + i.max(0)).0)).collect();
+            let edge: Vec<String> = (-2..4).map(|i| format!("{:06x}", windows::Win32::Graphics::Gdi::GetPixel(dc, r.left + i, (r.top + r.bottom) / 2).0)).collect();
+            windows::Win32::Graphics::Gdi::ReleaseDC(None, dc);
+            drop(pictures);
+            _ = (DestroyWindow(from), DestroyWindow(under));
+            println!("at {r:?}, from the corner in {line:?}, over the side {edge:?}");
+        }
+    }
+
+    /// What each frame of a flight took to order, and how long after the one before it came.
+    pub static FRAMES: std::sync::Mutex<Vec<(std::time::Duration, std::time::Duration)>> = std::sync::Mutex::new(vec![]);
+
+    /// The number of the frame on the screen, each time one was drawn.
+    pub static SEEN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(vec![]);
+
+    /// How often Windows itself draws the screen while nothing flies.
+    #[test]
+    #[ignore]
+    fn how_quick_is_windows() {
+        let mut gaps: Vec<f32> = vec![];
+        let since = std::time::Instant::now();
+        let mut last = since;
+        while since.elapsed().as_secs() < 4 {
+            _ = unsafe { DwmFlush() };
+            gaps.push(last.elapsed().as_secs_f32() * 1000.0);
+            last = std::time::Instant::now();
+        }
+        gaps.sort_by(f32::total_cmp);
+        println!("{} frames in 4 s, gap middle {:.1}, nine of ten under {:.1}, worst {:.1}", gaps.len(), gaps[gaps.len() / 2], gaps[gaps.len() * 9 / 10], gaps[gaps.len() - 1]);
+    }
+
+    /// A window of another program flies in and out. Shows a window for some seconds.
+    #[test]
+    #[ignore]
+    fn how_smooth_is_the_genie() {
+        unsafe { windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = 'GlimtFlightTest'; $f.StartPosition = 'Manual'; $f.Left = 200; $f.Top = 100; $f.Width = 1500; $f.Height = 850; $f.BackColor = 'SteelBlue'; if ($env:GLIMT_BIG) { $f.WindowState = 'Maximized' }; $t = New-Object Windows.Forms.Timer; $t.Interval = 25000; $t.Add_Tick({ $f.Close() }); $t.Start(); [void]$f.ShowDialog()";
+        let mut other = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).spawn().unwrap();
+        let window = (0..100).find_map(|_| unsafe {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            FindWindowW(None, w!("GlimtFlightTest")).ok()
+        }).expect("the other window");
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        let style = std::env::var("GLIMT_STYLE").ok().and_then(|s| s.parse().ok()).unwrap_or(GENIE);
+        let start = std::time::Instant::now();
+        assert!(crate::flight::ready().is_none() && crate::flight::gpu().and_then(|gpu| gpu.rehearse()).is_ok() && crate::flight::ready().is_some());
+        println!("the graphics card is ready after {} ms, once, while nobody waits", start.elapsed().as_millis());
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let icon = RECT { left: screen.0 / 2 - 28, top: screen.1 - 80, right: screen.0 / 2 + 28, bottom: screen.1 - 24 };
+        for round in 0..3 {
+            for out in [false, true] {
+                FRAMES.lock().unwrap().clear();
+                let began = std::time::Instant::now();
+                if round == 0 {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(if out { 330 } else { 260 }));
+                        *crate::flight::WANTED.lock().unwrap() = Some(out as u32);
+                    });
+                }
+                let change = || if out { show_window(window) } else { minimise(window) };
+                let done = if std::env::var("GLIMT_OLD").is_ok() { fly_picture(window, icon, out, style, 1, None, change) } else { fly_bent(window, icon, out, style, 1, None, &change, &|| true) };
+                let all = began.elapsed();
+                let mut seen = std::mem::take(&mut *SEEN.lock().unwrap());
+                seen.dedup();
+                let frames = std::mem::take(&mut *FRAMES.lock().unwrap());
+                let ms = |d: std::time::Duration| d.as_secs_f32() * 1000.0;
+                let mut gaps: Vec<f32> = frames.iter().skip(2).map(|f| ms(f.1)).collect();
+                gaps.sort_by(f32::total_cmp);
+                let work = frames.iter().map(|f| ms(f.0)).sum::<f32>() / frames.len().max(1) as f32;
+                println!("{round} {}: first after {:.0} ms, {} frames, {:.0} ms in all, work {work:.1} ms a frame, gap middle {:.1} worst {:.1}, over 20 ms: {} {:?}, on the screen: {}", if out { "open " } else { "close" }, ms(all) - frames.iter().map(|f| ms(f.1)).sum::<f32>(), frames.len(), ms(all), gaps.get(gaps.len() / 2).unwrap_or(&0.0), gaps.last().unwrap_or(&0.0), gaps.iter().filter(|g| **g > 20.0).count(), done.is_ok(), seen.len());
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if let Some((name, w, h, mut pixels)) = crate::flight::PICTURED.lock().unwrap().take() {
+                    pixels.chunks_exact_mut(4).for_each(|p| (0..3).for_each(|c| p[c] = (p[c] as u32 + (255 - p[3] as u32) * 40 / 255).min(255) as u8));
+                    pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                    let g = crate::draw::Gfx::new().unwrap();
+                    crate::draw::save_png(&g.images, &format!("glimt-mac-genie-kort-{name}.png"), w, h, &pixels).unwrap();
+                }
+            }
+        }
+        _ = other.kill();
+    }
+
+    /// What is really seen in the middle of a window of a real program while it goes and comes back: where the picture jumps, turns white or stands still.
+    /// Takes a window with this in its title, which has to be open.
+    #[test]
+    #[ignore]
+    fn what_is_seen_on_the_way() {
+        unsafe { windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        unsafe extern "system" fn each(window: HWND, out: LPARAM) -> BOOL {
+            let mut text = [0u16; 200];
+            let many = unsafe { GetWindowTextW(window, &mut text) } as usize;
+            if unsafe { IsWindowVisible(window) }.as_bool() && String::from_utf16_lossy(&text[..many]).contains("GlimtProbe") {
+                unsafe { *(out.0 as *mut isize) = window.0 as isize };
+                return false.into();
+            }
+            true.into()
+        }
+        let mut found = 0isize;
+        for _ in 0..60 {
+            _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize)) };
+            if found != 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(found != 0, "the other window");
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        crate::flight::gpu().unwrap();
+        let style = std::env::var("GLIMT_STYLE").ok().and_then(|s| s.parse().ok()).unwrap_or(POUR);
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let icon = RECT { left: screen.0 / 2 - 28, top: screen.1 - 80, right: screen.0 / 2 + 28, bottom: screen.1 - 24 };
+        // A window that is minimised with its own button: is there still time for a picture when Windows tells?
+        let window = HWND(found as _);
+        minimise(window);
+        let start = std::time::Instant::now();
+        let late = crate::flight::ready().unwrap().take(window);
+        println!("after its own button: a picture {} after {} ms", late.is_ok(), start.elapsed().as_millis());
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        show_window(window);
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        for out in [false, true, false, true] {
+            if !out && std::env::var("GLIMT_OLD").is_err() {
+                prepare_flight(HWND(found as _));
+                std::thread::sleep(std::time::Duration::from_millis(80)); // as long as a finger is down
+            }
+            let start = std::time::Instant::now();
+            let ms = move || start.elapsed().as_secs_f32() * 1000.0;
+            let eye = std::thread::spawn(move || unsafe {
+                windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                let dc = windows::Win32::Graphics::Gdi::GetDC(None);
+                let mut runs: Vec<(f32, u32)> = vec![];
+                while ms() < 1100.0 {
+                    let colour = windows::Win32::Graphics::Gdi::GetPixel(dc, 1000, 520).0;
+                    let far = |a: u32, b: u32| (0..3).any(|i| ((a >> (8 * i)) & 255).abs_diff((b >> (8 * i)) & 255) > 24);
+                    if runs.last().is_none_or(|r| far(r.1, colour)) { runs.push((ms(), colour)); }
+                    std::thread::sleep(std::time::Duration::from_millis(12)); // looking holds Windows up, so not more often
+                }
+                windows::Win32::Graphics::Gdi::ReleaseDC(None, dc);
+                runs
+            });
+            let changed = std::sync::Mutex::new((0.0, 0.0));
+            let window = HWND(found as _);
+            let change = || {
+                let began = ms();
+                if out { show_window(window) } else { minimise(window) }
+                *changed.lock().unwrap() = (began, ms());
+                std::thread::spawn(move || {
+                    while unsafe { IsIconic(HWND(found as _)) }.as_bool() == out && ms() < 1500.0 { std::thread::sleep(std::time::Duration::from_millis(1)); }
+                    println!("    the window itself {} at {:.0}", if out { "is back" } else { "is gone" }, ms());
+                });
+            };
+            let old = std::env::var("GLIMT_OLD").is_ok();
+            let done = if old { fly_picture(window, icon, out, style, 1, None, change) } else { fly_bent(window, icon, out, style, 1, None, &change, &|| true) };
+            let end = ms();
+            let runs = eye.join().unwrap();
+            let (asked, answered) = *changed.lock().unwrap();
+            println!("{} {:?}: asked at {:.0}, answered {:.0}, flight over at {end:.0}; seen {}", if out { "open " } else { "close" }, done.is_ok(), asked, answered, runs.iter().map(|(t, c)| format!("{t:.0}:{:02x}{:02x}{:02x}", c & 255, c >> 8 & 255, c >> 16 & 255)).collect::<Vec<_>>().join(" "));
+        }
+        shell_close_probe(found);
+    }
+
+    fn shell_close_probe(window: isize) {
+        close(HWND(window as _));
+    }
+
+    /// A window that is asked back says for a moment that it is where minimised ones are. Nothing may fly there.
+    #[test]
+    fn a_window_far_outside_has_not_come_back() {
+        assert!(!arrived(&RECT { left: -32000, top: -32000, right: -31840, bottom: -31972 }));
+        assert!(!arrived(&RECT::default()));
+        assert!(arrived(&RECT { left: 100, top: 100, right: 900, bottom: 700 }));
+    }
+
     #[test]
     fn every_flight_starts_on_the_window_and_ends_in_the_icon() {
         let (large, icon) = (RECT { left: 100, top: 100, right: 1100, bottom: 800 }, RECT { left: 500, top: 1000, right: 560, bottom: 1060 });
@@ -619,9 +1106,37 @@ mod flight_tests {
             }
         }
         // The genie's pieces cover the whole window, top to bottom, and the side by the icon narrows first.
+        // The mesh starts as the whole window and ends in the icon too, in every way that has one.
+        for style in 0..=BLIND {
+            let (all, clear, _) = mesh(style, large, icon, 0.0);
+            let far = |i: usize| all.iter().map(|c| c.place[i]).fold((f32::MAX, f32::MIN), |(a, b), n| (a.min(n), b.max(n)));
+            assert!(clear > 0.99 && (far(0).0 - 100.0).abs() <= 1.0 && (far(0).1 - 1100.0).abs() <= 1.0 && (far(1).0 - 100.0).abs() <= 1.0 && (far(1).1 - 800.0).abs() <= 1.0, "{style}: {:?} {:?}", far(0), far(1));
+            for gone in [0.0, 0.2, 0.5, 0.8, 1.0] {
+                let all = mesh(style, large, icon, gone).0;
+                assert!(all.len() % 6 == 0 && all.len() <= 6 * 256 && all.iter().all(|c| c.at.iter().all(|n| (-0.01..=1.01).contains(n))), "{style} {gone}");
+                // Every triangle turns the same way, or the graphics card would leave it out.
+                assert!(all.chunks(3).all(|t| (t[1].place[0] - t[0].place[0]) * (t[2].place[1] - t[0].place[1]) - (t[1].place[1] - t[0].place[1]) * (t[2].place[0] - t[0].place[0]) >= -0.01), "{style} {gone}");
+            }
+        }
         let half = flight(GENIE, 28, large, icon, 0.4);
         assert!(half.windows(2).all(|p| p[0].1.bottom >= p[1].1.top));
         assert!(half[27].1.right - half[27].1.left < half[0].1.right - half[0].1.left);
+        // The funnel of the Mac layout, as pieces: which part of the window, and where it is.
+        let funnelled = |pieces, gone| {
+            funnel(pieces, large, icon, gone).1.windows(2).map(|p| {
+                let (c0, c1) = ((p[0][2] + p[1][2]) / 2.0, (p[0][3] + p[1][3]) / 2.0);
+                let part = RECT { left: 0, right: 1000, top: (700.0 * p[0][0]).round() as i32, bottom: (700.0 * p[1][0]).round() as i32 };
+                (part, RECT { left: c0.round() as i32, right: c1.round() as i32, top: p[0][1].round() as i32, bottom: p[1][1].round() as i32 })
+            }).collect::<Vec<_>>()
+        };
+        // While it is pulled the far side lies still, and the funnel only gets narrower towards the icon, with no step that can be seen.
+        let pulled = funnelled(96, 0.18);
+        assert!((pulled[0].1.top - large.top).abs() <= 1 && pulled[95].1.bottom > large.bottom + 20, "{:?}", pulled[95].1);
+        for gone in [0.1, 0.25, 0.4, 0.55, 0.7, 0.85] {
+            let all = funnelled(96, gone);
+            assert!(all.windows(2).all(|p| p[0].1.bottom == p[1].1.top && p[0].0.bottom == p[1].0.top), "no gaps at {gone}");
+            assert!(all.windows(2).all(|p| (0..=12).contains(&(p[1].1.left - p[0].1.left)) && (0..=12).contains(&(p[0].1.right - p[1].1.right))), "{gone}: {:?}", all.windows(2).map(|p| p[1].1.left - p[0].1.left).max());
+        }
         // Out of the island above: no gaps between the strips, and never wider near it than further down.
         let island = RECT { left: 560, top: 8, right: 680, bottom: 46 };
         for gone in [0.9, 0.6, 0.3, 0.1] {
@@ -637,6 +1152,10 @@ mod flight_tests {
             let end = flight_out(style, 33, large, island, 1.0);
             assert!(end[16] == (RECT { left: 0, top: 0, right: 1000, bottom: 700 }, large, 1.0), "{style}: {:?}", end[16]);
         }
+        // Nothing of this is for those without the Mac layout: the flights are those of 0.11.1.
+        assert!((flight_time(GENIE, 1), pieces(GENIE), gone(GENIE, false, 0.25), gone(ZOOM, true, 0.5)) == (0.48, 28, 0.15625, 0.125));
+        bent_flights(false);
+        assert!(!BENT.load(Ordering::Relaxed) && crate::flight::ready().is_none());
         // A dock at the side.
         let side = flight(GENIE, 28, large, RECT { left: 1800, top: 400, right: 1860, bottom: 460 }, 0.4);
         assert!(side[27].1.bottom - side[27].1.top < side[0].1.bottom - side[0].1.top);
@@ -645,44 +1164,103 @@ mod flight_tests {
 
 /// Living pictures of windows, on a stage of their own over the panel that frames them. Clicks go through it.
 pub struct Pictures {
-    stage: HWND,
-    pictures: Vec<isize>,
+    /// The window that each lies in, and the picture itself. One for each, because Windows rounds the corners of windows and not of pictures.
+    pictures: Vec<(HWND, isize)>,
+}
+
+/// How wide and high what is seen of a window is, also when it is minimised.
+pub fn shape_of(window: HWND) -> Option<(i32, i32)> {
+    unsafe {
+        let mut r = RECT::default();
+        if IsIconic(window).as_bool() {
+            let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(window, &mut place).ok()?;
+            r = place.rcNormalPosition;
+            if place.flags.contains(WPF_RESTORETOMAXIMIZED) {
+                let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut screen).ok().ok()?;
+                r = screen.rcWork;
+            }
+        } else {
+            DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, size_of::<RECT>() as u32).ok()?;
+        }
+        Some((r.right - r.left, r.bottom - r.top)).filter(|s| s.0 > 0 && s.1 > 0)
+    }
+}
+
+/// The part of the picture of a window that is seen on the screen. Around it lies a frame for the pointer, which is black in the picture.
+fn without_frame(window: HWND, size: (i32, i32)) -> RECT {
+    let whole = RECT { left: 0, top: 0, right: size.0, bottom: size.1 };
+    let (mut r, mut seen) = (RECT::default(), RECT::default());
+    unsafe {
+        if IsIconic(window).as_bool() || GetWindowRect(window, &mut r).is_err() || DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut c_void, size_of::<RECT>() as u32).is_err() {
+            return whole;
+        }
+        if IsZoomed(window).as_bool() {
+            // What hangs over the edges of the screen is not seen either.
+            let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool() {
+                let s = screen.rcMonitor;
+                seen = RECT { left: seen.left.max(s.left), top: seen.top.max(s.top), right: seen.right.min(s.right), bottom: seen.bottom.min(s.bottom) };
+            }
+        }
+    }
+    inside(r, seen, size).unwrap_or(whole)
+}
+
+/// Where `seen` is in a picture of all of `r`. None if the picture is of something else, or next to nothing would be left.
+fn inside(r: RECT, seen: RECT, size: (i32, i32)) -> Option<RECT> {
+    let part = RECT { left: seen.left - r.left, top: seen.top - r.top, right: seen.right - r.left, bottom: seen.bottom - r.top };
+    ((r.right - r.left, r.bottom - r.top) == size && part.left >= 0 && part.top >= 0 && part.right <= size.0 && part.bottom <= size.1 && 2 * (part.right - part.left) > size.0 && 2 * (part.bottom - part.top) > size.1).then_some(part)
 }
 
 impl Pictures {
     /// Each window is shown as large as fits in its place on the screen. Invisible until `show`.
-    pub fn new(windows: &[(HWND, RECT)]) -> Result<Self> {
+    pub fn new(windows: &[(HWND, RECT)], round: bool) -> Result<Self> {
         unsafe {
-            let whole = windows.iter().map(|w| w.1).reduce(|a, b| RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }).unwrap_or_default();
             let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
-            let stage = CreateWindowExW(style, w!("Static"), None, WS_POPUP, whole.left, whole.top, whole.right - whole.left, whole.bottom - whole.top, None, None, None, None)?;
-            _ = SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA);
-            let mut all = Pictures { stage, pictures: vec![] };
+            let mut all = Pictures { pictures: vec![] };
             for (window, place) in windows {
-                let Ok(picture) = DwmRegisterThumbnail(stage, *window) else { continue };
-                all.pictures.push(picture);
+                let stage = CreateWindowExW(style, w!("Static"), None, WS_POPUP, place.left, place.top, place.right - place.left, place.bottom - place.top, None, None, None, None)?;
+                let Ok(picture) = DwmRegisterThumbnail(stage, *window) else {
+                    _ = DestroyWindow(stage);
+                    continue;
+                };
+                all.pictures.push((stage, picture));
+                _ = SetLayeredWindowAttributes(stage, COLORREF(0), 255, LWA_ALPHA);
                 let Some(size) = DwmQueryThumbnailSourceSize(picture).ok().filter(|s| s.cx > 0 && s.cy > 0) else { continue };
-                let place = fitted((size.cx, size.cy), *place);
-                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: RECT { left: place.left - whole.left, top: place.top - whole.top, right: place.right - whole.left, bottom: place.bottom - whole.top }, opacity: 0, fVisible: true.into(), ..Default::default() };
+                let part = without_frame(*window, (size.cx, size.cy));
+                let to = fitted((part.right - part.left, part.bottom - part.top), *place);
+                // The window is as large as the picture, so that the corners of both are the same.
+                _ = SetWindowPos(stage, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOACTIVATE | SWP_NOZORDER);
+                let corners = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+                _ = DwmSetWindowAttribute(stage, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
+                _ = DwmSetWindowAttribute(stage, DWMWA_BORDER_COLOR, &0xFFFF_FFFEu32 as *const _ as *const c_void, 4); // none
+                let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE, rcDestination: RECT { left: 0, top: 0, right: to.right - to.left, bottom: to.bottom - to.top }, rcSource: part, opacity: 0, fVisible: true.into(), ..Default::default() };
                 _ = DwmUpdateThumbnailProperties(picture, &look);
+                _ = ShowWindow(stage, SW_SHOWNOACTIVATE);
             }
-            _ = ShowWindow(stage, SW_SHOWNOACTIVATE);
             Ok(all)
         }
     }
 
     /// The panel is shown by Windows a moment after it has been asked to, and would land on top.
     pub fn show(&self, clear: f32) {
-        _ = unsafe { SetWindowPos(self.stage, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         let look = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_OPACITY, opacity: (clear.clamp(0.0, 1.0) * 255.0) as u8, ..Default::default() };
-        self.pictures.iter().for_each(|p| _ = unsafe { DwmUpdateThumbnailProperties(*p, &look) });
+        for (stage, picture) in &self.pictures {
+            unsafe {
+                _ = SetWindowPos(*stage, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                _ = DwmUpdateThumbnailProperties(*picture, &look);
+            }
+        }
     }
 }
 
 impl Drop for Pictures {
     fn drop(&mut self) {
-        self.pictures.iter().for_each(|p| _ = unsafe { DwmUnregisterThumbnail(*p) });
-        _ = unsafe { DestroyWindow(self.stage) };
+        for (stage, picture) in &self.pictures {
+            _ = unsafe { (DwmUnregisterThumbnail(*picture), DestroyWindow(*stage)) };
+        }
     }
 }
 
@@ -696,6 +1274,36 @@ fn fitted((wide, high): (i32, i32), place: RECT) -> RECT {
 
 pub fn close(window: HWND) {
     _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }; // the program may still ask about unsaved work
+}
+
+/// A maximised window gets its own size back, and any other fills the screen.
+pub fn zoom(window: HWND) {
+    _ = unsafe { ShowWindowAsync(window, if IsZoomed(window).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }) };
+}
+
+/// Presses a key for the program of a window, together with 1 for Ctrl, 2 for Shift and 4 for Alt.
+pub fn press(window: HWND, key: u16, with: u8) {
+    if cfg!(test) {
+        return; // a test must never press the user's keys
+    }
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        let window = HWND(window as _);
+        show_window(window);
+        // Only ever to the window it was meant for. Any other in front, and nothing is pressed.
+        if !(0..20).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            unsafe { GetForegroundWindow() == window }
+        }) {
+            return;
+        }
+        let input = |key, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } };
+        let held: Vec<VIRTUAL_KEY> = [VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().enumerate().filter(|(i, _)| with & (1 << i) != 0).map(|(_, key)| key).collect();
+        let mut keys: Vec<INPUT> = held.iter().map(|key| input(*key, Default::default())).collect();
+        keys.extend([input(VIRTUAL_KEY(key), Default::default()), input(VIRTUAL_KEY(key), KEYEVENTF_KEYUP)]);
+        keys.extend(held.iter().rev().map(|key| input(*key, KEYEVENTF_KEYUP)));
+        unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+    });
 }
 
 /// The desktop of Explorer opens it, as if from a shortcut there.
@@ -991,23 +1599,32 @@ fn owned(text: PWSTR) -> String {
 
 // ---------- programs to search ----------
 
-/// Name, address and folder of everything in the Start menu, Store apps included.
-pub fn all_programs() -> Result<Vec<(String, String, Option<Folder>)>> {
+/// Name, address and folder of everything in the Start menu, those of the Store included, and whether it is something else than an app, see `apps`.
+/// That is only found by its name and in the folder of Windows: a tool, and with `others` a manual or what removes a program too.
+pub fn all_programs(others: bool) -> Result<Vec<(String, String, Option<Folder>, bool)>> {
+    let all = start_menu()?;
+    let windows = crate::trust::windows_folder().to_lowercase();
+    let kinds = crate::apps::sorted(&all, &windows);
+    Ok(all.into_iter().zip(kinds).filter(|(_, kind)| others || *kind != crate::apps::Kind::Other).map(|(e, kind)| {
+        let folder = folders::folder_of(&e.name, &e.id, &e.file, &windows);
+        (e.name, format!(r"shell:AppsFolder\{}", e.id), folder, kind != crate::apps::Kind::App)
+    }).collect())
+}
+
+/// Everything that Windows has in the Start menu.
+pub fn start_menu() -> Result<Vec<crate::apps::Entry>> {
     unsafe {
         let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None::<&IBindCtx>)?;
         let items: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
-        let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
         let mut programs = vec![];
         loop {
             let mut next = [None];
             _ = items.Next(&mut next, None);
             let [Some(item)] = next else { return Ok(programs) };
             if let (Ok(name), Ok(id)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)) {
-                let (name, id) = (owned(name), owned(id));
-                // What the shortcut points at. One from the Store has no file.
-                let file = item.cast::<IShellItem2>().and_then(|item| item.GetString(&PKEY_Link_TargetParsingPath)).map(owned).unwrap_or_default();
-                let folder = folders::folder_of(&name, &id, &file, &windows);
-                programs.push((name, format!(r"shell:AppsFolder\{id}"), folder));
+                let about = item.cast::<IShellItem2>().ok();
+                let of = |key| about.as_ref().and_then(|item| item.GetString(key).ok()).map(|text| owned(text)).unwrap_or_default();
+                programs.push(crate::apps::Entry { name: owned(name), id: owned(id), file: of(&PKEY_Link_TargetParsingPath), arguments: of(&PKEY_Link_Arguments) });
             }
         }
     }
@@ -1670,17 +2287,86 @@ pub fn taskbar() -> Option<HWND> {
     }
 }
 
+/// The ones on the other screens, if Windows shows any there.
+fn other_taskbars() -> Vec<HWND> {
+    let mut all = vec![];
+    unsafe {
+        while let Ok(window) = FindWindowExW(None, all.last().copied(), w!("Shell_SecondaryTrayWnd"), None) {
+            all.push(window);
+        }
+    }
+    all
+}
+
 /// Only hides the window. No Windows setting is changed, so a restart always brings the taskbar back.
 pub fn show_taskbar(show: bool) {
+    show_bars(taskbar(), show);
+}
+
+fn show_bars(bars: impl IntoIterator<Item = HWND>, show: bool) {
     if cfg!(test) {
         return; // a test must never change the real taskbar, icons or work area
     }
-    unsafe {
-        if let Some(taskbar) = taskbar()
-            && IsWindowVisible(taskbar).as_bool() != show
-        {
-            _ = ShowWindowAsync(taskbar, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    for bar in bars {
+        unsafe {
+            if IsWindowVisible(bar).as_bool() != show {
+                _ = ShowWindowAsync(bar, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
         }
+    }
+}
+
+/// Hides the taskbars of the other screens and lets windows use all of them, or gives both back.
+pub fn fill_other_screens(fill: bool) {
+    if cfg!(test) {
+        return; // a test must never change the real taskbar, icons or work area
+    }
+    let bars = other_taskbars();
+    show_bars(bars.iter().copied(), !fill);
+    for taskbar in bars {
+        unsafe {
+            let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut strip = RECT::default();
+            if !GetMonitorInfoW(MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool() || GetWindowRect(taskbar, &mut strip).is_err() {
+                continue;
+            }
+            let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+            let hides = SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE != 0;
+            let mut area = if fill || hides { screen.rcMonitor } else { beside(&strip, &screen.rcMonitor) };
+            let before = screen.rcWork;
+            if area == before || !fill && before != screen.rcMonitor || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), if fill { Default::default() } else { SPIF_SENDCHANGE }).is_err() {
+                continue;
+            }
+            let on = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST);
+            for (window, _) in app_windows() {
+                if IsZoomed(window).as_bool() && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == on {
+                    fit_maximised(window, &before, &area);
+                }
+            }
+        }
+    }
+}
+
+/// What a taskbar along one of the sides leaves of a screen. All of it, when it lies along none.
+fn beside(strip: &RECT, screen: &RECT) -> RECT {
+    let (wide, high) = (strip.right - strip.left >= screen.right - screen.left, strip.bottom - strip.top >= screen.bottom - screen.top);
+    match (wide, high) {
+        (true, false) if strip.top > screen.top => RECT { bottom: strip.top.min(screen.bottom), ..*screen },
+        (true, false) => RECT { top: strip.bottom.max(screen.top), ..*screen },
+        (false, true) if strip.left > screen.left => RECT { right: strip.left.min(screen.right), ..*screen },
+        (false, true) => RECT { left: strip.right.max(screen.left), ..*screen },
+        _ => *screen,
+    }
+}
+
+/// Windows that are maximised already keep their old size when the room for them changes.
+fn fit_maximised(window: HWND, before: &RECT, area: &RECT) {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(window, &mut r) }.is_ok() {
+        // The frame lies outside, and the window may already have moved by itself.
+        let frame = [before.left, area.left].map(|left| left - r.left).into_iter().find(|f| (0..=32).contains(f)).unwrap_or(0);
+        let (width, height) = (area.right - area.left + 2 * frame, area.bottom - area.top + 2 * frame);
+        _ = unsafe { SetWindowPos(window, None, area.left - frame, area.top - frame, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
     }
 }
 
@@ -1773,15 +2459,10 @@ pub fn fill_screen(space: Option<RECT>) {
         if before == area || SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut area as *mut _ as *mut c_void), tell).is_err() {
             return;
         }
-        // Windows that are maximised already keep their old size otherwise.
         for (window, _) in app_windows() {
             _ = PostMessageW(Some(window), WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
-            let mut r = RECT::default();
-            if IsZoomed(window).as_bool() && GetWindowRect(window, &mut r).is_ok() && on_main_screen(window) {
-                // The frame lies outside, and the window may already have moved by itself.
-                let frame = [before.left, area.left].map(|left| left - r.left).into_iter().find(|f| (0..=32).contains(f)).unwrap_or(0);
-                let (width, height) = (area.right - area.left + 2 * frame, area.bottom - area.top + 2 * frame);
-                _ = SetWindowPos(window, None, area.left - frame, area.top - frame, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            if IsZoomed(window).as_bool() && on_main_screen(window) {
+                fit_maximised(window, &before, &area);
             }
         }
     }
@@ -1941,11 +2622,11 @@ pub fn theme(window: HWND, frame: Option<Rgb>, corners: usize) {
     _ = unsafe { DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, 4) };
 }
 
-// ---------- the guard ----------
-
 pub fn restore_windows() {
+    crate::pointer::give_back();
     show_taskbar(true);
     fill_screen(None);
+    fill_other_screens(false);
     move_desktop_icons((0, 0));
     show_desktop_icons(true);
     for (window, _) in app_windows() {
@@ -1994,7 +2675,7 @@ pub fn guard(process: u32) -> u32 {
             while WaitForSingleObject(handle, LOOK * 1000) == WAIT_TIMEOUT {
                 silent = if hangs(process) { silent + 1 } else { 0 };
                 if silent == HELP {
-                    show_taskbar(true); // Glimt hides it again if it wakes up
+                    show_bars(taskbar().into_iter().chain(other_taskbars()), true); // Glimt hides them again if it wakes up
                 }
                 if silent >= GIVE_UP {
                     _ = TerminateProcess(handle, HUNG);
@@ -2110,6 +2791,30 @@ pub fn watch_windows_key() {
             }
         }
     }).unwrap();
+}
+
+/// Opens the Windows 11 recording selector. Windows owns both the region
+/// picker and the Start button. No image or recording passes through Glimt.
+pub fn recording_picker() -> bool {
+    if cfg!(test) { return false; }
+    let input = |key, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+    };
+    let mut keys = Vec::with_capacity(6);
+    let modifiers = [VK_LWIN, VK_SHIFT];
+    // Leave any modifiers already held by the user alone.
+    if [VK_CONTROL, VK_MENU].iter().any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0) { return false; }
+    let held = modifiers.map(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0);
+    for (i,key) in modifiers.into_iter().enumerate() {
+        if !held[i] { keys.push(input(key, if i == 0 {KEYEVENTF_EXTENDEDKEY} else {Default::default()})); }
+    }
+    keys.push(input(VK_R, Default::default()));
+    keys.push(input(VK_R, KEYEVENTF_KEYUP));
+    for (i,key) in modifiers.into_iter().enumerate().rev() {
+        if !held[i] { keys.push(input(key, if i == 0 {KEYEVENTF_EXTENDEDKEY|KEYEVENTF_KEYUP} else {KEYEVENTF_KEYUP})); }
+    }
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) as usize == keys.len() }
 }
 
 /// Whether the Windows key was let go without any other key in between. Remembers the latest key and nothing more.
@@ -2268,7 +2973,7 @@ mod tests {
             let count = without();
             let before = began.elapsed();
             let began = Instant::now();
-            found = all_programs().unwrap();
+            found = all_programs(true).unwrap();
             println!("{count} programs: {before:?} without the file of each, {:?} with it", began.elapsed());
         }
         found.sort_by_key(|p| p.0.to_lowercase());
@@ -2555,14 +3260,14 @@ mod tests {
             wait(400);
             let (dark, light) = (seen(350, 500), seen(1000, 400));
             assert_ne!(dark, light);
-            let pictures = Pictures::new(&[(white, RECT { left: 250, top: 400, right: 450, bottom: 600 })]).unwrap();
+            let pictures = Pictures::new(&[(white, RECT { left: 250, top: 400, right: 450, bottom: 600 })], true).unwrap();
             wait(200);
             assert_eq!(seen(350, 500), dark, "nothing before it is shown");
             SetWindowPos(black, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap(); // the panel came last
             pictures.show(1.0);
             wait(300);
             assert_eq!((seen(350, 500), seen(260, 490), seen(350, 430), seen(240, 500)), (light, light, dark, dark), "in the middle of its place, with its own shape");
-            assert!(WindowFromPoint(POINT { x: 350, y: 500 }) != pictures.stage, "clicks go through");
+            assert!(WindowFromPoint(POINT { x: 350, y: 500 }) != pictures.pictures[0].0, "clicks go through");
             drop(pictures);
             wait(300);
             assert_eq!(seen(350, 500), dark);
@@ -2595,7 +3300,10 @@ mod tests {
     /// With a window of the test's own.
     #[test]
     fn a_window_lands_exactly_in_its_place() {
+        use windows::Win32::UI::HiDpi::*;
         unsafe {
+            // Use physical pixels for both GetWindowRect and DWM, as in main.
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("Glimt testar"), WS_OVERLAPPEDWINDOW, 50, 50, 300, 200, None, None, None, None).unwrap();
             _ = ShowWindow(window, SW_SHOWNOACTIVATE);
             assert!(!can_share(window), "never Glimt's own windows");
@@ -2620,7 +3328,20 @@ mod tests {
             assert!(place(window, [140, 160, 500, 440]));
             assert!(frame(window, &jobs).is_some() && frame(window, &jobs) == frame_now(window));
             DestroyWindow(window).unwrap();
+            _ = SetThreadDpiAwarenessContext(previous);
+            assert_eq!((seen.left, seen.top, seen.right, seen.bottom), (120, 140, 520, 460));
         }
+    }
+
+    #[test]
+    fn a_taskbar_leaves_the_rest_of_its_screen() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let screen = r(2560, 156, 4480, 1236); // to the right of the main one, and lower
+        assert_eq!(beside(&r(2560, 1188, 4480, 1236), &screen), r(2560, 156, 4480, 1188));
+        assert_eq!(beside(&r(2560, 156, 4480, 204), &screen), r(2560, 204, 4480, 1236));
+        assert_eq!(beside(&r(2560, 156, 2622, 1236), &screen), r(2622, 156, 4480, 1236));
+        assert_eq!(beside(&r(4418, 156, 4480, 1236), &screen), r(2560, 156, 4418, 1236));
+        assert_eq!(beside(&r(0, 0, 0, 0), &screen), screen, "one that has not come yet");
     }
 
     #[test]

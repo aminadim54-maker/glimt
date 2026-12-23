@@ -2,6 +2,10 @@
 //! The simpler way, `CreateDCRenderTarget`, waits for a thread of Windows itself, which stood in line for up to half a second when
 //! other programs had much to do.
 
+#[path = "liquid.rs"]
+mod liquid;
+pub use liquid::Order;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -91,6 +95,17 @@ pub enum Align {
 
 const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
+/// The same glass with a dark veil over what is bright, so that white words can be read on it.
+fn shaded(finish: liquid::Finish, ambient: f32) -> liquid::Finish {
+    let shade = 0.42 * smooth(0.22, 0.80, ambient);
+    let mix = |c: Color| {
+        let a = c.a + (1.0 - c.a) * shade;
+        let at = |from: f32, dark: f32| if a > 0.0 { (from * c.a * (1.0 - shade) + dark * shade) / a } else { 0.0 };
+        Color { r: at(c.r, 0.05), g: at(c.g, 0.055), b: at(c.b, 0.07), a }
+    };
+    liquid::Finish { top: mix(finish.top), bottom: mix(finish.bottom), ..finish }
+}
+
 fn smooth(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -130,6 +145,14 @@ pub struct Gfx {
     pub backdrop: Option<std::sync::Arc<Backdrop>>,
     /// The soft and the sharp one with the windows that lie behind the glass, once there has been one.
     over: [Option<ID2D1Bitmap>; 2],
+    /// What clear glass shows of the windows behind it, for each surface.
+    fine: HashMap<usize, Fine>,
+    /// Some of them were thrown away since `lost_behind` was asked, and have to be made again.
+    lost: bool,
+    /// The surface that is painted now.
+    pub surface: Cell<Option<usize>>,
+    /// For each of them, whether what lies behind it is bright, and how far its glass has come from dark to light.
+    days: HashMap<usize, (bool, f32)>,
     /// Windows can lie behind what is painted now, and not only the wallpaper.
     pub windows: Cell<bool>,
     /// Something of what lies behind has been painted.
@@ -141,6 +164,12 @@ pub struct Gfx {
     pub offset: (f32, f32),
     /// Places drawn almost clear on purpose, so that the user can drag by them. See `catch`.
     catches: RefCell<Vec<Rect>>,
+    /// The glass of the surface that is painted is drawn by the graphics card in a window under it, so it is left out here.
+    pub hollow: Cell<bool>,
+    /// Every piece of glass that has been painted, or left out, since this was emptied.
+    pub orders: RefCell<Vec<Order>>,
+    /// What is painted now is shown this large, about this point.
+    pressed: Cell<(f32, f32, f32)>,
     /// See `smaller`: where it is drawn, and how large.
     small: Cell<(f32, f32, f32)>,
     /// Set by a test that wants to know which texts are cut or lie on each other. Those are kept in `bad_texts`.
@@ -163,6 +192,7 @@ pub struct Gfx {
     pub clear: Cell<bool>,
     /// Words and symbols get a soft shadow, because nothing lies between them and the wallpaper.
     pub floating: Cell<bool>,
+    pub light_shadow: Cell<bool>,
     /// How round the corners are: 1 as they are written, 0 for right angles. Circles stay round.
     pub corners: Cell<f32>,
     pub theme: Cell<Option<Theme>>,
@@ -176,14 +206,33 @@ pub struct Gfx {
     /// How many canvases have been made, for the tests.
     #[cfg(test)]
     pub made: Cell<u32>,
+    rims: RefCell<Vec<(liquid::Lens, ID2D1Bitmap)>>,
+    bevels: RefCell<Vec<(liquid::Bevel, ID2D1Bitmap)>>,
+    curves: RefCell<Vec<(liquid::Curve, liquid::Bends)>>,
+    /// Those with no live picture behind them.
+    pieces: Pieces,
     /// See `kept`.
     kept: RefCell<Option<(Looks, ID2D1Bitmap)>>,
     /// See `lamps`.
     lamps: std::cell::OnceCell<Option<ID2D1Bitmap>>,
+    /// See `emblem`.
+    emblem: std::cell::OnceCell<Option<ID2D1Bitmap>>,
     /// The file that the wallpaper was read from, when it was written, and the size it was read in.
     read: Option<(String, Option<std::time::SystemTime>, (u32, u32))>,
     /// Counts the wallpapers.
     turn: u32,
+}
+
+/// Finished pieces of glass: their form, how they are finished and where on the screen they lie.
+type Pieces = RefCell<Vec<((liquid::Curve, liquid::Finish, (f32, f32)), ID2D1Bitmap)>>;
+
+/// Live windows behind one surface: the picture, and what it covers of the screen in pixels.
+pub(crate) struct Fine {
+    picture: Picture,
+    crisp: Option<Picture>,
+    covers: [f32; 4],
+    /// What each piece of glass made of it: its form, and where it lies.
+    pieces: Pieces,
 }
 
 /// Both come with every Windows 11.
@@ -294,6 +343,9 @@ fn hang(window: HWND, at: (i32, i32), size: (i32, i32), picture: HDC, opacity: f
     unsafe { UpdateLayeredWindow(window, None, Some(&POINT { x: at.0, y: at.1 }), Some(&SIZE { cx: size.0, cy: size.1 }), Some(picture), Some(&POINT::default()), COLORREF(0), Some(&blend(opacity)), ULW_ALPHA) }
 }
 
+/// The four panes of Windows, among the symbols although the icon font has none like it.
+pub const PANES: &str = "\u{F8FE}";
+
 impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
@@ -328,12 +380,19 @@ impl Gfx {
                 wallpaper: None,
                 backdrop: None,
                 over: [None, None],
+                fine: HashMap::new(),
+                lost: false,
+                surface: Cell::new(None),
+                days: HashMap::new(),
                 windows: Cell::new(false),
                 glassy: Cell::new(false),
                 screen: (1.0, 1.0),
                 origin: (0.0, 0.0),
                 offset: (0.0, 0.0),
                 catches: RefCell::new(vec![]),
+                hollow: Cell::new(false),
+                orders: Default::default(),
+                pressed: Cell::new((0.0, 0.0, 1.0)),
                 small: Cell::new((0.0, 0.0, 1.0)),
                 #[cfg(test)]
                 hears: Cell::default(),
@@ -348,11 +407,17 @@ impl Gfx {
                 bends: false,
                 clear: Cell::new(false),
                 floating: Cell::new(false),
+                light_shadow: Cell::new(false),
                 corners: Cell::new(1.0),
                 theme: Cell::new(None),
                 typed: Cell::new(false), face: Cell::new(Face::Plain),
+                rims: Default::default(),
+                bevels: Default::default(),
+                curves: Default::default(),
+                pieces: Default::default(),
                 kept: Default::default(),
                 lamps: Default::default(),
+                emblem: Default::default(),
             read: None,
             turn: 0,
             canvases: RefCell::new(vec![]),
@@ -525,6 +590,22 @@ impl Gfx {
         self.reset_transform();
         paint();
         self.small.set((0.0, 0.0, 1.0));
+        self.reset_transform();
+    }
+
+    /// Compress the artwork around its centre without changing hit testing or
+    /// the size and position of the sampled glass in the cache.
+    pub fn elastic(&self, r: Rect, scale: f32, paint: impl FnOnce()) {
+        if scale == 1.0 {
+            return paint();
+        }
+        let x = (1. - scale) * (r.left + r.right) * 0.5;
+        let y = (1. - scale) * (r.top + r.bottom) * 0.5;
+        let change = Matrix3x2::scale(scale, scale) * Matrix3x2::translation(x, y) * self.base();
+        unsafe { self.target.SetTransform(&change) };
+        self.pressed.set(((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5, scale));
+        paint();
+        self.pressed.set((0.0, 0.0, 1.0));
         self.reset_transform();
     }
 
@@ -708,6 +789,61 @@ impl Gfx {
         self.cover(&source, width, height)
     }
 
+    /// A picture of the user's own as an icon of this size, whatever shape it has. A file with several sizes gives its largest.
+    pub fn own_icon(&self, path: &str, size: u32) -> Result<Picture> {
+        unsafe {
+            let file = self.images.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+            let measure = |frame: &IWICBitmapFrameDecode| {
+                let (mut wide, mut high) = (0, 0);
+                _ = frame.GetSize(&mut wide, &mut high);
+                (wide, high)
+            };
+            let frame = (0..file.GetFrameCount()?).filter_map(|i| file.GetFrame(i).ok()).max_by_key(|frame| measure(frame).0).ok_or(windows::core::Error::empty())?;
+            let (wide, high) = measure(&frame);
+            let less = (512.0 / wide.max(high).max(1) as f32).min(1.0);
+            let (wide, high) = (((wide as f32 * less) as u32).max(1), ((high as f32 * less) as u32).max(1));
+            let picture = self.cover(&frame, wide, high)?;
+            // In the middle of a square, because icons are square.
+            let side = wide.max(high);
+            let mut square = Picture { width: side, height: side, pixels: vec![0; (side * side * 4) as usize] };
+            for y in 0..high {
+                let (from, to) = ((y * wide * 4) as usize, (((y + (side - high) / 2) * side + (side - wide) / 2) * 4) as usize);
+                square.pixels[to..to + (wide * 4) as usize].copy_from_slice(&picture.pixels[from..from + (wide * 4) as usize]);
+            }
+            self.resized(&self.fitted(square), size, size)
+        }
+    }
+
+    /// An icon as macOS shows them: as large as its place however much room its maker left around it, and with round corners if it is a plain square.
+    pub fn fitted(&self, icon: Picture) -> Picture {
+        let (w, h) = (icon.width as usize, icon.height as usize);
+        let seen = |x: usize, y: usize| icon.pixels[(y * w + x) * 4 + 3] > 40;
+        let rows: Vec<usize> = (0..h).filter(|y| (0..w).any(|x| seen(x, *y))).collect();
+        let columns: Vec<usize> = (0..w).filter(|x| (0..h).any(|y| seen(*x, y))).collect();
+        let (Some(top), Some(bottom), Some(left), Some(right)) = (rows.first(), rows.last(), columns.first(), columns.last()) else { return icon };
+        // A very small one would only become blurred.
+        let (wide, high) = (right - left + 1, bottom - top + 1);
+        let side = wide.max(high).max(w.min(h) * 6 / 10);
+        let mut square = Picture { width: side as u32, height: side as u32, pixels: vec![0; side * side * 4] };
+        let (dx, dy) = ((side - wide) / 2, (side - high) / 2);
+        for y in 0..high {
+            let (from, to) = (((top + y) * w + left) * 4, ((dy + y) * side + dx) * 4);
+            square.pixels[to..to + wide * 4].copy_from_slice(&icon.pixels[from..from + wide * 4]);
+        }
+        let Ok(mut picture) = self.resized(&square, icon.width, icon.height) else { return icon };
+        let edge = (w / 24).max(1);
+        let solid = |x: usize, y: usize| picture.pixels[(y * w + x) * 4 + 3] > 200;
+        if w == h && w > 2 * edge && [(edge, edge), (w - 1 - edge, edge), (edge, h - 1 - edge), (w - 1 - edge, h - 1 - edge)].iter().all(|(x, y)| solid(*x, *y)) {
+            let (half, radius) = (w as f32 / 2.0, w as f32 * 0.225);
+            for (i, pixel) in picture.pixels.chunks_exact_mut(4).enumerate() {
+                let out = |n: usize| ((n as f32 + 0.5 - half).abs() - half + radius).max(0.0);
+                let left = (radius - out(i % w).hypot(out(i / w)) + 0.5).clamp(0.0, 1.0);
+                pixel.iter_mut().for_each(|c| *c = (*c as f32 * left) as u8);
+            }
+        }
+        picture
+    }
+
     pub fn bitmap(&self, picture: &Picture) -> Result<ID2D1Bitmap> {
         self.bitmap_of(picture.width, picture.height, &picture.pixels)
     }
@@ -749,17 +885,83 @@ impl Gfx {
         (self.read, self.turn) = (None, self.turn.wrapping_add(1));
         let bitmap = |picture: &Picture| self.bitmap(picture).ok();
         (self.wallpaper, self.sharp) = backdrop.as_ref().map_or((None, None), |b| (bitmap(&b.soft), b.sharp.as_ref().and_then(bitmap)));
+        self.rims.get_mut().clear();
+        self.pieces.get_mut().clear();
         self.backdrop = backdrop.map(Into::into);
         self.forget_behind();
+    }
+
+    /// How light it is behind a surface, from 0 to 1. Small spots do not count.
+    pub fn light_of(&self, surface: usize) -> Option<f32> {
+        let picture = &self.fine.get(&surface)?.picture;
+        let (mut total, mut many) = (0u64, 0u64);
+        for p in picture.pixels.chunks_exact(4).step_by(13) {
+            total += 72 * p[0] as u64 + 715 * p[1] as u64 + 213 * p[2] as u64;
+            many += 1;
+        }
+        Some(total as f32 / (255_000 * many.max(1)) as f32)
     }
 
     /// Only the wallpaper lies behind the glass again.
     pub fn forget_behind(&mut self) {
         self.over = [None, None];
+        self.fine.clear();
+        self.lost = true;
+    }
+
+    /// Whether something that was behind the glass is gone, once.
+    pub fn lost_behind(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
+    }
+
+    /// 0 for dark glass with white words and 1 for light glass with dark ones, for the surface that is painted now.
+    pub fn day(&self) -> f32 {
+        self.surface.get().and_then(|surface| self.days.get(&surface)).map_or(0.0, |day| day.1 * day.1 * (3.0 - 2.0 * day.1))
+    }
+
+    /// Lets the glass that is on its way from one to the other go on, and says which surfaces that was.
+    pub fn turn(&mut self, seconds: f32) -> Vec<usize> {
+        self.days.iter_mut().filter_map(|(surface, (bright, at))| {
+            let goal = *bright as u8 as f32;
+            (*at != goal).then(|| {
+                *at = if goal > *at { (*at + seconds / 0.2).min(1.0) } else { (*at - seconds / 0.2).max(0.0) };
+                *surface
+            })
+        }).collect()
+    }
+
+    /// What is behind has to be clearly brighter or darker before the glass changes, or it would flicker at the border between them.
+    fn look_at_day(&mut self, surface: usize, picture: &Picture) {
+        let total: u64 = picture.pixels.chunks_exact(4 * 7).map(|p| 72 * p[0] as u64 + 715 * p[1] as u64 + 213 * p[2] as u64).sum();
+        let light = total as f32 / (255_000.0 * (picture.pixels.len() / 28).max(1) as f32);
+        let first = !self.days.contains_key(&surface);
+        let (bright, at) = self.days.entry(surface).or_default();
+        *bright = light > if *bright { 0.44 } else { 0.56 };
+        if first {
+            *at = *bright as u8 as f32;
+        }
+    }
+
+    /// A surface that is not looked behind any more must not come back with an old picture.
+    pub fn keep_behind(&mut self, surfaces: &[usize]) {
+        let before = self.fine.len();
+        self.fine.retain(|surface, _| surfaces.contains(surface));
+        self.lost |= self.fine.len() != before;
+        self.days.retain(|surface, _| surfaces.contains(surface));
     }
 
     /// Windows lie behind a part of the glass, or have left it.
     pub fn put_behind(&mut self, piece: &crate::glass::Piece) {
+        if let Some(covers) = piece.fine {
+            if piece.picture.width > 0 {
+                self.look_at_day(piece.surface, &piece.picture);
+                let picture = Picture { pixels: piece.picture.pixels.clone(), ..piece.picture };
+                self.fine.insert(piece.surface, Fine { picture, crisp: piece.crisp.as_ref().map(|c| Picture { pixels: c.pixels.clone(), ..*c }), covers: covers.map(|n| n as f32), pieces: Default::default() });
+            } else {
+                self.fine.remove(&piece.surface);
+            }
+            return;
+        }
         let Some(backdrop) = &self.backdrop else { return };
         let Some(whole) = (if piece.sharp { backdrop.sharp.as_ref() } else { Some(&backdrop.soft) }) else { return };
         let ((x, y), picture, which) = (piece.at, &piece.picture, piece.sharp as usize);
@@ -773,6 +975,11 @@ impl Gfx {
             let to = D2D_RECT_U { left: x, top: y, right: x + picture.width, bottom: y + picture.height };
             _ = unsafe { over.CopyFromMemory(Some(&to), picture.pixels.as_ptr() as *const c_void, picture.width * 4) };
         }
+    }
+
+    /// Only the desktop image belongs in the gallery, even when glass shows other windows.
+    pub fn wallpaper_preview(&self) -> Option<&ID2D1Bitmap> {
+        self.sharp.as_ref().or(self.wallpaper.as_ref())
     }
 
     fn over(&self, sharp: bool) -> Option<&ID2D1Bitmap> {
@@ -828,20 +1035,43 @@ impl Gfx {
 
     /// A shape with straight sides between these points.
     fn path(&self, points: &[(f32, f32)]) -> Result<ID2D1PathGeometry> {
-        self.path_to(points, D2D1_FIGURE_END_CLOSED)
+        self.paths(&[points], D2D1_FIGURE_END_CLOSED)
     }
 
-    fn path_to(&self, points: &[(f32, f32)], end: D2D1_FIGURE_END) -> Result<ID2D1PathGeometry> {
-        let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
+    fn paths(&self, all: &[&[(f32, f32)]], end: D2D1_FIGURE_END) -> Result<ID2D1PathGeometry> {
         unsafe {
             let path = self.factory.CreatePathGeometry()?;
             let sink = path.Open()?;
-            sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLines(&points[1..]);
-            sink.EndFigure(end);
+            for points in all {
+                let points: Vec<Vector2> = points.iter().map(|&(x, y)| Vector2 { x, y }).collect();
+                sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLines(&points[1..]);
+                sink.EndFigure(end);
+            }
             sink.Close()?;
             Ok(path)
         }
+    }
+
+    /// A colour inside such a shape that fades out from one point to another, in any direction.
+    pub fn shade(&self, points: &[(f32, f32)], from: (f32, f32), to: (f32, f32), color: Color) {
+        _ = (|| unsafe {
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: from.0, y: from.1 }, endPoint: Vector2 { x: to.0, y: to.1 } };
+            let brush = self.target.CreateLinearGradientBrush(&ends, None, &self.stops(color, Color { a: 0.0, ..color })?)?;
+            self.target.FillGeometry(&self.path(points)?, &brush, None);
+            Ok::<(), windows::core::Error>(())
+        })();
+    }
+
+    /// Several such shapes filled as one. What lies inside another is a hole in it.
+    pub fn shapes(&self, all: &[Vec<(f32, f32)>], top: Color, bottom: Color) {
+        let (first, last) = all.iter().flatten().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+        _ = (|| unsafe {
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: 0.0, y: first }, endPoint: Vector2 { x: 0.0, y: last } };
+            let path = self.paths(&all.iter().map(Vec::as_slice).collect::<Vec<_>>(), D2D1_FIGURE_END_CLOSED)?;
+            self.target.FillGeometry(&path, &self.target.CreateLinearGradientBrush(&ends, None, &self.stops(top, bottom)?)?, None);
+            Ok::<(), windows::core::Error>(())
+        })();
     }
 
     /// Fills such a shape with a colour that changes from its top to its bottom. With `frost` the blurred wallpaper lies under it.
@@ -862,7 +1092,7 @@ impl Gfx {
     pub fn line(&self, points: &[(f32, f32)], color: Color, width: f32) {
         let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return };
         _ = (|| unsafe {
-            self.target.DrawGeometry(&self.path_to(points, D2D1_FIGURE_END_OPEN)?, &self.solid(color)?, width, None);
+            self.target.DrawGeometry(&self.paths(&[points], D2D1_FIGURE_END_OPEN)?, &self.solid(color)?, width, None);
             Ok::<(), windows::core::Error>(())
         })();
         for (x, y) in [first, last] {
@@ -997,6 +1227,121 @@ impl Gfx {
         self.shine(r, radius);
     }
 
+    /// The glass of the dock in the macOS layout. It bends as much as so low a piece of glass can without showing the same thing twice.
+    fn bar_finish(&self, r: Rect) -> liquid::Finish {
+        let amount = self.tint.clamp(0.65, 1.35);
+        // Clearer or darker, as the user has chosen. Dark is smoke, and never a stronger veil, which would be grey on black.
+        let smoke = ((amount - 1.0) / 0.28).clamp(0.0, 1.0);
+        let at = |light: f32, dark: f32| light + (dark - light) * smoke;
+        // Over black a light veil is nothing but grey, so there is as good as none of it there.
+        let seen = 0.12 + 0.88 * smooth(0.02, 0.16, self.ambient_light(r));
+        let veil = tone([at(0.60, 0.05), at(0.64, 0.055), at(0.68, 0.07)], at(0.095 * amount.min(1.0) * seen, 0.34));
+        // The clearest one has its veil already in what lies behind it, see `glass::compose_fine`.
+        let fine = self.surface.get().is_some_and(|surface| self.fine.contains_key(&surface));
+        let clear = if fine { ((1.0 - amount) / 0.28).clamp(0.0, 1.0) } else { 0.0 };
+        let veil = Color { a: veil.a * (1.0 - clear), ..veil };
+        liquid::Finish { fringe: 0.075 - 0.06 * clear, power: 0.90, magnify: 0.10, top: veil, bottom: veil, edge: 0.12, line: 0.48, thick: 0.95 }
+    }
+
+    /// A layered HWND is composited over the actual desktop at refresh rate.
+    /// Never paint a wallpaper bitmap across the centre of a transparent bar.
+    /// Only sample a window when the user has enabled window sampling.
+    pub fn glass_bar(&self, r: Rect, radius: f32, cursor: Option<(f32,f32)>, desktop: bool) {
+        self.keep(r);
+        self.glassy.set(true);
+        let radius = radius.min((r.bottom-r.top).min(r.right-r.left)*0.5);
+        let amount = self.tint.clamp(0.65,1.35);
+        // The macOS layout. Measured on a picture of the real one: next to nothing on the glass, and the same from top to bottom.
+        if self.light_shadow.get() {
+            self.piece(r, radius, self.bar_finish(r), desktop);
+            self.moving_light(r, radius, cursor, self.ambient_light(r));
+            return;
+        }
+        if self.windows.get() && let Some(live) = &self.over[0]
+            && let Ok(brush) = self.picture_brush(live,self.behind(live),0.28*amount) {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r,radius),&brush) };
+        }
+        self.rim(r,radius,6.,desktop);
+        // Keep the middle neutral so that a bright or dark desktop sets the colour.
+        self.sheen(r,radius,white(0.135*amount),Color{r:0.14,g:0.17,b:0.21,a:0.105*amount},false);
+        if cursor.is_some() {
+            self.moving_light(r, radius, cursor, self.ambient_light(r));
+        }
+        self.edge_light(r, radius, 0.52);
+        self.glint(r, radius, 0.31);
+    }
+
+    /// Use a stronger blur behind text.
+    pub fn liquid(&self, r: Rect, radius: f32) {
+        let radius = radius.min((r.bottom-r.top).min(r.right-r.left)*0.5);
+        if self.light_shadow.get() && self.surface.get().is_some_and(|surface| self.fine.contains_key(&surface)) {
+            // Words lie on this one, so it is darker than the dock. Over something bright it is milky instead, and the words are dark.
+            let shade = ((0.30 + 0.24 * self.ambient_light(r)) * self.tint).clamp(0.2, 0.8);
+            let (day, milk) = (self.day(), (0.60 * self.tint).clamp(0.42, 0.80));
+            let mix = |dark: Color, light: Color| {
+                let at = |a: f32, b: f32| a + (b - a) * day;
+                Color { r: at(dark.r, light.r), g: at(dark.g, light.g), b: at(dark.b, light.b), a: at(dark.a, light.a) }
+            };
+            let (top, bottom) = (mix(tone([0.10, 0.105, 0.125], shade), tone([0.985, 0.99, 1.0], milk)), mix(tone([0.06, 0.065, 0.085], shade), tone([0.955, 0.962, 0.975], milk)));
+            self.piece(r, radius, liquid::Finish { fringe: 0.075, power: 0.45, magnify: 0., top, bottom, edge: 0.3, line: 0.56 + 0.30 * day, thick: 0.95 }, false);
+            return;
+        }
+        if let Some(bitmap) = self.over(false)
+            && let Ok(brush) = self.picture_brush(bitmap, self.behind(bitmap), 0.75) {
+            unsafe { self.target.FillRoundedRectangle(&self.round(r, radius), &brush) };
+        }
+        if let Some(bitmap) = self.over(true).or_else(|| self.over(false)) {
+            self.bend(bitmap, self.behind(bitmap), r, radius, radius.min(6.0));
+        }
+        let shade = (0.49 * self.tint).clamp(0.10, 0.76);
+        self.sheen(r, radius, Color { r:0.11, g:0.13, b:0.17, a:shade*0.88 },
+            Color { r:0.055, g:0.07, b:0.095, a:shade }, false);
+        self.shine(r, radius);
+    }
+
+    /// One lens per control, with the same screen-space image through every lens.
+    /// With `dock` it is the glass that the dock is made of.
+    pub fn control_glass(&self, r: Rect, radius: f32, pointer: Option<(f32,f32)>, dock: bool) {
+        self.keep(r);
+        let radius = radius.min((r.bottom-r.top)*0.5);
+        if dock {
+            let ambient = self.ambient_light(r);
+            self.piece(r, radius, shaded(self.bar_finish(r), ambient), true);
+            self.moving_light(r, radius, pointer, ambient);
+            return;
+        }
+        let w = r.right-r.left;
+        let h = r.bottom-r.top;
+        // Thin strokes outside the bevel keep the centre completely clear.
+        // A card has none of it, as in macOS.
+        for i in 1..=if h > 150. {0} else {4} {
+            let b=i as f32-0.5;
+            self.outline(rect(r.left-b,r.top-b+0.6,w+2.*b,h+2.*b),radius+b,
+                Color{a:0.018*(5.-i as f32),..Default::default()},1.);
+        }
+        let ambient = self.ambient_light(r);
+        let lift = (1.0 - ambient * 2.0).clamp(0.0, 1.0).powf(1.4);
+        // Light on a dark desktop, a breath of shade over colours, and more of it over white or the words would be lost.
+        // A card is large enough to be read without the shade, except over white.
+        let colours = if h > 150. { smooth(0.12, 0.40, ambient) * 0.09 } else { 0. };
+        let shade = (0.15 - colours + (0.20 + colours) * smooth(0.74, 0.98, ambient)) * self.tint.clamp(0.65, 1.35);
+        // The dark choice takes most of the light away instead of adding to it.
+        let lift = 0.64 * lift * (1.0 - 0.7 * ((self.tint - 1.0) / 0.28).clamp(0.0, 1.0));
+        let mut top = 0.06 + 0.80 * lift;
+        let mut bottom = 0.05 + 0.75 * lift;
+        if h > 150. {
+            // It is a little lighter than what lies behind it, as long as that is neither black nor white.
+            let milk = smooth(0.12, 0.40, ambient) * (1. - smooth(0.74, 0.90, ambient));
+            (top, bottom) = (top + (0.97 - top) * milk, bottom + (0.97 - bottom) * milk);
+        }
+        let (edge, line, thick) = if h > 150. { (1., 1., 0.9) } else { (0.34, 0.66, 0.85) };
+        self.piece(r, radius, liquid::Finish {
+            fringe: 0.075, power: 1., magnify: 0.26, edge, line, thick,
+            top: tone([top, top + 0.006, top + 0.026], shade), bottom: tone([bottom, bottom + 0.004, bottom + 0.021], shade + 0.023),
+        }, true);
+        self.moving_light(r, radius, pointer, ambient);
+    }
+
     /// The light along the edge of something round and clear, from above at one side and weaker out again at the other.
     fn shine(&self, r: Rect, radius: f32) {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
@@ -1018,6 +1363,10 @@ impl Gfx {
 
     /// Shows a picture along the inside of the edge as far as `deep`. The closer to the edge, the further in lies what is seen.
     fn bend(&self, bitmap: &ID2D1Bitmap, place: Matrix3x2, r: Rect, radius: f32, deep: f32) {
+        self.refract(bitmap,place,r,radius,deep,1.);
+    }
+
+    fn refract(&self,bitmap:&ID2D1Bitmap,place:Matrix3x2,r:Rect,radius:f32,deep:f32,opacity:f32) {
         const STEP: f32 = 1.5;
         let (half_wide, half_high) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
         let (x, y) = (r.left + half_wide, r.top + half_high);
@@ -1028,7 +1377,7 @@ impl Gfx {
             // The picture is made larger to show what lies further in, around the middle of the glass.
             let grow = |half: f32| half / (half - by).max(half * 0.3);
             let bent = place * Matrix3x2::translation(-x, -y) * Matrix3x2::scale(grow(half_wide), grow(half_high)) * Matrix3x2::translation(x, y);
-            let Ok(brush) = self.picture_brush(bitmap, bent, (near * 2.5).min(1.0)) else { return };
+            let Ok(brush) = self.picture_brush(bitmap, bent, opacity * (near * 2.5).min(1.0)) else { return };
             let line = rect(r.left + inset, r.top + inset, 2.0 * (half_wide - inset), 2.0 * (half_high - inset));
             unsafe { self.target.DrawRoundedRectangle(&self.round(line, (radius - inset).max(0.0)), &brush, STEP + 0.4, None) };
         }
@@ -1194,6 +1543,14 @@ impl Gfx {
             }
             Ok::<(), windows::core::Error>(())
         })();
+    }
+
+    /// Glimt's own mark, the one of the program's icon.
+    pub fn emblem(&self, r: Rect) {
+        let read = || self.bitmap(&self.picture_from_bytes(include_bytes!("../bilder/glimt.ico"), 128, 128)?);
+        if let Some(bitmap) = self.emblem.get_or_init(|| read().ok()) {
+            self.picture(bitmap, r, 0.0, 1.0);
+        }
     }
 
     /// A cord with lamps that hangs down from `(x, y)` in this many bows to each side. The picture of it is made once, because drawing every lamp takes 15 ms along a whole taskbar.
@@ -1385,6 +1742,10 @@ impl Gfx {
 
     /// Symbols from the icon font that ships with Windows 10 and 11.
     pub fn symbol(&self, symbol: &str, r: Rect, size: f32, color: Color) {
+        if symbol == PANES {
+            let side = size * 0.92;
+            return self.flag(rect((r.left + r.right - side) / 2.0, (r.top + r.bottom - side) / 2.0, side, side), [color; 4]);
+        }
         self.write_text(symbol, r, size, 400, Align::Center, color, true);
     }
 
@@ -1394,7 +1755,10 @@ impl Gfx {
         if self.floating.get() && color.r + color.g + color.b > 1.5
             && let (Ok(font), Ok(brush)) = (self.font(size, weight, align, symbol), self.solid(Color { r: 0.0, g: 0.0, b: 0.04, a: 0.22 * color.a }))
         {
-            for (x, y) in [(0.0, 1.0), (-0.8, 0.4), (0.8, 0.4), (0.0, 2.0)] {
+            let shadow = if self.light_shadow.get() {
+                &[(0.0,0.6)][..]
+            } else { &[(0.0, 1.0), (-0.8, 0.4), (0.8, 0.4), (0.0, 2.0)][..] };
+            for &(x,y) in shadow {
                 let r = Rect { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
                 unsafe { self.target.DrawText(&text, &font, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) }
             }
@@ -1580,6 +1944,35 @@ pub fn save_png(images: &IWICImagingFactory, path: &str, width: u32, height: u32
 
 #[cfg(test)]
 mod tests {
+    /// One that the font lacks is only an empty box.
+    #[test]
+    fn the_icon_font_has_every_symbol() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        if !g.symbols {
+            return; // Windows 10, whose font has fewer
+        }
+        let font = unsafe {
+            let (mut fonts, mut index, mut found) = (None, 0, BOOL(0));
+            g.write.GetSystemFontCollection(&mut fonts, false).unwrap();
+            let fonts = fonts.unwrap();
+            fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut index, &mut found).unwrap();
+            fonts.GetFontFamily(index).unwrap().GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).unwrap()
+        };
+        let mut seen = 0;
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
+            let text = std::fs::read_to_string(file.path()).unwrap();
+            for code in text.split("\\u{").skip(1).filter_map(|rest| u32::from_str_radix(rest.split('}').next()?, 16).ok()) {
+                // The first and the last are the ends of the range, and not symbols.
+                if (0xE001..0xF8FE).contains(&code) {
+                    assert!(unsafe { font.HasCharacter(code) }.unwrap().as_bool(), "{code:X} in {:?}", file.file_name());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100);
+    }
+
     #[test]
     fn a_faint_shadow_does_not_catch_the_pointer() {
         // Two pixels a line, two lines: a faint one and a clear one, then the same inside a place that catches clicks.
@@ -1638,6 +2031,69 @@ mod tests {
                 assert!(picture(&g, true).iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 2));
             }
             assert_eq!(times.get(), 1);
+        }
+    }
+
+    #[test]
+    fn transparent_bar_keeps_the_desktop_visible() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.screen = (640.,480.);
+        g.bends = true;
+        g.load_wallpaper(&crate::sys::wallpaper_path());
+        for scale in [1.,1.25,1.5,2.] {
+            let w = (240.*scale) as i32;
+            let h = (80.*scale) as i32;
+            for desktop in [false,true] {
+                let r = rect(10.,10.,220.,60.);
+                g.canvas(w,h,scale,|g| g.glass_bar(r,16.,None,desktop),|_,pixels| {
+                    let alpha = |x:i32,y:i32| pixels[((y*w+x)*4+3) as usize];
+                    assert_eq!(alpha(0,0),0);
+                    assert!((15..100).contains(&alpha(w/2,h/2)), "the centre must show most of the live desktop");
+                    assert!(alpha(w/2,(10.*scale) as i32)>alpha(w/2,h/2));
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs an unobstructed interactive Windows desktop"]
+    fn compositor_updates_behind_unchanged_glass() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::Win32::UI::HiDpi::*;
+        use windows::core::w;
+        unsafe {
+            _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let g = Gfx::new().unwrap();
+            let make = || CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("Static"),None,WS_POPUP,90,90,240,80,None,None,None,None).unwrap();
+            let back = make();
+            let front = make();
+            let paint = |c| g.show(back,(90,90),(240,80),1.,1.,|g|g.fill(rect(0.,0.,240.,80.),0.,tone(c,1.))).unwrap();
+            paint([1.,0.,0.]);
+            _ = ShowWindow(back,SW_SHOWNOACTIVATE);
+            g.show(front,(90,90),(240,80),1.,1.,|g|g.glass_bar(rect(10.,10.,220.,60.),16.,None,false)).unwrap();
+            _ = ShowWindow(front,SW_SHOWNOACTIVATE);
+            let sample = || {
+                _ = DwmFlush();
+                _ = DwmFlush();
+                let dc = GetDC(None);
+                let pixel = GetPixel(dc,210,130).0;
+                ReleaseDC(None,dc);
+                (pixel&255,(pixel>>8)&255,(pixel>>16)&255)
+            };
+            let red = sample();
+            paint([0.,0.,1.]);
+            let blue = sample();
+            _ = DestroyWindow(front);
+            _ = DestroyWindow(back);
+            _ = SetThreadDpiAwarenessContext(previous);
+            assert!(red.0>145 && blue.2>145 && red.2<100 && blue.0<100 && red.1>0 && blue.1>0,"{red:?} {blue:?}");
         }
     }
 
@@ -1758,6 +2214,28 @@ mod tests {
         let at = |x: usize, y: usize| &ball.pixels[(y * 60 + x) * 4..][..4];
         assert!(at(0, 0) == [0; 4] && at(30, 30)[3] == 255 && at(30, 30)[2] > 180 && at(30, 30)[0] < 40);
         assert!(ball.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "no colour is stronger than it is covered");
+    }
+
+    #[test]
+    fn glass_turns_light_once_and_stays_so() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        g.surface.set(Some(3));
+        let grey = |light: u8| Picture { width: 28, height: 20, pixels: vec![light; 28 * 20 * 4] };
+        assert_eq!(g.day(), 0.0);
+        g.look_at_day(3, &grey(200));
+        assert_eq!(g.day(), 1.0, "what opens over something bright is light at once");
+        g.look_at_day(3, &grey(128));
+        assert!(g.turn(0.05).is_empty() && g.day() == 1.0, "not for so little");
+        g.look_at_day(3, &grey(90));
+        assert_eq!(g.turn(0.05), [3]);
+        assert!(g.day() > 0.0 && g.day() < 1.0);
+        for _ in 0..5 {
+            g.turn(0.05);
+        }
+        g.look_at_day(3, &grey(128));
+        assert!(g.turn(0.05).is_empty() && g.day() == 0.0);
     }
 
     #[test]

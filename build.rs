@@ -90,6 +90,8 @@ fn main() {
     println!("cargo:rerun-if-changed=bilder/glimt.ico");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/wallpaper.hlsl");
+    println!("cargo:rerun-if-changed=src/flight.hlsl");
+    println!("cargo:rerun-if-changed=src/lens.hlsl");
     let source = std::fs::read_to_string("src/wallpaper.hlsl").unwrap();
     let out = std::env::var("OUT_DIR").unwrap();
     std::fs::write(format!("{out}/icon.res"), icon(&std::fs::read("bilder/glimt.ico").unwrap())).unwrap();
@@ -113,6 +115,14 @@ fn main() {
     let stage = std::fs::read_to_string("src/stage.hlsl").unwrap();
     for (name, entry, target) in [("corners", s!("corners"), s!("vs_4_0")), ("picture", s!("picture"), s!("ps_4_0"))] {
         std::fs::write(format!("{out}/stage-{name}"), compile(&stage, 0, entry, target)).unwrap();
+    }
+    let flight = std::fs::read_to_string("src/flight.hlsl").unwrap();
+    for (name, entry, target) in [("corners", s!("corners"), s!("vs_4_0")), ("picture", s!("picture"), s!("ps_4_0"))] {
+        std::fs::write(format!("{out}/flight-{name}"), compile(&flight, 0, entry, target)).unwrap();
+    }
+    let lens = std::fs::read_to_string("src/lens.hlsl").unwrap();
+    for (name, entry, target) in [("corners", s!("corners"), s!("vs_4_0")), ("copy", s!("copy"), s!("ps_4_0")), ("soften", s!("soften"), s!("ps_4_0")), ("glass", s!("glass"), s!("ps_4_0"))] {
+        std::fs::write(format!("{out}/lens-{name}"), compile(&lens, 0, entry, target)).unwrap();
     }
     // [corners, picture, stir] of every scene
     let list: String = (0..scenes).map(|n| format!("[{}],", ["corners", "picture", "stir"].map(|name| format!("include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}-{n}\"))")).join(","))).collect();

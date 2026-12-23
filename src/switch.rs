@@ -683,7 +683,7 @@ impl Glimt {
             let to = |from: i32, units: f32| from + (units * zoom) as i32;
             Some((w.0, RECT { left: to(at.0, r.left + view::SIDE), top: to(at.1, r.top + view::TOP), right: to(at.0, r.right + view::SIDE), bottom: to(at.1, r.bottom + view::TOP) }))
         }).collect();
-        s.pictures = shell::Pictures::new(&places).ok();
+        s.pictures = shell::Pictures::new(&places, self.app.rounded()).ok();
         self.fade_pictures();
     }
 
