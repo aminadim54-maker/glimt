@@ -3239,9 +3239,12 @@ impl App {
                 None => _ = self.grid(g, &mut hits, area),
                 Some(folder) => {
                     // Nothing behind an open folder is pressed, one that is shrinking takes no more presses, and the words behind the sheet are under it on purpose.
-                    let (heard, open) = (g.hears.replace(false), self.search.open.is_some());
+                    let open = self.search.open.is_some();
+                    #[cfg(test)]
+                    let heard = g.hears.replace(false);
                     let mut unused = vec![];
                     let tile = self.grid(g, if open { &mut unused } else { &mut hits }, area);
+                    #[cfg(test)]
                     g.hears.set(heard);
                     let mut presses = vec![];
                     self.folder_sheet(g, &mut presses, field, area, tile, folder);
