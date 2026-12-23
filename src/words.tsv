@@ -66,7 +66,6 @@ Fyrkant	Square	Quadrat	Cuadrado
 Välj appar	Choose apps	Apps auswählen	Elegir apps
 Klicka för att dölja eller visa	Click to hide or show	Klicken zum Aus- oder Einblenden	Haz clic para ocultar o mostrar
 Ikoner på skrivbordet	Icons on the desktop	Symbole auf dem Desktop	Iconos en el escritorio
-Levande bakgrund	Live background	Lebendiger Hintergrund	Fondo animado
 Väntar, ett annat program är igång	Waiting, another program is running	Wartet, ein anderes Programm läuft	En espera, hay otro programa activo
 Norrsken	Aurora	Nordlicht	Aurora
 Horisont	Horizon	Horizont	Horizonte
@@ -96,7 +95,6 @@ Visa när AI tänker	Show when AI is thinking	Zeigen, wenn KI denkt	Mostrar cuan
 Claude Code och Codex. Glimt ser bara om de arbetar.	Claude Code and Codex. Glimt only sees whether they work.	Claude Code und Codex. Glimt sieht nur, ob sie arbeiten.	Claude Code y Codex. Glimt solo ve si trabajan.
 Ön i helskärm	Island in full screen	Insel im Vollbild	Isla a pantalla completa
 Notiser i ön	Notices in the island	Mitteilungen in der Insel	Avisos en la isla
-Visar vilka program du använt idag	Shows which apps you have used today	Zeigt, welche Apps du heute benutzt hast	Muestra las apps que has usado hoy
 Pausa Ljusspåret	Pause the light trail	Lichtspur anhalten	Pausar el rastro de luz
 Fortsätt spåra	Resume tracking	Weiter aufzeichnen	Seguir registrando
 Rensa…	Clear…	Löschen…	Borrar…
@@ -118,7 +116,6 @@ Appar kan inte följa dig med Windows reklamnummer	Apps cannot follow you with t
 Stoppa spelinspelning i bakgrunden	Stop recording games in the background	Spielaufnahme im Hintergrund stoppen	No grabar juegos en segundo plano
 Starta Glimt med datorn	Start Glimt with the computer	Glimt mit dem Computer starten	Iniciar Glimt con el equipo
 Glimt öppnas när du har loggat in	Glimt opens when you have signed in	Glimt öffnet sich nach der Anmeldung	Glimt se abre al iniciar sesión
-Visa…	Show…	Anzeigen…	Mostrar…
 Öppna…	Open…	Öffnen…	Abrir…
 Allt i Windows blir som innan du började med Glimt	Everything in Windows goes back to how it was before Glimt	In Windows wird alles wie vor Glimt	Todo en Windows vuelve a como estaba antes
 Ta bort…	Remove…	Entfernen…	Quitar…
@@ -269,24 +266,19 @@ Fjärrhjälp via skärmdelning	Remote help by screen sharing	Fernhilfe per Bilds
 Widgetpanelen	Widgets board	Widgets-Panel	Panel de widgets
 Windows egna widgetar (Win+W)	The widgets of Windows (Win+W)	Widgets von Windows (Win+W)	Widgets de Windows (Win+W)
 Genväg till LinkedIn	Shortcut to LinkedIn	Verknüpfung zu LinkedIn	Acceso directo a LinkedIn
-Ingen aktivitet	No activity	Keine Aktivität	Sin actividad
  och {} till	 and {} more	 und {} weitere	 y {} más
 Kunde inte ta bort {}	Could not remove {}	{} ließ sich nicht entfernen	No se pudo quitar {}
 nu	now	jetzt	ahora
-Enhet	Device	Gerät	Dispositivo
 Klicka på ljuset för att hoppa tillbaka	Click the light to jump back	Klick auf das Licht, um zurückzuspringen	Haz clic en la luz para volver atrás
 När du pekar på en ikon	When you point at an icon	Wenn du auf ein Symbol zeigst	Al señalar un icono
 Växer	Grow	Wächst	Crece
 Studsar	Bounce	Hüpft	Rebota
 Gungar	Swing	Schaukelt	Oscila
 Inget	Nothing	Nichts	Nada
-3D-ikoner	3D icons	3D-Symbole	Iconos 3D
-Tjockare ikoner med ljus och skugga	Thicker icons with light and shade	Dickere Symbole mit Licht und Schatten	Iconos con grosor, luz y sombra
 Ljud till bakgrunden	Background sound	Ton zum Hintergrund	Sonido del fondo
 Hörs när skrivbordet är i fokus, tar inget minne annars	Plays while the desktop is in focus, uses no memory otherwise	Nur wenn der Desktop im Fokus ist, sonst ohne Speicher	Suena con el escritorio activo; si no, no usa memoria
 Mest använda	Most used	Meistgenutzt	Más usadas
 Klocka	Clock	Uhr	Reloj
-Klocka på skrivbordet	Clock on the desktop	Uhr auf dem Desktop	Reloj en el escritorio
 Ingen	None	Keine	Ninguno
 Dag	Day	Tag	Día
 Staplad	Stacked	Gestapelt	Apilado
@@ -314,8 +306,6 @@ Höger	Right	Rechts	Derecha
 Nere	Bottom	Unten	Abajo
 Uppe	Top	Oben	Arriba
 Avsluta	Quit	Beenden	Salir
-Levande som svarar när du rör dem, eller dina egna bilder	Live ones that answer your touch, or your own pictures	Lebendige, die auf Berührung reagieren, oder eigene Bilder	En vivo que responden al tacto, o tus propias imágenes
-Klocka och delar	Clock and widgets	Uhr und Widgets	Reloj y widgets
 Allmänt	General	Allgemein	General
 Du kan också dra dockan i en tom plats i den	You can also drag the dock by an empty spot in it	Du kannst das Dock auch an einer leeren Stelle ziehen	También puedes arrastrar el dock por un hueco vacío
 Läge längs kanten	Position along the edge	Lage an der Kante	Posición a lo largo del borde
@@ -325,7 +315,6 @@ Volym	Volume	Lautstärke	Volumen
 Ljud när du rör bakgrunden	Sounds when you touch the wallpaper	Töne beim Berühren des Hintergrunds	Sonidos al tocar el fondo
 Klicka på skrivbordet så svarar den	Click the desktop to hear it respond	Klicke auf den Desktop, um die Antwort zu hören	Haz clic en el escritorio para oír la respuesta
 Lås alla delars plats	Lock the place of every widget	Platz aller Widgets sperren	Bloquear el lugar de todos los widgets
-Högerklicka på en del för att bara låsa den	Right-click a widget to lock only that one	Rechtsklick auf ein Widget sperrt nur dieses	Clic derecho en un widget para bloquear solo ese
 Lås platsen	Lock its place	Platz sperren	Bloquear su lugar
 Lås upp platsen	Unlock its place	Platz entsperren	Desbloquear su lugar
 Aktivitetsfältet i Windows kommer tillbaka	The Windows taskbar comes back	Die Windows-Taskleiste kommt zurück	Vuelve la barra de tareas de Windows
@@ -378,9 +367,6 @@ Världsklocka	World clock	Weltuhr	Reloj mundial
 Året	The year	Das Jahr	El año
 Fotoram	Photo frame	Bilderrahmen	Marco de fotos
 Widgetar	Widgets	Widgets	Widgets
-Stilla	Still	Still	Fijos
-Stilla bakgrund	Still wallpaper	Stiller Hintergrund	Fondo fijo
-Målas i din skärms storlek. Drar ingen ström	Painted in the size of your screen. Uses no power	In der Größe deines Bildschirms gemalt. Braucht keinen Strom	Pintado al tamaño de tu pantalla. No gasta energía
 Byt av sig själv	Change by itself	Von selbst wechseln	Cambiar solo
 Till en annan av samma slag som den du har	To another of the same kind as yours	Zu einem anderen derselben Art	A otro del mismo tipo que el tuyo
 Överraska mig	Surprise me	Überrasch mich	Sorpréndeme
@@ -392,7 +378,6 @@ Dagslinje	Day line	Tageslinie	Línea del día
 Binär	Binary	Binär	Binario
 Inget spelas	Nothing is playing	Es läuft nichts	No suena nada
 {} ledigt	{} free	{} frei	{} libres
-Idag	Today	Heute	Hoy
 Imorgon	Tomorrow	Morgen	Mañana
 Igår	Yesterday	Gestern	Ayer
 Fylls på när du använder datorn	Fills up as you use the computer	Füllt sich, während du den Computer benutzt	Se llena mientras usas el equipo
@@ -424,8 +409,6 @@ Till	To	Bis	Hasta
 dagar kvar	days to go	Tage noch	días restantes
 Idag!	Today!	Heute!	¡Hoy!
 Nedräkning till	Count down to	Countdown bis	Cuenta atrás hasta
-Högerklicka på en widget för storlek och utseende	Right-click a widget for its size and look	Rechtsklick auf ein Widget für Größe und Aussehen	Clic derecho en un widget para tamaño y aspecto
-Storlek: {}	Size: {}	Größe: {}	Tamaño: {}
 Nymåne	New moon	Neumond	Luna nueva
 Tilltagande skära	Waxing crescent	Zunehmende Sichel	Luna creciente
 Första kvarteret	First quarter	Erstes Viertel	Cuarto creciente
@@ -434,7 +417,6 @@ Fullmåne	Full moon	Vollmond	Luna llena
 Avtagande måne	Waning gibbous	Abnehmender Mond	Gibosa menguante
 Sista kvarteret	Last quarter	Letztes Viertel	Cuarto menguante
 Avtagande skära	Waning crescent	Abnehmende Sichel	Luna menguante
-{} % upplyst	{} % lit	{} % beleuchtet	{} % iluminada
 Skärmtid	Screen time	Bildschirmzeit	Tiempo de uso
 Toppappar	Top apps	Top-Apps	Apps principales
 Ljudvåg	Sound wave	Klangwelle	Onda de sonido
@@ -552,9 +534,7 @@ Våg	Wave	Welle	Onda
 Svävar	Float	Heben	Flotar
 När du klickar i dockan	When you click in the dock	Beim Klick ins Dock	Al hacer clic en el dock
 Tangentbord	Keyboard	Tastatur	Teclado
-Lägg till fler språk i Windows	Add more languages in Windows	Weitere Sprachen in Windows hinzufügen	Añade más idiomas en Windows
 Discord-vakt	Discord watch	Discord-Wache	Vigilancia de Discord
-Vem som läser Discords inloggning	Who reads Discord's login	Wer Discords Anmeldung liest	Quién lee el inicio de sesión de Discord
 Vakta Discords inloggning	Watch Discord's login	Discords Anmeldung bewachen	Vigilar el inicio de sesión de Discord
 Windows antecknar alla program som läser den. Godkänn en gång som administratör	Windows notes every program that reads it. You approve once as administrator	Windows notiert jedes Programm, das sie liest. Du bestätigst einmal als Administrator	Windows anota cada programa que lo lee. Lo apruebas una vez como administrador
 Inget program har läst den än	No program has read it yet	Noch kein Programm hat sie gelesen	Ningún programa lo ha leído todavía
@@ -611,27 +591,13 @@ Start, inställningarna, menyer och widgetar ser ut som dockan	Start, the settin
 Vit eller stilens egen först, dagens ljus sist	White or the style's own first, the light of the day last	Zuerst Weiß oder die des Stils, zuletzt das Tageslicht	Primero blanco o el del estilo, al final la luz del día
 Rundare	Rounder	Runder	Más redondas
 Avancerat	Advanced	Erweitert	Avanzado
-Paneler, fart och mus	Panels, speed and mouse	Fenster, Tempo und Maus	Paneles, velocidad y ratón
 Matcha Windows-stilen	Match Windows style	Windows-Stil anpassen	Combinar con Windows
 Byt även bakgrund när du väljer en Windows-docka	Change wallpaper when you choose a Windows dock	Beim Windows-Dock auch den Hintergrund wechseln	Cambia el fondo al elegir un dock de Windows
-Byt docka och bakgrund här. Du ser ändringarna direkt.	Change your dock and wallpaper here. Changes apply immediately.	Hier kannst du Dock und Hintergrund ändern. Die Änderungen sind sofort sichtbar.	Cambia el dock y el fondo aquí. Los cambios se aplican al instante.
 Stil	Style	Stil	Estilo
 Ikoner	Icons	Symbole	Iconos
-Färger och hörn	Colours and corners	Farben und Ecken	Colores y esquinas
 Mina skrivbord	My desktops	Meine Desktops	Mis escritorios
-Språk, start och Windows	Language and Windows	Sprache und Windows	Idioma y Windows
 Ångra	Undo	Rückgängig	Deshacer
 Återställ sidan	Reset this page	Seite zurücksetzen	Restablecer página
-Dockans form	Dock shape	Form des Docks	Forma del dock
-Dockans stil	Dock style	Stil des Docks	Estilo del dock
-Alla {} stilar	All {} styles	Alle {} Stile	Los {} estilos
-Alla bakgrunder	All backgrounds	Alle Hintergründe	Todos los fondos
-Dockan är gömd tills du pekar vid kanten	The dock hides until you point at the edge	Das Dock ist versteckt, bis du auf den Rand zeigst	El dock se oculta hasta que apuntas al borde
-Dockan göms när en app behöver platsen	The dock hides when an app needs the space	Das Dock weicht, wenn eine App Platz braucht	El dock se oculta si una app necesita el sitio
-Dockan syns alltid, som i Windows	The dock always shows, like in Windows	Das Dock ist immer da, wie in Windows	El dock siempre se ve, como en Windows
-Byt allt på en gång	Change everything at once	Alles auf einmal ändern	Cambiar todo a la vez
-Teman med bakgrund, färg, dockstil, hörn och rörelser som passar ihop	Themes: wallpaper, colour, dock, corners and motion that fit together	Designs: Hintergrund, Farbe, Dock, Ecken und Bewegung passend	Temas: fondo, color, dock, esquinas y movimiento a juego
-Välj…	Choose…	Wählen…	Elegir…
 Rutorna bakom ikonerna är dolda, så hela stilen syns inte	The tiles behind the icons are hidden, so you miss a part of this style	Die Kacheln hinter den Symbolen sind aus, der Stil ist nicht ganz zu sehen	Los mosaicos tras los iconos están ocultos y falta parte del estilo
 Visa dem	Show them	Zeigen	Mostrarlos
 Din egen färg ersätter den som hör till stilen	Your own colour replaces the one that belongs to this style	Deine Farbe ersetzt die des Stils	Tu color sustituye al propio del estilo
@@ -648,10 +614,8 @@ Bara för bakgrundens ljud	Only for the sound of the background	Nur für den Ton
 Hur ljus bakgrunden är	How bright the background is	Wie hell der Hintergrund ist	Lo claro que es el fondo
 Rör sig och svarar när du klickar	Moves and responds to clicks	Bewegt sich und reagiert auf Klicks	Se mueve y responde a los clics
 Bläddra	Browse	Stöbern	Explorar
-Beteende	Behaviour	Verhalten	Comportamiento
 Alla	All	Alle	Todos
 Natur	Nature	Natur	Naturaleza
-Stad och neon	City and neon	Stadt und Neon	Ciudad y neón
 Abstrakt	Abstract	Abstrakt	Abstracto
 Motiv	Objects	Motive	Motivos
 Pixlar	Pixels	Pixel	Píxeles
@@ -864,7 +828,6 @@ Små lampor längs dockans kant	Small lamps along the edge of the dock	Kleine La
 Uppdatera automatiskt	Update automatically	Automatisch aktualisieren	Actualizar automáticamente
 Nya Glimt hämtas från GitHub och startar när du tar en paus	New versions come from GitHub and start when you take a break	Neue Versionen kommen von GitHub und starten in einer Pause	Las versiones nuevas llegan de GitHub y se inician en una pausa
 Kommer av sig själv när du tar en paus	Comes by itself when you take a break	Kommt von selbst, wenn du Pause machst	Llega sola cuando hagas una pausa
-Se vad som följde med Windows, eller alla i Windows egen lista	See what came with Windows, or all of them in Windows' own list	Was mit Windows kam, oder alle in der Liste von Windows	Lo que vino con Windows, o todas en la lista de Windows
 Hämtade filer	Downloads	Downloads	Descargas
 Kontrollcenter	Control Center	Kontrollzentrum	Centro de control
 Arkiv	File	Ablage	Archivo
@@ -876,8 +839,6 @@ Skrivbord	Desktop	Schreibtisch	Escritorio
 Dokument	Documents	Dokumente	Documentos
 Bilder	Pictures	Bilder	Imágenes
 Om den här datorn	About This PC	Über diesen PC	Acerca de este equipo
-Urklipp	Clipboard	Zwischenablage	Portapapeles
-Aktivitetshanteraren	Task Manager	Task-Manager	Administrador de tareas
 Spelas inte	Not Playing	Keine Wiedergabe	Sin reproducción
 Redigera reglage	Edit Controls	Steuerelemente bearbeiten	Editar controles
 Skrivbordsbild	Wallpaper	Hintergrundbild	Fondo de pantalla
@@ -911,7 +872,6 @@ Stäng fönstret	Close Window	Fenster schließen	Cerrar ventana
 Nytt utforskarfönster	New File Explorer window	Neues Explorer-Fenster	Nueva ventana del Explorador
 Gör om	Redo	Wiederholen	Rehacer
 Klipp ut	Cut	Ausschneiden	Cortar
-Kopiera	Copy	Kopieren	Copiar
 Klistra in	Paste	Einsetzen	Pegar
 Markera allt	Select All	Alles auswählen	Seleccionar todo
 Visa urklipp	Show Clipboard	Zwischenablage zeigen	Mostrar portapapeles
@@ -930,7 +890,6 @@ Behåll i dockan	Keep in Dock	Im Dock behalten	Mantener en el Dock
 Göm dockan automatiskt	Turn Hiding On	Automatisch ausblenden	Ocultar automáticamente
 Visa dockan alltid	Turn Hiding Off	Immer einblenden	Mostrar siempre
 I dockan	In the Dock	Im Dock	En el Dock
-Skrivbordet	Desktop	Schreibtisch	Escritorio
 Vem som läser din inloggning	Who reads your login	Wer deine Anmeldung liest	Quién lee tu inicio de sesión
 Muspekare i Mac-stil	Mac-style pointer	Mauszeiger im Mac-Stil	Puntero de estilo Mac
 Dina egna kommer tillbaka när du stänger av det eller Glimt	Your own come back when you turn this or Glimt off	Deine eigenen kommen zurück, wenn du dies oder Glimt ausschaltest	Los tuyos vuelven al desactivar esto o cerrar Glimt
@@ -949,12 +908,10 @@ Muspekare	Pointer	Mauszeiger	Puntero
 Låsskärm	Lock Screen	Sperrbildschirm	Pantalla de bloqueo
 Dockans storlek	Dock size	Größe des Docks	Tamaño del dock
 Dockan och dess ikoner	The dock and its icons	Das Dock und seine Symbole	El dock y sus iconos
-Plats	Position	Position	Posición
 Upplösning och ljusstyrka	Resolution and brightness	Auflösung und Helligkeit	Resolución y brillo
 Ställs in i Windows	Opens the settings of Windows	Wird in Windows eingestellt	Se ajusta en Windows
 Dina aviseringar	Your notifications	Deine Mitteilungen	Tus notificaciones
 Allt som har kommit från dina appar	Everything that your apps have told you	Alles, was deine Apps gemeldet haben	Todo lo que han avisado tus apps
-Reklam och spel	Ads and games	Werbung und Spiele	Anuncios y juegos
 Appar och filer	Apps and files	Apps und Dateien	Apps y archivos
 Hjälp och avsluta	Help and quit	Hilfe und Beenden	Ayuda y salir
 Rulla över dockan	Scroll over the dock	Über dem Dock scrollen	Gira la rueda sobre el dock
@@ -1206,7 +1163,6 @@ Kopiera något, så finns det här	Copy something and it shows up here	Kopiere e
 Klicka för att kopiera igen	Click to copy again	Klicken, um erneut zu kopieren	Haz clic para copiar de nuevo
 Glöm allt	Forget all	Alles vergessen	Olvidar todo
 Det gick inte att kopiera. Försök igen.	It could not be copied. Try again.	Es ließ sich nicht kopieren. Versuche es erneut.	No se pudo copiar. Inténtalo de nuevo.
-Bilder	Pictures	Bilder	Imágenes
 Bild	Picture	Bild	Imagen
 Inga bilder än	No pictures yet	Noch keine Bilder	Aún no hay imágenes
 System	System	System	Sistema

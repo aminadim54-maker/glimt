@@ -1724,7 +1724,7 @@ fn run(after: Option<After>) {
         Some(After::Keys(window, key, with)) => shell::press(window, key, with),
         Some(After::Window(window, 0)) => shell::close(window),
         Some(After::Window(window, _)) => shell::zoom(window),
-        Some(After::Reveal(path)) => _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(),
+        Some(After::Reveal(path)) => _ = std::process::Command::new(sys::in_full("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn(),
         Some(After::Power(power)) => settings::power(power, &with(|g| g.folder.clone()).unwrap_or_default()),
         Some(After::OpenNote(path, place)) => {
             let (corner, size) = place.map_or((None, None), |(corner, size)| (Some(corner), size));
@@ -1937,21 +1937,22 @@ impl Glimt {
     fn look_behind(&mut self) {
         self.g.surface.set(None); // what is painted elsewhere, such as the lock screen, has nothing behind it
         // In the macOS layout the glass is a lens whether it may look at the windows or not. Without them it bends the wallpaper.
-        let (mac, windows) = (self.app.state.mac(), self.app.state.through);
-        let off = self.full_screen || !windows && !mac || cfg!(test);
+        let (mac, liquid, windows) = (self.app.state.mac(), self.app.state.liquid(), self.app.state.sees());
+        let off = self.full_screen || !windows && !liquid || cfg!(test);
         // Clear glass in the macOS layout, and how soft it is. What has words on it is softer.
         let clear = self.app.state.glass == 0;
         // The pages of the Control Center have as many words on them as a menu.
         let pages = !self.app.showing_controls();
         // The dock can be such a lens without the rest of that layout.
-        let liquid = self.app.state.liquid();
         let soft = |kind: Kind| if mac || liquid && matches!(kind, Kind::Dock | Kind::Windows) { glass::softness(if kind == Kind::Mixer && pages { Kind::Menu } else { kind }, clear) } else { 0 };
         // A wallpaper that moves is only copied now and then. The Control Center gets a new copy when it opens, and everything else lets it be seen as it is.
         // Where the graphics card draws the glass it is only seen like this for a moment.
         let still = self.behind.is_none();
         let places: Vec<glass::Place> = self.surfaces.iter().enumerate().filter(|(_, s)| !off && s.shown && s.wanted && s.glassy && (windows || soft(s.kind) > 0) && (!Kind::WIDGETS.contains(&s.kind) || mac && s.kind == Kind::Music) && !(s.kind == Kind::Switch && self.app.switch.look > 0)).map(|(i, s)| {
             let (w, h) = self.pixels(s.kind);
-            (i, s.window.0 as isize, [s.at.0, s.at.1, s.at.0 + w, s.at.1 + h], soft(s.kind), still || s.kind == Kind::Mixer || self.on_card(i) && self.lens.works())
+            // A dock over a window that may not be looked at, or over the hills of the sound, only bends its rim. The rest lets them through.
+            let through = s.kind == Kind::Dock && (!windows && self.app.covered || self.over_hills());
+            (i, s.window.0 as isize, [s.at.0, s.at.1, s.at.0 + w, s.at.1 + h], soft(s.kind), still && !through || s.kind == Kind::Mixer || self.on_card(i) && self.lens.works())
         }).collect();
         self.g.keep_behind(&places.iter().filter(|p| p.3 > 0).map(|p| p.0).collect::<Vec<_>>());
         if self.g.lost_behind() {
@@ -1970,11 +1971,16 @@ impl Glimt {
         self.glass.look(places, self.screen, &self.g.backdrop, windows, move || _ = unsafe { PostMessageW(Some(HWND(own as _)), SEEN, WPARAM(0), LPARAM(0)) });
     }
 
+    /// The hills of the sound are a window of Glimt's own, which is never looked at.
+    fn over_hills(&self) -> bool {
+        self.app.state.edge() == 0 && self.surfaces.iter().any(|s| s.kind == Kind::Hills && s.shown)
+    }
+
     /// Whether the glass of this surface can be drawn by the graphics card, which has to know all that lies behind it.
     fn on_card(&self, i: usize) -> bool {
         let kind = self.surfaces[i].kind;
-        self.app.state.liquid() && self.app.state.through && !self.full_screen && !self.dock_carried && !cfg!(test) && (self.behind.is_some() || self.g.backdrop.is_some())
-            && self.surfaces[i].wanted && (kind == Kind::Dock || self.app.state.mac() && kind == Kind::Mixer && self.app.showing_controls())
+        self.app.state.liquid() && self.app.state.sees() && !self.full_screen && !self.dock_carried && !cfg!(test) && (self.behind.is_some() || self.g.backdrop.is_some())
+            && self.surfaces[i].wanted && (kind == Kind::Dock && !self.over_hills() || self.app.state.mac() && kind == Kind::Mixer && self.app.showing_controls())
     }
 
     fn seen_behind(&mut self) {
@@ -3944,6 +3950,10 @@ impl Glimt {
                     2 => RECT { left: dock.right, ..whole },
                     _ => RECT { right: dock.left, ..whole },
                 })
+            } else if top > 0 {
+                // The menu bar never steps aside, beside the taskbar of Windows either.
+                let plain = shell::plain_area();
+                Some(RECT { top: plain.top.max(top), ..plain })
             } else {
                 None
             };
@@ -6337,7 +6347,7 @@ impl Glimt {
                 pointer::wear(on, self.scale);
             }
             Setting::Through => {
-                state.through ^= true;
+                if state.liquid() { state.no_through ^= true } else { state.through ^= true }
                 self.g.forget_behind();
             }
             Setting::Mac => {
@@ -6352,7 +6362,8 @@ impl Glimt {
                 }
                 self.app.undo.clear();
                 (self.app.finding, self.app.sought) = Default::default(); // the rows that were found belong to the other style
-                self.last_scan = None; // Spotlight has fewer programs than Start
+                self.last_scan = None; // Spotlight has fewer programs than Start, and larger icons
+                self.programs.lock().unwrap().iter_mut().for_each(|p| p.icon = None);
                 pointer::wear(state.mac_pointer(), self.scale);
                 self.app.prefs=Default::default();
                 self.app.sidebar=None;
@@ -6362,8 +6373,10 @@ impl Glimt {
                 let (mac, island, dock) = (state.mac(), !state.hidden.contains(Kind::Island.name()), !state.hidden.contains(Kind::Dock.name()));
                 self.surface(Kind::Island).visible = island;
                 self.surface(Kind::Dock).visible = dock;
+                self.g.forget_behind(); // the two styles can see different things through their glass
                 self.reload = true;
                 self.place_everything();
+                self.load_programs(true);
                 self.step_aside();
                 self.windows_changed();
                 if mac && self.animated() && !self.full_screen {
@@ -7877,6 +7890,7 @@ impl Glimt {
     }
 
     fn carry_out(&mut self, action: Action) -> After {
+        let open = self.surface(Kind::Menu).visible.then_some(self.menu_at);
         // The menu has done its work, whatever was chosen.
         if !matches!(action, Action::RingPick | Action::StripTo(_) | Action::StripKeep) {
             self.close(Kind::Menu); // the ring is in it, and closes it itself
@@ -7887,14 +7901,21 @@ impl Glimt {
                 if self.surface(Kind::Mixer).visible { self.close(Kind::Mixer); }
                 return After::Launch(path.into());
             }
+            Action::Finder => return match self.app.finder() {
+                Some(i) => self.carry_out(Action::Item(i)),
+                None => After::Launch("explorer.exe".into()),
+            },
             Action::MacMenu(index) => {
+                let at = (self.place_of(Kind::Island, action).map_or(6, |r| r.left), (31.0 * self.scale) as i32);
+                if open == Some(at) {
+                    return self.dismiss(Kind::Menu); // a second click on its title
+                }
                 let app = self.app.mac_app().map(|item| (item.name.clone(), item.launch.clone()));
                 self.app.menu = view::mac_menu(index, app.as_ref().map(|a| a.0.as_str()));
                 if let Some((_, launch)) = app {
                     self.menu_program = launch;
                 }
-                let x = self.place_of(Kind::Island, action).map_or(6, |r| r.left);
-                self.menu_at = (x, (31.0 * self.scale) as i32);
+                self.menu_at = at;
                 self.stale(Kind::Menu);
                 return self.open(Kind::Menu);
             }
@@ -7935,11 +7956,15 @@ impl Glimt {
                 return After::Nothing;
             }
             Action::MacWifi | Action::MacBluetooth => {
-                if self.surface(Kind::Mixer).visible { self.close(Kind::Mixer); }
+                let page = if action == Action::MacWifi { Page::Networks } else { Page::Devices };
+                if self.surface(Kind::Mixer).visible && self.app.page == Some(page) {
+                    return self.dismiss(Kind::Mixer);
+                }
+                self.close(Kind::Mixer);
                 self.app.quick = true;
                 self.app.mac_edit = false;
                 let after = self.toggle(Kind::Mixer);
-                self.carry_out(Action::Page(Some(if action==Action::MacWifi {Page::Networks} else {Page::Devices})));
+                self.carry_out(Action::Page(Some(page)));
                 return after;
             }
             Action::Classic(i) => {
@@ -8246,7 +8271,8 @@ impl Glimt {
                 return After::Launch("ms-settings:appsfeatures".into());
             }
             Action::Item(i) => {
-                let place = self.place_of(Kind::Dock, action).filter(|_| self.animated() && !self.full_screen);
+                // The windows of the file manager come from Finder in the Mac style.
+                let place = self.place_of(Kind::Dock, action).or_else(|| self.place_of(Kind::Dock, Action::Finder)).filter(|_| self.animated() && !self.full_screen);
                 let Some(item) = self.app.items.get(i) else { return After::Nothing };
                 // Once all is minimised Windows may leave the keyboard with a minimised window, which is then not in front for the user.
                 let front = Some(unsafe { GetForegroundWindow() }).filter(|w| !unsafe { IsIconic(*w) }.as_bool()).unwrap_or_default();
@@ -8717,7 +8743,11 @@ impl Glimt {
             VK_LEFT | VK_RIGHT if let Some(Action::Slide(which)) = action => {
                 let ((low, high), step) = (which.range(), if which == view::Slider::Volume { 1 } else { 5 });
                 let value = which.value(&self.app.state);
-                return self.act(Action::Set(which.setting(if key == VK_LEFT { value.saturating_sub(step).max(low) } else { (value + step).min(high) })));
+                let after = self.act(Action::Set(which.setting(if key == VK_LEFT { value.saturating_sub(step).max(low) } else { (value + step).min(high) })));
+                // Undo comes to life before it among the places to click, and the mark stays on the line.
+                self.app.keyboard = self.surface(Kind::Settings).hits.iter().position(|h| h.1 == Action::Slide(which)).map(|i| (Kind::Settings, i));
+                self.keyboard_moved();
+                return after;
             }
             VK_LEFT | VK_RIGHT if action == Some(Action::Bright) => {
                 let level = self.app.bright.unwrap_or(0.0) + if key == VK_LEFT { -0.05 } else { 0.05 };
@@ -9101,7 +9131,8 @@ mod tests {
     fn harmless(action: Action) -> bool {
         match action {
             Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
-            Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::Clip(_) | Action::ClipKind(_) | Action::ForgetClips | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
+            Action::Spotlight | Action::MacMenu(_) | Action::MacEditControls | Action::MacEdit(_) | Action::MacZoom | Action::MacMinimise | Action::MacHistory(_) | Action::Finder
+            | Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::Clip(_) | Action::ClipKind(_) | Action::ForgetClips | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
         }
     }
@@ -12219,6 +12250,9 @@ mod tests {
         let mut latest: Vec<String> = vec![];
         let mut pressed: std::collections::BTreeMap<String, usize> = Default::default();
         for step in 0..steps {
+            if step == steps / 2 {
+                g.set(Setting::Mac); // the second half is in the other layout
+            }
             let kind = {
                 // Mostly what is open, because that is where there is something to press.
                 let open: Vec<Kind> = g.surfaces.iter().filter(|s| s.shown).map(|s| s.kind).collect();
@@ -12360,6 +12394,9 @@ mod tests {
             let dock = g.surface(Kind::Dock);
             let should = dock.visible && !tucked && (!game || kept || own || searching);
             assert_eq!(dock.wanted, should, "the dock is wanted {} but should be {should}: shown {} tucked {tucked} game {game} kept {kept} own {own} searching {searching} {latest:#?}", dock.wanted, dock.visible);
+        }
+        if g.app.state.mac() {
+            g.set(Setting::Mac);
         }
         // Everything let go and at rest: what is open can be reached.
         g.released();

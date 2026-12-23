@@ -51,15 +51,16 @@ fn is_app_window(window: HWND) -> bool {
     unsafe {
         let style = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
         let owned = GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
-        // Asked last, because the answer comes from another program and there are hundreds of hidden windows.
+        // Asked last, because the answer comes from another program and there are hundreds of hidden windows. The title of the glass
+        // under the dock comes from the thread that draws it, which can be waiting for the graphics card.
         let here = || {
             let mut cloaked = 0u32; // suspended Store apps and windows on other desktops
             _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
             cloaked == 0
         };
         IsWindowVisible(window).as_bool()
-            && GetWindowTextLengthW(window) > 0
             && (style.contains(WS_EX_APPWINDOW) || !owned && !style.contains(WS_EX_TOOLWINDOW) && !style.contains(WS_EX_NOACTIVATE))
+            && GetWindowTextLengthW(window) > 0
             && here()
     }
 }
@@ -2435,6 +2436,23 @@ fn holds_icons(list: HWND) -> bool {
     }
 }
 
+/// What Windows leaves for windows beside its own taskbar.
+pub fn plain_area() -> RECT {
+    unsafe {
+        let mut area = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+        let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+        if SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE == 0 && SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0 {
+            match bar.uEdge {
+                ABE_BOTTOM => area.bottom = bar.rc.top,
+                ABE_TOP => area.top = bar.rc.bottom,
+                ABE_LEFT => area.left = bar.rc.right,
+                _ => area.right = bar.rc.left,
+            }
+        }
+        area
+    }
+}
+
 /// Lets windows use `space`, also the strip of the hidden taskbar, or gives the strip back.
 /// Lasts until Windows restarts at most, because nothing is saved.
 // shortcut: forgets strips that other docks have reserved, add those up if someone runs two docks
@@ -2443,16 +2461,7 @@ pub fn fill_screen(space: Option<RECT>) {
         return; // a test must never change the real taskbar, icons or work area
     }
     unsafe {
-        let mut area = space.unwrap_or_else(|| RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) });
-        let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
-        if space.is_none() && SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE == 0 && SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0 {
-            match bar.uEdge {
-                ABE_BOTTOM => area.bottom = bar.rc.top,
-                ABE_TOP => area.top = bar.rc.bottom,
-                ABE_LEFT => area.left = bar.rc.right,
-                _ => area.right = bar.rc.left,
-            }
-        }
+        let mut area = space.unwrap_or_else(plain_area);
         // The taskbar takes its strip back at once if it hears about this, so only the windows themselves are told.
         let tell = if space.is_some() { Default::default() } else { SPIF_SENDCHANGE };
         let before = sys::work_area();

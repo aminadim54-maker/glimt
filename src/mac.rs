@@ -225,6 +225,11 @@ impl App {
         self.items.iter().find(|i| !explorer(i) && i.windows.contains(&self.last))
     }
 
+    /// The file manager when it has windows. It is not among the apps in the dock, because Finder is there already.
+    pub fn finder(&self) -> Option<usize> {
+        self.items.iter().position(|i| explorer(i) && !i.windows.is_empty())
+    }
+
     /// How high the Apps view is, from the top of the card.
     pub(super) fn mac_apps_high(&self) -> f32 {
         64. + if self.search.pins > 0 { 26. + APP_HIGH + 10. } else { 0. } + 26. + APP_LINES as f32 * APP_HIGH + 12.
@@ -414,7 +419,7 @@ pub fn dock_menu(item: &Item, own_icon: bool) -> Vec<Entry> {
 pub fn part_menu(kind: Kind, action: Option<Action>, hides: bool) -> Vec<Entry> {
     match action {
         Some(Action::Bin) => vec![("\u{E8B7}", t("Öppna").into(), Action::Bin), line(), ("\u{E74D}", t("Töm papperskorgen").into(), Action::EmptyBin)],
-        Some(Action::MacOpen("explorer.exe")) => mac_menu(5, None),
+        Some(Action::Finder) => mac_menu(5, None),
         _ if kind == Kind::Dock => vec![
             if hides { ("\u{E7B3}", t("Visa dockan alltid").into(), Action::Set(Setting::Aside(2))) } else { ("\u{ED1A}", t("Göm dockan automatiskt").into(), Action::Set(Setting::Aside(0))) },
             line(), ("\u{E713}", t("Dockans inställningar").into(), Action::SettingsAt(Some(page::DOCK))), ("\u{E7E8}", t("Avsluta Glimt").into(), Action::Quit),

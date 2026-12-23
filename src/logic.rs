@@ -832,6 +832,8 @@ pub struct State {
     pub style_all: bool,
     /// The glass shows the windows behind it. Not from the start, because the graphics card wants about 80 MB for it.
     pub through: bool,
+    /// The glass dock and the macOS layout are made for it, and there it is on until it is turned off: see `sees`.
+    pub no_through: bool,
     /// What the dock was like before the Liquid Glass style, which makes it the one of the macOS layout, with | between what would be lines.
     pub liquid_before: Option<String>,
     /// The pointers of macOS, on or off. None as long as they follow the macOS layout.
@@ -939,7 +941,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, no_through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -1010,6 +1012,7 @@ impl State {
                 "corners" => state.corners = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "plain_panels" => state.style_all = false,
                 "through" => state.through = true,
+                "no_through" => state.no_through = true,
                 "liquid_before" => state.liquid_before = Some(rest.into()),
                 "pointer" => state.pointer = Some(rest == "1"),
                 "match_style" => state.match_style = true,
@@ -1319,6 +1322,11 @@ impl State {
         self.mac() || self.has_liquid_look() && self.liquid_before.is_some()
     }
 
+    /// Whether the glass shows the windows behind it.
+    pub fn sees(&self) -> bool {
+        if self.liquid() { !self.no_through } else { self.through }
+    }
+
     /// Another style alone. The dock of the Liquid Glass style does not come with it, so that saved desktops and themes look as they did.
     pub fn wear_look(&mut self, look: usize) {
         self.look = look;
@@ -1404,7 +1412,7 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.perch, "perch"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.snip_key, "snip_key"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.no_through, "no_through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.perch, "perch"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.snip_key, "snip_key"), (self.pins.is_some(), "own_pins")] {
             if on {
                 text += &format!("{word}\n");
             }
@@ -2076,7 +2084,7 @@ mod tests {
         state.trail.record(20261216, 600, r"C:\Program Files\A b.exe");
         (state.clock, state.mine) = (4, "Rymden|0|1|Glimt|1".into());
         (state.no_tiles, state.no_hover, state.volume, state.no_effects, state.plain_desktop, state.locked) = (true, true, 3, true, true, ["Klocka".into()].into());
-        (state.through, state.lights, state.auto_update, state.alt_tab, state.snip_key) = (true, true, true, true, true);
+        (state.through, state.no_through, state.lights, state.auto_update, state.alt_tab, state.snip_key) = (true, true, true, true, true, true);
         (state.alt_look, state.tool_tab) = (2, 4);
         (state.dock_song, state.game_load, state.ads, state.tiles, state.shelf) = (true, true, 2, true, vec![r"C:\en fil.txt".into()]);
         assert!(!State::new().perch);

@@ -316,8 +316,14 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
                 stage.stay_under();
                 continue;
             }
-            // Nothing is shown before there is something to show, and never when Windows does not let the desktop be looked at.
-            if pane.desktop != 0 && wall.is_none() && key.1.iter().any(|l| l.window == pane.desktop && (eyes.is_refused(l.window) || eyes.whole(l.window).is_none())) {
+            // Nothing is shown before there is something to show, and never when Windows does not let the desktop be looked at. Its own
+            // glass lets what moves there through, and a copy would stand still.
+            if pane.desktop != 0 && (wall.is_none() || stage.made.is_none()) && key.1.iter().any(|l| l.window == pane.desktop && (eyes.is_refused(l.window) || eyes.whole(l.window).is_none())) {
+                stage.stay_under();
+                continue;
+            }
+            // Not before every window behind it has been seen once either, or the wallpaper would flash there. Its own glass is right until then.
+            if stage.made.is_none() && key.1.iter().any(|l| eyes.whole(l.window).is_none() && eyes.is_fresh(l.window)) {
                 stage.stay_under();
                 continue;
             }
@@ -378,7 +384,7 @@ fn look(shared: &Shared, tell: &impl Fn()) -> Result<()> {
             rest = 0;
         } else {
             // The first pictures of a window come without a word.
-            let restless = stages.iter().any(|s| s.lost.is_some()) || panes.len() != stages.len();
+            let restless = stages.iter().any(|s| s.lost.is_some() || s.made.is_none()) || panes.len() != stages.len();
             rest = if restless { 50 } else if too_soon { pause.saturating_sub(desktop_seen.elapsed()).as_millis() as u32 + 1 } else if active.elapsed() < Duration::from_millis(60) { 4 } else { 1500 };
         }
     }

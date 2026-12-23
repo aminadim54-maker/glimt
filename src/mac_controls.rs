@@ -254,7 +254,7 @@ impl App {
         let tools = [
             (Tool::Sun, t("Nattljus"), Action::Set(Setting::Night(if night {0} else {2})), night),
             (Tool::Extra("\u{E8EF}"), t("Miniräknare"), Action::MacOpen("calc.exe"), false),
-            (Tool::Extra("\u{E916}"), t("Timer"), Action::MacOpen("ms-clock:"), false),
+            (Tool::Extra("\u{E916}"), t("Timer"), Action::Tool(crate::toolbox::Tab::Timer), false),
             (Tool::Record, t("Spela in skärmen"), Action::MacRecord, false),
         ];
         let count = if self.mac_edit { 4 } else { self.state.mac_tools.count_ones() };
@@ -289,7 +289,7 @@ impl App {
             (2., 2., Tool::Display, Action::Screen, false),
             (3., 2., Tool::Mirror, Action::MacOpen("DisplaySwitch.exe"), false),
             (0., 3., Tool::Appearance, Action::Set(Setting::Tweak(0)), self.tweaks[0]),
-            (1., 3., Tool::Capture, Action::MacOpen("ms-screenclip:"), false),
+            (1., 3., Tool::Capture, Action::Snip(crate::snip::Tool::Copy), false),
         ] {
             let r = cell(column*STEP,row*STEP,DISC,DISC);
             self.circle(g,&mut hits,r,tool,action,on);

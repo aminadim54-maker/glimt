@@ -959,6 +959,7 @@ impl Gfx {
                 self.fine.insert(piece.surface, Fine { picture, crisp: piece.crisp.as_ref().map(|c| Picture { pixels: c.pixels.clone(), ..*c }), covers: covers.map(|n| n as f32), pieces: Default::default() });
             } else {
                 self.fine.remove(&piece.surface);
+                self.days.remove(&piece.surface); // the dark glass is painted again, and its words are white
             }
             return;
         }

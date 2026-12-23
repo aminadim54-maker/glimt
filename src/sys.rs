@@ -510,9 +510,21 @@ pub fn icon_source(path: &str) -> String {
     STORE_APPS.lock().unwrap().get(path).cloned().unwrap_or_else(|| path.into())
 }
 
+/// The largest size that Windows gives every icon in.
+const SMALL: i32 = 48;
+
+/// Whether Windows had no large picture of it, and has put the small one in the middle of a thin frame of its own.
+fn framed(p: &Picture) -> bool {
+    let (size, faint) = (p.width as usize, |x: usize, y: usize| (1..100).contains(&p.pixels[(y * p.width as usize + x) * 4 + 3]));
+    size > 2 && p.width == p.height && (1..size - 1).all(|i| faint(i, 1) && faint(1, i) && faint(i, size - 2) && faint(size - 2, i))
+}
+
 /// Premultiplied BGRA pixels of an icon. Some icons come in another size than the one asked for.
 pub fn icon(path: &str, size: i32) -> Result<Picture> {
     let mut picture = shell_picture(&icon_source(path), size, SIIGBF_ICONONLY)?;
+    if size > SMALL && framed(&picture) {
+        picture = shell_picture(&icon_source(path), SMALL, SIIGBF_ICONONLY)?;
+    }
     if picture.pixels.chunks(4).all(|p| p[..3].iter().all(|c| *c < 48)) {
         picture.pixels.chunks_mut(4).for_each(|p| (0..3).for_each(|i| p[i] = p[3] - p[i])); // a black symbol would not show on dark glass
     }
@@ -650,6 +662,19 @@ mod tests {
             _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             (0..10).for_each(|_| _ = icon(r"C:\Windows\explorer.exe", 256).unwrap());
         })));
+    }
+
+    #[test]
+    fn a_small_icon_fills_its_place() {
+        _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        for program in [r"C:\Windows\System32\magnify.exe", r"C:\Windows\explorer.exe"] {
+            for size in [40, 48, 50, 60, 72, 80, 96, 120, 144, 192, 256] {
+                let p = icon(program, size).unwrap();
+                let (wide, high) = (p.width as usize, p.height as usize);
+                let drawn: Vec<usize> = (0..wide).filter(|x| (0..high).any(|y| p.pixels[(y * wide + x) * 4 + 3] > 100)).collect();
+                assert!(drawn[drawn.len() - 1] - drawn[0] > wide * 3 / 4, "{program} {size}");
+            }
+        }
     }
 
     #[test]

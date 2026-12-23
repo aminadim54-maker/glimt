@@ -165,7 +165,7 @@ fn work(shared: &Shared, tell: impl Fn()) {
     let mut before: HashMap<(usize, bool), ((u32, u32), Vec<u8>)> = HashMap::new();
     let mut fluid: HashMap<usize, Picture> = HashMap::new();
     // What each of them was made from, so that nothing is made again from the same.
-    let mut made: HashMap<usize, ([i32; 4], Vec<Layer>)> = HashMap::new();
+    let mut made: HashMap<usize, ([i32; 4], Vec<Layer>, bool)> = HashMap::new();
     let mut rested: HashMap<usize, Instant> = HashMap::new();
     let (mut seen_last, mut moved_last, mut base) = (Instant::now(), Instant::now(), None);
     loop {
@@ -237,7 +237,8 @@ fn work(shared: &Shared, tell: impl Fn()) {
                         continue;
                     }
                     rested.insert(*surface, Instant::now());
-                    let from = (*place, layers.clone());
+                    let alone = places.iter().any(|p| p.0 == *surface && p.4); // the wallpaper is a picture too
+                    let from = (*place, layers.clone(), alone);
                     if made.get(surface) == Some(&from) && !layers.iter().any(|l| eyes.as_ref().is_some_and(|eyes| eyes.fresh.contains(&l.window))) {
                         continue;
                     }
@@ -246,7 +247,7 @@ fn work(shared: &Shared, tell: impl Fn()) {
                     if let Some(eyes) = &mut eyes {
                         seen.extend(layers.iter().rev().filter_map(|l| eyes.strip(l.window, l.place, grown(*place, *soft)).ok().flatten()));
                     }
-                    let (picture, covers, crisp) = if seen.is_empty() && !places.iter().any(|p| p.0 == *surface && p.4) { (Picture { width: 0, height: 0, pixels: vec![] }, *place, None) } else { compose_fine(wallpaper, screen, *place, &seen, *soft) };
+                    let (picture, covers, crisp) = if seen.is_empty() && !alone { (Picture { width: 0, height: 0, pixels: vec![] }, *place, None) } else { compose_fine(wallpaper, screen, *place, &seen, *soft) };
                     if fluid.get(surface).is_some_and(|b| (b.width, b.height) == (picture.width, picture.height) && alike(&b.pixels, &picture.pixels)) {
                         continue;
                     }
