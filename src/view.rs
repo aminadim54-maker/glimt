@@ -12,6 +12,10 @@ use crate::toolbox;
 use crate::ai::Work;
 use crate::clean::{self, Row, What};
 use crate::draw::*;
+#[path = "buds.rs"]
+pub mod buds;
+#[path = "festive.rs"]
+mod festive;
 #[path = "mac.rs"]
 mod mac;
 #[path = "mac_controls.rs"]
@@ -302,6 +306,8 @@ pub enum Action {
     /// The page of Windows with Do not disturb.
     /// The notification in the island goes away without being opened.
     PeekAway,
+    /// The headphones that have just been connected are told to leave.
+    BudsOff,
     /// Glimt's own snip, with this tool lit.
     Snip(snip::Tool),
     /// The menu that Windows itself has for the desktop.
@@ -341,6 +347,8 @@ enum Quick {
     Bright,
     Tools,
     Switches,
+    /// What the glass dock has no tile of its own for.
+    More,
     Power,
 }
 
@@ -487,6 +495,8 @@ pub enum Setting {
     DockSong,
     /// A string of lamps along the dock.
     Lights,
+    /// A Santa hat on the island and snow on the dock, in December.
+    Festive,
     GameLoad,
     /// See `State::ads`.
     Ads(usize),
@@ -502,6 +512,9 @@ pub enum Setting {
     Update,
     /// A step of the welcome. One after the last closes it.
     Guide(usize),
+    /// The page about what is new, see news.rs: 0 closes it, 1 opens it, 2 puts the glass dock on or away, 3 shows an example of
+    /// connected headphones and 4 puts on the clock with depth.
+    WhatsNew(u8),
     Tiles,
     Language(usize),
     Part(Kind),
@@ -1133,6 +1146,10 @@ pub struct App {
     pub naming: Option<(usize, bool)>,
     /// Which step of the welcome the settings show instead.
     pub guide: Option<usize>,
+    /// The page about what is new shows instead: the style that was worn when it opened.
+    pub news: Option<usize>,
+    /// The pictures on that page, read when it is first drawn.
+    pub(crate) news_pictures: [std::cell::OnceCell<Option<ID2D1Bitmap>>; 2],
     /// The version of a newer Glimt, and whether it is being fetched.
     pub newer: Option<(String, bool)>,
     /// What the switch for live wallpapers turns on again.
@@ -1193,6 +1210,8 @@ pub struct App {
     /// 0 = closed island, 1 = fully open.
     pub open: f32,
     pub peek: Option<Peek>,
+    /// The thing that was just connected or disconnected, for its drawing and its card.
+    pub buds: Option<buds::Card>,
     /// The island is open all the way, with everything about the song.
     pub player: bool,
     /// 0 = as high as always, 1 = the whole player.
@@ -1280,8 +1299,8 @@ const DISKS: usize = 5;
 pub const LOADS: usize = 60;
 pub const OFTEN: usize = 8;
 /// Every clock on the desktop. The first is no clock at all.
-const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0), (520.0, 214.0), (250.0, 270.0)];
-const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad", "Affisch", "Julkrans"];
+const CLOCK_SIZES: [(f32, f32); CLOCKS + 1] = [(600.0, 152.0), (600.0, 152.0), (230.0, 270.0), (420.0, 176.0), (430.0, 158.0), (230.0, 252.0), (230.0, 252.0), (250.0, 250.0), (380.0, 212.0), (640.0, 70.0), (460.0, 190.0), (520.0, 128.0), (340.0, 206.0), (720.0, 250.0), (420.0, 190.0), (420.0, 96.0), (560.0, 190.0), (250.0, 270.0), (220.0, 250.0), (520.0, 214.0), (250.0, 270.0), (600.0, 152.0)];
+const CLOCK_NAMES: [&str; CLOCKS + 1] = ["Ingen", "Dag", "Staplad", "Smal", "Prickar", "Blomma", "Ring", "Klassisk", "Flipp", "Rad", "Neon", "Dagslinje", "Binär", "Jätte", "Segment", "Kapsel", "Kontur", "Visare", "Kalenderblad", "Affisch", "Julkrans", "Djup"];
 /// The clock with a line that moves to what plays.
 pub const SOUND_CLOCK: usize = 19;
 /// Room above the dock for the name of the program under the pointer.
@@ -1481,7 +1500,8 @@ const PARTS: [Part; 14] = [
 ];
 
 /// The other words that people look for a setting by, in all languages, by the name of its row.
-const ALSO: [(&str, &str); 46] = [
+const ALSO: [(&str, &str); 48] = [
+    ("Det här är nytt", "what's new|news|changes|updated|nyheter|ändrat|neuigkeiten|änderungen|novedades|cambios"),
     ("Glas", "genomskinlig|frostat|glass|transparent|transparency|frosted|blur|see-through|durchsichtig|cristal|transparencia"),
     ("Färg", "accentfärg|accent color|farbe|acento"),
     ("Fler färger", "accentfärg|accent color|farbe|acento"),
@@ -1498,6 +1518,7 @@ const ALSO: [(&str, &str); 46] = [
     ("Ikonernas utseende", "ikoner|3d|skugga|icon|style|shadow|symbole|iconos"),
     ("Bakom ikonerna", "rutor|cirkel|markering|tile|circle|highlight|background"),
     ("Ljusslinga", "jul|lampor|christmas lights|lamps|weihnachten|navidad"),
+    ("Julpynt i december", "jul|tomte|snö|santa|snow|christmas|weihnachten|navidad"),
     ("Se fönstren i dockan", "förhandsvisning|miniatyr|preview|thumbnail|hover|vorschau|vista previa"),
     ("Animationer", "rörelser|effekter|motion|effects|reduce|bewegung|movimiento"),
     ("Animationernas fart", "hastighet|snabbare|långsam|speed|fast|slow|geschwindigkeit|velocidad"),
@@ -1883,6 +1904,8 @@ impl App {
             own_ready: false,
             naming: None,
             guide: None,
+            news: None,
+            news_pictures: Default::default(),
             newer: None,
             last_scene: 1,
             row: 0,
@@ -1925,6 +1948,7 @@ impl App {
             pill: ISLAND.0,
             open: 0.0,
             peek: None,
+            buds: None,
             player: false,
             grow: 0.0,
             searching: false,
@@ -2781,7 +2805,8 @@ impl App {
                 let (wide, lines) = if lines(58) > 18 { (LONG_ASK, lines(100)) } else { (ASK, lines(58)) };
                 (wide + 2.0 * SIDE, TOP + 122.0 + lines as f32 * 18.5 + SIDE)
             }
-            Kind::Island if self.state.mac() => (self.desktop_size.0, 30.0),
+            // Lower down there is room for the headphones card or the volume. What is empty there lets clicks through.
+            Kind::Island if self.state.mac() => (self.desktop_size.0, if self.buds_shown().is_some() { 208.0 } else if self.volume_told().is_some() { 92.0 } else { 30.0 }),
             Kind::Splash if self.mac_boot.is_some() => self.desktop_size,
             Kind::Splash => (SPLASH + 2.0 * SIDE, TOP + SPLASH + SIDE),
             Kind::Windows => (self.picture_place(self.windows.len().max(1) - 1).right + PICTURE_EDGE + SIDE, TOP + PICTURE_NAME + PICTURE.1 + PICTURE_EDGE + SIDE),
@@ -3030,7 +3055,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, area: Rect, text: &str, strong: bool, action: Option<Action>) {
         let on = action.is_some();
-        let ink = |a: f32| if kind == Kind::Island { self.island_ink()(a) } else { white(a) };
+        let ink = |a: f32| if kind == Kind::Island && !self.state.mac() { self.island_ink()(a) } else { white(a) }; // the menu bar's card is dark
         let pointed = on && self.pointed(kind, &area);
         let chosen = strong && on;
         let radius = if self.state.mac() { (area.bottom - area.top) / 2.0 } else { self.button_radius(kind) }; // capsules and circles in the macOS layout
@@ -3165,7 +3190,7 @@ impl App {
     }
 
     pub(crate) fn start_width(&self) -> f32 {
-        if self.state.mac() { STEP } else if self.state.liquid() { 0.0 } else if self.stands() { 38.0 } else { LOOKS[self.state.look].start_width() }
+        if self.state.liquid() { STEP } else if self.stands() { 38.0 } else { LOOKS[self.state.look].start_width() }
     }
 
     fn fixed_width(&self) -> f32 {
@@ -3194,7 +3219,9 @@ impl App {
         // The friend has its place after the last symbol, and nothing else is drawn there.
         let friend = if self.perched() { STEP } else { 0.0 };
         if self.state.liquid() {
-            return if self.state.no_bin { 2.0 } else { 3.0 } * STEP + friend;
+            // The settings, the downloads and the bin, and in Windows the quick settings, which the menu bar has in the macOS layout.
+            let quick = if self.state.mac() { 0.0 } else { STEP };
+            return if self.state.no_bin { 2.0 } else { 3.0 } * STEP + quick + friend;
         }
         self.tray_button() + self.status_width() + 2.0 * 34.0 + self.bin_button() + if self.shows_time() { TIME } else { 0.0 } + friend
     }
@@ -3249,8 +3276,18 @@ impl App {
             let parts = [part(first - 6.0, apps_at - gap + 6.0), if apps > 0.0 { part(apps_at - 4.0, apps_at + apps + 4.0) } else { part(0.0, 0.0) }, part(system_at - 6.0, system_at + system + 6.0)];
             look.back(g, &Places { whole, parts, flush: wide, level: edge == 0 });
         }
+        let part = |from: f32, to: f32| if stands { rect(dock_left, from, depth, to - from) } else { rect(from, dock_top, to - from, depth) };
+        // Snow lies on a sheet seen from the front, so not on a standing dock, one at the top, a line, a shelf, loose tiles or bare icons. The lamps hang over it.
+        if festive::on(&self.now, &self.state) && edge == 0 && !look.is_airy() && look.parts != Parts::Loose {
+            let glass = look.name == "Liquid Glass" && self.state.liquid();
+            let radius = if glass { 13.0 } else { look.radius };
+            if look.parts == Parts::Three {
+                [(first - 6.0, apps_at - gap + 6.0), (apps_at - 4.0, if apps > 0.0 { apps_at + apps + 4.0 } else { apps_at - 4.0 }), (system_at - 6.0, system_at + system + 6.0)].into_iter().for_each(|(from, to)| festive::snow(g, part(from, to), radius, &self.now));
+            } else {
+                festive::snow(g, whole, if wide { 0.0 } else { radius }, &self.now);
+            }
+        }
         if self.state.lights {
-            let part = |from: f32, to: f32| if stands { rect(dock_left, from, depth, to - from) } else { rect(from, dock_top, to - from, depth) };
             if look.parts == Parts::Whole || wide {
                 string_of_lamps(g, Rect { top: whole.top.max(0.0), bottom: whole.bottom.min(height), ..whole }, if wide { 0.0 } else { look.radius }, edge);
             } else {
@@ -3281,7 +3318,7 @@ impl App {
             *x += wide;
             let app = matches!(action, Action::Item(_));
             let start = name == Some("Start") || action == Action::Finder;
-            let special = start && !self.state.mac() && look.start(g, area, whole, !stands);
+            let special = start && !self.state.liquid() && look.start(g, area, whole, !stands);
             // The bottoms of the flag, field and icons meet the same plane of glass.
             let area = if shelf && !matches!(action, Action::Source | Action::Media(_)) {
                 let up = if start { 1.0 } else if app { 2.0 } else if matches!(action, Action::Search) { 3.0 } else { 4.0 };
@@ -3326,14 +3363,13 @@ impl App {
             area
         };
 
-        // The dock of the macOS layout begins with Finder there, and with the apps in Windows.
-        let begins = self.state.mac() || !self.state.liquid();
+        // The dock of the macOS layout begins with Finder there, and the others with Start.
         let start = if self.state.mac() {
             button(&mut x, self.start_width(), Action::Finder, Some(t("Filhanteraren")))
-        } else if !begins { rect(x, dock_top, 0.0, 0.0) } else { button(&mut x, self.start_width(), Action::Search, Some("Start")) };
+        } else { button(&mut x, self.start_width(), Action::Search, Some("Start")) };
         let flag = || {
             // A plain folder for the file manager.
-            let paint = || if self.state.mac() { self.own_icons.draw(g, start, mac_icons::FILES) } else { look.logo(g, start) };
+            let paint = || if self.state.mac() { self.own_icons.draw(g, start, mac_icons::FILES) } else if self.state.liquid() { self.own_icons.draw(g, start, mac_icons::START) } else { look.logo(g, start) };
             if self.start_lift.at == 0.0 && self.start_play.at == 0.0 || start.right - start.left > 60.0 {
                 return paint();
             }
@@ -3348,7 +3384,7 @@ impl App {
             let center = ((start.left + start.right) * 0.5, (start.top + start.bottom) * 0.5);
             g.transformed(center, (p.wide / ICON, p.high / ICON), offset, p.turn, paint);
         };
-        if begins { flag(); }
+        flag();
         // Dark on a light desktop and light on a dark one, and the same for every app.
         let dark_marks = self.state.liquid() && g.ambient_light(match edge {
             0 => rect(whole.left, whole.bottom - 8.0, whole.right - whole.left, 6.0),
@@ -3525,6 +3561,10 @@ impl App {
             if !self.state.no_bin {
                 let bin = button(&mut x, STEP, Action::Bin, Some(t("Papperskorg")));
                 self.own_icons.draw(g, bin, if self.bin_full { mac_icons::FULL_TRASH } else { mac_icons::TRASH });
+            }
+            if !self.state.mac() {
+                let quick = button(&mut x, STEP, Action::Quick, Some(t("Snabbval")));
+                self.own_icons.draw(g, quick, mac_icons::QUICK);
             }
         } else {
         // Bubbles belong to launchers. Leave the system symbols and clock unframed.
@@ -4460,6 +4500,9 @@ impl App {
 
     fn settings_panel(&self, g: &Gfx) -> Hits {
         const SIDEBAR: f32 = 196.0;
+        if self.news.is_some() {
+            return self.news_panel(g);
+        }
         if let Some(step) = self.guide {
             return self.guide_panel(g, step);
         }
@@ -5211,6 +5254,8 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Stilens"), t("Cirkel"), t("Fyrkant"), t("Inget")], state.behind(), Setting::Behind);
                 let area = row(t("Ljusslinga"), t("Små lampor längs dockans kant"));
                 self.switch(g, &mut hits, area, state.lights, Setting::Lights);
+                let area = row(t("Julpynt i december"), t("Tomteluva på ön och snö på dockan"));
+                self.switch(g, &mut hits, area, !state.no_festive, Setting::Festive);
                 let area = row(t("Se fönstren i dockan"), t("Peka på en öppen app en stund, så visas dess fönster levande"));
                 self.switch(g, &mut hits, area, !state.no_glance, Setting::Glance);
             }
@@ -5258,7 +5303,10 @@ impl App {
                 for (i, (name, (clock_wide, clock_high))) in CLOCK_NAMES.iter().zip(CLOCK_SIZES).enumerate() {
                     let card = rect(left + (i % across) as f32 * (wide + gap), top.get() + (i / across) as f32 * (high + gap), wide, high);
                     g.fill(card, self.corner(12.0), Color { r: 0.09, g: 0.10, b: 0.15, a: if self.round() == 20.0 { 0.45 } else { 0.92 } });
-                    if i > 0 {
+                    if i == CLOCKS {
+                        // The last stands in the wallpaper, so its card shows a picture of that. The widget looks like the first where no wallpaper can.
+                        g.depth_card(rect(card.left + 5.0, card.top + 5.0, wide - 10.0, high - 30.0), self.corner(8.0));
+                    } else if i > 0 {
                         let size = ((wide - 16.0) / clock_wide).min((high - 30.0) / clock_high);
                         g.plain(None, 1.0, || g.smaller((card.left + card.right - clock_wide * size) / 2.0, card.top + 6.0 + (high - 30.0 - clock_high * size) / 2.0, size, || _ = self.clock(g, i)));
                     }
@@ -5342,6 +5390,8 @@ impl App {
                 let end = |area: &Rect| rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0);
                 let area = row(t("Välkomstguiden"), t("Språk, docka och bakgrund steg för steg"));
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Visa"), false, Some(Action::Set(Setting::Guide(0))));
+                let area = row(t("Det här är nytt"), t("Nyheterna i den här versionen"));
+                self.button(g, Kind::Settings, &mut hits, rect(area.right - 110.0, area.top + 10.0, 110.0, 32.0), t("Visa"), false, Some(Action::Set(Setting::WhatsNew(1))));
                 let area = row(t("Avsluta Glimt"), t("Aktivitetsfältet i Windows kommer tillbaka"));
                 self.button(g, Kind::Settings, &mut hits, end(&area), t("Avsluta"), false, Some(Action::Quit));
                 let area = row(t("Ta bort Glimt"), t("Allt i Windows blir som innan du började med Glimt"));
@@ -5659,7 +5709,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | DockSong | Lights | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Pointer | Throw | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | SnipKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Lights | Festive | AutoUpdate | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | Glance | News | Boxes | Quiet | Clips | LockPart(_) | GameLoad | Work | Pointer | Throw | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | SnipKey | Start | Taskbar | Tweak(_) | WhatsNew(2) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
             Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
@@ -5669,7 +5719,7 @@ impl App {
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn_here()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
-            Wallpaper(_) | Ready(_) | Surprise | Preset(_) => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
+            Wallpaper(_) | Ready(_) | Surprise | Preset(_) | WhatsNew(4) => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
             StillPicture(_) if scene > 0 || self.still_now.is_some() || self.picture_now.is_some() => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
             _ => None,
         }
@@ -5692,7 +5742,7 @@ impl App {
         match self.tab {
             page::DOCK => switches(&[(s.dock != plain.dock, Dock(plain.dock)), (s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.full_dock, FullDock), (s.long != 0 && !s.mac(), Long(0))]),
             page::LOOK => switches(&[(s.look != look, Look(look))]),
-            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_bin, Bin), (s.no_apps, Apps), (s.icon_look != 0, IconLook(0)), (s.behind() != 0, Behind(0)), (s.no_glance, Glance), (self.friend() != 0, Friend(0))]),
+            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.lights, Lights), (s.no_festive, Festive), (s.no_bin, Bin), (s.no_apps, Apps), (s.icon_look != 0, IconLook(0)), (s.behind() != 0, Behind(0)), (s.no_glance, Glance), (self.friend() != 0, Friend(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (!s.style_all, StyleAll), (s.plain_windows, Theme), (s.corners != plain.corners, Corners(plain.corners))]),
             page::SCREEN => switches(&[(s.panels != plain.panels, Panels(plain.panels)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (s.mac_pointer() != s.mac(), Pointer)]),
             page::MOTION => switches(&[(s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != plain.flight, Flight(plain.flight)), (s.play != plain.play, Play(plain.play)), (s.tap != 0, Tap(0)), (s.tuck != 0, Tuck(0))]),
@@ -6050,7 +6100,10 @@ impl App {
         for (i, (symbol, name, detail, button)) in rows.into_iter().enumerate().take(NEARBY) {
             let row = rect(r.left - 6.0, top + i as f32 * NEAR, wide + 12.0, NEAR - 4.0);
             g.fill(row, 11.0, white(0.06));
-            g.symbol(symbol, rect(row.left + 6.0, row.top, 32.0, NEAR - 4.0), 16.0, tone(g.light, 1.0));
+            match near.devices.as_ref().filter(|_| page == Page::Devices).map(|d| d[i].shape) {
+                Some(shape) if shape != buds::Shape::Other => buds::glyph(g, rect(row.left + 9.0, row.top + (NEAR - 30.0) / 2.0, 26.0, 26.0), shape, false, 1.0),
+                _ => g.symbol(symbol, rect(row.left + 6.0, row.top, 32.0, NEAR - 4.0), 16.0, tone(g.light, 1.0)),
+            }
             // What Windows remembers can be forgotten.
             let known = match page { Page::Devices => true, Page::New => false, Page::Networks => near.networks.as_ref().is_some_and(|n| !n[i].profile.is_empty()) };
             let cross = rect(row.right - 32.0, row.top + 8.0, 28.0, 28.0);
@@ -6074,6 +6127,7 @@ impl App {
         let rows = [
             (Quick::Radios, 48.0, true), (Quick::Switches, 48.0, true), (Quick::Song, 60.0, self.song.is_some()), (Quick::Sound, 42.0, sound), (Quick::Bright, 42.0, self.bright.is_some()),
             (Quick::Tools, 60.0, true),
+            (Quick::More, 60.0, self.state.liquid() && !self.state.mac()),
             (Quick::Power, 56.0, true),
         ];
         rows.into_iter().filter(|row| row.2).map(|row| (row.0, row.1)).collect()
@@ -6279,6 +6333,17 @@ impl App {
                     g.text(name, rect(tile.left + 44.0, tile.top + 7.0, wide, 18.0), 13.0, 600, Align::Left, color(1.0));
                     g.text(&state, rect(tile.left + 44.0, tile.top + 24.0, wide, 16.0), 11.5, 400, Align::Left, color(0.75));
                     hits.push((tile, action));
+                }
+            }
+            Quick::More => {
+                let mut more = vec![(speaker_symbol(self.status.volume), t("Ljud"), Action::Mixer), ("\u{EA8F}", t("Aviseringar"), Action::Notices)];
+                if !self.tray.is_empty() {
+                    more.push(("\u{E70E}", t("Bakgrund"), Action::Tray));
+                }
+                more.push(("\u{E90F}", t("Verktyg"), Action::Toolbox));
+                for (area, (symbol, name, action)) in places(more.len()).zip(more) {
+                    tile(area, false, symbol, name);
+                    hits.push((area, action));
                 }
             }
             Quick::Power => {
@@ -6722,6 +6787,10 @@ impl App {
         let pill = rect(middle - width / 2.0, 8.0, width, 38.0 + (PLAYER - 38.0) * self.grow);
         let ink = self.island_ink();
         self.island_plate(g, pill, LOOKS[0].radius + 5.0 * self.grow);
+        // Under everything else on the island, so that it can never hide a word or a picture there.
+        if festive::on(&self.now, &self.state) {
+            festive::hat(g, pill.left + 13.0, pill.top + 4.0, 1.0);
+        }
         let mut hits = vec![];
         if !self.shelf.is_empty() && !self.shelf_open {
             let ball = rect(pill.right + 7.0, pill.top, SHELF, SHELF);
@@ -6733,6 +6802,12 @@ impl App {
             g.text(&self.shelf.len().to_string(), rect(ball.left, ball.top + 20.0, SHELF, 13.0), 10.5, 600, Align::Center, ink(0.95));
             hits.push((ball, Action::Shelf));
         }
+        if !self.player && !self.shelf_open && !self.days && let Some(card) = self.buds_shown() {
+            let alpha = ((self.grow - 0.35) / 0.5).clamp(0.0, 1.0);
+            hits.extend(self.buds_card(g, card, pill, alpha));
+            self.island_ring(g, pill, alpha);
+            return hits;
+        }
         if !self.player && !self.shelf_open && !self.days && let Some(Peek { notice: Some(notice), icon, card: true, .. }) = &self.peek {
             hits.extend(self.notice_card(g, pill, notice, icon));
             return hits;
@@ -6742,7 +6817,9 @@ impl App {
             return hits;
         }
         if self.grow > 0.4 {
-            hits.extend(if self.days { self.days_card(g, pill) } else if self.shelf_open { self.shelf(g, pill) } else { self.player(g, pill) });
+            // A card that was just closed shrinks as an empty plate, so that the song does not flash past in it.
+            let closing = !self.player && self.peek.is_none() && self.buds.is_some();
+            hits.extend(if self.days { self.days_card(g, pill) } else if self.shelf_open { self.shelf(g, pill) } else if closing { vec![] } else { self.player(g, pill) });
             return hits;
         }
         let mix = |closed: f32, open: f32| closed + (open - closed) * shown;
@@ -6837,7 +6914,10 @@ impl App {
                 match icon.get() {
                     Some(Some(icon)) => g.picture(icon, place, 5.0, shown),
                     None => {}
-                    Some(None) => g.symbol(if notice.app == "Bluetooth" { "\u{E702}" } else { "\u{EA8F}" }, place, 15.0, tone(g.light, shown)),
+                    Some(None) => match self.buds.as_ref().filter(|b| notice.app == "Bluetooth" && notice.title == b.device.name) {
+                        Some(b) => buds::glyph(g, rect(left + 8.0, pill.top + 6.0, 26.0, 26.0), b.device.shape, false, shown),
+                        None => g.symbol(if notice.app == "Bluetooth" { "\u{E702}" } else { "\u{EA8F}" }, place, 15.0, tone(g.light, shown)),
+                    },
                 }
                 let line = |y, size, weight, text: &str, alpha: f32| g.text(text, rect(left + 42.0, pill.top + y, 336.0, 16.0), size, weight, Align::Left, ink(alpha * shown));
                 let title = if notice.app.is_empty() || notice.app == "Bluetooth" { notice.title.clone() } else { format!("{} · {}", notice.app, notice.title) };
@@ -7093,13 +7173,18 @@ impl App {
                 self.button(g, Kind::Island, &mut hits, rect(right - 24.0, pill.top + 7.0, 24.0, 24.0), "\u{E711}", false, Some(Action::PeekAway));
             }
         });
+        self.island_ring(g, pill, alpha);
+        hits.push((pill, if notice.target.is_empty() { Action::PeekAway } else { Action::Peek }));
+        hits
+    }
+
+    /// Without a plate of its own a card of the island gets a ring instead.
+    fn island_ring(&self, g: &Gfx, pill: Rect, alpha: f32) {
         if !self.island_has_edge() {
             // The style that is a line has it along the lower edge, and a round ring would leave its ends outside.
             let radius = if LOOKS[self.state.look].shape == Shape::Line { 1.0 } else { LOOKS[0].radius + 5.0 * self.grow };
             g.outline(pill, radius, tone(g.light, 0.75 * alpha), 1.8);
         }
-        hits.push((pill, if notice.target.is_empty() { Action::PeekAway } else { Action::Peek }));
-        hits
     }
 
     fn source_is_up(&self, song: &Song) -> bool {
@@ -8101,7 +8186,7 @@ fn style_back(g: &Gfx, r: Rect) {
 
 /// A small screen with its dock: 0 floats and the others reach from edge to edge, see `State::wide`.
 /// `window` is 0 for an empty desktop, or an app and what the dock does then: 1 it stays, 2 it gives way and 3 it is hidden until the pointer comes.
-fn screen_picture(g: &Gfx, r: Rect, dock: usize, window: usize) {
+pub(crate) fn screen_picture(g: &Gfx, r: Rect, dock: usize, window: usize) {
     let (wide, light) = (r.right - r.left, tone(g.light, 1.0));
     g.sheen(r, 6.0, hex(0x2b3a5c), hex(0x8fa4c8), false);
     let bar = if dock == 0 { rect(r.left + wide * 0.26, r.bottom - 14.0, wide * 0.48, 11.0) } else { rect(r.left, r.bottom - 12.0, wide, 12.0) };
@@ -8313,6 +8398,7 @@ mod tests {
         let mut app = App::new(State::new(), SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 17, wDayOfWeek: 4, wHour: 20, wMinute: 26, ..Default::default() });
         app.load_pins(&g, ZOOM);
         app.status = Status { volume: Some(60), online: true, battery: None, saver: false };
+        app.state.no_festive = true; // the pictures are looked at all year
         app.set_windows(&g, ZOOM, &[(HWND(1 as _), r"C:\Windows\explorer.exe".into())], HWND::default());
         app.set_song(&g, Some(Song { title: "Night drive".into(), artist: "Glimt".into(), playing: true, cover: vec![], source: "Music".into(), time: None }));
         for (file, scene, clock, look, colour, song) in [
@@ -8378,7 +8464,7 @@ mod tests {
         };
         let rows: [&[(usize, usize)]; crate::logic::CLOCKS] = [&[(0, 88), (92, 118), (120, 148)], &[(0, 112), (124, 215), (232, 262)], &[(0, 130), (138, 170)], &[(8, 118), (124, 150)], &[(0, 215), (222, 250)],
             &[(0, 216), (224, 250)], &[(0, 250)], &[(0, 165), (174, 206)], &[(0, 50)], &[(10, 145), (150, 182)], &[(4, 36), (86, 115)], &[(0, 168), (176, 204)],
-            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)], &[(0, 80), (182, 212)], &[(242, 266)]];
+            &[(0, 200), (210, 240)], &[(150, 180)], &[(14, 82)], &[(0, 140), (150, 180)], &[(0, 225)], &[(10, 196)], &[(0, 80), (182, 212)], &[(242, 266)], &[(0, 88), (92, 118), (120, 148)]];
         let mut app = App::new(State::new(), SYSTEMTIME::default());
         for day in 0..84 {
             app.now = SYSTEMTIME { wYear: 2026, wMonth: 1 + day % 12, wDay: 1 + day % 31, wDayOfWeek: day % 7, wHour: day % 24, wMinute: day * 7 % 60, ..Default::default() };
@@ -9010,6 +9096,13 @@ mod tests {
                 assert!(name.is_some() || !menu.iter().any(|m| matches!(m.2, Action::MacKeys(..) | Action::MacWindow(_) | Action::CloseProgram)), "{i}");
             }
         }
+        // How loud it has just become hangs under the bar, and leaves no trace.
+        app.status.volume = Some(45);
+        app.peek = Some(Peek { notice: Some(Notice::own(t("Ljud"), "45%".into())), icon: None.into(), until: Instant::now() + Duration::from_secs(60), battery: None, card: false });
+        assert!(app.volume_told() == Some(45) && app.size(Kind::Island).1 > 80.0);
+        draw(&app, Kind::Island, "ljud");
+        app.peek = None;
+        assert!(app.volume_told().is_none() && app.size(Kind::Island).1 == 30.0);
         app.state.mac_status = 0;
         let minimal = draw(&app, Kind::Island, "minimal");
         assert!(minimal.iter().any(|h|h.1 == Action::Quick));
@@ -9590,6 +9683,47 @@ mod tests {
         }
     }
 
+    /// GLIMT_PREVIEW_FILE=picture draws the desktop of the glass style over it, with headphones that have just been connected, for the page on GitHub.
+    #[test]
+    #[ignore = "only for looking at"]
+    fn the_glass_desktop() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut g = Gfx::new().unwrap();
+        (g.light, g.bends) = (WHITE, true);
+        let file = std::env::var("GLIMT_PREVIEW_FILE").unwrap_or_else(|_| "bilder/hajen.jpg".into());
+        let (w, h, zoom) = (1160.0, 680.0, 1.5);
+        let pixels = |n: f32| (n * zoom) as i32;
+        let mut state = State::new();
+        state.wear_look(look::named("Liquid Glass").unwrap());
+        state.bring_glass_dock();
+        state.no_festive = true;
+        state.pins = Some([r"C:\Windows\explorer.exe", r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\control.exe", r"C:\Windows\System32\taskmgr.exe", r"C:\Windows\regedit.exe", r"C:\Windows\System32\cmd.exe"].map(String::from).to_vec());
+        let mut app = App::new(state, sys::now());
+        (app.room, app.desktop_size) = (w - 40.0, (w, h));
+        app.load_pins(&g, 2.22);
+        app.items[1].windows.push(HWND(1 as _));
+        let device = crate::net::made_up().devices.unwrap().remove(0);
+        let mut notice = Notice::own("Bluetooth", device.name.clone());
+        notice.text = t("Ansluten").into();
+        app.peek = Some(Peek { notice: Some(notice), icon: None.into(), until: Instant::now() + Duration::from_secs(60), battery: device.battery, card: true });
+        app.buds = Some(buds::Card { device, since: Instant::now() - Duration::from_secs(5) });
+        (app.open, app.grow) = (1.0, 1.0);
+        app.pill = app.open_pill();
+        g.screen = (w, h);
+        g.load_wallpaper(&file);
+        let wallpaper = g.bitmap(&g.picture_from_file(&file, pixels(w) as u32, pixels(h) as u32).unwrap()).unwrap();
+        let whole = [0, 0, pixels(w), pixels(h)];
+        g.put_behind(&crate::glass::sample_desktop(&g.backdrop.clone().unwrap(), 0, (whole[2], whole[3]), whole, crate::glass::softness(Kind::Dock, false)));
+        let (island, dock, size) = (app.size(Kind::Island), app.size(Kind::Dock), 1.24);
+        g.canvas(whole[2], whole[3], zoom, |g| {
+            g.picture(&wallpaper, rect(0.0, 0.0, w, h), 0.0, 1.0);
+            g.smaller((w - island.0) / 2.0, 6.0, 1.0, || _ = app.paint(g, Kind::Island));
+            g.surface.set(Some(0));
+            g.smaller((w - dock.0 * size) / 2.0, h - dock.1 * size, size, || _ = app.paint(g, Kind::Dock));
+            g.surface.set(None);
+        }, |_, p| save_png(&g.images, "glimt-glas-skrivbord.png", whole[2] as u32, whole[3] as u32, p)).unwrap();
+    }
+
     /// Pictures of the user's own are shown instead of the drawn icons, come and go with their files, and fit whatever size the dock has.
     #[test]
     fn own_pictures_replace_the_drawn_icons() {
@@ -9603,7 +9737,7 @@ mod tests {
             g.canvas(size, size, scale, |g| own.draw(g, rect(0., 0., STEP, STEP), icon), |_, p| Ok(p.to_vec())).unwrap()
         };
         let middle = |p: &[u8], scale: f32| { let size = (STEP * scale) as usize; let i = (size / 2 * size + size / 2) * 4; [p[i], p[i + 1], p[i + 2], p[i + 3]] };
-        let drawn: Vec<_> = (0..5).map(|icon| shown(&own, icon, 2.)).collect();
+        let drawn: Vec<_> = (0..7).map(|icon| shown(&own, icon, 2.)).collect();
         assert_ne!(drawn[mac_icons::TRASH], drawn[mac_icons::FULL_TRASH]);
         std::fs::create_dir_all(&folder).unwrap();
         // Wider than it is high, which must not make it narrower or cut it.
@@ -9636,12 +9770,12 @@ mod tests {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let g = Gfx::new().unwrap();
         for (name, scale) in [("liten", 1.5), ("stor", 8.)] {
-            let (w, h) = (5. * STEP, 4. * STEP);
+            let (w, h) = (7. * STEP, 4. * STEP);
             g.canvas((w * scale) as i32, (h * scale) as i32, scale, |g| {
                 for (n, ground) in [[0.93, 0.94, 0.96], [0.09, 0.09, 0.11], [0.45, 0.26, 0.62], [0.72, 0.55, 0.16]].into_iter().enumerate() {
                     let y = n as f32 * STEP;
                     g.fill(rect(0., y, w, STEP), 0., tone(ground, 1.));
-                    for icon in 0..5 {
+                    for icon in 0..7 {
                         mac_icons::Own::default().draw(g, rect(icon as f32 * STEP, y, STEP, STEP), icon);
                     }
                 }
@@ -9649,7 +9783,7 @@ mod tests {
         }
     }
 
-    /// Beside Finder, which only one of them has, not a pixel is different between the dock of the macOS layout and that of the style in Windows.
+    /// Between Finder or Start and the quick settings, which only one of them has, not a pixel is different between the dock of the macOS layout and that of the style in Windows.
     #[test]
     fn the_windows_dock_is_that_of_macos_without_finder() {
         _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -9674,7 +9808,7 @@ mod tests {
             g.surface.set(Some(0));
             g.origin = (200., 300.);
             // The pointer is at the last app but one, so an icon has grown and its name shows.
-            app.pointer = Some((Kind::Dock, w - SIDE - 6. - STEP * 4.5 - 8., DOCK_TOP + 20.));
+            app.pointer = Some((Kind::Dock, w - if mac { 0. } else { STEP } - SIDE - 6. - STEP * 4.5 - 8., DOCK_TOP + 20.));
             let (wide, high) = ((w * zoom) as i32, (h * zoom) as i32);
             let mut hits = vec![];
             let pixels = g.canvas(wide, high, zoom, |g| hits = app.paint(g, Kind::Dock), |_, p| Ok(p.to_vec())).unwrap();
@@ -9682,15 +9816,78 @@ mod tests {
             docks.push((wide as usize, high as usize, pixels, hits));
         }
         let [mac, windows] = &docks[..] else { panic!() };
-        assert_eq!((mac.0 - windows.0, mac.1), ((STEP * zoom) as usize, windows.1), "only narrower, by one icon");
-        assert!(mac.3.iter().any(|h| h.1 == Action::Finder));
-        assert_eq!(windows.3.iter().map(|h| h.1).collect::<Vec<_>>(), mac.3.iter().skip(1).map(|h| h.1).collect::<Vec<_>>());
-        // Counted from the right, as far as the round corner on the left, which is under an app in one of them and under Finder in the other.
-        let same = windows.0 - ((SIDE + 24.) * zoom) as usize;
+        assert_eq!((windows.0 - mac.0, mac.1), ((STEP * zoom) as usize, windows.1), "only wider, by the quick settings");
+        assert!(mac.3[0].1 == Action::Finder && windows.3[0].1 == Action::Search && windows.3.last().unwrap().1 == Action::Quick);
+        let between = |d: &(usize, usize, Vec<u8>, Hits), end: usize| d.3[1..d.3.len() - end].iter().map(|h| h.1).collect::<Vec<_>>();
+        assert_eq!(between(windows, 1), between(mac, 0));
+        // From the first app as far as the round corner on the right of the narrower one.
+        let (from, to) = (((SIDE + 6. + STEP) * zoom) as usize, mac.0 - ((SIDE + 24.) * zoom) as usize);
         for y in 0..mac.1 {
-            let line = |d: &(usize, usize, Vec<u8>, Hits)| d.2[((y + 1) * d.0 - same) * 4..(y + 1) * d.0 * 4].to_vec();
+            let line = |d: &(usize, usize, Vec<u8>, Hits)| d.2[(y * d.0 + from) * 4..(y * d.0 + to) * 4].to_vec();
             assert!(line(mac).iter().zip(line(windows)).all(|(a, b)| a.abs_diff(b) <= 3), "line {y}");
         }
+    }
+
+    /// The glass dock has Start first and the quick settings last, over a light and a dark picture and at both sizes of dot.
+    #[test]
+    fn the_glass_dock_has_its_ends() {
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let glass = |bin: bool, mac: bool| {
+            let mut state = State::new();
+            if mac { state.switch_mac(); } else { state.wear_look(look::named("Liquid Glass").unwrap()); state.bring_glass_dock(); }
+            state.no_bin = !bin;
+            App::new(state, sys::now())
+        };
+        for (name, ground) in [("ljus", [232, 234, 238]), ("mork", [34, 24, 22])] {
+            for scale in [1.0, 2.0] {
+                let mut g = Gfx::new().unwrap();
+                (g.light, g.bends, g.screen) = ([1.0; 3], true, (1280.0, 720.0));
+                let mut app = glass(true, false);
+                app.room = 1200.0;
+                app.state.pins = Some([r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\regedit.exe"].map(String::from).to_vec());
+                app.load_pins(&g, scale);
+                let (w, h) = app.size(Kind::Dock);
+                let [blue, green, red] = ground;
+                g.set_wallpaper(Some(Picture { width: 960, height: 540, pixels: [blue, green, red, 255].repeat(960 * 540) }));
+                let at = [400, 600, 400 + (w * scale) as i32, 600 + (h * scale) as i32];
+                g.put_behind(&crate::glass::sample_desktop(&g.backdrop.clone().unwrap(), 0, (2560, 1440), at, crate::glass::softness(Kind::Dock, false)));
+                g.surface.set(Some(0));
+                g.origin = (200.0, 300.0);
+                let mut hits = vec![];
+                let (wide, high) = ((w * scale) as u32, (h * scale) as u32);
+                g.canvas(wide as i32, high as i32, scale, |g| {
+                    g.fill(rect(0.0, 0.0, w, h), 0.0, tone([red as f32 / 255.0, green as f32 / 255.0, blue as f32 / 255.0], 1.0));
+                    hits = app.paint(g, Kind::Dock);
+                }, |_, p| save_png(&g.images, &format!("glimt-glasdocka-andar-{name}-{scale}.png"), wide, high, p)).unwrap();
+                let (first, last) = (hits[0], *hits.last().unwrap());
+                assert!(first.1 == Action::Search && last.1 == Action::Quick, "{:?}", hits.iter().map(|h| h.1).collect::<Vec<_>>());
+                assert!([first.0, last.0].iter().all(|r| (r.right - r.left - STEP).abs() < 0.01));
+                assert!((last.0.right - (w - SIDE - 6.0)).abs() < 1.0, "it ends where the glass does: {} {w}", last.0.right);
+            }
+        }
+        assert_eq!(glass(true, false).dock_width() - glass(false, false).dock_width(), STEP);
+        let mac = glass(true, true);
+        assert_eq!(glass(true, false).dock_width() - mac.dock_width(), STEP, "Start stands where Finder does, and only the quick settings are more");
+
+        // What has no tile is in the quick settings, four of them when a program is in the background.
+        let mut g = Gfx::new().unwrap();
+        g.light = WHITE;
+        g.hears.set(true);
+        let mut app = glass(true, false);
+        app.quick = true;
+        app.tray = vec![Small { key: (0, 0), tip: "Program".into(), picture: None }];
+        for (language, tongue) in ["en", "sv", "de", "es"].into_iter().enumerate() {
+            crate::lang::choose(language);
+            let (w, h) = app.size(Kind::Mixer);
+            let mut hits = vec![];
+            g.canvas(w as i32, h as i32, 1.0, |g| hits = app.paint(g, Kind::Mixer), |_, p| save_png(&g.images, &format!("glimt-snabbval-mer-{tongue}.png"), w as u32, h as u32, p)).unwrap();
+            for action in [Action::Mixer, Action::Notices, Action::Tray, Action::Toolbox] {
+                assert!(hits.iter().any(|h| h.1 == action), "{action:?}");
+            }
+            let bad = g.bad_texts.take();
+            assert!(bad.is_empty(), "{tongue}: {bad:?}");
+        }
+        crate::lang::choose(0);
     }
 
     #[test]
@@ -10399,6 +10596,21 @@ mod tests {
             app.awake = Some((Some(0), "15:30".into()));
             draw(&app, &g, Kind::Mixer, &format!("glimt-snabbval-vaken-{name}.png"));
             app.awake = None;
+            // The headphones card, and the line when they leave.
+            let was = (app.open, app.grow, app.pill);
+            let device = crate::net::made_up().devices.unwrap().remove(0);
+            for (connected, grow, file) in [(true, 1.0, "kort"), (false, 0.0, "rad")] {
+                let mut notice = Notice::own("Bluetooth", device.name.clone());
+                notice.text = t(if connected { "Ansluten" } else { "Frånkopplad" }).into();
+                app.peek = Some(Peek { notice: Some(notice), icon: None.into(), until: Instant::now(), battery: None, card: connected });
+                let mut now = device.clone();
+                now.connected = connected;
+                app.buds = Some(buds::Card { device: now, since: Instant::now() - Duration::from_secs(5) });
+                (app.open, app.grow) = (1.0, grow);
+                app.pill = app.open_pill();
+                draw(&app, &g, Kind::Island, &format!("glimt-o-lurar-sprak-{name}-{file}.png"));
+            }
+            (app.peek, app.buds, app.open, app.grow, app.pill) = (None, None, was.0, was.1, was.2);
             for step in 0..GUIDE {
                 app.guide = Some(step);
                 draw(&app, &g, Kind::Settings, &format!("glimt-guide-{name}-{step}.png"));
@@ -10543,7 +10755,7 @@ mod tests {
                     if !seen.contains(&page) { seen.push(page) }
                 }
             }
-            const EVERYWHERE: &str = "AltTab AltLook Throw SnipKey Friend Colour Glass Tweak StyleAll Theme Corners Night NightStrength Panels Pointer Screen PairWallpaper Classic Wallpaper Kinds Adjust AddPictures Picture DropPicture Picker MatchStyle Change Sound Volume Wheel Effects Ads SpotifyWeb Mixer Wide Aside Edge Along Dock FullDock Look DockSong Bin Apps App Lights IconLook Behind Glance Part Clock City Countdown ClearTrail PauseTrail LockAll DesktopIcons Mouse Notices Boxes Still Pace Opening Flight Play Tap Tuck Language Start AutoUpdate WindowsKey Guide Quit RemoveGlimt Taskbar Tiles Clean Installed OpenText OwnLock LockPart TryLock LockPicture Through Clips Work Watch Ready Surprise Preset SavePreset OpenPreset NamePreset DropPreset SharePreset";
+            const EVERYWHERE: &str = "AltTab AltLook Throw SnipKey Friend Colour Glass Tweak StyleAll Theme Corners Night NightStrength Panels Pointer Screen PairWallpaper Classic Wallpaper Kinds Adjust AddPictures Picture DropPicture Picker MatchStyle Change Sound Volume Wheel Effects Ads SpotifyWeb Mixer Wide Aside Edge Along Dock FullDock Look DockSong Bin Apps App Lights Festive IconLook Behind Glance Part Clock City Countdown ClearTrail PauseTrail LockAll DesktopIcons Mouse Notices Boxes Still Pace Opening Flight Play Tap Tuck Language Start AutoUpdate WindowsKey Guide WhatsNew Quit RemoveGlimt Taskbar Tiles Clean Installed OpenText OwnLock LockPart TryLock LockPicture Through Clips Work Watch Ready Surprise Preset SavePreset OpenPreset NamePreset DropPreset SharePreset";
             for name in EVERYWHERE.split(' ').chain(if mac { "MacStatus MacEditControls" } else { "Field News Quiet GameIsland GameLoad Unfold StartView" }.split(' ')) {
                 // The three that are dragged go by another name.
                 let pages = if ["Dock", "Panels", "Volume"].contains(&name) { places.get("Slide") } else { places.get(name) };
@@ -10557,7 +10769,7 @@ mod tests {
             }
             // The tests draw in English.
             let pages = |app: &mut App, word: &str| { app.finding = word.into(); app.found_settings().into_iter().map(|f| f.0).collect::<Vec<_>>() };
-            for (word, page) in [("dock size", page::DOCK), ("transparent", page::COLOUR), ("dark mode", page::COLOUR), ("startup", page::GENERAL), ("uninstall", page::GENERAL), ("cursor", page::SCREEN), ("blue light", page::SCREEN), ("zoom", page::SCREEN),
+            for (word, page) in [("what's new", page::GENERAL), ("dock size", page::DOCK), ("transparent", page::COLOUR), ("dark mode", page::COLOUR), ("startup", page::GENERAL), ("uninstall", page::GENERAL), ("cursor", page::SCREEN), ("blue light", page::SCREEN), ("zoom", page::SCREEN),
                 ("magnification", page::MOTION), ("auto hide", page::MOTION), ("speaker", page::SOUND), ("slideshow", page::CHANGE), ("snap", page::WINDOWS), ("switch windows", page::WINDOWS), ("clipboard", page::ADVANCED), ("lock screen", page::LOCK), ("taskbar", page::DOCK), ("christmas", page::ICONS)] {
                 assert!(pages(&mut app, word).contains(&Setting::Tab(page)), "{word}: {:?}", app.found_settings());
             }

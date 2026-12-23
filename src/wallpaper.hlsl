@@ -35,6 +35,21 @@ Texture2D<float4> marsMap : register(t5);
 Texture2D<float4> moonMap : register(t6);
 SamplerState round_ : register(s1);
 
+/// The time as the wallpaper has drawn it (`behind.rs`), white ink on nothing, and nothing at all when the clock is another one.
+Texture2D<float4> timeFace : register(t7);
+static const float FACE_INK = 0.81; // how much of its height the digits are, in its middle
+
+/// Lays the time in where only the sky has been painted, so that all that is painted after stands in front of it.
+/// `middle` is the middle of the digits and `high` their height. A narrow screen makes them smaller.
+float3 behindClock(float3 color, float2 p, float wide, float middle, float high, float3 ink, float strength) {
+    float2 box = float2(3.2, 1) * high / FACE_INK;
+    box *= min(1, wide * 0.94 / box.x);
+    float2 uv = float2(p.x - wide * 0.5, middle - p.y) / box + 0.5;
+    if (look.z > 0.5) uv.x = 1 - uv.x; // a mirrored picture keeps readable digits
+    [branch] if (all(uv > 0) && all(uv < 1)) color = lerp(color, ink, timeFace.SampleLevel(smooth_, uv, 0).a * strength);
+    return color;
+}
+
 // What is tuned after the map files.
 static const float LAMP_FLOOR = 0.02;                 // a light in the night maps below this is black
 static const float LAMP_GLOW = 0.35;                  // the glow over big cities
@@ -4942,6 +4957,7 @@ float3 autumnShore(float2 p, float wide) {
     color += hex(0xffd79a) * exp(-length((p - float2(wide * 0.72, 0.60)) * float2(1, 1.6)) * 3.0) * 0.55;
     float wisp = smoothstep(0.48, 0.75, clouds(float2(p.x * 1.4 - time * 0.004, p.y * 6), 5)) * smoothstep(0.55, 0.8, p.y);
     color = lerp(color, hex(0xfff3e4), wisp * 0.55);
+    color = behindClock(color, p - float2(wide * 0.08, 0), wide, 0.845, 0.22, hex(0xfff6ea), 0.94);
     for (int i = 0; i < 3; i++) { // mountains with snow on them, and air in between
         float k = i / 2.0, at = p.x * (1.3 + 0.7 * k) + i * 7.7;
         float top = line_ + 0.30 - 0.11 * i + (0.24 - 0.05 * i) * (clouds(float2(at, i * 3), 5) - 0.5) + 0.13 * exp(-pow((x - 0.30 - 0.32 * i) / 0.17, 2)) * (1 - 0.5 * k);
@@ -5201,6 +5217,7 @@ float3 peaks(float2 p, float wide) {
     color += hex(0xdfe8ff) * (exp(-length(m) * 6) * 0.22 + exp(-length(m) * 24) * 0.16);
     float disc = crisp(0.034 - length(m));
     [branch] if (length(m) < 0.037) color = lerp(color, moonFace(turned(m / 0.034, -0.5), 0.034), disc); // it leans, as a moon does that has just risen
+    color = behindClock(color, p, wide, 0.80, 0.26, hex(0xf4f7ff), 0.93);
     // Three ranges. Each has its tops, and stands in the clouds that lie in front of it.
     for (int i = 0; i < 3; i++) {
         float k = i / 2.0, f = 1.15 + 0.75 * i, seed = i * 11.3 + 2.4, top = 0.30 - 0.085 * i;
@@ -5461,6 +5478,7 @@ float3 horizon(float2 p, float wide) {
     color = lerp(color, night ? moonFace((p - sun) / 0.0328, 0.0328) : shine * 1.25, smoothstep(0.0335, 0.0320, away));
     float3 nearest = lerp(hex(0x04070f), hex(0x12313a), day);
     nearest = lerp(nearest, hex(0x1c1330), dusk_ * 0.8);
+    color = behindClock(color, p, wide, 0.66, 0.29, hex(0xffffff), 0.93);
     for (int i = 0; i < 7; i++) {
         float k = i / 6.0, x = p.x * lerp(0.9, 1.9, k) + i * 13.7 + time * lerp(0.0004, 0.0030, k) + alive * (pointer.x - wide / 2) * 0.05 * k;
         float ridge = 0.500 - 0.074 * i + lerp(0.24, 0.26, k) * (clouds(float2(x, i * 3.1), 3) - 0.44) + 0.035 * (ridged(float2(x * 3.2, i * 5.0)) - 0.6) * (1 - 0.6 * k);
@@ -5723,6 +5741,7 @@ float3 valley(float2 p, float wide) {
     color = lerp(color, hex(0xffc4b4), smoothstep(0.45, 0.72, strip) * 0.55 * smoothstep(0.52, 0.78, p.y));
     color += hex(0xffe2b0) * exp(-length((p - sun) * float2(0.8, 1.3)) * 3.4) * 0.60;
     color += stars(p) * smoothstep(0.80, 1.0, p.y) * 0.5;
+    color = behindClock(color, p - float2(wide * 0.04, 0), wide, 0.77, 0.26, hex(0xfff3e6), 0.94);
     for (int i = 0; i < 6; i++) {
         float k = i / 5.0, x = p.x - wide * (0.54 + 0.05 * sin(i * 2.3)), side = x < 0 ? -1 : 1;
         float off = abs(x) + lerp(0.020, 0.050, k) * (ridged(float2(p.y * lerp(5.0, 2.6, k) + i * 3.3, side + i)) - 0.62);
@@ -7246,6 +7265,8 @@ float3 chubbyShark(float2 p, float wide) {
     float fall = exp(-length(away) * 0.95);
     color += rays * fall * float3(0.10, 0.55, 0.75);
     color += float3(0.02, 0.18, 0.28) * exp(-length(away) * 1.6); // the glow where it comes in
+    // The time stands in the water, with the light falling over it, and the specks, the bubbles and the shark pass in front.
+    color = behindClock(color, p, wide, 0.50, 0.30, float3(0.76, 0.89, 1.0) + rays * fall * float3(0.10, 0.30, 0.35), 0.85);
 
     // Specks that drift in the water.
     float2 g = p * 46 + float2(time * 0.10, time * 0.05), id = floor(g);

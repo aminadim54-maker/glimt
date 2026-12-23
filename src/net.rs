@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use crate::view::buds::Shape;
 use windows::Devices::Bluetooth::GenericAttributeProfile::{GattCharacteristicUuids, GattServiceUuids};
 use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::*;
@@ -53,9 +54,11 @@ pub struct Device {
     pub sound: bool,
     /// In percent, for what tells it to Windows while it is connected.
     pub battery: Option<Battery>,
-    container: GUID,
+    /// What a drawing of it looks like.
+    pub shape: Shape,
+    pub container: GUID,
     /// What Windows calls it, once for each kind of Bluetooth.
-    ids: Vec<String>,
+    pub ids: Vec<String>,
 }
 
 /// Something nearby that is not paired yet.
@@ -192,6 +195,7 @@ fn devices() -> Vec<Device> {
         }
     }
     found.iter_mut().filter(|d| d.connected).for_each(|d| d.battery = battery(d.container));
+    found.iter_mut().for_each(|d| d.shape = Shape::of(&d.name, class(d.container), d.battery));
     found.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
     found
 }
@@ -202,8 +206,28 @@ fn paired(selector: &HSTRING) -> Result<Vec<Device>> {
     Ok(found.into_iter().filter_map(|about| {
         let (name, properties) = (about.Name().ok()?.to_string_lossy(), about.Properties().ok()?);
         let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value()).ok()?;
-        (!name.is_empty()).then_some(Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container, ids: vec![about.Id().ok()?.to_string_lossy()] })
+        (!name.is_empty()).then_some(Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, shape: Shape::Other, container, ids: vec![about.Id().ok()?.to_string_lossy()] })
     }).collect())
+}
+
+/// What each thing says that it is, as long as Glimt runs, so that the panel does not ask every device again each time.
+static CLASSES: LazyLock<Mutex<HashMap<GUID, Option<(i32, i32)>>>> = LazyLock::new(Default::default);
+
+/// The major and minor class that Windows remembers, without connecting. Only for the worker threads, as Windows takes its time.
+fn class(container: GUID) -> Option<(i32, i32)> {
+    if let Some(known) = CLASSES.lock().unwrap().get(&container) {
+        return *known;
+    }
+    let ask = || -> Result<Option<(i32, i32)>> {
+        let classic = paired(&BluetoothDevice::GetDeviceSelectorFromPairingState(true)?)?;
+        let Some(device) = classic.into_iter().find(|d| d.container == container) else { return Ok(None) };
+        let kind = BluetoothDevice::FromIdAsync(&HSTRING::from(&device.ids[0]))?.join()?.ClassOfDevice()?;
+        Ok(Some((kind.MajorClass()?.0, kind.MinorClass()?.0)))
+    };
+    // After an error it is asked again, but not after "it says nothing".
+    let found = ask().ok()?;
+    CLASSES.lock().unwrap().insert(container, found);
+    found
 }
 
 /// What can be paired right now. Windows listens for a while before it answers.
@@ -307,65 +331,91 @@ fn told(container: GUID) -> Option<u8> {
     parts.into_iter().filter_map(|part| part.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?.cast::<IReference<u8>>().ok()?.Value().ok()).filter(|percent| *percent <= 100).min()
 }
 
-/// Something that has just been connected: its name and its battery.
-pub type Arrived = Arc<Mutex<Vec<(String, Option<Battery>)>>>;
+/// What has just been connected or disconnected.
+pub type Arrived = Arc<Mutex<Vec<Device>>>;
 
-/// Puts what connects from now on in `arrived`, and posts `message` to `window` each time.
+/// What the watchers have seen, under Windows' own name for each.
+type Known = Arc<Mutex<HashMap<String, Device>>>;
+
+fn is_there(known: &HashMap<String, Device>, container: GUID) -> bool {
+    known.values().any(|d| d.container == container && d.connected)
+}
+
+/// What a change under one name means for the thing. Nothing while its other kind of Bluetooth still holds it, or already did.
+fn changed(known: &mut HashMap<String, Device>, id: &str, now: bool) -> Option<Device> {
+    let container = known.get(id)?.container;
+    let before = is_there(known, container);
+    known.get_mut(id)?.connected = now;
+    (before != is_there(known, container)).then(|| Device { connected: !before, ..known[id].clone() }).filter(|d| !d.name.is_empty())
+}
+
+/// Puts what connects or disconnects from now on in `arrived`, and posts `message` to `window` each time.
 pub fn watch(window: HWND, message: u32, arrived: Arrived) {
     let window = window.0 as isize;
     std::thread::spawn(move || {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        // The same thing can be there twice, once for each kind of Bluetooth, and is only told about once.
-        let told: Arc<Mutex<HashMap<GUID, Instant>>> = Default::default();
-        let tell = move |device: Device| {
-            let before = told.lock().unwrap().insert(device.container, Instant::now());
-            if before.is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
-                return;
-            }
-            let arrived = arrived.clone();
+        // One list for both kinds of Bluetooth, so that a thing that is there twice is only told about once.
+        let known = Known::default();
+        // How many changes each thing has had. What jumps between this computer and a phone leaves and comes back in a moment, and only the last of it is told.
+        let changes = Arc::new(Mutex::new(HashMap::<GUID, u32>::new()));
+        let tell = move |mut device: Device| {
+            let (arrived, changes) = (arrived.clone(), changes.clone());
+            let number = {
+                let mut all = changes.lock().unwrap();
+                let many = all.entry(device.container).or_default();
+                *many += 1;
+                *many
+            };
             std::thread::spawn(move || {
                 _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                // The battery comes a moment after the connection.
-                let (mut percent, mut asked) = (None, 0);
-                wait_for(4, || {
-                    std::thread::sleep(Duration::from_millis(700));
-                    percent = battery(device.container);
-                    asked += 1;
-                    // Windows' own number is there at once, but not always right. Most things have no other, so it does not wait long for one.
-                    percent.is_some_and(|b: Battery| b.sides().is_some() || asked >= 3)
-                });
-                arrived.lock().unwrap().push((device.name, percent));
+                if device.connected {
+                    // The battery comes a moment after the connection.
+                    let (mut percent, mut asked) = (None, 0);
+                    wait_for(4, || {
+                        std::thread::sleep(Duration::from_millis(700));
+                        percent = battery(device.container);
+                        asked += 1;
+                        // Windows' own number is there at once, but not always right. Most things have no other, so it does not wait long for one.
+                        percent.is_some_and(|b: Battery| b.sides().is_some() || asked >= 3)
+                    });
+                    device.battery = percent;
+                    device.sound = sound_devices().unwrap_or_default().iter().any(|s| s.0 == device.container);
+                } else {
+                    std::thread::sleep(Duration::from_secs(2)); // it may be back at once
+                }
+                if changes.lock().unwrap().get(&device.container) != Some(&number) {
+                    return;
+                }
+                device.shape = Shape::of(&device.name, class(device.container), device.battery);
+                arrived.lock().unwrap().push(device);
                 _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
             });
         };
         let tell = Arc::new(tell);
-        let watchers: Vec<_> = [BluetoothDevice::GetDeviceSelectorFromPairingState(true), BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)].into_iter().flatten().filter_map(|selector| watcher(&selector, tell.clone()).ok()).collect();
+        let watchers: Vec<_> = [BluetoothDevice::GetDeviceSelectorFromPairingState(true), BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)].into_iter().flatten().filter_map(|selector| watcher(&selector, known.clone(), tell.clone()).ok()).collect();
         while !watchers.is_empty() {
             std::thread::park(); // they live as long as Glimt
         }
     });
 }
 
-fn watcher(selector: &HSTRING, tell: Arc<impl Fn(Device) + Send + Sync + 'static>) -> Result<DeviceWatcher> {
+fn watcher(selector: &HSTRING, known: Known, tell: Arc<impl Fn(Device) + Send + Sync + 'static>) -> Result<DeviceWatcher> {
     let wanted: IIterable<HSTRING> = vec![HSTRING::from(CONNECTED), HSTRING::from(CONTAINER)].into();
     let watcher = DeviceInformation::CreateWatcherAqsFilterAndAdditionalProperties(selector, &wanted)?;
     // What is there at the start is known and not told about.
-    let known: Arc<Mutex<HashMap<String, Device>>> = Default::default();
     let (added, removed) = (known.clone(), known.clone());
     watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, about| {
         if let Some(about) = about.as_ref() {
             let (id, name, properties) = (about.Id()?.to_string_lossy(), about.Name()?.to_string_lossy(), about.Properties()?);
             let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value())?;
-            added.lock().unwrap().insert(id, Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, container, ids: vec![] });
+            added.lock().unwrap().insert(id, Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, shape: Shape::Other, container, ids: vec![] });
         }
         Ok(())
     }))?;
     watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, about| {
         if let Some(about) = about.as_ref() && let Some(now) = connected(&about.Properties()?) {
-            let mut known = known.lock().unwrap();
-            if let Some(device) = known.get_mut(&about.Id()?.to_string_lossy()) && std::mem::replace(&mut device.connected, now) != now && now && !device.name.is_empty() {
-                let device = device.clone();
-                drop(known);
+            let news = changed(&mut known.lock().unwrap(), &about.Id()?.to_string_lossy(), now);
+            if let Some(device) = news {
                 tell(device);
             }
         }
@@ -613,9 +663,9 @@ fn forget(network: &Network) -> std::result::Result<(), &'static str> {
 pub fn made_up() -> Nearby {
     let network = |name: &str, signal, lock, connected, profile: &str| Network { name: name.into(), ssid: name.into(), signal, lock, connected, profile: profile.into() };
     let password = Lock::Password("WPA2PSK", "AES");
-    let device = |name: &str, connected, sound| Device { name: name.into(), connected, sound, battery: connected.then_some(Battery { left: Some(82), right: Some(64), whole: None }), container: GUID::default(), ids: vec![] };
+    let device = |name: &str, connected, sound, shape| Device { name: name.into(), connected, sound, battery: connected.then_some(Battery { left: Some(82), right: Some(64), whole: None }), shape, container: GUID::default(), ids: vec![] };
     Nearby {
-        devices: Some(vec![device("Hörlurar", true, true), device("Högtalare", false, true), device("Handkontroll", false, false)]),
+        devices: Some(vec![device("Hörlurar", true, true, Shape::Buds), device("Högtalare", false, true, Shape::Speaker), device("Handkontroll", false, false, Shape::Other)]),
         networks: Some(vec![network("Hemma", 92, password, true, "Hemma"), network("Grannen", 61, password, false, ""), network("Kafé", 38, Lock::Open, false, ""), network("Jobbet", 20, Lock::Other, false, "")]),
         hidden: false,
         cable: true,
@@ -640,6 +690,15 @@ mod tests {
         let one = Battery { whole: Some(50), ..Default::default() };
         assert!(one.least() == 50 && one.sides().is_none());
         assert_eq!(Battery { right: Some(40), ..one }.sides().as_deref(), Some("R 40%"), "one of them lies in its box");
+    }
+
+    #[test]
+    fn both_kinds_of_bluetooth_are_one_thing() {
+        let device = || Device { name: "x".into(), connected: false, sound: false, battery: None, shape: Shape::Other, container: GUID::default(), ids: vec![] };
+        let mut known = HashMap::from([("classic".to_string(), device()), ("small".to_string(), device())]);
+        let mut news = |id, now| changed(&mut known, id, now).map(|d| d.connected);
+        let told = [news("classic", true), news("small", true), news("classic", false), news("small", false), news("classic", true), news("unknown", true)];
+        assert_eq!(told, [Some(true), None, None, Some(false), Some(true), None]);
     }
 
     #[test]
@@ -690,7 +749,7 @@ mod tests {
         _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let began = Instant::now();
         println!("{} can be paired, after {:?}; an address: {}", fresh().len(), began.elapsed(), address().is_ok_and(|a| a.split('.').count() == 4));
-        assert!(pair(&Fresh { name: "x".into(), id: "finns inte".into() }).is_err() && unpair(&Device { name: "x".into(), connected: false, sound: false, battery: None, container: GUID::default(), ids: vec!["finns inte".into()] }).is_err());
+        assert!(pair(&Fresh { name: "x".into(), id: "finns inte".into() }).is_err() && unpair(&Device { name: "x".into(), connected: false, sound: false, battery: None, shape: Shape::Other, container: GUID::default(), ids: vec!["finns inte".into()] }).is_err());
     }
 
     #[test]

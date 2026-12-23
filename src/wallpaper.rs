@@ -199,7 +199,8 @@ const LIGHTS: [f32; 3] = [0.7, 1.0, 1.25];
 /// What the user has chosen for the live wallpaper that is on, in one number.
 pub fn look_of(state: &crate::logic::State, scene: &str) -> usize {
     let [speed, light, hue, mirror, letters] = state.scene_looks.get(scene).copied().unwrap_or(PLAIN_LOOK);
-    speed + 3 * light + 9 * hue + 54 * mirror + 108 * letters
+    // Which scene it is does not matter here: the wallpaper knows that itself, also while another one is tried.
+    speed + 3 * light + 9 * hue + 54 * mirror + 108 * letters + 216 * (state.clock == crate::logic::CLOCKS) as usize
 }
 
 /// A click on the desktop that has not been drawn yet.
@@ -514,6 +515,20 @@ pub fn read_back(device: &ID3D11Device, context: &ID3D11DeviceContext, canvas: &
 }
 
 impl Painter {
+    /// Puts a picture of BGRA pixels in a texture slot of its own, which `paint` never touches.
+    pub fn show_at(&self, slot: u32, width: u32, height: u32, bgra: &[u8]) -> Result<()> {
+        let about = D3D11_TEXTURE2D_DESC { Width: width, Height: height, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: bgra.as_ptr() as *const c_void, SysMemPitch: width * 4, SysMemSlicePitch: 0 };
+        let (mut texture, mut view) = (None, None);
+        assert!(bgra.len() == (width * height * 4) as usize);
+        unsafe {
+            self.device.CreateTexture2D(&about, Some(&data), Some(&mut texture))?;
+            self.device.CreateShaderResourceView(&texture.unwrap(), None, Some(&mut view))?;
+            self.context.PSSetShaderResources(slot, Some(&[view]));
+        }
+        Ok(())
+    }
+
     /// One picture as rows of BGRA pixels.
     pub fn still(&self, size: (u32, u32), time: f32, hour: f32) -> Result<Vec<u8>> {
         self.touched(size, time, hour, Touch::default())
@@ -854,6 +869,7 @@ pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
         let (mut seen, mut changed) = (0.0f32, Instant::now());
         // Seconds of the scene, which go faster or slower than real ones.
         let mut clock = 0.0f32;
+        let mut face = crate::behind::Face::default();
         while IsWindow(Some(window)).as_bool() && screen() == size {
             if frame.is_multiple_of(15) || hidden {
                 hidden = covered() || DARK.load(Relaxed);
@@ -870,6 +886,9 @@ pub fn run(glimt: u32, show: Show, sound: usize, look: usize) -> Result<()> {
                 let hour = if let Show::Scene(scene) = &show { hour(*scene, &sys::now()) } else { 12.0 };
                 let passed = last.elapsed().as_secs_f32().min(0.1);
                 let look = LOOK_NOW.load(Relaxed);
+                if let Show::Scene(scene) = &show {
+                    _ = face.keep(painter, SCENES[*scene], look / 216 % 2 == 1, &sys::now()); // a clock that fails never ends the wallpaper
+                }
                 touch.pace = SPEEDS[look % 3];
                 busy = touch.follow(size, passed, &mut hand);
                 last = Instant::now();
@@ -949,6 +968,81 @@ mod tests {
     /// The scenes in GLIMT_LOOK, as in 24,25, or all the live ones.
     fn wanted() -> Vec<usize> {
         std::env::var("GLIMT_LOOK").map_or_else(|_| (0..SCENES.len()).collect(), |list| list.split(',').map(|n| n.parse().unwrap()).collect())
+    }
+
+    /// The time stands behind the mountains and behind the shark: laid into the sky alone, so that what stands in front cuts it.
+    /// The pictures are glimt-bakom-*.png. GLIMT_HLSL tries another file.
+    #[test]
+    fn the_clock_stands_behind() {
+        use crate::behind::{self, SIZE as FACE};
+        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let g = Gfx::new().unwrap();
+        const SIZE: (u32, u32) = (960, 540);
+        // Where each scene puts the digits, as in the shader: their middle, their height and how far right of the middle of the screen.
+        const PLACED: [(&str, f32, f32, f32); 5] = [("Toppar", 0.80, 0.26, 0.0), ("Dalen", 0.77, 0.26, 0.04), ("Horisont", 0.66, 0.29, 0.0), ("Höstdal", 0.845, 0.22, 0.08), ("Hajen", 0.50, 0.30, 0.0)];
+        assert!(PLACED.iter().map(|p| p.0).eq(behind::FITS));
+        for (name, middle, high, aside) in PLACED {
+            let scene = SCENES.iter().position(|s| *s == name).unwrap();
+            let painter = painter(scene);
+            let shark = name == "Hajen";
+            for (hour, minute, time) in [(8, 0, 60.0), (11, 11, 0.0), (20, 26, 35.0), (20, 26, 105.0)] {
+                if !shark && time == 105.0 {
+                    continue;
+                }
+                let face = behind::pixels(&g, hour, minute).unwrap();
+                let still = || painter.still(SIZE, time, hour as f32 + minute as f32 / 60.0).unwrap();
+                painter.show_at(7, 1, 1, &[0; 4]).unwrap();
+                let without = still();
+                painter.show_at(7, FACE.0, FACE.1, &face).unwrap();
+                let with = still();
+                let file = format!("glimt-bakom-{name}-{hour:02}{minute:02}{}.png", if shark { format!("-{time}") } else { String::new() });
+                save_png(&g.images, &file, SIZE.0, SIZE.1, &with).unwrap();
+                // The ink of the texture that a dot of the screen shows, the same way as `behindClock` reckons it.
+                let wide = SIZE.0 as f32 / SIZE.1 as f32;
+                let tall = high / 0.81;
+                let small = (wide * 0.94 / (3.2 * tall)).min(1.0);
+                let (across, tall) = (3.2 * tall * small, tall * small);
+                let ink = |x: u32, y: u32| {
+                    let p = ((x as f32 + 0.5) / SIZE.1 as f32, 1.0 - (y as f32 + 0.5) / SIZE.1 as f32);
+                    let uv = ((p.0 - wide * (0.5 + aside)) / across + 0.5, (middle - p.1) / tall + 0.5);
+                    if !(0.0..1.0).contains(&uv.0) || !(0.0..1.0).contains(&uv.1) {
+                        return (0, 0);
+                    }
+                    let at = ((uv.0 * FACE.0 as f32) as usize, (uv.1 * FACE.1 as f32) as usize);
+                    (face[(at.1 * FACE.0 as usize + at.0) * 4 + 3], at.0)
+                };
+                // The digits and the colon are the runs of columns with ink in them.
+                let mut runs: Vec<(usize, usize)> = vec![];
+                for x in (0..FACE.0 as usize).filter(|x| (0..FACE.1 as usize).any(|y| face[(y * FACE.0 as usize + x) * 4 + 3] > 128)) {
+                    match runs.last_mut() {
+                        Some(run) if x <= run.1 + 2 => run.1 = x,
+                        _ => runs.push((x, x)),
+                    }
+                }
+                let mut seen = vec![(0u32, 0u32); runs.len()];
+                let changed = |x: u32, y: u32| (0..3).any(|c| with[((y * SIZE.0 + x) * 4 + c) as usize].abs_diff(without[((y * SIZE.0 + x) * 4 + c) as usize]) > 10);
+                // Höstdal's lake shows the sky once more, below the shore.
+                let lowest = if name == "Höstdal" { (SIZE.1 as f32 * (1.0 - 0.37)) as u32 } else { SIZE.1 };
+                for y in 0..lowest {
+                    for x in 0..SIZE.0 {
+                        let (alpha, column) = ink(x, y);
+                        if alpha > 220 && let Some(run) = runs.iter().position(|r| (r.0..=r.1).contains(&column)) {
+                            seen[run].0 += changed(x, y) as u32;
+                            seen[run].1 += 1;
+                        }
+                        if changed(x, y) {
+                            let near = (-2..=2).any(|d: i32| (-2..=2).any(|e: i32| ink(x.saturating_add_signed(d), y.saturating_add_signed(e)).0 > 0));
+                            assert!(near, "{file}: something else than the digits changed at {x},{y}");
+                        }
+                    }
+                }
+                let parts: Vec<u32> = seen.iter().map(|s| s.0 * 100 / s.1.max(1)).collect();
+                println!("{file}: seen of each sign, in percent: {parts:?}");
+                if !shark {
+                    assert!(seen.len() == 5 && [0, 1, 3, 4].iter().all(|&i| parts[i] >= 60), "{file}: too much of a digit is hidden: {parts:?}");
+                }
+            }
+        }
     }
 
     #[test]

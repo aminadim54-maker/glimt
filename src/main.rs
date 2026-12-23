@@ -8,6 +8,7 @@ mod clean;
 mod commands;
 mod desktop;
 mod draw;
+mod behind;
 mod film;
 mod flight;
 mod folders;
@@ -44,6 +45,7 @@ mod apps;
 mod pin;
 mod snip;
 mod hills;
+mod news;
 
 use std::cell::RefCell;
 use std::panic::Location;
@@ -887,14 +889,17 @@ fn main() -> Result<()> {
             }
         }
         let first = stored.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        let state = stored.map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
+        let existed = stored.is_ok();
+        let mut state = stored.map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
             let mut state = State::new();
             state.hidden.insert(Kind::Trail.name().into()); // off until it is asked for
             state
         });
         lang::choose(state.language);
+        let stamped = news::arrive(&mut state, existed);
 
         let mut glimt = build(state, folder)?;
+        glimt.unsaved |= stamped;
         glimt.app.watch_on = watch::on();
         glimt.watch_since = std::fs::read_to_string(glimt.folder.join(WATCH_SEEN)).ok().map(|t| t.trim().to_string());
         let main_window = glimt.surfaces[0].window;
@@ -2453,6 +2458,7 @@ impl Glimt {
             Kind::Settings => {
                 let app = &mut self.app;
                 (app.scenes, app.stills, app.pictures, app.picture_before) = Default::default();
+                app.news_pictures = Default::default();
                 app.colour = None;
             }
             _ => {}
@@ -2540,7 +2546,7 @@ impl Glimt {
             Kind::Settings => {
                 self.g.forget();
                 self.app.naming = None;
-                self.app.guide = None;
+                (self.app.guide, self.app.news) = (None, None);
                 self.app.sidebar = None;
                 self.app.selection = None;
                 self.app.finding.clear();
@@ -3252,6 +3258,11 @@ impl Glimt {
     }
 
     fn second(&mut self) -> After {
+        // The page about what is new waits for its moment. The rest of this second comes with the next one.
+        let news = self.news_due();
+        if !matches!(news, After::Nothing) {
+            return news;
+        }
         self.take_volume_keys();
         self.skip_ads();
         mark();
@@ -3784,6 +3795,7 @@ impl Glimt {
             }
             Some(_) => {}
         }
+        self.hide_clock();
         if !desktop::marking() {
             self.mark(); // if Glimt was too busy to hear that it ended
         }
@@ -4627,7 +4639,7 @@ impl Glimt {
 
     /// The keys go to Glimt only while the island can show what they do.
     fn take_volume_keys(&mut self) {
-        let shows = self.surface(Kind::Island).visible && !self.full_screen && !self.app.state.mac(); // the menu bar has no bar for the volume
+        let shows = self.surface(Kind::Island).visible && !self.full_screen;
         // A game keeps Windows' own Alt+Tab and Print Screen, on another screen too.
         switch::FULL.store(self.full_screen || sys::fills_its_screen(self.last_front), Ordering::Relaxed);
         shell::VOLUME_TO.store(if shows { self.surfaces[0].window.0 as isize } else { 0 }, Ordering::Relaxed);
@@ -4636,7 +4648,8 @@ impl Glimt {
     /// Writing in the settings searches them. All pages are drawn once where nobody sees them, so that each knows its rows.
     fn find_typed(&mut self, code: u32) -> After {
         let was_empty = self.app.finding.is_empty();
-        if was_empty && code == ' ' as u32 || self.app.guide.is_some() {
+        // The page about what is new has nothing to search, but what was tried there can be taken back with Ctrl+Z.
+        if was_empty && code == ' ' as u32 || self.app.guide.is_some() || self.app.news.is_some() && code != 26 {
             return After::Nothing;
         }
         if code == 26 {
@@ -4764,19 +4777,31 @@ impl Glimt {
         net::start(self.surfaces[0].window, NEARBY_DONE, self.nearby.clone(), job);
     }
 
-    /// Headphones or something else has just been connected.
+    /// Headphones or something else has just been connected, or headphones have left.
     fn device_arrived(&mut self) -> After {
         let arrived = std::mem::take(&mut *self.arrived.lock().unwrap());
-        if let Some((name, battery)) = arrived.into_iter().next_back().filter(|_| !self.app.state.no_news && !self.quiet()) {
-            let mut notice = settings::Notice::own("Bluetooth", name);
-            notice.text = t("Ansluten").into();
-            self.peek(Some(notice));
-            if let Some(peek) = &mut self.app.peek {
-                peek.battery = battery;
-            }
+        // What else leaves is not told about.
+        if let Some(device) = arrived.into_iter().rfind(|d| d.connected || d.shape != view::buds::Shape::Other).filter(|_| !self.app.state.no_news && !self.quiet()) {
+            self.tell_of(device);
             self.draw();
         }
         After::Nothing
+    }
+
+    /// The card of the headphones, or a line about anything else.
+    pub(crate) fn tell_of(&mut self, device: net::Device) {
+        let known = device.shape != view::buds::Shape::Other;
+        let mut notice = settings::Notice::own("Bluetooth", device.name.clone());
+        notice.text = t(if device.connected { "Ansluten" } else { "Frånkopplad" }).into();
+        self.peek(Some(notice));
+        // A game gets no more than the line, and the menu bar hangs its card by itself.
+        let card = device.connected && known && !self.full_screen && !self.app.state.mac();
+        if let Some(peek) = &mut self.app.peek {
+            peek.battery = device.battery;
+            peek.card = card;
+            peek.until = Instant::now() + Duration::from_secs(if device.connected { 7 } else { 3 });
+        }
+        self.app.buds = known.then(|| view::buds::Card { device, since: Instant::now() });
     }
 
     /// Something the user asked for, with the name that is shown meanwhile.
@@ -6201,7 +6226,7 @@ impl Glimt {
                 self.keep_mine();
                 let scene = any(wallpaper::SCENES.len());
                 let (colour, glass, look) = self.suiting(self.scene_picture(scene)).unwrap_or((0, 1, 0));
-                self.dress(&format!("{}|{colour}|{glass}|{}|{}", wallpaper::SCENES[scene], look::LOOKS[look].name, 1 + any(logic::CLOCKS)));
+                self.dress(&format!("{}|{colour}|{glass}|{}|{}", wallpaper::SCENES[scene], look::LOOKS[look].name, 1 + any(logic::CLOCKS - 1))); // not the one that only some wallpapers can show
             }
             Setting::Picture(0) => return self.work_with_pictures(pictures::Job::Back),
             Setting::Picture(i) => return self.picture_files.get(i - 1).cloned().map_or(After::Nothing, |file| self.work_with_pictures(pictures::Job::Use(file))),
@@ -6495,7 +6520,8 @@ impl Glimt {
                 if let Some(at) = self.app.state.positions.get_mut(Kind::Clock.name()) {
                     at.0 -= wider / 2;
                 }
-                self.surface(Kind::Clock).visible = clock > 0;
+                self.hide_clock();
+                self.tell_wallpaper();
             }
             Setting::Ready(i) => match logic::READY.get(i) {
                 Some((name, outfit, manners)) => {
@@ -6546,9 +6572,12 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::Lights => state.lights ^= true,
+            Setting::Festive => state.no_festive ^= true,
             Setting::GameLoad => state.game_load ^= true,
             Setting::Update => return self.ask_renew(),
+            Setting::WhatsNew(button) => return self.news_set(button),
             Setting::Guide(step) => {
+                self.app.news = None;
                 self.app.guide = Some(step).filter(|step| *step < view::GUIDE);
                 if self.app.guide.is_none() {
                     self.close(Kind::Settings);
@@ -6770,6 +6799,10 @@ impl Glimt {
     }
 
     fn tell_wallpaper(&self) {
+        // The tests never speak to the wallpaper of the computer they run on.
+        if cfg!(test) {
+            return;
+        }
         if let Some(window) = wallpaper::running().0 {
             let state = &self.app.state;
             _ = unsafe { PostMessageW(Some(window), wallpaper::SOUND, WPARAM(wallpaper::loudness(state)), LPARAM(0)) };
@@ -6864,8 +6897,8 @@ impl Glimt {
     /// Opens the island for a moment, for a notification or a new song.
     fn peek(&mut self, notice: Option<settings::Notice>) {
         let now = Instant::now();
-        // A song does not push away something that is being read.
-        if notice.is_none() && self.app.peek.as_ref().is_some_and(|p| p.notice.is_some() && p.until > now) {
+        // A song does not push away something that is being read. The headphones card gives way to it.
+        if notice.is_none() && self.app.buds_shown().is_none() && self.app.peek.as_ref().is_some_and(|p| p.notice.is_some() && p.until > now) {
             return;
         }
         // A game is not covered more than it has to be.
@@ -8480,6 +8513,15 @@ impl Glimt {
                 return link.map_or(After::Nothing, |r| After::Launch(logic::LINKS[r.order].3.into()));
             }
             // Over a game or a maximised window the other parts would take the keyboard from it.
+            Action::BudsOff => {
+                // The example on the page about what is new is no device, and only goes away.
+                if let Some(device) = self.app.buds.as_ref().map(|b| b.device.clone()).filter(|d| d.container != Default::default()) {
+                    self.connect(device.name.clone(), net::Job::Connect(device, false));
+                }
+                self.app.peek = None;
+                self.stale(Kind::Island);
+                self.start_moving();
+            }
             Action::PeekAway => {
                 self.app.peek = None;
                 self.stale(Kind::Island);
@@ -8822,12 +8864,22 @@ impl Glimt {
         } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || self.shelf_wanted {
             (app.days, app.turned) = (false, 0);
         }
-        if go(&mut self.grow, if app.player || self.shelf_wanted || self.days_wanted { 1.0 } else if card { view::TOLD } else { 0.0 }, SOFT) {
+        // The headphones card is as high as the player.
+        if go(&mut self.grow, if app.player || self.shelf_wanted || self.days_wanted { 1.0 } else if card { if app.buds_shown().is_some() { 1.0 } else { view::TOLD } } else { 0.0 }, SOFT) {
             (app.grow, moving) = (self.grow.at.max(0.0), true);
             self.surfaces.iter_mut().filter(|s| s.kind == Kind::Island).for_each(|s| s.stale = true);
         }
         if !at_island && self.open.at < 0.02 {
             app.peek = None; // kept until now, so that the words stay while it closes
+        }
+        // Kept while its card shrinks away, see `island`.
+        if app.peek.is_none() && app.grow <= 0.4 {
+            app.buds = None;
+        }
+        // The headphones card moves by its own clock for a moment.
+        if animated && app.buds.as_ref().is_some_and(|b| b.since.elapsed() < Duration::from_millis(1700)) && app.buds_shown().is_some() {
+            moving = true;
+            self.surfaces.iter_mut().filter(|s| s.kind == Kind::Island).for_each(|s| s.stale = true);
         }
         if go(&mut self.open, at_island as u8 as f32, SOFT) | go(&mut self.pill, app.closed_pill() / 100.0, SOFT) {
             (app.open, app.pill, moving) = (self.open.at.max(0.0), self.pill.at * 100.0, true);
@@ -9130,7 +9182,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work),
+            Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work | Setting::WhatsNew(4)),
             Action::Spotlight | Action::MacMenu(_) | Action::MacEditControls | Action::MacEdit(_) | Action::MacZoom | Action::MacMinimise | Action::MacHistory(_) | Action::Finder
             | Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::Clip(_) | Action::ClipKind(_) | Action::ForgetClips | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
@@ -9427,7 +9479,7 @@ mod tests {
             (g.app.state.no_wheel, g.wheel_for, g.app.pointer) = (true, None, None); // never the volume here
             _ = g.toggle(Kind::Settings);
             // The page with the user's pictures, with more of them than there is room for.
-            (g.app.tab, g.app.gallery, g.app.row, g.app.guide) = (view::page::WALLPAPER, 1, 0, None);
+            (g.app.tab, g.app.gallery, g.app.row, g.app.guide, g.app.news) = (view::page::WALLPAPER, 1, 0, None, None);
             g.app.pictures = (0..80).map(|i| (format!("bild {i}"), None)).collect();
             _ = g.wheel_turned(-120);
             assert_eq!(g.app.row, 1, "the page moves");
@@ -10587,6 +10639,7 @@ mod tests {
         }
         _ = g.set(Setting::Guide(view::GUIDE));
         assert!(g.app.guide.is_none() && !g.surface(Kind::Settings).visible);
+        the_page_about_what_is_new(g);
         assert!(matches!(g.set(Setting::Update), After::Nothing) && g.question.is_none(), "there is nothing newer");
         let answer = format!(r#"{{"tag_name":"v99.0.0","assets":[{{"name":"Glimt.exe","digest":"sha256:{}"}}]}}"#, "0".repeat(64));
         (g.update, g.app.newer) = (update::Release::read(&answer), Some(("99.0.0".into(), false)));
@@ -10612,6 +10665,58 @@ mod tests {
         assert!(!g.may_renew_itself(), "nothing to check it against");
         _ = g.set(Setting::AutoUpdate);
         (g.app.newer, g.update) = (None, None);
+    }
+
+    /// The page about what is new opens by itself when nothing is in the way, once, and what it tries can be taken back.
+    fn the_page_about_what_is_new(g: &mut Glimt) {
+        let began = std::mem::replace(&mut g.began, Instant::now());
+        g.app.state.news = true;
+        assert!(matches!(g.news_due(), After::Nothing) && g.app.state.news, "not before Glimt knows what is in front");
+        (g.began, g.full_screen) = (Instant::now() - Duration::from_secs(10), true);
+        assert!(matches!(g.news_due(), After::Nothing) && g.app.state.news && g.app.news.is_none(), "not over a game");
+        g.full_screen = false;
+        _ = g.act(Action::SettingsAt(None));
+        _ = g.set(Setting::Guide(0));
+        _ = g.news_due();
+        assert!(g.app.state.news && g.app.news.is_none() && g.app.guide == Some(0), "not on top of the welcome");
+        _ = g.act(Action::Close(Kind::Settings));
+        _ = g.second_now();
+        g.draw();
+        let there = |g: &mut Glimt| g.place_of(Kind::Settings, Action::Set(Setting::WhatsNew(0))).is_some();
+        assert!(!g.app.state.news && g.app.news.is_some() && there(g));
+        g.saved();
+        assert!(!std::fs::read_to_string(g.folder.join("state.txt")).unwrap().lines().any(|line| line == "news"), "written down at once");
+
+        let worn = (g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock);
+        let press = |g: &mut Glimt, setting: Setting| _ = g.act(Action::Set(setting));
+        press(g, Setting::Look(look::named("Liquid Glass").unwrap()));
+        assert!(g.app.state.liquid() && there(g), "the glass dock comes with the style, and the page stays");
+        press(g, Setting::WhatsNew(2));
+        assert!(!g.app.state.liquid() && g.app.state.has_liquid_look());
+        press(g, Setting::Undo);
+        assert!(g.app.state.liquid());
+        press(g, Setting::Undo);
+        // One step takes back both the clock and the wallpaper under it.
+        press(g, Setting::WhatsNew(4));
+        assert!(g.app.state.clock == logic::CLOCKS && g.app.state.wallpaper == "Hajen" && g.app.undo.len() > 0);
+        press(g, Setting::Undo);
+        assert_eq!((g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock), worn);
+        g.app.peek = None;
+        press(g, Setting::WhatsNew(3));
+        assert!(g.app.peek.as_ref().is_some_and(|peek| peek.battery.is_some()) && g.app.buds_shown().is_some(), "the real card");
+        _ = g.act(Action::BudsOff);
+        assert!(g.app.peek.is_none() && g.app.connecting.is_empty(), "there is nothing to disconnect");
+        press(g, Setting::WhatsNew(0));
+        assert!(g.app.news.is_none() && !g.surface(Kind::Settings).visible);
+        assert!(matches!(g.news_due(), After::Nothing) && g.app.news.is_none(), "never twice");
+        // It is also found by hand, in the settings.
+        _ = g.act(Action::SettingsAt(Some(view::page::GENERAL)));
+        g.draw();
+        press(g, Setting::WhatsNew(1));
+        assert!(g.app.news.is_some() && there(g));
+        g.close(Kind::Settings);
+        assert!(g.app.news.is_none());
+        g.began = began;
     }
 
     /// Saves a desktop, changes everything in it, and gets all of it back.

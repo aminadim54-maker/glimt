@@ -1,4 +1,4 @@
-//! The icons in the dock that are Glimt's own: the files, the settings, the downloads and the trash. They are drawn here in the manner of macOS,
+//! The icons in the dock that are Glimt's own: the files, the settings, the downloads, the trash, Start and the quick settings. They are drawn here in the manner of macOS,
 //! and a picture of the user's own in the folder `icons` is shown instead of the drawn one.
 use super::*;
 
@@ -7,8 +7,10 @@ pub(super) const SETTINGS: usize = 1;
 pub(super) const DOWNLOADS: usize = 2;
 pub(super) const TRASH: usize = 3;
 pub(super) const FULL_TRASH: usize = 4;
+pub(super) const START: usize = 5;
+pub(super) const QUICK: usize = 6;
 /// What the pictures are called, as .png or .ico.
-const NAMES: [&str; 5] = ["files", "settings", "downloads", "trash", "trash-full"];
+const NAMES: [&str; 7] = ["files", "settings", "downloads", "trash", "trash-full", "start", "quick"];
 /// As large as the icons of the apps beside them.
 const SIZE: f32 = 30.0;
 
@@ -17,7 +19,7 @@ type Points = Vec<(f32, f32)>;
 /// The pictures of the user's own, and what they were read from.
 #[derive(Default)]
 pub struct Own {
-    pictures: [Option<ID2D1Bitmap>; 5],
+    pictures: [Option<ID2D1Bitmap>; 7],
     seen: Option<(Vec<Option<std::time::SystemTime>>, u32)>,
 }
 
@@ -35,7 +37,7 @@ impl Own {
         let had = self.pictures.iter().any(Option::is_some);
         // The files grow under the pointer like the apps, whose pictures are made for that size.
         let grown = (size as f32 * RISEN / ICON).round() as u32;
-        let size_of = |icon: usize| if icon == FILES { grown } else { size };
+        let size_of = |icon: usize| if icon == FILES || icon == START { grown } else { size };
         self.pictures = std::array::from_fn(|i| files[i].iter().filter(|_| there).find_map(|file| g.bitmap(&g.own_icon(file.to_str()?, size_of(i)).ok()?).ok()));
         self.seen = Some((times, size));
         had || self.pictures.iter().any(Option::is_some)
@@ -52,6 +54,8 @@ impl Own {
             FILES => folder(&d),
             SETTINGS => settings(&d),
             DOWNLOADS => downloads(&d),
+            START => start(&d),
+            QUICK => quick(&d),
             _ => trash(&d, which == FULL_TRASH),
         }
     }
@@ -93,7 +97,7 @@ impl Pen<'_> {
 }
 
 /// The corners are given with how round they are. The rest of the way is straight.
-fn rounded(corners: &[(f32, f32, f32)]) -> Points {
+pub(super) fn rounded(corners: &[(f32, f32, f32)]) -> Points {
     let n = corners.len();
     (0..n).flat_map(|i| {
         let (x, y, round) = corners[i];
@@ -126,12 +130,12 @@ fn tile(margin: f32) -> Points {
     })).collect()
 }
 
-fn circle(x: f32, y: f32, radius: f32) -> Points {
+pub(super) fn circle(x: f32, y: f32, radius: f32) -> Points {
     (0..32).map(|i| i as f32 * std::f32::consts::TAU / 32.0).map(|a| (x + radius * a.cos(), y + radius * a.sin())).collect()
 }
 
 /// A line of this width with round ends.
-fn stroke(along: &[(f32, f32)], width: f32) -> Points {
+pub(super) fn stroke(along: &[(f32, f32)], width: f32) -> Points {
     let last = along.len() - 1;
     let angle = |i: usize| {
         let (a, b) = (along[i.saturating_sub(1)], along[(i + 1).min(last)]);
@@ -191,6 +195,28 @@ fn settings(d: &Pen) {
     let lower: Vec<Points> = gear.iter().map(|points| points.iter().map(|(x, y)| (*x, y + 0.014)).collect()).collect();
     d.cut(&lower, tone([0.0; 3], 0.22), tone([0.0; 3], 0.30));
     d.cut(&gear, white(1.0), tone([0.84, 0.84, 0.86], 1.0));
+}
+
+/// Glimt's own shark on a pale tile, so that the blue of it stands out.
+fn start(d: &Pen) {
+    d.fill(&tile(0.0), white(1.0), tone([0.80, 0.88, 0.98], 1.0));
+    // A thin line around it, or it would have no edge over a light picture.
+    d.line(&tile(0.012), tone([0.16, 0.30, 0.55], 0.20), 0.022);
+    rim(d, 0.55);
+    let side = SIZE * 0.84;
+    d.g.emblem(rect(d.r.left + (SIZE - side) * 0.5, d.r.top + (SIZE - side) * 0.5, side, side));
+}
+
+/// Three controls that slide, on a dark tile.
+fn quick(d: &Pen) {
+    d.fill(&tile(0.0), tone([0.30, 0.32, 0.37], 1.0), tone([0.13, 0.14, 0.17], 1.0));
+    rim(d, 0.24);
+    for (x, at) in [(0.30, 0.36), (0.50, 0.62), (0.70, 0.44)] {
+        d.fill(&stroke(&[(x, 0.24), (x, 0.76)], 0.05), white(0.34), white(0.34));
+        d.fill(&stroke(&[(x, at), (x, 0.76)], 0.05), white(0.90), white(0.90));
+        d.fill(&circle(x, at + 0.018, 0.085), tone([0.0; 3], 0.28), tone([0.0; 3], 0.28));
+        d.fill(&circle(x, at, 0.085), white(1.0), tone([0.84, 0.84, 0.86], 1.0));
+    }
 }
 
 fn folder(d: &Pen) {

@@ -933,15 +933,21 @@ pub struct State {
     pub trail: Trail,
     /// Start shows only the list from A to Z, and no folders.
     pub start_list: bool,
+    /// No Santa hat on the island and no snow on the dock in December.
+    pub no_festive: bool,
     /// Where the user has put programs in Start: the folder's id or "none", what `folders::key` makes of the program, and its name.
     pub own: Vec<(String, String, String)>,
     /// The folders of Start that the user has made: id and name, in the order they were made.
     pub folders: Vec<(String, String)>,
+    /// The latest page about what is new that this user has been owed, see `news::EDITION`. Neither this nor `news` goes with a desktop.
+    pub seen: u32,
+    /// That page has not opened yet.
+    pub news: bool,
 }
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, no_through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, own: vec![], folders: vec![] }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 100, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, mac_status: 63, mac_tools: 0, pair_wallpaper: false, mac_before: None, plain_desktop: false, picker: 0, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, unfold: 0, tuck: 0, tap: 0, wide: 0, panels: 100, corners: 1, style_all: true, through: false, no_through: false, liquid_before: None, pointer: None, match_style: false, clock: 1, dock_song: false, lights: false, game_load: false, ads: 1, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], modes: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_boxes: false, auto_update: false, no_quiet: false, clips: false, lock_parts: BTreeSet::new(), no_glance: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, alt_tab: false, snip_key: false, alt_look: 0, tool_tab: 0, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0), cleaned: BTreeSet::new(), told: BTreeSet::new(), long: 0, throw: false, perch: false, start_list: false, no_festive: false, own: vec![], folders: vec![], seen: 0, news: false }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -1030,6 +1036,8 @@ impl State {
                 "throw" => state.throw = true,
                 "shelf" if state.shelf.len() < crate::shelf::MOST => state.shelf.push(rest.into()),
                 "deep" => state.icon_look = 1,
+                "seen" => state.seen = rest.parse().unwrap_or(0),
+                "news" => state.news = true,
                 "icon_look" => state.icon_look = rest.parse().ok().filter(|n| *n < ICON_LOOKS).unwrap_or(0),
                 "no_wheel" => state.no_wheel = true,
                 "no_bin" => state.no_bin = true,
@@ -1064,6 +1072,7 @@ impl State {
                 }
                 "square" => state.square = true,
                 "start_list" => state.start_list = true,
+                "no_festive" => state.no_festive = true,
                 "folder" => {
                     // A name with a TAB in it is a damaged line, like every other control character.
                     if let Some((id, name)) = rest.split_once('\t')
@@ -1412,10 +1421,13 @@ impl State {
         for name in &self.lock_parts {
             text += &format!("lock_part {name}\n");
         }
-        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.no_through, "no_through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.perch, "perch"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.snip_key, "snip_key"), (self.pins.is_some(), "own_pins")] {
+        for (on, word) in [(self.pair_wallpaper, "pair_wallpaper"), (self.paused, "paused"), (self.windows_taskbar, "windows_taskbar"), (self.plain_windows, "plain_windows"), (self.still, "still"), (self.no_field, "no_field"), (self.full_dock, "full_dock"), (self.square, "square"), (self.icon_look == 1, "deep"), (self.no_wheel, "no_wheel"), (self.no_bin, "no_bin"), (!self.style_all, "plain_panels"), (self.through, "through"), (self.no_through, "no_through"), (self.match_style, "match_style"), (self.dock_song, "dock_song"), (self.perch, "perch"), (self.lights, "lights"), (self.game_load, "game_load"), (self.tiles, "tiles"), (self.throw, "throw"), (self.no_tiles, "no_tiles"), (self.no_hover, "no_hover"), (self.no_effects, "no_effects"), (self.plain_desktop, "plain_desktop"), (self.sound, "sound"), (self.no_game_island, "no_game_island"), (self.no_news, "no_news"), (self.no_boxes, "no_boxes"), (self.auto_update, "auto_update"), (self.no_quiet, "no_quiet"), (self.clips, "clips"), (self.no_glance, "no_glance"), (self.no_work, "no_work"), (self.keep_dock, "keep_dock"), (!self.keep_dock, "auto_dock"), (self.hide_dock, "hide_dock"), (self.no_apps, "no_apps"), (self.no_desktop_icons, "no_desktop_icons"), (self.windows_start, "windows_start"), (self.alt_tab, "alt_tab"), (self.start_list, "start_list"), (self.no_festive, "no_festive"), (self.snip_key, "snip_key"), (self.pins.is_some(), "own_pins"), (self.news, "news")] {
             if on {
                 text += &format!("{word}\n");
             }
+        }
+        if self.seen > 0 {
+            text += &format!("seen {}\n", self.seen);
         }
         if !self.wallpaper.is_empty() {
             text += &format!("wallpaper {}\n", self.wallpaper);
@@ -1548,7 +1560,7 @@ impl Mode {
 }
 
 /// How many clocks there are for the desktop.
-pub const CLOCKS: usize = 20;
+pub const CLOCKS: usize = 21;
 
 /// Minutes until the next wallpaper, for those who want it to change.
 pub const CHANGES: [u16; 3] = [10, 30, 60];

@@ -132,7 +132,13 @@ impl App {
             r
         };
         add(6.,34.,Action::MacMenu(0));
-        g.emblem(rect(14.,5.,18.,18.));
+        // There is no island here, so in December the emblem moves down a little and wears the hat.
+        if super::festive::on(&self.now, &self.state) {
+            g.emblem(rect(14.,8.,18.,18.));
+            super::festive::hat(g, 19., 10., 0.66);
+        } else {
+            g.emblem(rect(14.,5.,18.,18.));
+        }
         let n = self.now;
         let day: String = capitalised(WEEKDAYS[n.wDayOfWeek as usize%7]).chars().take(3).collect();
         let month: String = capitalised(MONTHS[(n.wMonth as usize+11)%12]).chars().take(3).collect();
@@ -198,7 +204,7 @@ impl App {
             x+=w;
         }
         // The menu bar has no island, so what Glimt has to say is written here.
-        if hint.is_empty() && let Some(n) = self.peek.as_ref().filter(|p| p.until > std::time::Instant::now()).and_then(|p| p.notice.as_ref()) {
+        if hint.is_empty() && let Some(n) = self.peek.as_ref().filter(|p| p.until > std::time::Instant::now() && self.buds_shown().is_none() && self.volume_told().is_none()).and_then(|p| p.notice.as_ref()) {
             hint = if n.text.is_empty() { n.title.clone() } else { format!("{}: {}", n.title, n.text) };
         }
         if !hint.is_empty() {
@@ -209,7 +215,25 @@ impl App {
                 g.text(&hint,r,12.,600,Align::Center,white(1.));
             }
         }
+        self.buds_mac(g, &mut hits);
+        if let Some(level) = self.volume_told() {
+            let r = rect(width - 272., 38., 260., 44.);
+            g.control_glass(r, 22., None, false);
+            // A shade of its own: the glass of the bar cannot know that a white window lies behind it.
+            g.fill(r, 22., tone([0.05, 0.07, 0.12], 0.68));
+            g.symbol(speaker_symbol(Some(level)), rect(r.left + 10., r.top, 30., 44.), 15., white(1.));
+            let line = rect(r.left + 48., r.top + 19.5, 152., 5.);
+            g.fill(line, 2.5, white(0.24));
+            if level > 0 { g.fill(Rect { right: line.left + (152. * level.min(100) as f32 / 100.).max(5.), ..line }, 2.5, white(1.)); }
+            g.text(&format!("{level}%"), rect(line.right + 2., r.top, 44., 44.), 12.5, 600, Align::Right, white(0.92));
+        }
         hits
+    }
+
+    /// The volume, while the menu bar tells what it has just become.
+    pub(super) fn volume_told(&self) -> Option<u8> {
+        self.peek.as_ref().filter(|p| p.until > std::time::Instant::now())?.notice.as_ref().filter(|n| n.app == t("Ljud"))?;
+        self.status.volume
     }
 }
 

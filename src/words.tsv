@@ -133,6 +133,7 @@ Skriv lösenordet	Type the password	Passwort eingeben	Escribe la contraseña
 Anslut	Connect	Verbinden	Conectar
 Koppla från	Disconnect	Trennen	Desconectar
 Ansluten	Connected	Verbunden	Conectado
+Frånkopplad	Disconnected	Getrennt	Desconectado
 Inte ansluten	Not connected	Nicht verbunden	Sin conectar
 Ansluter själv när den slås på	Connects by itself when it is turned on	Verbindet sich beim Einschalten selbst	Se conecta solo al encenderse
 Anslutet	Connected	Verbunden	Conectada
@@ -550,7 +551,7 @@ en gång	once	einmal	una vez
 Som Windows	Like Windows	Wie Windows	Como Windows
 Enkelt	Minimal	Schlicht	Minimalista
 Rutor	Tiles	Kacheln	Mosaicos
-Djup	With depth	Mit Tiefe	Con profundidad
+Djup	Depth	Tiefe	Profundidad
 Djärvt	Bold	Auffällig	Llamativo
 Form	Shape	Form	Forma
 Svävande	Floating dock	Schwebend	Flotante
@@ -824,6 +825,8 @@ Julgran	Christmas tree	Weihnachtsbaum	Árbol de Navidad
 Jul	Christmas	Weihnachten	Navidad
 Julkrans	Christmas wreath	Weihnachtskranz	Corona navideña
 Ljusslinga	String lights	Lichterkette	Guirnalda de luces
+Julpynt i december	Christmas trim in December	Weihnachtsdeko im Dezember	Adornos navideños en diciembre
+Tomteluva på ön och snö på dockan	A Santa hat on the island and snow on the dock	Mütze auf der Insel, Schnee auf dem Dock	Gorro en la isla y nieve en el dock
 Små lampor längs dockans kant	Small lamps along the edge of the dock	Kleine Lampen am Rand des Docks	Lucecitas a lo largo del borde del dock
 Uppdatera automatiskt	Update automatically	Automatisch aktualisieren	Actualizar automáticamente
 Nya Glimt hämtas från GitHub och startar när du tar en paus	New versions come from GitHub and start when you take a break	Neue Versionen kommen von GitHub und starten in einer Pause	Las versiones nuevas llegan de GitHub y se inician en una pausa
@@ -1171,3 +1174,30 @@ Grafik	Graphics	Grafik	Gráficos
 Minne	Memory	Speicher	Memoria
 Igång	On for	An seit	Encendido
 Licenser	Licences	Lizenzen	Licencias
+Det här är nytt	What's new	Das ist neu	Novedades
+Nyheterna i den här versionen	What is new in this version	Was in dieser Version neu ist	Lo nuevo de esta versión
+Glimt {}	Glimt {}	Glimt {}	Glimt {}
+Prova direkt. Allt går att ångra.	Try it now. Everything can be undone.	Gleich testen. Alles lässt sich rückgängig machen.	Pruébalo. Todo se puede deshacer.
+Finns under Inställningar, Allmänt	Found in Settings, General	Unter Einstellungen, Allgemein	En Ajustes, General
+Menyrad, docka av glas, kontrollcenter och Spotlight. Fönster sugs ner i dockan.	Menu bar, a dock of glass, control center and Spotlight. Windows pour into the dock.	Menüleiste, Glasdock, Kontrollzentrum und Spotlight. Fenster strömen ins Dock.	Barra de menús, dock de cristal, centro de control y Spotlight. Las ventanas caen al dock.
+Prova Mac-stilen	Try the Mac style	Mac-Stil testen	Probar estilo Mac
+Tillbaka till Glimt	Back to Glimt	Zurück zu Glimt	Volver a Glimt
+Glas som böjer det som ligger bakom, live. Tar cirka 80 MB minne.	Glass that bends what lies behind it, live. Uses about 80 MB of memory.	Glas, das den Hintergrund live bricht. Braucht etwa 80 MB Speicher.	Cristal que curva en directo lo de detrás. Usa unos 80 MB de memoria.
+Prova Liquid Glass	Try Liquid Glass	Liquid Glass testen	Probar Liquid Glass
+Prova glasdockan	Try the glass dock	Glasdock testen	Probar dock de cristal
+Byt tillbaka	Switch back	Zurückwechseln	Volver atrás
+Ingår i Mac-stilen	Part of the Mac style	Teil des Mac-Stils	Incluido en estilo Mac
+Hörlurar	Headphones	Kopfhörer	Auriculares
+Ön visar batteriet när de ansluts	The island shows their battery	Die Insel zeigt den Akku beim Verbinden	La isla muestra su batería
+Visa ett exempel	Show an example	Beispiel zeigen	Ver un ejemplo
+Exempel	Example	Beispiel	Ejemplo
+Exempel: hörlurar	Example: headphones	Beispiel: Kopfhörer	Ejemplo: auriculares
+Ön är avstängd	The island is off	Die Insel ist aus	La isla está oculta
+Klocka med djup	Clock with depth	Uhr mit Tiefe	Reloj con profundidad
+Tiden ligger bakom hajen eller bergen	The time lies behind the shark or hills	Die Zeit liegt hinter Hai oder Bergen	La hora queda tras el tiburón o montes
+Vald	Chosen	Gewählt	Elegido
+Alt+Tab i 3D	Alt+Tab in 3D	Alt+Tab in 3D	Alt+Tab en 3D
+Fönstren står på en scen när du byter	Your windows stand on a stage	Fenster stehen auf einer Bühne	Las ventanas en un escenario
+Klipp, spara, fäst överst eller läs text	Snip, save, pin on top or read text	Ausschneiden, anheften oder Text lesen	Recorta, guarda, fija o lee texto
+Klipp nu	Snip now	Jetzt ausschneiden	Recortar ahora
+Bakgrund	Background	Hintergrund	Fondo

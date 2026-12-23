@@ -217,6 +217,8 @@ pub struct Gfx {
     lamps: std::cell::OnceCell<Option<ID2D1Bitmap>>,
     /// See `emblem`.
     emblem: std::cell::OnceCell<Option<ID2D1Bitmap>>,
+    /// See `depth_card`.
+    depth_card: std::cell::OnceCell<Option<ID2D1Bitmap>>,
     /// The file that the wallpaper was read from, when it was written, and the size it was read in.
     read: Option<(String, Option<std::time::SystemTime>, (u32, u32))>,
     /// Counts the wallpapers.
@@ -418,6 +420,7 @@ impl Gfx {
                 kept: Default::default(),
                 lamps: Default::default(),
                 emblem: Default::default(),
+                depth_card: Default::default(),
             read: None,
             turn: 0,
             canvases: RefCell::new(vec![]),
@@ -1544,6 +1547,14 @@ impl Gfx {
             }
             Ok::<(), windows::core::Error>(())
         })();
+    }
+
+    /// The clock that stands in the wallpaper, for its card in the settings.
+    pub fn depth_card(&self, r: Rect, radius: f32) {
+        let read = || self.bitmap(&self.picture_from_bytes(include_bytes!("../bilder/klocka-djup.jpg"), 480, 270)?);
+        if let Some(bitmap) = self.depth_card.get_or_init(|| read().ok()) {
+            self.cut_out(bitmap, r, radius, 1.0);
+        }
     }
 
     /// Glimt's own mark, the one of the program's icon.
