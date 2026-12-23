@@ -592,7 +592,7 @@ Start, inställningarna, menyer och widgetar ser ut som dockan	Start, the settin
 Vit eller stilens egen först, dagens ljus sist	White or the style's own first, the light of the day last	Zuerst Weiß oder die des Stils, zuletzt das Tageslicht	Primero blanco o el del estilo, al final la luz del día
 Rundare	Rounder	Runder	Más redondas
 Avancerat	Advanced	Erweitert	Avanzado
-Matcha Windows-stilen	Match Windows style	Windows-Stil anpassen	Combinar con Windows
+Matcha Windows-stilen	Match Windows style	Passend zum Windows-Stil	Combinar con Windows
 Byt även bakgrund när du väljer en Windows-docka	Change wallpaper when you choose a Windows dock	Beim Windows-Dock auch den Hintergrund wechseln	Cambia el fondo al elegir un dock de Windows
 Stil	Style	Stil	Estilo
 Ikoner	Icons	Symbole	Iconos
@@ -1179,7 +1179,7 @@ Nyheterna i den här versionen	What is new in this version	Was in dieser Version
 Glimt {}	Glimt {}	Glimt {}	Glimt {}
 Prova direkt. Allt går att ångra.	Try it now. Everything can be undone.	Gleich testen. Alles lässt sich rückgängig machen.	Pruébalo. Todo se puede deshacer.
 Finns under Inställningar, Allmänt	Found in Settings, General	Unter Einstellungen, Allgemein	En Ajustes, General
-Menyrad, docka av glas, kontrollcenter och Spotlight. Fönster sugs ner i dockan.	Menu bar, a dock of glass, control center and Spotlight. Windows pour into the dock.	Menüleiste, Glasdock, Kontrollzentrum und Spotlight. Fenster strömen ins Dock.	Barra de menús, dock de cristal, centro de control y Spotlight. Las ventanas caen al dock.
+Menyrad, docka av glas, kontrollcenter och Spotlight. Fönster sugs ner i dockan.	Menu bar, a dock of glass, control center and Spotlight. Windows are sucked down into the dock.	Menüleiste, Glasdock, Kontrollzentrum und Spotlight. Fenster strömen ins Dock.	Barra de menús, dock de cristal, centro de control y Spotlight. Las ventanas caen al dock.
 Prova Mac-stilen	Try the Mac style	Mac-Stil testen	Probar estilo Mac
 Tillbaka till Glimt	Back to Glimt	Zurück zu Glimt	Volver a Glimt
 Glas som böjer det som ligger bakom, live. Tar cirka 80 MB minne.	Glass that bends what lies behind it, live. Uses about 80 MB of memory.	Glas, das den Hintergrund live bricht. Braucht etwa 80 MB Speicher.	Cristal que curva en directo lo de detrás. Usa unos 80 MB de memoria.
@@ -1192,10 +1192,10 @@ Batteriet visas när de ansluts	Their battery shows when they connect	Der Akku e
 Visa ett exempel	Show an example	Beispiel zeigen	Ver un ejemplo
 Exempel	Example	Beispiel	Ejemplo
 Exempel: hörlurar	Example: headphones	Beispiel: Kopfhörer	Ejemplo: auriculares
-Ön är avstängd	The island is off	Die Insel ist aus	La isla está oculta
+Visa ön	Show the island	Insel anzeigen	Mostrar la isla
 Klocka med djup	Clock with depth	Uhr mit Tiefe	Reloj con profundidad
-Tiden ligger bakom hajen eller bergen	The time lies behind the shark or hills	Die Zeit liegt hinter Hai oder Bergen	La hora queda tras el tiburón o montes
+Tiden ligger bakom hajen eller bergen	The time lies behind the shark or peaks	Die Zeit liegt hinter Hai oder Bergen	La hora queda tras el tiburón o montes
 Alt+Tab i 3D	Alt+Tab in 3D	Alt+Tab in 3D	Alt+Tab en 3D
 Fönstren står på en scen när du byter	Your windows stand on a stage	Fenster stehen auf einer Bühne	Las ventanas en un escenario
-Klipp, spara, fäst överst eller läs text	Snip, save, pin on top or read text	Ausschneiden, anheften oder Text lesen	Recorta, guarda, fija o lee texto
-Klipp nu	Snip now	Jetzt ausschneiden	Recortar ahora
+Klipp, spara, fäst överst eller läs text	Snip, save, pin on top or read text	Aufnehmen, speichern, anheften oder Text lesen	Recorta, guarda, fija o lee texto
+Klipp nu	Snip now	Neuer Ausschnitt	Recortar ahora

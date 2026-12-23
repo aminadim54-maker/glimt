@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use crate::view::buds::Shape;
@@ -22,7 +23,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Variant::VT_CLSID;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result, w};
+use windows::core::{GUID, HSTRING, IInspectable, Interface, PCWSTR, Result, w};
 
 /// In percent. Headphones in two parts may have a battery for each.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -349,6 +350,20 @@ fn changed(known: &mut HashMap<String, Device>, id: &str, now: bool) -> Option<D
     (before != is_there(known, container)).then(|| Device { connected: !before, ..known[id].clone() }).filter(|d| !d.name.is_empty())
 }
 
+/// Windows has a name more. What is paired while it is connected has come just now.
+fn came(known: &mut HashMap<String, Device>, id: String, device: Device) -> Option<Device> {
+    let now = device.connected;
+    known.insert(id.clone(), Device { connected: false, ..device });
+    changed(known, &id, now)
+}
+
+/// Windows has a name less, as when a thing is removed while it is connected.
+fn went(known: &mut HashMap<String, Device>, id: &str) -> Option<Device> {
+    let news = changed(known, id, false);
+    known.remove(id);
+    news
+}
+
 /// How many times each thing has come or gone, and which of the two was told last.
 type Changes = HashMap<GUID, (u32, bool)>;
 
@@ -412,12 +427,23 @@ fn watcher(selector: &HSTRING, known: Known, tell: Arc<impl Fn(Device) + Send + 
     let wanted: IIterable<HSTRING> = vec![HSTRING::from(CONNECTED), HSTRING::from(CONTAINER)].into();
     let watcher = DeviceInformation::CreateWatcherAqsFilterAndAdditionalProperties(selector, &wanted)?;
     // What is there at the start is known and not told about.
+    let begun = Arc::new(AtomicBool::new(false));
+    let begins = begun.clone();
+    watcher.EnumerationCompleted(&TypedEventHandler::<DeviceWatcher, IInspectable>::new(move |_, _| {
+        begins.store(true, Relaxed);
+        Ok(())
+    }))?;
     let (added, removed) = (known.clone(), known.clone());
+    let (tell_added, tell_removed) = (tell.clone(), tell.clone());
     watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, about| {
         if let Some(about) = about.as_ref() {
             let (id, name, properties) = (about.Id()?.to_string_lossy(), about.Name()?.to_string_lossy(), about.Properties()?);
             let container = properties.Lookup(&HSTRING::from(CONTAINER)).and_then(|v| v.cast::<IReference<GUID>>()?.Value())?;
-            added.lock().unwrap().insert(id, Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, shape: Shape::Other, container, ids: vec![] });
+            let device = Device { name, connected: connected(&properties).unwrap_or(false), sound: false, battery: None, shape: Shape::Other, container, ids: vec![] };
+            let news = came(&mut added.lock().unwrap(), id, device);
+            if let Some(device) = news.filter(|_| begun.load(Relaxed)) {
+                tell_added(device);
+            }
         }
         Ok(())
     }))?;
@@ -433,7 +459,10 @@ fn watcher(selector: &HSTRING, known: Known, tell: Arc<impl Fn(Device) + Send + 
     // Without this one Windows may tell nothing at all after the start.
     watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, about| {
         if let Some(about) = about.as_ref() {
-            removed.lock().unwrap().remove(&about.Id()?.to_string_lossy());
+            let news = went(&mut removed.lock().unwrap(), &about.Id()?.to_string_lossy());
+            if let Some(device) = news {
+                tell_removed(device);
+            }
         }
         Ok(())
     }))?;
@@ -708,6 +737,10 @@ mod tests {
         let mut news = |id, now| changed(&mut known, id, now).map(|d| d.connected);
         let told = [news("classic", true), news("small", true), news("classic", false), news("small", false), news("classic", true), news("unknown", true)];
         assert_eq!(told, [Some(true), None, None, Some(false), Some(true), None]);
+        // Paired while it is connected, and removed while it is.
+        let (mut known, here) = (HashMap::new(), || Device { connected: true, ..device() });
+        assert!(came(&mut known, "classic".into(), here()).is_some_and(|d| d.connected) && came(&mut known, "small".into(), here()).is_none());
+        assert!(went(&mut known, "small").is_none() && went(&mut known, "classic").is_some_and(|d| !d.connected) && known.is_empty());
     }
 
     #[test]

@@ -513,7 +513,7 @@ pub enum Setting {
     /// A step of the welcome. One after the last closes it.
     Guide(usize),
     /// The page about what is new, see news.rs: 0 closes it, 1 opens it, 2 puts the glass dock on or away, 3 shows an example of
-    /// connected headphones and 4 puts on the clock with depth.
+    /// connected headphones, 4 puts on the clock with depth and 5 takes it off.
     WhatsNew(u8),
     Tiles,
     Language(usize),
@@ -1146,8 +1146,8 @@ pub struct App {
     pub naming: Option<(usize, bool)>,
     /// Which step of the welcome the settings show instead.
     pub guide: Option<usize>,
-    /// The page about what is new shows instead: the style and the clock that were worn when it opened.
-    pub news: Option<(usize, usize)>,
+    /// The page about what is new shows instead: the style, the clock and the wallpaper, as `Setting::Wallpaper` has it, from when it opened.
+    pub news: Option<(usize, usize, usize)>,
     /// The pictures on that page, read when it is first drawn.
     pub(crate) news_pictures: [std::cell::OnceCell<Option<ID2D1Bitmap>>; 2],
     /// The version of a newer Glimt, and whether it is being fetched.
@@ -5719,7 +5719,7 @@ impl App {
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn_here()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
-            Wallpaper(_) | Ready(_) | Surprise | Preset(_) | WhatsNew(4) => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
+            Wallpaper(_) | Ready(_) | Surprise | Preset(_) | WhatsNew(4 | 5) => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
             StillPicture(_) if scene > 0 || self.still_now.is_some() || self.picture_now.is_some() => Some(Back { settings: vec![], worn: Some(self.worn_here()) }),
             _ => None,
         }

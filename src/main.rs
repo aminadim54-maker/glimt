@@ -1705,7 +1705,9 @@ fn run(after: Option<After>) {
         Some(After::LaunchAll(paths)) => paths.iter().for_each(|path| sys::launch(path)),
         Some(After::Pin(window, back)) => commands::pin(window, back),
         Some(After::Snip(tool, waited)) => {
-            if let Some((home, back)) = with(|g| (g.surfaces[0].window, g.last_front)) {
+            // Taken from the settings, as on the page about what is new, it goes back there.
+            let front = unsafe { GetForegroundWindow() };
+            if let Some((home, back)) = with(|g| (g.surfaces[0].window, if g.surface(Kind::Settings).window == front { front } else { g.last_front })) {
                 snip::open(tool, waited, home, back);
             }
         }
@@ -2692,7 +2694,7 @@ impl Glimt {
         let used = near && (self.reached || !self.tucked)
             || self.out() // thrown from the dock, it has to have one to come back to
             || self.app.keyboard.is_some_and(|k| k.0 == Kind::Dock)
-            || self.app.news.is_some() && self.surface(Kind::Settings).visible // the page about what is new changes it, and that is to be seen
+            || self.news_seen() // that page changes it, and it is to be seen
             || [Kind::Search, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Toolbox, Kind::Menu, Kind::Windows].into_iter().any(|kind| self.surface(kind).visible);
         self.reached = false;
         if std::mem::replace(&mut self.app.covered, covered || self.front_reaches) != (covered || self.front_reaches) {
@@ -2721,6 +2723,16 @@ impl Glimt {
                 _ = SetWindowPos(self.edge, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         }
+    }
+
+    /// Whether the page about what is new is open and has no other program over it, which it can be left behind.
+    fn news_seen(&mut self) -> bool {
+        let (page, visible, mut area) = (self.surface(Kind::Settings).window, self.surface(Kind::Settings).visible, RECT::default());
+        if self.app.news.is_none() || !visible || unsafe { GetWindowRect(page, &mut area) }.is_err() {
+            return false;
+        }
+        let above = |window: &HWND| unsafe { GetWindow(*window, GW_HWNDPREV) }.ok();
+        !std::iter::successors(above(&page), above).any(|window| self.others.contains(&window) && shell::reaches(window, &area, &self.titles))
     }
 
     fn reach(&mut self) -> After {
@@ -8890,12 +8902,12 @@ impl Glimt {
         let card = at_island && (app.peek.as_ref().is_some_and(|p| p.card) || app.talk.is_some() && app.peek.as_ref().is_none_or(|p| p.notice.is_none()));
         if self.shelf_wanted {
             app.shelf_open = true;
-        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || app.buds_shown().is_some() {
+        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || at_island && app.buds_shown().is_some() {
             app.shelf_open = false;
         }
         if self.days_wanted {
             (app.days, app.shelf_open) = (true, false);
-        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || self.shelf_wanted || app.buds_shown().is_some() {
+        } else if self.grow.at < 0.05 + if card { view::TOLD } else { 0.0 } || app.player || self.shelf_wanted || at_island && app.buds_shown().is_some() {
             (app.days, app.turned) = (false, 0);
         }
         // The headphones card is as high as the player.
@@ -9216,7 +9228,7 @@ mod tests {
     /// Only what stays inside Glimt. The rest would change the computer, start programs or turn it off.
     fn harmless(action: Action) -> bool {
         match action {
-            Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work | Setting::WhatsNew(4)),
+            Action::Set(setting) => !matches!(setting, Setting::Mac | Setting::Change(_) | Setting::Wallpaper(_) | Setting::Picture(_) | Setting::StillPicture(_) | Setting::DropPicture(_) | Setting::AddPictures | Setting::Language(_) | Setting::Tiles | Setting::Taskbar | Setting::Theme | Setting::Tweak(_) | Setting::LockPicture(_) | Setting::OpenText | Setting::OwnLock | Setting::TryLock | Setting::RemoveGlimt | Setting::Update | Setting::Watch | Setting::DesktopIcons | Setting::WindowsKey | Setting::SnipKey | Setting::Start | Setting::Work | Setting::WhatsNew(4 | 5)),
             Action::Spotlight | Action::MacMenu(_) | Action::MacEditControls | Action::MacEdit(_) | Action::MacZoom | Action::MacMinimise | Action::MacHistory(_) | Action::Finder
             | Action::Search | Action::Item(_) | Action::Tray | Action::Notices | Action::Letter(_) | Action::Mixer | Action::Quick | Action::Toolbox | Action::Tool(_) | Action::Todo(_) | Action::TodoUp(_) | Action::TodoDrop(_) | Action::TodoClear | Action::TodoFile | Action::Close(_) | Action::Player | Action::Shelf | Action::FocusToggle | Action::FocusStart(_) | Action::PowerMenu | Action::Power(_) | Action::Settings | Action::SettingsAt(_) | Action::HideProgram | Action::No | Action::Other | Action::Trail | Action::Peek | Action::ShelfClear | Action::Result(_) | Action::Often(_) | Action::Join(false) | Action::Mute(_) | Action::Level(_) | Action::Bright | Action::Slide(_) | Action::Days | Action::Turn(_) | Action::Ring | Action::StripTo(_) | Action::CallMic | Action::Mic | Action::Awake(_) | Action::Route(_) | Action::RouteTo(_) | Action::PinWindow | Action::PinClip(_) | Action::Clip(_) | Action::ClipKind(_) | Action::ForgetClips | Action::CloseFolder | Action::Sheet | Action::MoveMenu(_) | Action::MoveTo(_) | Action::NameField | Action::NewFolder | Action::RenameFolder | Action::RemoveFolder => true,
             _ => false,
@@ -10734,6 +10746,17 @@ mod tests {
             hidden
         };
         assert!(!hides(g), "the dock stands there as long as the page does, because its buttons change it");
+        // But not for a page that was left behind another program.
+        let (page, mut area) = (g.surface(Kind::Settings).window, RECT::default());
+        unsafe { GetWindowRect(page, &mut area) }.unwrap();
+        let program = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("Monkey"), WS_POPUP | WS_VISIBLE, area.left, area.top, 400, 300, None, None, None, None).unwrap() };
+        g.others.push(program);
+        for (over, seen) in [(program, false), (page, true)] {
+            _ = unsafe { SetWindowPos(over, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            assert!(g.news_seen() == seen && hides(g) != (seen || g.out()));
+        }
+        g.others.pop();
+        _ = unsafe { DestroyWindow(program) };
 
         let worn = (g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock);
         let press = |g: &mut Glimt, setting: Setting| _ = g.act(Action::Set(setting));
@@ -10753,9 +10776,15 @@ mod tests {
         press(g, Setting::WhatsNew(4));
         g.app.undo.clear();
         assert!(g.place_of(Kind::Settings, Action::Set(Setting::WhatsNew(4))).is_none());
-        press(g, Setting::Clock(worn.2));
+        press(g, Setting::WhatsNew(5));
         assert!(g.place_of(Kind::Settings, Action::Set(Setting::WhatsNew(4))).is_some());
-        press(g, Setting::Wallpaper(wallpaper::SCENES.iter().position(|scene| *scene == worn.3).map_or(0, |i| i + 1)));
+        assert_eq!((g.app.state.look, g.app.state.liquid(), g.app.state.clock, g.app.state.wallpaper.clone(), g.app.state.dock), worn, "the wallpaper too");
+        g.app.undo.clear();
+        // In the Mac style the way back from the glass is to the style of one's own.
+        g.app.state.switch_mac();
+        press(g, Setting::WhatsNew(1));
+        assert_eq!(g.app.news.map(|news| news.0), Some(worn.0));
+        g.app.state.switch_mac();
         g.app.peek = None;
         press(g, Setting::WhatsNew(3));
         assert!(g.app.peek.as_ref().is_some_and(|peek| peek.battery.is_some()) && g.app.buds_shown().is_some(), "the real card");
@@ -10763,6 +10792,15 @@ mod tests {
         (g.app.days, g.grow.at) = (true, 1.0);
         g.step(0.001);
         assert!(!g.app.days);
+        // Once its time is up the month closes as itself.
+        let held = (g.app.pointer.take(), g.app.talk.take(), g.app.keyboard.take());
+        g.app.peek.as_mut().unwrap().until = Instant::now();
+        (g.app.days, g.grow.at, g.open.at) = (true, 1.0, 1.0);
+        g.step(0.001);
+        assert!(g.app.days);
+        g.app.days = false;
+        (g.app.pointer, g.app.talk, g.app.keyboard) = held;
+        press(g, Setting::WhatsNew(3));
         _ = g.volume_heard(40);
         assert!(g.app.buds_shown().is_some(), "it stays for the volume that a headset brings with it");
         let loud = |g: &Glimt| g.app.buds_shown().is_none() && g.app.peek.as_ref().is_some_and(|p| p.notice.as_ref().is_some_and(|n| n.app == t("Ljud")));

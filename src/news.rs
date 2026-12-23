@@ -49,7 +49,7 @@ impl Glimt {
             return;
         }
         let own_front = self.own_front;
-        self.app.news = Some((0, 0)); // so that it is what the window opens with, see `read_tweaks`
+        self.app.news = Some((0, 0, 0)); // so that it is what the window opens with, see `read_tweaks`
         let After::Focus(window) = self.act(Action::SettingsAt(None)) else {
             self.app.news = None;
             return;
@@ -71,7 +71,10 @@ impl Glimt {
                 if std::mem::take(&mut self.app.state.news) {
                     self.save_now();
                 }
-                (self.app.guide, self.app.news) = (None, Some((self.app.state.look, self.app.state.clock)));
+                // In the Mac style one's own style lies aside.
+                let own = self.app.state.mac_before.as_ref().map(|before| State::parse(&before.replace('\t', "\n")).look);
+                let scene = self.saved_scene().map_or(0, |i| i + 1);
+                (self.app.guide, self.app.news) = (None, Some((own.unwrap_or(self.app.state.look), self.app.state.clock, scene)));
                 self.arrange();
             }
             2 => {
@@ -86,10 +89,19 @@ impl Glimt {
                 self.tell_of(net::Device { name, connected: true, sound: true, battery: Some(EXAMPLE), shape: buds::Shape::Buds, container: Default::default(), ids: vec![] });
             }
             _ => {
-                // The last style of the clock is the one that lies behind the shark or the mountains.
-                self.set(Setting::Clock(logic::CLOCKS));
-                if !behind::fits(&self.app.state.wallpaper) && let Some(shark) = SCENES.iter().position(|name| *name == "Hajen") {
-                    self.set(Setting::Wallpaper(shark + 1));
+                let shark = SCENES.iter().position(|name| *name == "Hajen").map_or(0, |i| i + 1);
+                let (_, clock, scene) = self.app.news.unwrap_or((0, 1, shark));
+                // The last style of the clock is the one that lies behind the shark or the mountains. The shark goes with it when it came with it.
+                let (clock, scene) = if button == 4 {
+                    (logic::CLOCKS, (!behind::fits(&self.app.state.wallpaper)).then_some(shark))
+                } else {
+                    (if clock == logic::CLOCKS { 1 } else { clock }, (self.app.state.wallpaper == "Hajen" && scene != shark).then_some(scene))
+                };
+                self.set(Setting::Clock(clock));
+                if let Some(scene) = scene {
+                    self.dressing = true; // a clock was asked for, so the style stays though it may follow the wallpaper
+                    self.set(Setting::Wallpaper(scene));
+                    self.dressing = false;
                 }
             }
         }
@@ -145,7 +157,7 @@ impl App {
         real(1, rect(glass.left + 10.0, glass.top + 10.0, small - 20.0, 116.0));
         g.text("Liquid Glass", rect(glass.left + 12.0, glass.top + 132.0, small - 24.0, 22.0), 15.5, 600, Align::Left, white(0.97));
         words(t("Glas som böjer det som ligger bakom, live. Tar cirka 80 MB minne."), rect(glass.left + 12.0, glass.top + 156.0, small - 24.0, 50.0), 12.0);
-        let (saved, own_clock) = self.news.unwrap_or((liquid, 1));
+        let saved = self.news.map_or(liquid, |news| news.0);
         let (text, action) = if state.mac() {
             (t("Ingår i Mac-stilen"), None)
         } else if !state.has_liquid_look() {
@@ -183,9 +195,13 @@ impl App {
             g.fill(chip, 9.0, white(0.22));
             g.text(t("Exempel"), chip, 10.5, 600, Align::Center, white(1.0));
         });
-        let island = !state.mac() && state.hidden.contains(Kind::Island.name());
-        let (area, text) = (small_card(0, t("Hörlurar"), t("Batteriet visas när de ansluts")), if island { t("Ön är avstängd") } else { t("Visa ett exempel") });
-        self.button(g, Kind::Settings, &mut hits, area, text, false, (!island).then_some(Action::Set(Setting::WhatsNew(3))));
+        let (text, setting) = if !state.hidden.contains(Kind::Island.name()) {
+            (t("Visa ett exempel"), Setting::WhatsNew(3))
+        } else {
+            (if state.mac() { t("Visa menyraden") } else { t("Visa ön") }, Setting::Part(Kind::Island)) // the card has nowhere to come
+        };
+        let area = small_card(0, t("Hörlurar"), t("Batteriet visas när de ansluts"));
+        self.button(g, Kind::Settings, &mut hits, area, text, false, Some(Action::Set(setting)));
 
         // The clock with depth.
         let clock = place(1);
@@ -193,8 +209,7 @@ impl App {
         plate(clock, on);
         g.depth_card(shot(clock), self.corner(10.0));
         let area = small_card(1, t("Klocka med djup"), t("Tiden ligger bakom hajen eller bergen"));
-        let back = Setting::Clock(if own_clock == logic::CLOCKS { 1 } else { own_clock });
-        self.button(g, Kind::Settings, &mut hits, area, if on { t("Byt tillbaka") } else { t("Prova") }, on, Some(Action::Set(if on { back } else { Setting::WhatsNew(4) })));
+        self.button(g, Kind::Settings, &mut hits, area, if on { t("Byt tillbaka") } else { t("Prova") }, on, Some(Action::Set(Setting::WhatsNew(if on { 5 } else { 4 }))));
 
         // Alt+Tab, as the settings show it.
         let tabbing = place(2);
@@ -278,7 +293,7 @@ mod tests {
                     }
                     let mut app = App::new(state, sys::now());
                     app.load_scenes(&g);
-                    app.news = Some((0, 1));
+                    app.news = Some((0, 1, 0));
                     if tried {
                         app.undo.push(crate::view::Back { settings: vec![], worn: None });
                     }
