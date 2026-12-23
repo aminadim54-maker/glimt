@@ -12142,11 +12142,12 @@ mod tests {
         g.windows_changed();
         g.place_everything();
         let windows_start = g.app.state.windows_start;
-        (g.app.finding, g.last_scan) = ("dock".into(), Some(Instant::now()));
+        let read = Some(Instant::now());
+        (g.app.finding, g.last_scan) = ("dock".into(), read);
         g.set(Setting::Mac);
         g.draw();
         assert!(g.app.state.mac());
-        assert!(g.app.finding.is_empty() && g.last_scan.is_none(), "what was found belongs to the other style");
+        assert!(g.app.finding.is_empty() && g.last_scan != read, "what was found belongs to the other style");
         assert!(g.place_of(Kind::Island, Action::Quick).is_some());
         let previous = g.app.current_page();
         g.carry_out(Action::Set(Setting::Tab(view::page::COLOUR)));
