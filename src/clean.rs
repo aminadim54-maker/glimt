@@ -720,6 +720,11 @@ pub fn system_directory() -> Option<PathBuf> {
     (long > 0 && long < path.len()).then(|| PathBuf::from(String::from_utf16_lossy(&path[..long])))
 }
 
+/// One of Windows' own programs. By its name alone it would be looked for beside Glimt first, where any program can put another one.
+pub fn system_program(name: &str) -> Option<std::process::Command> {
+    Some(std::process::Command::new(system_directory()?.join(name)))
+}
+
 /// The size of the hibernation file. Asking the folder about it needs no rights.
 pub fn hiber_size() -> Option<u64> {
     let drive = system_directory()?.components().take(2).collect::<PathBuf>();
@@ -750,6 +755,16 @@ fn hibernate(on: bool, window: HWND) -> std::result::Result<(), u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// People start Glimt from their downloads, where any page can put a curl.exe.
+    #[test]
+    fn programs_of_windows_are_never_started_by_name_alone() {
+        for (file, source) in [("ads", include_str!("ads.rs")), ("clean", include_str!("clean.rs")), ("main", include_str!("main.rs")), ("settings", include_str!("settings.rs")), ("shell", include_str!("shell.rs")), ("update", include_str!("update.rs")), ("watch", include_str!("watch.rs"))] {
+            assert!(!source.split("mod tests {").next().unwrap().contains("Command::new(\""), "{file}");
+        }
+        assert!(system_directory().unwrap().join(r"..\explorer.exe").exists());
+        assert!(system_program("curl.exe").unwrap().arg("--version").output().unwrap().stdout.starts_with(b"curl"));
+    }
     use std::fs::{File, FileTimes};
     use std::os::windows::fs::FileTimesExt;
 

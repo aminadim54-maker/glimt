@@ -97,8 +97,8 @@ pub fn restart(program: String) {
         use std::os::windows::process::CommandExt;
         // A new one would only wake the old, so every part of that has to be gone. Then there is nothing left to end, which is an error.
         for _ in 0..15 {
-            let ended = std::process::Command::new("taskkill.exe").args(["/IM", "Spotify.exe", "/F"]).creation_flags(0x0800_0000).status(); // no window
-            if !ended.is_ok_and(|status| status.success()) {
+            let ended = crate::clean::system_program("taskkill.exe").map(|mut end| end.args(["/IM", "Spotify.exe", "/F"]).creation_flags(0x0800_0000).status()); // no window
+            if !ended.is_some_and(|ended| ended.is_ok_and(|status| status.success())) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));

@@ -182,10 +182,8 @@ fn task_xml(user: &str) -> String {
     )
 }
 
-/// One of Windows' own programs. By its name alone it would be looked for beside Glimt first, where any program can put another one.
 fn quiet(program: &str, arguments: &[&str]) -> bool {
-    let Some(folder) = crate::clean::system_directory() else { return false };
-    std::process::Command::new(folder.join(program)).args(arguments).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success())
+    crate::clean::system_program(program).is_some_and(|mut program| program.args(arguments).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success()))
 }
 
 /// Reading and changing the audit needs this right, which an administrator has but must take up.

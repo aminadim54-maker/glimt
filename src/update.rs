@@ -61,8 +61,8 @@ impl Release {
     /// That the hash is right only says that the file is whole and the one that GitHub has, not who made it.
     fn fetch(&self, address: &str, by: &str, exe: &Path, runs: impl Fn(&Path) -> bool) -> bool {
         let (new, old) = (exe.with_file_name(NEW), exe.with_file_name(OLD));
-        let fetched = Command::new("curl.exe").args(["-sfL", "--proto", by, "--proto-redir", by, "--max-filesize", "100000000", "-m", "600", "-H", "User-Agent: Glimt", "-o"])
-            .arg(&new).arg(address).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success());
+        let fetched = crate::clean::system_program("curl.exe").is_some_and(|mut curl| curl.args(["-sfL", "--proto", by, "--proto-redir", by, "--max-filesize", "100000000", "-m", "600", "-H", "User-Agent: Glimt", "-o"])
+            .arg(&new).arg(address).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success()));
         let whole = fetched && std::fs::read(&new).is_ok_and(|bytes| bytes.starts_with(b"MZ") && hash(&bytes) == self.hash) && runs(&new);
         // A program that runs can be renamed but not written over. If the second step fails the first is taken back.
         let placed = whole && (!old.exists() || std::fs::remove_file(&old).is_ok()) && std::fs::rename(exe, &old).is_ok() && (std::fs::rename(&new, exe).is_ok() || { _ = std::fs::rename(&old, exe); false });

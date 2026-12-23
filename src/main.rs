@@ -973,7 +973,7 @@ fn main() -> Result<()> {
             match removed {
                 Ok(()) => {
                     let exe = std::env::current_exe().unwrap_or_default();
-                    _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", exe.display())).spawn();
+                    _ = clean::system_program(r"..\explorer.exe").map(|mut explorer| explorer.raw_arg(format!("/select,\"{}\"", exe.display())).spawn());
                 }
                 Err(error) => _ = MessageBoxW(None, &HSTRING::from(format!("{}\n\n{error}", t("Allt i Windows gick inte att ställa tillbaka, så Glimts mapp finns kvar. Starta Glimt och försök igen."))), &HSTRING::from(t("Ta bort Glimt")), MB_ICONWARNING),
             }
@@ -6590,7 +6590,8 @@ impl Glimt {
         let newer = self.newer.clone();
         std::thread::spawn(move || {
             use std::os::windows::process::CommandExt;
-            let Ok(answer) = std::process::Command::new("curl.exe").args(["-s", "-m", "15", "-H", "User-Agent: Glimt", "https://api.github.com/repos/aminadim54-maker/glimt/releases/latest"]).creation_flags(0x0800_0000).output() else { return };
+            let Some(mut curl) = clean::system_program("curl.exe") else { return };
+            let Ok(answer) = curl.args(["-s", "-m", "15", "-H", "User-Agent: Glimt", "https://api.github.com/repos/aminadim54-maker/glimt/releases/latest"]).creation_flags(0x0800_0000).output() else { return };
             let text = String::from_utf8_lossy(&answer.stdout);
             if let Some(new) = update::Release::read(&text) && logic::is_newer(&new.tag, env!("CARGO_PKG_VERSION")) {
                 *newer.lock().unwrap() = Some(new);
